@@ -33,7 +33,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         string userMessage,
         int llmCallsUsed,
         int toolRoundsUsed,
-        int repairRoundsUsed)
+        int repairRoundsUsed,
+        StudioTurnGateOutcome? gateOutcome = null)
     {
         IReadOnlyList<CustomWidgetValidationDiagnostic> rawDiags = result.ParseResult?.Diagnostics ?? [];
         string? manifestId = result.ParseResult?.Manifest?.Id;
@@ -55,8 +56,9 @@ internal sealed partial class StudioAiTurnOrchestrator
             rawDiags: rawDiags,
             manifestJson: result.ManifestJson,
             logicJs: result.LogicJs,
-            errorForLog: result.ErrorMessage);
-        return result;
+            errorForLog: result.ErrorMessage,
+            gateOutcome: gateOutcome);
+        return result.AttachGateOutcome(gateOutcome);
     }
 
     internal void RecordAndLogTurnExit(
@@ -76,7 +78,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         IReadOnlyList<CustomWidgetValidationDiagnostic> rawDiags,
         string? manifestJson,
         string? logicJs,
-        string? errorForLog)
+        string? errorForLog,
+        StudioTurnGateOutcome? gateOutcome = null)
     {
         var diagMessages = new List<string>(Math.Min(rawDiags.Count, 8));
         foreach (CustomWidgetValidationDiagnostic d in rawDiags)
@@ -91,7 +94,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         string safeErr = CustomWidgetDiagnosticArchive.ScrubSensitiveText(errorForLog, 160);
         App.Log(
-            $"[StudioAI] TurnDone mode={mode} kind={kind} ok={success} provider={resolved.Preset.Id} model={resolved.Model} thinking={resolved.ThinkingMode} llm={llmCallsUsed} tools={toolRoundsUsed} repairs={repairRoundsUsed} autoRepaired={wasAutoRepaired} widgetId={manifestId ?? "(none)"} elapsedMs={elapsedMs} diags={diagMessages.Count} err={safeErr}");
+            $"[StudioAI] TurnDone mode={mode} kind={kind} ok={success} provider={resolved.Preset.Id} model={resolved.Model} thinking={resolved.ThinkingMode} llm={llmCallsUsed} tools={toolRoundsUsed} repairs={repairRoundsUsed} autoRepaired={wasAutoRepaired} widgetId={manifestId ?? "(none)"} elapsedMs={elapsedMs} diags={diagMessages.Count} err={safeErr}{FormatTurnDoneQualitySuffix(gateOutcome)}");
 
         if (!recordToArchive || _diagnosticArchive is null)
         {
@@ -445,7 +448,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             _aiService.GetKnownContextTokens(resolved),
             estimatedPromptChars: estimatedWorkspacePromptChars);
         string BuildCoCreationUserPromptForBudget(AiContextBudget budget) =>
-            CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(
+            BuildStudioUserPromptForTurn(
                 userMessage,
                 currentManifestJson,
                 briefMarkdown,
@@ -462,11 +465,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                 defaultWidgetWidth: resolvedDefaultWidth,
                 defaultWidgetHeight: resolvedDefaultHeight,
                 useNativeTools: useNativeTools,
-                sampleDataJson: existingSampleDataJson,
-                contextBudget: budget,
+                existingSampleDataJson: existingSampleDataJson,
+                budget: budget,
                 runtimeTraceSummary: runtimeTraceSummary,
                 alreadyInjectedCapabilityIds: tier2CoveredAtomicIds);
         string userPrompt = BuildCoCreationUserPromptForBudget(activeBudget);
+        if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
+            StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
+        {
+            App.Log($"[StudioAI] RepairContextSlimmed promptChars={userPrompt.Length} recentMsgs={recentMessages?.Count ?? 0}");
+        }
         Func<string> buildCompactUserPrompt = () => BuildCoCreationUserPromptForBudget(
             AiContextBudgetResolver.Resolve(
                 resolved,
@@ -605,8 +613,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         string? capturedSampleDataJson = null;
 
         StudioTurnResult? firstParsedEdit = null;
-        StudioTurnResult? latestStructurallyValidTurn = null;
         StudioTurnResult? lastAttemptTurn = null;
+        StudioCandidateTracker? candidateTracker = null;
         string assistantReply = string.Empty;
         string thinkingReply = string.Empty;
         int activeRoundIndex = 0;
@@ -665,8 +673,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                 toolName);
         }
 
-        StudioTurnResult CompleteStudioTurn(StudioTurnResult turn)
+        StudioTurnResult CompleteStudioTurn(StudioTurnResult turn, StudioCandidateEvaluation? knownEval = null)
         {
+            StudioTurnGateOutcome? gateOutcome =
+                candidateTracker is not null &&
+                !turn.WasNoOpEdit &&
+                string.Equals(turn.Kind, "edit", StringComparison.OrdinalIgnoreCase)
+                    ? candidateTracker.BuildOutcome(turn, knownEval)
+                    : null;
             string interruptedReason = TranslateStep("CustomWidget.Workshop.Stream.ReasonTruncatedRetry");
             for (int s = 0; s < stepTrace.Count; s++)
             {
@@ -729,7 +743,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 userMessage,
                 llmCallsUsed,
                 toolRoundsUsed,
-                repairRoundsUsed);
+                repairRoundsUsed,
+                gateOutcome);
         }
 
         var probeHttpCache = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -737,6 +752,15 @@ internal sealed partial class StudioAiTurnOrchestrator
         var succeededProbeHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? lastFailedToolSignature = null;
         bool synthesisThinkingConsumed = false;
+
+        bool IsSizeGrowthForbidden() =>
+            !isInitialTurn &&
+            StudioSizeIntentGuard.ShouldGuard(
+                userMessage,
+                isInitialTurn: false,
+                StudioSizeIntentGuard.CountElements(baselineCanonicalNode as JsonObject),
+                StudioSizeIntentGuard.CountElements(workspace.ManifestRoot),
+                briefMarkdown);
 
         Task<(TwoTierGateEvaluation Gate, StudioTurnResult CandidateTurn)> ValidateCurrentWorkspaceAsync(
             StudioFinishTurnSpec? effectiveFirstFinish,
@@ -758,13 +782,44 @@ internal sealed partial class StudioAiTurnOrchestrator
                 effectiveModel: resolved.Model,
                 repairRoundsUsed: repairRoundsUsed,
                 cancellationToken: cancellationToken,
-                failedProbeHosts: failedProbeHosts);
+                failedProbeHosts: failedProbeHosts,
+                forbidSizeGrowth: IsSizeGrowthForbidden());
 
-        bool TrackGateCandidate(
-            TwoTierGateEvaluation gate,
-            StudioTurnResult candidate,
+        candidateTracker = new StudioCandidateTracker(
+            workspace,
+            baselineManifestJson: currentManifestJson,
+            baselineLogicJs: currentLogicJs,
+            baselineLocales: currentLocales,
+            existingSampleDataJson: existingSampleDataJson,
+            userMessage: userMessage,
+            briefMarkdown: briefMarkdown,
+            isInitialTurn: isInitialTurn,
+            language: effectiveLanguage,
+            isChinese: isChinese,
+            onStep: (id, state, label) =>
+            {
+                UpsertStep(id, state, label);
+                EmitTrace(AiGenerationStage.Validating, thinkingReply, assistantReply, 0, 0, null);
+            },
+            translate: TranslateStep);
+
+        async Task<(StudioCandidateDecision Decision, bool IsNoOp)> EvaluateAndTrackCandidateAsync(
+            TwoTierGateEvaluation rawGate,
+            StudioTurnResult rawCandidate,
+            StudioFinishTurnSpec? effectiveFirstFinish,
+            StudioFinishTurnSpec? effectiveLatestFinish,
+            bool allowMutation,
             bool onlyTrackAttemptWhenNonBlocking = false)
         {
+            bool rawNoOp = IsCandidateNoOp(rawCandidate);
+            StudioCandidateDecision decision = await candidateTracker.ConsiderAsync(
+                rawGate,
+                rawCandidate,
+                rawNoOp,
+                allowMutation,
+                () => ValidateCurrentWorkspaceAsync(effectiveFirstFinish, effectiveLatestFinish));
+            StudioTurnResult candidate = decision.Candidate;
+            TwoTierGateEvaluation gate = decision.Gate;
             bool isNoOp = IsCandidateNoOp(candidate);
             bool isNonBlockingStructurallyValid = !gate.HasBlockingFailure && IsStructurallyValidEdit(candidate);
             if (!isNoOp && (!onlyTrackAttemptWhenNonBlocking || isNonBlockingStructurallyValid))
@@ -772,13 +827,17 @@ internal sealed partial class StudioAiTurnOrchestrator
                 firstParsedEdit ??= candidate;
                 lastAttemptTurn = candidate;
             }
-
-            if (isNonBlockingStructurallyValid && !isNoOp)
+            else if (!rawNoOp && lastAttemptTurn is null && !onlyTrackAttemptWhenNonBlocking)
             {
-                latestStructurallyValidTurn = candidate;
+                lastAttemptTurn = rawCandidate;
             }
 
-            return isNoOp;
+            if (candidate.WasAutoRepaired)
+            {
+                wasAutoRepaired = true;
+            }
+
+            return (decision, isNoOp);
         }
 
         StudioTurnResult CompleteCleanGateTurn(
@@ -830,7 +889,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                if (latestStructurallyValidTurn is not null || lastAttemptTurn is not null)
+                if (candidateTracker.SelectDeliverable(null) is not null || lastAttemptTurn is not null)
                 {
                     break;
                 }
@@ -1016,7 +1075,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                     EmitTrace(AiGenerationStage.Validating, round.ThinkingText, round.VisibleContent, 0, 0, null);
                 }
 
-                if (latestStructurallyValidTurn is not null ||
+                if (candidateTracker.SelectDeliverable(null) is not null ||
                     lastAttemptTurn is not null ||
                     (workspaceMutated && !lastMutationRoundHadToolError && workspace.HasManifest))
                 {
@@ -1781,21 +1840,29 @@ internal sealed partial class StudioAiTurnOrchestrator
                         break;
                     }
 
-                    (TwoTierGateEvaluation gate, StudioTurnResult candidateTurn) =
+                    (TwoTierGateEvaluation rawGate, StudioTurnResult rawCandidate) =
                         await ValidateCurrentWorkspaceAsync(firstFinish, turnFinish);
-                    bool candidateNoOp = TrackGateCandidate(gate, candidateTurn);
+                    (StudioCandidateDecision decision, bool candidateNoOp) =
+                        await EvaluateAndTrackCandidateAsync(rawGate, rawCandidate, firstFinish, turnFinish, allowMutation: true);
+                    TwoTierGateEvaluation gate = decision.Gate;
+                    StudioTurnResult candidateTurn = decision.Candidate;
 
-                    if (gate.IsClean)
+                    if (!decision.RolledBack && gate.IsClean)
                     {
                         if (candidateNoOp && !retriedNoOpEdit && llmCallsUsed < MaxTotalLlmRounds)
                         {
                             retriedNoOpEdit = true;
                             UpsertStep($"noop-{llmCallsUsed}", StudioStreamStepState.Warning, TranslateStep("CustomWidget.Workshop.Stream.StepRepairing"));
                             EmitTrace(AiGenerationStage.AutoRepairing, thinkingReply, assistantReply, 0, 0, null);
+                            string noOpReject = "finish_turn REJECTED — no-op edit: your tool calls produced zero net change to manifest.json and logic.js compared to the current widget. Apply the requested concrete change using edit_manifest / patch_script first, or call finish_turn(kind='answer') if no edit is needed.";
+                            if (!string.IsNullOrWhiteSpace(gate.PreflightFeedback))
+                            {
+                                noOpReject += "\n\n" + gate.PreflightFeedback;
+                            }
                             UpdateToolResultContent(
                                 toolResults,
                                 finishCallId,
-                                "finish_turn REJECTED — no-op edit: your tool calls produced zero net change to manifest.json and logic.js compared to the current widget. Apply the requested concrete change using edit_manifest / patch_script first, or call finish_turn(kind='answer') if no edit is needed.");
+                                noOpReject);
                             AppendToolTurnMessages(structuredTurns, usedNativeCallArray, assistantReply, thinkingReply, activeCalls, toolResults);
                             continue;
                         }
@@ -1803,7 +1870,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                         return CompleteCleanGateTurn(candidateTurn, candidateNoOp);
                     }
 
-                    if (!CanConsumeRepair(gate, out bool consumesSoft))
+                    bool canRepair = CanConsumeRepair(gate, out bool consumesSoft);
+                    if (!canRepair && decision.RolledBack && llmCallsUsed < MaxTotalLlmRounds && candidateTracker.TryConsumeRegressionRetry())
+                    {
+                        canRepair = true;
+                        consumesSoft = false;
+                    }
+
+                    if (!canRepair)
                     {
                         break;
                     }
@@ -1840,12 +1914,19 @@ internal sealed partial class StudioAiTurnOrchestrator
                         !(roundWriteBundleOmittedLogicOnScriptedEdit && !roundAppliedPatchScript);
                     if (canFastCompleteWriteBundle)
                     {
-                        (TwoTierGateEvaluation wbGate, StudioTurnResult wbCandidate) =
+                        (TwoTierGateEvaluation wbRawGate, StudioTurnResult wbRawCandidate) =
                             await ValidateCurrentWorkspaceAsync(firstFinish, latestFinish);
-                        bool wbNoOp = TrackGateCandidate(wbGate, wbCandidate, onlyTrackAttemptWhenNonBlocking: true);
-                        if (wbGate.IsClean && !wbNoOp)
+                        (StudioCandidateDecision wbDecision, bool wbNoOp) =
+                            await EvaluateAndTrackCandidateAsync(
+                                wbRawGate,
+                                wbRawCandidate,
+                                firstFinish,
+                                latestFinish,
+                                allowMutation: wbRawGate.IsClean,
+                                onlyTrackAttemptWhenNonBlocking: true);
+                        if (!wbDecision.RolledBack && wbDecision.Gate.IsClean && !wbNoOp)
                         {
-                            return CompleteCleanGateTurn(wbCandidate, isNoOp: false);
+                            return CompleteCleanGateTurn(wbDecision.Candidate, isNoOp: false);
                         }
                     }
 
@@ -1871,12 +1952,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                             0,
                             AiChatTransportClient.TryExtractStreamingWidgetName(assistantReply));
 
-                        (TwoTierGateEvaluation finalGate, StudioTurnResult finalCandidate) =
+                        (TwoTierGateEvaluation finalRawGate, StudioTurnResult finalRawCandidate) =
                             await ValidateCurrentWorkspaceAsync(firstFinish, latestFinish);
-                        bool finalNoOp = TrackGateCandidate(finalGate, finalCandidate);
-                        if (finalGate.IsClean)
+                        (StudioCandidateDecision finalDecision, bool finalNoOp) =
+                            await EvaluateAndTrackCandidateAsync(finalRawGate, finalRawCandidate, firstFinish, latestFinish, allowMutation: true);
+                        if (!finalDecision.RolledBack && finalDecision.Gate.IsClean)
                         {
-                            return CompleteCleanGateTurn(finalCandidate, finalNoOp);
+                            return CompleteCleanGateTurn(finalDecision.Candidate, finalNoOp);
                         }
 
                         break;
@@ -1949,11 +2031,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                     Suggestions: [],
                     BriefUpdates: null);
 
-                (TwoTierGateEvaluation stopGate, StudioTurnResult stopCandidate) =
+                (TwoTierGateEvaluation stopRawGate, StudioTurnResult stopRawCandidate) =
                     await ValidateCurrentWorkspaceAsync(firstFinish ?? stopFinish, latestFinish ?? stopFinish);
-                bool stopNoOp = TrackGateCandidate(stopGate, stopCandidate);
+                (StudioCandidateDecision stopDecision, bool stopNoOp) =
+                    await EvaluateAndTrackCandidateAsync(stopRawGate, stopRawCandidate, firstFinish ?? stopFinish, latestFinish ?? stopFinish, allowMutation: true);
+                TwoTierGateEvaluation stopGate = stopDecision.Gate;
+                StudioTurnResult stopCandidate = stopDecision.Candidate;
 
-                if (stopGate.IsClean)
+                if (!stopDecision.RolledBack && stopGate.IsClean)
                 {
                     if (stopNoOp && TryQueueChatNoOpRetry(
                             "No-op edit detected: your workspace mutations produced zero net change compared to the current widget. Apply the requested concrete change using edit_manifest / patch_script and call finish_turn, or call finish_turn(kind='answer') if no edit is needed."))
@@ -1964,7 +2049,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                     return CompleteCleanGateTurn(stopCandidate, stopNoOp);
                 }
 
-                if (!CanConsumeRepair(stopGate, out bool consumesSoftStop))
+                bool canRepairStop = CanConsumeRepair(stopGate, out bool consumesSoftStop);
+                if (!canRepairStop && stopDecision.RolledBack && llmCallsUsed < MaxTotalLlmRounds && candidateTracker.TryConsumeRegressionRetry())
+                {
+                    canRepairStop = true;
+                    consumesSoftStop = false;
+                }
+
+                if (!canRepairStop)
                 {
                     break;
                 }
@@ -2029,51 +2121,40 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         // If mutations landed in workspace without an explicit final validation pass (e.g., max rounds reached right after edit_manifest), validate once now.
-        if (latestStructurallyValidTurn is null && workspaceMutated && !lastMutationRoundHadToolError && workspace.HasManifest)
+        if (candidateTracker.SelectDeliverable(null) is null && workspaceMutated && !lastMutationRoundHadToolError && workspace.HasManifest)
         {
-            (StudioTurnResult residual, _) = BuildWorkspaceTurnResult(
-                workspace,
-                firstFinish,
-                latestFinish,
-                capturedSampleDataJson,
-                existingSampleDataJson: existingSampleDataJson,
-                originalManifestJson: currentManifestJson,
-                originalLogicJs: currentLogicJs,
-                originalLocales: currentLocales,
-                effectiveLanguage: effectiveLanguage,
-                preferredEmoji: isInitialTurn ? preferredEmoji : null,
-                isInitialCreation: isInitialTurn,
-                wasAutoRepaired: wasAutoRepaired || repairRoundsUsed > 0,
-                providerId: providerId,
-                effectiveModel: resolved.Model);
-            bool residualNoOp = IsCandidateNoOp(residual);
-            if (!residualNoOp)
+            (TwoTierGateEvaluation residualRawGate, StudioTurnResult residualRaw) =
+                await ValidateCurrentWorkspaceAsync(firstFinish, latestFinish);
+            (StudioCandidateDecision residualDecision, bool residualNoOp) =
+                await EvaluateAndTrackCandidateAsync(residualRawGate, residualRaw, firstFinish, latestFinish, allowMutation: true);
+            StudioTurnResult residual = residualDecision.Candidate;
+            if (IsStructurallyValidEdit(residual) && residualNoOp)
             {
-                lastAttemptTurn = residual;
-            }
-            if (residual.Success && residual.ParseResult is { Manifest: not null } && !residual.ParseResult.Diagnostics.Any(static d => d.IsError))
-            {
-                if (residualNoOp)
-                {
-                    return CompleteStudioTurn(CreateNoOpResult(residual));
-                }
-
-                latestStructurallyValidTurn = residual;
+                return CompleteStudioTurn(CreateNoOpResult(residual));
             }
         }
 
-        if (latestStructurallyValidTurn is not null)
+        StudioTurnResult? bestDeliverable = candidateTracker.SelectDeliverable(null);
+        if (bestDeliverable is not null)
         {
-            latestStructurallyValidTurn = ApplyExhaustionFallbacks(
-                latestStructurallyValidTurn,
+            StudioCandidateEvaluation? bestEval = candidateTracker.FindEvaluation(bestDeliverable);
+            bestDeliverable = ApplyExhaustionFallbacks(
+                bestDeliverable,
                 existingSampleDataJson,
                 currentLogicJs,
-                effectiveLanguage);
-            return CompleteStudioTurn(latestStructurallyValidTurn);
+                effectiveLanguage,
+                allowSizeGrowth: !IsSizeGrowthForbidden());
+            if (repairRoundsUsed > 0 && !bestDeliverable.WasAutoRepaired)
+            {
+                bestDeliverable = bestDeliverable with { WasAutoRepaired = true };
+            }
+
+            return CompleteStudioTurn(bestDeliverable, bestEval);
         }
 
         if (lastAttemptTurn is not null)
         {
+            StudioCandidateEvaluation? failedEval = candidateTracker.FindEvaluation(lastAttemptTurn);
             IReadOnlyList<CustomWidgetValidationDiagnostic> finalDiags = lastAttemptTurn.ParseResult?.Diagnostics ?? [];
             return CompleteStudioTurn(
                 lastAttemptTurn with
@@ -2084,7 +2165,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                                        ? Localized.T("CustomWidget.AiApi.Error.AutoRepairStillInvalid")
                                        : Localized.T("CustomWidget.AiApi.Error.ValidationFailed")),
                     WasAutoRepaired = wasAutoRepaired || repairRoundsUsed > 0
-                });
+                },
+                failedEval);
         }
 
         return CompleteStudioTurn(
