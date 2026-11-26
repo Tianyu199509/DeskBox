@@ -209,6 +209,17 @@ public sealed class StudioHealthRepairAndPickerUxTests
     }
 
     [Fact]
+    public void ApiReference_ComputeNavColumnWidth_ScalesForSideDrawerAndModalMasterDetail()
+    {
+        Assert.Equal(184, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(460, isSideDrawerMode: true));
+        Assert.Equal(208, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(560, isSideDrawerMode: true));
+        Assert.Equal(232, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(620, isSideDrawerMode: true));
+        Assert.Equal(256, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(760, isSideDrawerMode: true));
+        Assert.Equal(212, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(600, isSideDrawerMode: false));
+        Assert.Equal(272, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(900, isSideDrawerMode: false));
+    }
+
+    [Fact]
     public void ChatStickToBottom_DoesNotReAnchorWhenExtentShrinksWhileReadingHistory()
     {
         // User scrolled up to 350 / 520 (wasStickingToBottom = false), then streaming card is replaced by a shorter bubble

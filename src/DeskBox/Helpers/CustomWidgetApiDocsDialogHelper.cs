@@ -115,7 +115,6 @@ public static class CustomWidgetApiDocsDialogHelper
         bool suppressSearchInput = false;
 
         CustomWidgetCapabilitySpec? initialMatchedCap = CustomWidgetCapabilityRegistry.GetById(initialCapabilityId);
-        bool isDetailOpenInDrawer = isSideDrawerMode && initialMatchedCap is not null;
         string selectedId = initialMatchedCap?.Id ?? CustomWidgetCapabilityRegistry.All[0].Id;
 
         var root = new Grid
@@ -260,42 +259,57 @@ public static class CustomWidgetApiDocsDialogHelper
         Grid.SetRow(searchBox, nextRow++);
         root.Children.Add(searchBox);
 
-        // Unified Responsive Body Grid
+        // Unified Responsive Master-Detail Body Grid (left persistent list + right live detail in both modal & Studio drawer)
         root.RowDefinitions.Add(new RowDefinition
         {
             Height = isSideDrawerMode ? new GridLength(1, GridUnitType.Star) : new GridLength(500)
         });
-        var bodyGrid = new Grid { ColumnSpacing = isSideDrawerMode ? 0 : 14 };
-        double navColumnWidth = modalContentWidth < 680 ? 212 : 272;
-        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition
+        var bodyGrid = new Grid { ColumnSpacing = isSideDrawerMode ? 10 : 14 };
+        double initialNavWidth = ComputeNavColumnWidth(isSideDrawerMode ? 620 : modalContentWidth, isSideDrawerMode);
+        var navColumnDefinition = new ColumnDefinition
         {
-            Width = isSideDrawerMode ? new GridLength(1, GridUnitType.Star) : new GridLength(navColumnWidth)
-        });
+            Width = new GridLength(initialNavWidth)
+        };
+        bodyGrid.ColumnDefinitions.Add(navColumnDefinition);
         bodyGrid.ColumnDefinitions.Add(new ColumnDefinition
         {
             Width = new GridLength(1, GridUnitType.Star)
         });
+        if (isSideDrawerMode)
+        {
+            bodyGrid.SizeChanged += (_, e) =>
+            {
+                if (e.NewSize.Width > 0)
+                {
+                    double nextNavW = ComputeNavColumnWidth(e.NewSize.Width, isSideDrawerMode: true);
+                    if (Math.Abs(navColumnDefinition.Width.Value - nextNavW) >= 1)
+                    {
+                        navColumnDefinition.Width = new GridLength(nextNavW);
+                    }
+                }
+            };
+        }
         Grid.SetRow(bodyGrid, nextRow);
         root.Children.Add(bodyGrid);
 
         var navListView = new ListView
         {
-            SelectionMode = isSideDrawerMode ? ListViewSelectionMode.None : ListViewSelectionMode.Single,
-            IsItemClickEnabled = isSideDrawerMode,
+            SelectionMode = ListViewSelectionMode.Single,
+            IsItemClickEnabled = true,
             Padding = new Thickness(0, 0, 2, 0)
         };
         var navBorder = new Border
         {
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(isSideDrawerMode ? 0 : 1),
+            BorderThickness = new Thickness(1),
             BorderBrush = LookupBrush("DividerStrokeColorDefaultBrush"),
-            Background = isSideDrawerMode ? null : LookupBrush("CardBackgroundFillColorDefaultBrush"),
-            Padding = isSideDrawerMode ? new Thickness(0) : new Thickness(4),
+            Background = LookupBrush("CardBackgroundFillColorDefaultBrush"),
+            Padding = new Thickness(4),
             Child = navListView
         };
         bodyGrid.Children.Add(navBorder);
 
-        var detailStack = new StackPanel { Spacing = 12, Padding = new Thickness(isSideDrawerMode ? 2 : 14) };
+        var detailStack = new StackPanel { Spacing = 12, Padding = new Thickness(isSideDrawerMode ? 12 : 14) };
         var detailScroller = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -305,12 +319,12 @@ public static class CustomWidgetApiDocsDialogHelper
         var detailBorder = new Border
         {
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(isSideDrawerMode ? 0 : 1),
+            BorderThickness = new Thickness(1),
             BorderBrush = LookupBrush("DividerStrokeColorDefaultBrush"),
-            Background = isSideDrawerMode ? null : LookupBrush("CardBackgroundFillColorDefaultBrush"),
+            Background = LookupBrush("CardBackgroundFillColorDefaultBrush"),
             Child = detailScroller
         };
-        Grid.SetColumn(detailBorder, isSideDrawerMode ? 0 : 1);
+        Grid.SetColumn(detailBorder, 1);
         bodyGrid.Children.Add(detailBorder);
 
         Border CreateScopedCodeBadge(string text) => new()
@@ -365,18 +379,6 @@ public static class CustomWidgetApiDocsDialogHelper
         List<UnifiedReferenceEntry> currentEntries = [];
         string? lastRenderedDetailId = null;
 
-        void ApplyDrawerPaneVisibility()
-        {
-            if (!isSideDrawerMode)
-            {
-                return;
-            }
-
-            searchBox.Visibility = isDetailOpenInDrawer ? Visibility.Collapsed : Visibility.Visible;
-            navBorder.Visibility = isDetailOpenInDrawer ? Visibility.Collapsed : Visibility.Visible;
-            detailBorder.Visibility = isDetailOpenInDrawer ? Visibility.Visible : Visibility.Collapsed;
-        }
-
         void RefreshNavPinIcons()
         {
             foreach (UnifiedReferenceEntry entry in currentEntries)
@@ -390,7 +392,33 @@ public static class CustomWidgetApiDocsDialogHelper
             }
         }
 
-        void RenderNav()
+        void SyncSelectedNavItem(bool scrollIntoView = false)
+        {
+            if (!navItemsById.TryGetValue(selectedId, out ListViewItem? targetItem))
+            {
+                return;
+            }
+
+            if (!ReferenceEquals(navListView.SelectedItem, targetItem))
+            {
+                suppressNavSelection = true;
+                try
+                {
+                    navListView.SelectedItem = targetItem;
+                }
+                finally
+                {
+                    suppressNavSelection = false;
+                }
+            }
+
+            if (scrollIntoView)
+            {
+                navListView.ScrollIntoView(targetItem);
+            }
+        }
+
+        void RenderNav(bool scrollSelectedIntoView = false)
         {
             currentEntries = ResolveEntriesForActiveTab();
             if (currentEntries.Count > 0 && !currentEntries.Any(e => string.Equals(e.Id, selectedId, StringComparison.OrdinalIgnoreCase)))
@@ -436,8 +464,8 @@ public static class CustomWidgetApiDocsDialogHelper
                         Text = entry.Summary,
                         FontSize = 11,
                         Foreground = LookupBrush("TextFillColorSecondaryBrush"),
-                        MaxLines = isSideDrawerMode ? 2 : 1,
-                        TextWrapping = isSideDrawerMode ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                        MaxLines = 1,
+                        TextWrapping = TextWrapping.NoWrap,
                         TextTrimming = TextTrimming.CharacterEllipsis
                     });
                     Grid.SetColumn(textCol, 1);
@@ -474,9 +502,13 @@ public static class CustomWidgetApiDocsDialogHelper
                     }
                 }
 
-                if (!isSideDrawerMode && matchedNavItem is not null)
+                if (matchedNavItem is not null)
                 {
                     navListView.SelectedItem = matchedNavItem;
+                    if (scrollSelectedIntoView)
+                    {
+                        navListView.ScrollIntoView(matchedNavItem);
+                    }
                 }
             }
             finally
@@ -487,23 +519,22 @@ public static class CustomWidgetApiDocsDialogHelper
             RefreshNavPinIcons();
         }
 
-        void RenderNavAndDetail()
+        void RenderNavAndDetail(bool scrollSelectedIntoView = false)
         {
-            RenderNav();
-            ApplyDrawerPaneVisibility();
+            RenderNav(scrollSelectedIntoView);
             RenderDetail();
         }
 
         void OpenEntryDetail(string id)
         {
+            bool alreadyRendered = string.Equals(selectedId, id, StringComparison.OrdinalIgnoreCase) &&
+                                   string.Equals(lastRenderedDetailId, id, StringComparison.OrdinalIgnoreCase);
             selectedId = id;
-            if (isSideDrawerMode)
+            SyncSelectedNavItem(scrollIntoView: false);
+            if (!alreadyRendered)
             {
-                isDetailOpenInDrawer = true;
-                ApplyDrawerPaneVisibility();
+                RenderDetail();
             }
-
-            RenderDetail();
         }
 
         void RenderDetail()
@@ -520,27 +551,6 @@ public static class CustomWidgetApiDocsDialogHelper
                     Foreground = LookupBrush("TextFillColorSecondaryBrush")
                 });
                 return;
-            }
-            if (isSideDrawerMode)
-            {
-                var backBtn = new Button
-                {
-                    Height = 28,
-                    Padding = new Thickness(8, 0, 10, 0),
-                    CornerRadius = new CornerRadius(6),
-                    Content = CreateIconText("\uE72B", T("CustomWidget.ApiDocs.BackToList"))
-                };
-                backBtn.Click += (_, _) =>
-                {
-                    isDetailOpenInDrawer = false;
-                    ApplyDrawerPaneVisibility();
-                    // 列表未被重建，滚动位置保留；再确保刚才查看的条目在可视区内。
-                    if (navItemsById.TryGetValue(selectedId, out ListViewItem? backTarget))
-                    {
-                        navListView.ScrollIntoView(backTarget);
-                    }
-                };
-                detailStack.Children.Add(backBtn);
             }
 
             var headerWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
@@ -609,7 +619,7 @@ public static class CustomWidgetApiDocsDialogHelper
                         CornerRadius = new CornerRadius(6),
                         Padding = new Thickness(10, 0, 10, 0),
                         FontSize = 12,
-                        Style = !pinned && !isSideDrawerMode ? LookupStyle("AccentButtonStyle") : null,
+                        Style = !pinned ? LookupStyle("AccentButtonStyle") : null,
                         Content = CreateIconText(
                             pinned ? "\uE73E" : "\uE710",
                             T(pinned ? "CustomWidget.ApiDocs.PinnedButton" : "CustomWidget.ApiDocs.PinToPromptButton"))
@@ -737,7 +747,7 @@ public static class CustomWidgetApiDocsDialogHelper
 
                 detailStack.Children.Add(new Expander
                 {
-                    IsExpanded = !isSideDrawerMode,
+                    IsExpanded = true,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     CornerRadius = new CornerRadius(8),
@@ -765,23 +775,26 @@ public static class CustomWidgetApiDocsDialogHelper
 
         void NavigateToCapability(string? capabilityId)
         {
+            bool tabChanged = false;
+            bool queryChanged = false;
             if (TryResolveCapabilityNavigation(
                     capabilityId,
                     activeTab,
                     selectedId,
                     searchQuery,
                     isSideDrawerMode,
-                    isDetailOpenInDrawer,
+                    currentDetailOpen: true,
                     out ReferenceSectionTab resolvedTab,
                     out string resolvedId,
                     out string resolvedQuery,
-                    out bool resolvedDetailOpen))
+                    out _))
             {
+                tabChanged = activeTab != resolvedTab;
                 activeTab = resolvedTab;
                 selectedId = resolvedId;
-                isDetailOpenInDrawer = resolvedDetailOpen;
                 if (!string.Equals(searchQuery, resolvedQuery, StringComparison.Ordinal))
                 {
+                    queryChanged = true;
                     searchQuery = resolvedQuery;
                     suppressSearchInput = true;
                     try
@@ -807,7 +820,16 @@ public static class CustomWidgetApiDocsDialogHelper
                     suppressTabSelection = false;
                 }
             }
-            RenderNavAndDetail();
+
+            if (tabChanged || queryChanged || currentEntries.Count == 0)
+            {
+                RenderNavAndDetail(scrollSelectedIntoView: true);
+            }
+            else
+            {
+                SyncSelectedNavItem(scrollIntoView: true);
+                RenderDetail();
+            }
         }
 
         selectorBar.SelectionChanged += (_, _) =>
@@ -817,7 +839,6 @@ public static class CustomWidgetApiDocsDialogHelper
                 return;
             }
             activeTab = nextTab;
-            isDetailOpenInDrawer = false;
             RenderNavAndDetail();
         };
 
@@ -826,7 +847,6 @@ public static class CustomWidgetApiDocsDialogHelper
             if (!suppressSearchInput && args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
             {
                 searchQuery = sender.Text ?? string.Empty;
-                isDetailOpenInDrawer = false;
                 RenderNavAndDetail();
             }
         };
@@ -834,7 +854,6 @@ public static class CustomWidgetApiDocsDialogHelper
         navListView.SelectionChanged += (_, _) =>
         {
             if (!suppressNavSelection &&
-                !isSideDrawerMode &&
                 ResolveClickedReferenceEntryId(navListView.SelectedItem, navEntryIdsByItem) is { } id)
             {
                 OpenEntryDetail(id);
@@ -843,11 +862,9 @@ public static class CustomWidgetApiDocsDialogHelper
 
         navListView.ItemClick += (_, e) =>
         {
-            // 根因修复：直接把 ListViewItem 放进 Items 时，ClickedItem 是该项的 Content（row Grid），
-            // ContainerFromItem(row) 返回 null、`is ListViewItem` 也不成立，导致侧栏里点击条目没有任何反应，
-            // 用户“无法查看详情”。这里通过登记表把 row / ListViewItem 都解析到条目 ID。
-            if (isSideDrawerMode &&
-                ResolveClickedReferenceEntryId(e.ClickedItem, navEntryIdsByItem) is { } id)
+            // 直接把 ListViewItem 放进 Items 时，ClickedItem 是该项的 Content（row Grid），
+            // 通过登记表把 row / ListViewItem 都解析到条目 ID，并在右侧详情面板即时展示。
+            if (ResolveClickedReferenceEntryId(e.ClickedItem, navEntryIdsByItem) is { } id)
             {
                 OpenEntryDetail(id);
             }
@@ -862,6 +879,26 @@ public static class CustomWidgetApiDocsDialogHelper
                 RefreshNavPinIcons();
                 RenderDetail();
             });
+    }
+
+    internal static double ComputeNavColumnWidth(double containerWidth, bool isSideDrawerMode)
+    {
+        if (!isSideDrawerMode)
+        {
+            return containerWidth < 680 ? 212 : 272;
+        }
+
+        if (containerWidth < 500)
+        {
+            return 184;
+        }
+
+        if (containerWidth < 600)
+        {
+            return 208;
+        }
+
+        return containerWidth < 720 ? 232 : 256;
     }
 
     /// <summary>

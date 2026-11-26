@@ -56,7 +56,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private bool _isClosed;
     private CustomWidgetApiDocsDialogHelper.ApiReferenceViewHandle? _apiDocsDrawerHandle;
     private bool _isApiDocsDrawerOpen;
-    private double _preferredApiDrawerWidth = 488;
+    private double _preferredApiDrawerWidth = 620;
     private StudioPage? _lastRenderedPage;
     private bool _isDialogOpen;
     private readonly bool _usesSolidWindowBackdrop;
@@ -1420,7 +1420,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (ApiDrawerColumn.ActualWidth >= 360)
+        if (ApiDrawerColumn.ActualWidth >= 420)
         {
             _preferredApiDrawerWidth = ApiDrawerColumn.ActualWidth;
         }
@@ -1469,9 +1469,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         ApiDrawerBorder.Visibility = Visibility.Visible;
         double effectiveWidth = shellWidth > 0 ? shellWidth : DesiredWidth;
-        double dockThreshold = _session.Page == StudioPage.Preview ? 1140 : 980;
+        double dockThreshold = _session.Page == StudioPage.Preview ? 1120 : 960;
 
-        // Wide workspace: side-by-side resizable pane; Narrow workspace: right-aligned overlay drawer with scrim
+        // Wide workspace: side-by-side resizable master-detail pane; Narrow workspace: right-aligned master-detail overlay drawer with scrim
         if (effectiveWidth >= dockThreshold)
         {
             ApiDrawerOverlayScrim.Visibility = Visibility.Collapsed;
@@ -1480,11 +1480,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
             ApiDrawerBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
             ApiDrawerBorder.Width = double.NaN;
 
-            double maxAllowed = Math.Clamp(effectiveWidth - (_session.Page == StudioPage.Preview ? 680 : 500), 380, 640);
-            double targetWidth = Math.Clamp(_preferredApiDrawerWidth, 380, maxAllowed);
-            ApiDrawerColumn.MinWidth = 360;
+            double maxAllowed = Math.Clamp(effectiveWidth - (_session.Page == StudioPage.Preview ? 600 : 460), 460, 780);
+            double targetWidth = Math.Clamp(_preferredApiDrawerWidth, 460, maxAllowed);
+            ApiDrawerColumn.MinWidth = 440;
             ApiDrawerColumn.MaxWidth = maxAllowed;
-            if (ApiDrawerSplitter.Visibility != Visibility.Visible || ApiDrawerColumn.Width.Value < 300)
+            if (ApiDrawerSplitter.Visibility != Visibility.Visible || ApiDrawerColumn.Width.Value < 420)
             {
                 ApiDrawerColumn.Width = new GridLength(targetWidth);
             }
@@ -1492,7 +1492,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
         else
         {
-            if (ApiDrawerColumn.ActualWidth >= 360)
+            if (ApiDrawerColumn.ActualWidth >= 420)
             {
                 _preferredApiDrawerWidth = ApiDrawerColumn.ActualWidth;
             }
@@ -1506,7 +1506,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             Grid.SetColumn(ApiDrawerBorder, 0);
             Grid.SetColumnSpan(ApiDrawerBorder, 3);
             ApiDrawerBorder.HorizontalAlignment = HorizontalAlignment.Right;
-            ApiDrawerBorder.Width = Math.Clamp(effectiveWidth - 56, 340, 488);
+            ApiDrawerBorder.Width = Math.Clamp(effectiveWidth - 48, 440, 640);
         }
     }
 
