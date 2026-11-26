@@ -98,6 +98,7 @@ public sealed class DeskBoxAiService
     private readonly ConcurrentDictionary<string, byte> _thinkingExhaustedRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _thinkingParamsUnsupportedRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _toolsUnsupportedRoutes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _reasoningHistoryRequiredRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _discoveredModelContextTokens = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _learnedRouteContextTokens = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _sessionAutoFetchedProviders = new(StringComparer.OrdinalIgnoreCase);
@@ -128,6 +129,7 @@ public sealed class DeskBoxAiService
         _thinkingExhaustedRoutes.Clear();
         _thinkingParamsUnsupportedRoutes.Clear();
         _toolsUnsupportedRoutes.Clear();
+        _reasoningHistoryRequiredRoutes.Clear();
         _learnedRouteContextTokens.Clear();
     }
 
@@ -394,6 +396,24 @@ public sealed class DeskBoxAiService
 
         TrimCacheIfOverCapacity(_toolsUnsupportedRoutes);
         _toolsUnsupportedRoutes[$"{invocation.Endpoint}|{invocation.Model}"] = 1;
+    }
+
+    internal void MarkReasoningHistoryRequiredRoute(ResolvedAiInvocation invocation)
+    {
+        if (string.IsNullOrWhiteSpace(invocation.Model))
+        {
+            return;
+        }
+
+        TrimCacheIfOverCapacity(_reasoningHistoryRequiredRoutes);
+        _reasoningHistoryRequiredRoutes[$"{invocation.Endpoint}|{invocation.Model}"] = 1;
+    }
+
+    internal bool IsReasoningHistoryRequiredRoute(ResolvedAiInvocation invocation)
+    {
+        EnsureRouteCachesCurrent();
+        return !string.IsNullOrWhiteSpace(invocation.Model) &&
+               _reasoningHistoryRequiredRoutes.ContainsKey($"{invocation.Endpoint}|{invocation.Model}");
     }
 
     internal void RecordLearnedContextLimit(ResolvedAiInvocation invocation, int contextTokens)

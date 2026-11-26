@@ -280,12 +280,15 @@ internal static partial class AiChatTransportClient
                 resolved,
                 includeThinkingParams,
                 forceIncludeReasoningHistory);
+            bool explicitlyDisabledThinkingOnWire = emitThinkingParams && !enableThinking;
             bool isDeepSeekRoute =
                 string.Equals(resolved.Preset.Id, "deepseek", StringComparison.OrdinalIgnoreCase) ||
-                resolved.Model.Contains("deepseek", StringComparison.OrdinalIgnoreCase);
-            bool preserveNonEmptyReasoning = forceIncludeReasoningHistory ||
-                                             isDeepSeekRoute ||
-                                             (includeThinkingParams && resolved.ThinkingMode == AiThinkingMode.Auto);
+                resolved.Model.Contains("deepseek", StringComparison.OrdinalIgnoreCase) ||
+                resolved.Endpoint.Contains("deepseek", StringComparison.OrdinalIgnoreCase);
+            bool preserveNonEmptyReasoning =
+                forceIncludeReasoningHistory ||
+                isDeepSeekRoute ||
+                !explicitlyDisabledThinkingOnWire;
 
             writer.WriteStartArray("messages");
             if (!string.IsNullOrWhiteSpace(systemPrompt))
@@ -306,7 +309,11 @@ internal static partial class AiChatTransportClient
             {
                 foreach (AiChatTurnMessage prefix in prefixMessages)
                 {
-                    WriteStructuredChatTurn(writer, prefix, requireReasoningHistory, preserveNonEmptyReasoning);
+                    WriteStructuredChatTurn(
+                        writer,
+                        prefix,
+                        requireReasoningContentOnAssistant: forceIncludeReasoningHistory,
+                        preserveNonEmptyReasoning: preserveNonEmptyReasoning);
                 }
             }
 
@@ -317,9 +324,18 @@ internal static partial class AiChatTransportClient
 
             if (structuredTurns is { Count: > 0 })
             {
+                bool activeToolChainUsesThinking =
+                    preserveNonEmptyReasoning &&
+                    structuredTurns.Any(static t =>
+                        string.Equals(t.Role, "assistant", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(t.ReasoningContent));
+
                 foreach (AiChatTurnMessage turn in structuredTurns)
                 {
-                    WriteStructuredChatTurn(writer, turn, requireReasoningHistory, preserveNonEmptyReasoning);
+                    bool requireOnTurn =
+                        requireReasoningHistory ||
+                        (activeToolChainUsesThinking && turn.ToolCalls is { Count: > 0 });
+                    WriteStructuredChatTurn(writer, turn, requireOnTurn, preserveNonEmptyReasoning);
                 }
             }
 
@@ -504,7 +520,7 @@ internal static partial class AiChatTransportClient
         int? currentMaxTokensOverride = studioMaxTokensOverride;
         bool currentRetriedWithoutTools = retriedWithoutTools;
         bool currentRetriedContextOverflow = retriedContextOverflow;
-        bool currentForceReasoningHistory = forceReasoningHistory;
+        bool currentForceReasoningHistory = forceReasoningHistory || aiService.IsReasoningHistoryRequiredRoute(resolved);
         bool currentOmitTemperature = false;
         ResolvedAiInvocation activeAttemptResolved = currentResolved;
 
@@ -572,8 +588,9 @@ internal static partial class AiChatTransportClient
                             statusCode is 400 or 422 &&
                             ErrorRequiresReasoningContentInHistory(errBody))
                         {
+                            aiService.MarkReasoningHistoryRequiredRoute(activeAttemptResolved);
                             App.Log(
-                                $"[StudioAI] HTTP {statusCode} missing reasoning_content in history (provider={activeAttemptResolved.Preset.Id}, model={activeAttemptResolved.Model}, err={errExcerpt}); retrying with reasoning_content preserved on all assistant turns");
+                                $"[StudioAI] HTTP {statusCode} missing reasoning_content in history (provider={activeAttemptResolved.Preset.Id}, model={activeAttemptResolved.Model}, err={errExcerpt}); caching route and retrying with reasoning_content preserved on all assistant turns");
                             currentForceReasoningHistory = true;
                             continue;
                         }

@@ -274,6 +274,15 @@ internal static class StudioTurnResponseParser
                     }
                     sb.AppendLine();
                 }
+
+                string archetypesBlock = CustomWidgetCapabilityRegistry.FormatMatchingLayoutArchetypesBlock(
+                    request.CapabilityIds,
+                    request.Query);
+                if (!string.IsNullOrWhiteSpace(archetypesBlock))
+                {
+                    sb.AppendLine(archetypesBlock);
+                    sb.AppendLine();
+                }
             }
         }
         else if (string.Equals(request.Action, "probeHttp", StringComparison.OrdinalIgnoreCase) &&
@@ -565,7 +574,7 @@ internal static class StudioTurnResponseParser
             string? manifestEditPayload = null;
             if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
                 root.TryGetProperty("manifestEdit", out JsonElement editEl) &&
-                editEl.ValueKind == JsonValueKind.Object)
+                (editEl.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
             {
                 manifestEditPayload = editEl.GetRawText();
             }
@@ -573,7 +582,9 @@ internal static class StudioTurnResponseParser
                      (root.TryGetProperty("upsertElements", out _) ||
                       root.TryGetProperty("removeElements", out _) ||
                       root.TryGetProperty("patchRoot", out _) ||
-                      root.TryGetProperty("removeRootKeys", out _)))
+                      root.TryGetProperty("removeRootKeys", out _) ||
+                      root.TryGetProperty("ops", out _) ||
+                      root.TryGetProperty("patches", out _)))
             {
                 manifestEditPayload = root.GetRawText();
             }
@@ -685,9 +696,10 @@ internal static class StudioTurnResponseParser
         Dictionary<string, List<string>> blocks = ExtractTaggedFencedBlocks(trimmedVisible, out string proseOutside);
         bool hasMetaBlock = blocks.TryGetValue("deskbox-meta", out List<string>? metaList) && metaList.Count > 0;
         bool hasManifestBlock = blocks.TryGetValue("deskbox-manifest", out List<string>? manifestList) && manifestList.Count > 0;
-        bool hasManifestEditBlock = blocks.TryGetValue("deskbox-manifest-edit", out List<string>? editList) &&
-                                    editList.Count > 0 &&
-                                    !string.IsNullOrWhiteSpace(currentManifestJson);
+        bool hasManifestEditBlock =
+            ((blocks.TryGetValue("deskbox-manifest-edit", out List<string>? editList) && editList.Count > 0) ||
+             (blocks.TryGetValue("deskbox-manifest-patch", out editList) && editList.Count > 0)) &&
+            !string.IsNullOrWhiteSpace(currentManifestJson);
         bool hasScriptBlock = blocks.TryGetValue("deskbox-script", out List<string>? scriptList) && scriptList.Count > 0;
         bool hasScriptPatchBlock = blocks.TryGetValue("deskbox-script-patch", out List<string>? scriptPatchList) &&
                                    scriptPatchList.Count > 0 &&

@@ -393,7 +393,7 @@ internal static partial class AiChatTransportClient
         bool includeThinkingParams,
         bool forceIncludeReasoningHistory = false)
     {
-        if (forceIncludeReasoningHistory)
+        if (forceIncludeReasoningHistory || AiProviderCatalog.IsReasoningOnlyModel(resolved.Model))
         {
             return true;
         }
@@ -416,7 +416,13 @@ internal static partial class AiChatTransportClient
             return true;
         }
 
-        return includeThinkingParams && AiProviderCatalog.IsReasoningOnlyModel(resolved.Model);
+        if (resolved.ThinkingMode == AiThinkingMode.Enabled &&
+            effectiveProtocol is AiThinkingProtocol.EnableThinkingFlag or AiThinkingProtocol.OpenRouterReasoning)
+        {
+            return true;
+        }
+
+        return false;
     }
 
     internal static bool IsStrict8kStudioEndpoint(ResolvedAiInvocation resolved)
@@ -1198,7 +1204,7 @@ internal static partial class AiChatTransportClient
                 : "{}";
             if (!string.IsNullOrWhiteSpace(name))
             {
-                toolCalls.Add(new AiToolCallSpec(id, name.Trim(), args));
+                toolCalls.Add(new AiToolCallSpec(id, StudioToolTransport.NormalizeToolName(name), args));
             }
         }
 
@@ -1434,7 +1440,17 @@ internal static partial class AiChatTransportClient
             return false;
         }
 
-        return errorBody.Contains("reasoning_content", StringComparison.OrdinalIgnoreCase);
+        if (errorBody.Contains("reasoning_content", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return errorBody.Contains("reasoning content", StringComparison.OrdinalIgnoreCase) &&
+               (errorBody.Contains("thinking", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("assistant", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("passed back", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("missing", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("required", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static bool ErrorMentionsUnsupportedThinkingParams(string? errorBody)
