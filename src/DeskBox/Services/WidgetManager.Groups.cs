@@ -2283,6 +2283,18 @@ public sealed partial class WidgetManager
         RaiseWidgetGroupsChanged();
     }
 
+    public void SetWidgetGroupCompactExpansionDirection(WidgetConfig member, string? direction)
+    {
+        if (WidgetGroupSettings.FindByMember(_settingsService.Settings, member.Id) is not { } group) return;
+        group.CompactExpansionDirection = WidgetCompactExpansionDirectionPolicy.NormalizeOverride(direction);
+        foreach (string memberId in group.MemberIds)
+        {
+            if (FindConfig(memberId) is { } config) WidgetCompactExpansionDirectionPolicy.SetOverride(config, group.CompactExpansionDirection);
+        }
+        _settingsService.SaveDebounced(notifySubscribers: false);
+        RaiseWidgetGroupsChanged();
+    }
+
     public bool SetWidgetGroupVisibility(
         WidgetConfig member,
         bool isVisible,
@@ -2381,7 +2393,8 @@ public sealed partial class WidgetManager
             WheelSwitchEnabled = source.WheelSwitchEnabled,
             HoverSwitchEnabled = source.HoverSwitchEnabled,
             ChromeMode = source.ChromeMode,
-            CollapseBehavior = source.CollapseBehavior
+            CollapseBehavior = source.CollapseBehavior,
+            CompactExpansionDirection = source.CompactExpansionDirection
         };
     }
 
@@ -2409,6 +2422,7 @@ public sealed partial class WidgetManager
         group.IsCollapsed = member.IsCollapsed;
         group.CompactPlacement = CloneCompactPlacement(member.CompactPlacement);
         group.CompactWidth = member.CompactWidth;
+        group.CompactExpansionDirection = WidgetCompactExpansionDirectionPolicy.GetOverride(member);
     }
 
     private void ApplyGroupLayoutToMembers(WidgetGroupConfig group)
@@ -2454,6 +2468,7 @@ public sealed partial class WidgetManager
                 group.CollapseBehavior,
                 WidgetCollapseBehavior.System,
                 allowSystem: true));
+        WidgetCompactExpansionDirectionPolicy.SetOverride(member, group.CompactExpansionDirection);
     }
 
     private static WidgetCompactPlacement? CloneCompactPlacement(WidgetCompactPlacement? source)

@@ -3586,6 +3586,21 @@ settings.FocusClickedWidgetOnRaise = false;
                 }
             }
 
+            if (widget.Metadata.TryGetValue(WidgetCompactExpansionDirectionPolicy.OverrideMetadataKey, out string? expansionDirectionValue))
+            {
+                string? normalizedDirection = WidgetCompactExpansionDirectionPolicy.NormalizeOverride(expansionDirectionValue);
+                if (normalizedDirection is null)
+                {
+                    widget.Metadata.Remove(WidgetCompactExpansionDirectionPolicy.OverrideMetadataKey);
+                    changed = true;
+                }
+                else if (!string.Equals(expansionDirectionValue, normalizedDirection, StringComparison.Ordinal))
+                {
+                    widget.Metadata[WidgetCompactExpansionDirectionPolicy.OverrideMetadataKey] = normalizedDirection;
+                    changed = true;
+                }
+            }
+
             if (WidgetFileStackSettings.NormalizeOverrides(widget))
             {
                 changed = true;

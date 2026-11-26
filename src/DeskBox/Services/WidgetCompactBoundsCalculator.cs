@@ -58,16 +58,22 @@ public static class WidgetCompactBoundsCalculator
         double dpiScale,
         string? contentMode,
         bool alignToExpandedWidth = false,
-        string? heightContentMode = null)
+        string? heightContentMode = null,
+        string? expansionDirection = null)
     {
         double? compactWidth = alignToExpandedWidth
             ? config.Width
             : config.CompactWidth;
         if (config.CompactPlacement is not { } placement)
         {
+            string effectiveAnchor = expansionDirection is null
+                ? (config.PositionAnchor ?? WidgetPositionAnchors.LeftTop)
+                : WidgetCompactExpansionDirectionPolicy.ResolveDerivedPositionAnchor(
+                    config.PositionAnchor,
+                    expansionDirection);
             return Calculate(
                 expandedBounds,
-                config.PositionAnchor,
+                effectiveAnchor,
                 dpiScale,
                 contentMode,
                 config.WidgetKind,

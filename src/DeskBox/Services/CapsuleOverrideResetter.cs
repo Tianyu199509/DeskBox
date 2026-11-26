@@ -14,6 +14,7 @@ internal static class CapsuleOverrideResetter
     internal static bool ClearWidget(WidgetConfig widget)
     {
         bool changed = widget.Metadata?.Remove(WidgetCollapseBehaviorNames.MetadataKey) == true;
+        changed |= widget.Metadata?.Remove(WidgetCompactExpansionDirectionPolicy.OverrideMetadataKey) == true;
         if (widget.CompactWidth is not null)
         {
             widget.CompactWidth = null;
@@ -47,6 +48,12 @@ internal static class CapsuleOverrideResetter
         if (!string.Equals(group.CollapseBehavior, WidgetCollapseBehaviorNames.System, StringComparison.Ordinal))
         {
             group.CollapseBehavior = WidgetCollapseBehaviorNames.System;
+            changed = true;
+        }
+
+        if (group.CompactExpansionDirection is not null)
+        {
+            group.CompactExpansionDirection = null;
             changed = true;
         }
 

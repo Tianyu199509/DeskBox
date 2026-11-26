@@ -396,6 +396,7 @@ public abstract partial class WidgetWindowBase
         // Group members share one persistent window. A behavior change or an
         // in-place member switch replaces Config without recreating that host,
         // so refresh the effective behavior and its hover recovery explicitly.
+        SynchronizeCompactStateAfterMemberSwitch();
         if (_lastEffectiveCollapseBehavior != EffectiveCollapseBehavior)
         {
             ApplyCompactTooltips();

@@ -428,4 +428,84 @@ public sealed class WidgetCompactBoundsCalculatorTests
 
         Assert.Equal(316, restored?.CompactWidth);
     }
+
+    [Theory]
+    [InlineData(WidgetPositionAnchors.LeftBottom, SettingsService.WidgetCompactExpansionDirectionDown, 120, 480)]
+    [InlineData(WidgetPositionAnchors.RightBottom, SettingsService.WidgetCompactExpansionDirectionDown, 208, 480)]
+    [InlineData(WidgetPositionAnchors.LeftTop, SettingsService.WidgetCompactExpansionDirectionUp, 120, 848)]
+    [InlineData(WidgetPositionAnchors.LeftBottom, SettingsService.WidgetCompactExpansionDirectionAuto, 120, 848)]
+    public void Resolve_WhenCompactPlacementIsNull_HonorsConfiguredExpansionDirectionWithoutBottomCrawl(
+        string positionAnchor,
+        string expansionDirection,
+        int expectedX,
+        int expectedY)
+    {
+        var config = new WidgetConfig
+        {
+            WidgetKind = WidgetKind.Custom,
+            PositionAnchor = positionAnchor,
+            CompactPlacement = null
+        };
+        var expandedBounds = new RectInt32(120, 480, 360, 420);
+
+        RectInt32 compact = WidgetCompactBoundsCalculator.Resolve(
+            config,
+            expandedBounds,
+            dpiScale: 1.0,
+            contentMode: SettingsService.WidgetCompactContentModeSmart,
+            expansionDirection: expansionDirection);
+
+        Assert.Equal(expectedX, compact.X);
+        Assert.Equal(expectedY, compact.Y);
+        Assert.Equal(272, compact.Width);
+        Assert.Equal(52, compact.Height);
+    }
+
+    [Fact]
+    public void PlacementsMatch_ComparesClonedCompactPlacementByValue()
+    {
+        var first = new WidgetCompactPlacement
+        {
+            X = 240,
+            Y = 320,
+            PositionAnchor = WidgetPositionAnchors.LeftTop,
+            PositionMarginX = 240,
+            PositionMarginY = 320,
+            PositionMonitorKey = "0:0:1920:1040",
+            PositionMonitorDeviceName = @"\\.\DISPLAY1",
+            PositionMonitorStableId = "MON-1",
+            PositionMonitorWasPrimary = true,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion
+        };
+        var cloned = new WidgetCompactPlacement
+        {
+            X = 240,
+            Y = 320,
+            PositionAnchor = WidgetPositionAnchors.LeftTop,
+            PositionMarginX = 240,
+            PositionMarginY = 320,
+            PositionMonitorKey = "0:0:1920:1040",
+            PositionMonitorDeviceName = @"\\.\DISPLAY1",
+            PositionMonitorStableId = "MON-1",
+            PositionMonitorWasPrimary = true,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion
+        };
+        var shifted = new WidgetCompactPlacement
+        {
+            X = 240,
+            Y = 688,
+            PositionAnchor = WidgetPositionAnchors.LeftBottom,
+            PositionMarginX = 240,
+            PositionMarginY = 300,
+            PositionMonitorKey = "0:0:1920:1040",
+            PositionMonitorDeviceName = @"\\.\DISPLAY1",
+            PositionMonitorStableId = "MON-1",
+            PositionMonitorWasPrimary = true,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion
+        };
+
+        Assert.False(ReferenceEquals(first, cloned));
+        Assert.True(WidgetCompactExpansionDirectionPolicy.PlacementsMatch(first, cloned));
+        Assert.False(WidgetCompactExpansionDirectionPolicy.PlacementsMatch(first, shifted));
+    }
 }

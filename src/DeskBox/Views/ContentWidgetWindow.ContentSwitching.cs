@@ -89,6 +89,7 @@ public sealed partial class ContentWidgetWindow
         ContentWidgetShell.ClearFeedback();
         _config = config;
         _descriptor = descriptor;
+        SynchronizeCompactStateAfterMemberSwitch();
         Diagnostics.SetWidgetContext(config);
         _titleViewModel.SetConfig(config);
         ApplyTitleIdentity(config, descriptor, content);
