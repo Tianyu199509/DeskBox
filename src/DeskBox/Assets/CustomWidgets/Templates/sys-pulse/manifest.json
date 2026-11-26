@@ -3,7 +3,7 @@
   "id": "deskbox.sys-pulse",
   "origin": "official",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "DeskBox",
   "description": "${$i18n.widgetDescription}",
   "icon": "📊",
@@ -525,7 +525,6 @@
       "type": "ItemsGrid",
       "items": "$sys.topProcesses",
       "columns": "1",
-      "maxItems": 3,
       "spacing": 3,
       "itemTemplate": "row_top_process_item"
     },

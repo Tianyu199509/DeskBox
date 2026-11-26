@@ -123,6 +123,7 @@ public sealed partial class CustomWidgetNativeRenderer
     private readonly HashSet<DeskBox.Views.WidgetEditorPopoverWindow> _activeOpenPopovers = [];
     private readonly HashSet<object> _activeInteractions = [];
     private int _parentGridColCount;
+    private int _unboundedScrollStackDepth;
     private int _popoverCommandSequence;
     private string? _lastCommandedPopoverId;
 
@@ -768,6 +769,7 @@ public sealed partial class CustomWidgetNativeRenderer
              !c.Height.HasValue &&
              !c.MaxHeight.HasValue &&
              c.MaxLines <= 0 &&
+             !IsBoundedVirtualItemsBinding(c.Items) &&
              (!string.IsNullOrWhiteSpace(c.Items) || !string.IsNullOrWhiteSpace(c.Collection)));
 
         bool IsFlexibleSpacerNode(CustomWidgetNodeSpec c) =>

@@ -168,6 +168,24 @@ public sealed partial class CustomWidgetNativeRenderer
         return 0;
     }
 
+    internal static bool IsBoundedVirtualItemsBinding(string? rawBinding)
+    {
+        if (string.IsNullOrWhiteSpace(rawBinding))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> trimmed = rawBinding.AsSpan().Trim();
+        if (trimmed.StartsWith("${".AsSpan(), StringComparison.Ordinal) && trimmed.EndsWith("}".AsSpan(), StringComparison.Ordinal))
+        {
+            trimmed = trimmed[2..^1].Trim();
+        }
+
+        return trimmed.Equals("$sys.topProcesses".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("$sys.processes".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("$countdown.progressBars".AsSpan(), StringComparison.OrdinalIgnoreCase);
+    }
+
     private FrameworkElement BuildItemsGrid(
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx)
@@ -211,8 +229,12 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             gridPanel.ChildrenTransitions = CreateRepositionTransitions();
 
+            bool hasExplicitViewportHeight = spec.Height.HasValue || spec.MaxHeight.HasValue;
             bool wrapScroll = spec.MaxLines <= 0 &&
-                              (spec.MaxItems <= 0 || spec.Height.HasValue || spec.MaxHeight.HasValue);
+                              (hasExplicitViewportHeight ||
+                               (spec.MaxItems <= 0 &&
+                                _unboundedScrollStackDepth == 0 &&
+                                !IsBoundedVirtualItemsBinding(spec.Items)));
             resultElement = BuildRetainedCollectionView(
                 spec,
                 ctx,

@@ -476,9 +476,17 @@ public sealed partial class CustomWidgetNativeRenderer
                 ? ResolveEffectiveRootSafePadding(spec.Padding)
                 : ParseThickness(spec.Padding)
         };
-        foreach (CustomWidgetNodeSpec child in spec.Children)
+        _unboundedScrollStackDepth++;
+        try
         {
-            inner.Children.Add(BuildNode(child, ctx));
+            foreach (CustomWidgetNodeSpec child in spec.Children)
+            {
+                inner.Children.Add(BuildNode(child, ctx));
+            }
+        }
+        finally
+        {
+            _unboundedScrollStackDepth--;
         }
 
         var sv = new ScrollViewer
@@ -981,9 +989,17 @@ public sealed partial class CustomWidgetNativeRenderer
                 effectivePadding.Right,
                 0);
 
-            for (int r = 0; r < rowPlans.Count - 1; r++)
+            _unboundedScrollStackDepth++;
+            try
             {
-                container.Children.Add(BuildVisualRow(rowPlans[r]));
+                for (int r = 0; r < rowPlans.Count - 1; r++)
+                {
+                    container.Children.Add(BuildVisualRow(rowPlans[r]));
+                }
+            }
+            finally
+            {
+                _unboundedScrollStackDepth--;
             }
 
             var upperScrollViewer = new ScrollViewer
@@ -1020,9 +1036,23 @@ public sealed partial class CustomWidgetNativeRenderer
             return pinnedRootGrid;
         }
 
-        for (int r = 0; r < rowPlans.Count; r++)
+        if (isRoot)
         {
-            container.Children.Add(BuildVisualRow(rowPlans[r]));
+            _unboundedScrollStackDepth++;
+        }
+        try
+        {
+            for (int r = 0; r < rowPlans.Count; r++)
+            {
+                container.Children.Add(BuildVisualRow(rowPlans[r]));
+            }
+        }
+        finally
+        {
+            if (isRoot)
+            {
+                _unboundedScrollStackDepth--;
+            }
         }
 
         if (isRoot)

@@ -229,8 +229,10 @@ public sealed class CustomWidgetSystemMetricsSource
 
     private const int HistoryCapacity = 160;
     private const int MaxTopProcesses = 12;
+    internal const long HistoryRetentionWindowMs = 300_000;
 
     private readonly object _gate = new();
+    private readonly Func<long> _tickProvider;
     private readonly Dictionary<object, CustomWidgetMetricsSubscriptionOptions> _subscribers = [];
     private readonly List<double> _cpuHistory = new(HistoryCapacity);
     private readonly List<double> _memoryHistory = new(HistoryCapacity);
@@ -263,6 +265,8 @@ public sealed class CustomWidgetSystemMetricsSource
     private long _prevNetBytesReceived;
     private long _prevNetBytesSent;
     private long _prevNetTimestampTicks;
+    private long? _lastAllUnsubscribedTick;
+    private long? _lastGpuUnsubscribedTick;
     private int _diskSampleTickCounter;
     private double _cachedDiskPercent;
     private double _cachedDiskFreeGb;
@@ -280,11 +284,12 @@ public sealed class CustomWidgetSystemMetricsSource
         public long PrivateBytes;
     }
 
-    private CustomWidgetSystemMetricsSource()
+    internal CustomWidgetSystemMetricsSource(Func<long>? tickProvider = null)
     {
         // Do not eagerly open PDH queries, DXGI factories, or network/disk tables
         // on singleton construction. Sampling begins only when a custom widget with
         // a "systemMetrics" source actively subscribes or explicitly calls SampleNow().
+        _tickProvider = tickProvider ?? (() => Environment.TickCount64);
     }
 
     internal int ActiveSubscriberCount
@@ -378,10 +383,32 @@ public sealed class CustomWidgetSystemMetricsSource
 
             if (wasEmpty)
             {
+                long nowTick = _tickProvider();
+                if (_lastAllUnsubscribedTick is { } unsubTick &&
+                    nowTick - unsubTick > HistoryRetentionWindowMs)
+                {
+                    _cpuHistory.Clear();
+                    _memoryHistory.Clear();
+                    _gpuHistory.Clear();
+                    _netHistory.Clear();
+                }
+
+                _lastAllUnsubscribedTick = null;
                 PrimeBaseline();
             }
 
             bool needGpu = HasActiveGpuSubscriberLocked();
+            if (needGpu)
+            {
+                if (_lastGpuUnsubscribedTick is { } gpuUnsubTick &&
+                    _tickProvider() - gpuUnsubTick > HistoryRetentionWindowMs)
+                {
+                    _gpuHistory.Clear();
+                }
+
+                _lastGpuUnsubscribedTick = null;
+            }
+
             bool needProcesses = HasActiveProcessSubscriberLocked();
             if (wasEmpty || (!hadProcessesBefore && needProcesses))
             {
@@ -415,7 +442,7 @@ public sealed class CustomWidgetSystemMetricsSource
             {
                 _gpuCounterSampler.Dispose();
                 _dxgiVramSampler.Dispose();
-                _gpuHistory.Clear();
+                _lastGpuUnsubscribedTick ??= _tickProvider();
             }
 
             if (!HasActiveProcessSubscriberLocked())
@@ -432,10 +459,7 @@ public sealed class CustomWidgetSystemMetricsSource
             {
                 _timer?.Dispose();
                 _timer = null;
-                _cpuHistory.Clear();
-                _memoryHistory.Clear();
-                _gpuHistory.Clear();
-                _netHistory.Clear();
+                _lastAllUnsubscribedTick = _tickProvider();
                 _hasCpuBaseline = false;
                 _hasNetBaseline = false;
             }
