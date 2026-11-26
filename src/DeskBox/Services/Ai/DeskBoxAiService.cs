@@ -85,16 +85,235 @@ public sealed class DeskBoxAiService
         _ => "auto"
     };
 
+    public static bool IsBuiltInVisionCapableModel(string? providerId, string? model) =>
+        AiProviderCatalog.IsBuiltInVisionCapableModel(providerId, model);
+
     public AiVisionCapabilityResolution ResolveVisionCapability(
         string providerId,
         string? modelOverride = null,
-        string? endpointOverride = null) =>
-        new(false, AiVisionResolutionSource.DefaultConservativeDisabled);
+        string? endpointOverride = null)
+    {
+        CustomWidgetAiProviderPreset preset = AiProviderCatalog.FindProviderPreset(providerId);
+        AiProviderCredentialEntry? entry = _credentialStore.Get(preset.Id);
 
-    public IReadOnlyList<AiVisionCapableModelOption> GetConfiguredVisionCapableOptions() => [];
+        string storedEndpoint = AiProviderCatalog.ResolveConfiguredEndpointUrl(
+            preset,
+            entry?.Region,
+            entry?.CustomEndpoint);
+        string endpoint = string.IsNullOrWhiteSpace(endpointOverride)
+            ? storedEndpoint
+            : AiProviderCatalog.ResolveConfiguredEndpointUrl(preset, entry?.Region, endpointOverride);
+
+        string model = !string.IsNullOrWhiteSpace(modelOverride)
+            ? modelOverride.Trim()
+            : ResolveEffectiveSettings(preset.Id, endpointOverride: endpointOverride).Model;
+
+        AiVisionSupportMode mode = ParseVisionSupportMode(entry?.VisionSupportMode);
+        if (mode == AiVisionSupportMode.Unsupported)
+        {
+            return new AiVisionCapabilityResolution(false, AiVisionResolutionSource.UserOverrideUnsupported);
+        }
+
+        if (mode == AiVisionSupportMode.Supported)
+        {
+            return new AiVisionCapabilityResolution(true, AiVisionResolutionSource.UserOverrideSupported);
+        }
+
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            return new AiVisionCapabilityResolution(false, AiVisionResolutionSource.DefaultConservativeDisabled);
+        }
+
+        if (entry?.UserEnabledVisionModels is { Count: > 0 } userEnabled &&
+            userEnabled.Contains(model, StringComparer.OrdinalIgnoreCase))
+        {
+            return new AiVisionCapabilityResolution(true, AiVisionResolutionSource.UserOverrideSupported);
+        }
+
+        if (IsDiscoveredVisionModel(endpoint, storedEndpoint, model, entry))
+        {
+            return new AiVisionCapabilityResolution(true, AiVisionResolutionSource.DiscoveredFromModelsApi);
+        }
+
+        if (AiProviderCatalog.IsBuiltInVisionCapableModel(preset.Id, model))
+        {
+            return new AiVisionCapabilityResolution(true, AiVisionResolutionSource.BuiltInWhitelist);
+        }
+
+        return new AiVisionCapabilityResolution(false, AiVisionResolutionSource.DefaultConservativeDisabled);
+    }
+
+    private bool IsDiscoveredVisionModel(
+        string effectiveEndpoint,
+        string storedEndpoint,
+        string model,
+        AiProviderCredentialEntry? entry)
+    {
+        if (!string.IsNullOrWhiteSpace(effectiveEndpoint) &&
+            _discoveredModelVisionSupport.TryGetValue($"{effectiveEndpoint}|{model}", out bool cachedVision) &&
+            cachedVision)
+        {
+            return true;
+        }
+
+        if (entry?.DiscoveredVisionModels is { Count: > 0 } persistedDiscovered &&
+            string.Equals(effectiveEndpoint, storedEndpoint, StringComparison.OrdinalIgnoreCase) &&
+            persistedDiscovered.Contains(model, StringComparer.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    public IReadOnlyList<AiVisionCapableModelOption> GetConfiguredVisionCapableOptions()
+    {
+        IReadOnlyList<CustomWidgetAiProviderPreset> configured = GetConfiguredProviders();
+        if (configured.Count == 0)
+        {
+            return [];
+        }
+
+        string? activeProviderId = ResolveActiveProviderId();
+        var orderedProviders = new List<CustomWidgetAiProviderPreset>(configured.Count);
+        if (!string.IsNullOrWhiteSpace(activeProviderId))
+        {
+            CustomWidgetAiProviderPreset? activePreset = configured.FirstOrDefault(
+                p => string.Equals(p.Id, activeProviderId, StringComparison.OrdinalIgnoreCase));
+            if (activePreset is not null)
+            {
+                orderedProviders.Add(activePreset);
+            }
+        }
+
+        foreach (CustomWidgetAiProviderPreset preset in configured)
+        {
+            if (!orderedProviders.Any(p => string.Equals(p.Id, preset.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                orderedProviders.Add(preset);
+            }
+        }
+
+        var options = new List<AiVisionCapableModelOption>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (CustomWidgetAiProviderPreset preset in orderedProviders)
+        {
+            AiProviderCredentialEntry? entry = _credentialStore.Get(preset.Id);
+            string activeModel = ResolveEffectiveSettings(preset.Id).Model;
+            IReadOnlyList<string> selectableModels = GetSelectableModels(preset.Id);
+
+            void TryAddCandidate(string? candidateModel)
+            {
+                if (string.IsNullOrWhiteSpace(candidateModel))
+                {
+                    return;
+                }
+
+                string trimmed = candidateModel.Trim();
+                if (!seen.Add($"{preset.Id}|{trimmed}"))
+                {
+                    return;
+                }
+
+                AiVisionCapabilityResolution resolution = ResolveVisionCapability(preset.Id, trimmed);
+                if (resolution.SupportsVision)
+                {
+                    options.Add(new AiVisionCapableModelOption(
+                        preset.Id,
+                        preset.DisplayName,
+                        trimmed,
+                        resolution.Source));
+                }
+            }
+
+            TryAddCandidate(activeModel);
+            foreach (string selectable in selectableModels)
+            {
+                TryAddCandidate(selectable);
+            }
+
+            if (entry?.UserEnabledVisionModels is { Count: > 0 } userEnabled)
+            {
+                foreach (string enabledModel in userEnabled)
+                {
+                    TryAddCandidate(enabledModel);
+                }
+            }
+        }
+
+        return options;
+    }
 
     public void SetModelVisionSupportOverride(string providerId, string model, bool supported)
     {
+        if (string.IsNullOrWhiteSpace(providerId))
+        {
+            return;
+        }
+
+        CustomWidgetAiProviderPreset preset = FindProviderPreset(providerId);
+        AiProviderCredentialEntry existing = _credentialStore.Get(preset.Id)
+            ?? new AiProviderCredentialEntry(preset.Id, string.Empty);
+
+        string trimmedModel = model?.Trim() ?? string.Empty;
+        var enabledModels = existing.UserEnabledVisionModels is { Count: > 0 }
+            ? new List<string>(existing.UserEnabledVisionModels)
+            : new List<string>();
+        AiVisionSupportMode currentMode = ParseVisionSupportMode(existing.VisionSupportMode);
+
+        if (supported)
+        {
+            if (string.IsNullOrWhiteSpace(trimmedModel))
+            {
+                currentMode = AiVisionSupportMode.Supported;
+            }
+            else
+            {
+                if (!enabledModels.Contains(trimmedModel, StringComparer.OrdinalIgnoreCase))
+                {
+                    enabledModels.Add(trimmedModel);
+                }
+
+                if (currentMode == AiVisionSupportMode.Unsupported)
+                {
+                    currentMode = AiVisionSupportMode.Auto;
+                }
+            }
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(trimmedModel))
+            {
+                currentMode = AiVisionSupportMode.Unsupported;
+            }
+            else
+            {
+                enabledModels.RemoveAll(m => string.Equals(m, trimmedModel, StringComparison.OrdinalIgnoreCase));
+                string storedEndpoint = AiProviderCatalog.ResolveConfiguredEndpointUrl(
+                    preset,
+                    existing.Region,
+                    existing.CustomEndpoint);
+                bool wouldAutoSupport =
+                    IsDiscoveredVisionModel(storedEndpoint, storedEndpoint, trimmedModel, existing) ||
+                    AiProviderCatalog.IsBuiltInVisionCapableModel(preset.Id, trimmedModel);
+
+                if (wouldAutoSupport)
+                {
+                    currentMode = AiVisionSupportMode.Unsupported;
+                }
+                else if (currentMode == AiVisionSupportMode.Supported)
+                {
+                    currentMode = AiVisionSupportMode.Auto;
+                }
+            }
+        }
+
+        _credentialStore.Upsert(existing with
+        {
+            VisionSupportMode = ToVisionSupportWireValue(currentMode),
+            UserEnabledVisionModels = CustomWidgetAiCredentialStore.NormalizeModelCatalog(enabledModels)
+        });
     }
 
     private const string DefaultMicroTaskSystemPrompt =
@@ -130,6 +349,7 @@ public sealed class DeskBoxAiService
     private readonly ConcurrentDictionary<string, byte> _toolsUnsupportedRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _reasoningHistoryRequiredRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _discoveredModelContextTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _discoveredModelVisionSupport = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _learnedRouteContextTokens = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _sessionAutoFetchedProviders = new(StringComparer.OrdinalIgnoreCase);
     private long _observedCredentialGeneration;
@@ -653,6 +873,24 @@ public sealed class DeskBoxAiService
                 _discoveredModelContextTokens[$"{resolved.Endpoint}|{modelId}"] = ctxLen;
             }
 
+            List<string> discoveredVision = AiChatTransportClient.ParseVisionCapableModelsFromModelsJson(body);
+            if (_discoveredModelVisionSupport.Count + discoveredVision.Count > 512)
+            {
+                _discoveredModelVisionSupport.Clear();
+            }
+            string endpointVisionPrefix = $"{resolved.Endpoint}|";
+            foreach (string existingKey in _discoveredModelVisionSupport.Keys)
+            {
+                if (existingKey.StartsWith(endpointVisionPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    _discoveredModelVisionSupport.TryRemove(existingKey, out _);
+                }
+            }
+            foreach (string visionModelId in discoveredVision)
+            {
+                _discoveredModelVisionSupport[$"{resolved.Endpoint}|{visionModelId}"] = true;
+            }
+
             var ordered = new List<string>(discovered.Count + resolved.Preset.Models.Count);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string rec in resolved.Preset.Models)
@@ -682,11 +920,15 @@ public sealed class DeskBoxAiService
                 if (matchesStoredEndpoint &&
                     (existingEntry is not null || !resolved.Preset.RequiresApiKey))
                 {
-                    _credentialStore.UpdateFetchedModels(resolved.Preset.Id, ordered);
+                    _credentialStore.UpdateFetchedModels(
+                        resolved.Preset.Id,
+                        ordered,
+                        discoveredVisionModels: discoveredVision,
+                        updateDiscoveredVisionModels: true);
                 }
             }
 
-            return new AiModelListResult(true, ordered, null);
+            return new AiModelListResult(true, ordered, null, discoveredVision);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

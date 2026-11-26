@@ -146,7 +146,8 @@ public sealed record AiConnectionTestResult(
 public sealed record AiModelListResult(
     bool Success,
     IReadOnlyList<string> Models,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    IReadOnlyList<string>? DiscoveredVisionModels = null);
 
 public enum StudioLogicJsPatchMode
 {

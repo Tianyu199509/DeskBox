@@ -74,7 +74,8 @@ internal static partial class AiChatTransportClient
         CancellationToken requestToken,
         CancellationToken callerToken,
         int? maxOutputTokens = null,
-        bool omitTemperature = false)
+        bool omitTemperature = false,
+        IReadOnlyList<AiChatImagePart>? userImages = null)
     {
         if (string.IsNullOrWhiteSpace(resolved.Endpoint))
         {
@@ -92,7 +93,8 @@ internal static partial class AiChatTransportClient
                 isProbe: isProbe,
                 capMicroTaskTokens: !isProbe,
                 microTaskMaxTokensOverride: maxOutputTokens,
-                omitTemperature: omitTemperature);
+                omitTemperature: omitTemperature,
+                userImages: userImages);
 
             using var req = new HttpRequestMessage(HttpMethod.Post, resolved.Endpoint)
             {
@@ -194,7 +196,8 @@ internal static partial class AiChatTransportClient
         bool includeStreamUsageOptions = false,
         bool forceIncludeReasoningHistory = false,
         bool omitTemperature = false,
-        IReadOnlyList<AiChatTurnMessage>? prefixMessages = null)
+        IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
+        IReadOnlyList<AiChatImagePart>? userImages = null)
     {
         bool reasoningOnly = AiProviderCatalog.IsReasoningOnlyModel(resolved.Model);
         int? effectiveMaxTokens = ResolveEffectiveMaxOutputTokens(
@@ -319,7 +322,7 @@ internal static partial class AiChatTransportClient
 
             writer.WriteStartObject();
             writer.WriteString("role", "user");
-            writer.WriteString("content", userPrompt);
+            WriteUserMessageContent(writer, userPrompt, userImages);
             writer.WriteEndObject();
 
             if (structuredTurns is { Count: > 0 })
@@ -431,7 +434,14 @@ internal static partial class AiChatTransportClient
             }
         }
 
-        writer.WriteString("content", turn.Content ?? string.Empty);
+        if (string.Equals(turn.Role, "user", StringComparison.OrdinalIgnoreCase))
+        {
+            WriteUserMessageContent(writer, turn.Content, turn.Images);
+        }
+        else
+        {
+            writer.WriteString("content", turn.Content ?? string.Empty);
+        }
 
         if (hasToolCalls)
         {
@@ -451,6 +461,75 @@ internal static partial class AiChatTransportClient
         }
 
         writer.WriteEndObject();
+    }
+
+    private static bool HasAnyValidImagePart(IReadOnlyList<AiChatImagePart>? images)
+    {
+        if (images is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        for (int i = 0; i < images.Count; i++)
+        {
+            if (images[i] is { Base64Data: { } b64 } && !string.IsNullOrWhiteSpace(b64))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void WriteUserMessageContent(
+        Utf8JsonWriter writer,
+        string? textContent,
+        IReadOnlyList<AiChatImagePart>? images)
+    {
+        if (!HasAnyValidImagePart(images))
+        {
+            writer.WriteString("content", textContent ?? string.Empty);
+            return;
+        }
+
+        writer.WriteStartArray("content");
+        if (!string.IsNullOrEmpty(textContent))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "text");
+            writer.WriteString("text", textContent);
+            writer.WriteEndObject();
+        }
+
+        int emitted = 0;
+        foreach (AiChatImagePart img in images!)
+        {
+            if (img is null || string.IsNullOrWhiteSpace(img.Base64Data))
+            {
+                continue;
+            }
+
+            if (emitted >= StudioReferenceImageAttachment.MaxAttachmentsPerTurn)
+            {
+                break;
+            }
+
+            string mime = string.IsNullOrWhiteSpace(img.MimeType) ? "image/jpeg" : img.MimeType.Trim();
+            string b64 = img.Base64Data.Trim();
+            string dataUrl = b64.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                ? b64
+                : $"data:{mime};base64,{b64}";
+
+            writer.WriteStartObject();
+            writer.WriteString("type", "image_url");
+            writer.WriteStartObject("image_url");
+            writer.WriteString("url", dataUrl);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            emitted++;
+        }
+
+        writer.WriteEndArray();
     }
 
     internal static ByteArrayContent CreateJsonContent(byte[] payload)
@@ -497,7 +576,8 @@ internal static partial class AiChatTransportClient
         Func<string>? compactUserPromptFactory = null,
         bool allowAutoSynthesisThinking = false,
         bool forceReasoningHistory = false,
-        IReadOnlyList<AiChatTurnMessage>? prefixMessages = null)
+        IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
+        IReadOnlyList<AiChatImagePart>? userImages = null)
     {
         if (string.IsNullOrWhiteSpace(resolved.Endpoint))
         {
@@ -560,7 +640,8 @@ internal static partial class AiChatTransportClient
                     includeStreamUsageOptions: currentAllowParamFallback && !AiContextBudgetResolver.IsLocalModelRoute(activeAttemptResolved),
                     forceIncludeReasoningHistory: currentForceReasoningHistory,
                     omitTemperature: currentOmitTemperature,
-                    prefixMessages: prefixMessages);
+                    prefixMessages: prefixMessages,
+                    userImages: userImages);
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, activeAttemptResolved.Endpoint)
                 {

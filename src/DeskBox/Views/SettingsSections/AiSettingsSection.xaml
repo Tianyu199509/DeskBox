@@ -129,6 +129,16 @@
                     </toolkit:SettingsCard>
 
                     <toolkit:SettingsCard
+                        x:Name="AiInlineVisionSupportCard"
+                        HorizontalContentAlignment="Right">
+                        <ComboBox
+                            x:Name="AiInlineVisionSupportComboBox"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            SelectionChanged="AiInlineVisionSupportComboBox_SelectionChanged" />
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
                         x:Name="AiEndpointStatusCard"
                         ContentAlignment="Vertical"
                         HorizontalContentAlignment="Stretch"
