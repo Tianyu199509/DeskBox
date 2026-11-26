@@ -357,63 +357,24 @@ internal static class StudioReferenceImageStripBuilder
             sessionStore.GetWidgetDirectory(newWidgetId),
             StudioReferenceImageAttachment.SubdirectoryName);
 
-        try
+        if (session.StartDraftImages.Count > 0)
         {
-            if (Directory.Exists(sourceAttachmentsDir))
-            {
-                string[] files = Directory.GetFiles(sourceAttachmentsDir);
-                if (files.Length > 0)
-                {
-                    Directory.CreateDirectory(destAttachmentsDir);
-                    foreach (string srcFile in files)
-                    {
-                        string fileName = Path.GetFileName(srcFile);
-                        if (string.IsNullOrWhiteSpace(fileName))
-                        {
-                            continue;
-                        }
-
-                        string destFile = Path.Combine(destAttachmentsDir, fileName);
-                        if (!File.Exists(destFile))
-                        {
-                            File.Copy(srcFile, destFile, overwrite: false);
-                        }
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // Best-effort copy; sessionStore promotion may also relocate files.
+            List<StudioReferenceImageAttachment> migratedStart = StudioImageAttachmentProcessor.MigrateStagingAttachments(
+                sourceAttachmentsDir,
+                destAttachmentsDir,
+                session.StartDraftImages);
+            session.StartDraftImages.Clear();
+            session.StartDraftImages.AddRange(migratedStart);
         }
 
-        StudioReferenceImageAttachment RebaseSingle(StudioReferenceImageAttachment att)
+        if (session.RefineDraftImages.Count > 0)
         {
-            string safeFileName = string.IsNullOrWhiteSpace(att.FileName)
-                ? string.Empty
-                : Path.GetFileName(att.FileName.Trim());
-            if (string.IsNullOrWhiteSpace(safeFileName))
-            {
-                return att;
-            }
-
-            string targetPath = Path.Combine(destAttachmentsDir, safeFileName);
-            if (File.Exists(targetPath) && !string.Equals(att.FullFilePath, targetPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return att with { FullFilePath = targetPath };
-            }
-
-            return att;
-        }
-
-        for (int i = 0; i < session.StartDraftImages.Count; i++)
-        {
-            session.StartDraftImages[i] = RebaseSingle(session.StartDraftImages[i]);
-        }
-
-        for (int i = 0; i < session.RefineDraftImages.Count; i++)
-        {
-            session.RefineDraftImages[i] = RebaseSingle(session.RefineDraftImages[i]);
+            List<StudioReferenceImageAttachment> migratedRefine = StudioImageAttachmentProcessor.MigrateStagingAttachments(
+                sourceAttachmentsDir,
+                destAttachmentsDir,
+                session.RefineDraftImages);
+            session.RefineDraftImages.Clear();
+            session.RefineDraftImages.AddRange(migratedRefine);
         }
 
         for (int i = 0; i < session.ChatMessages.Count; i++)
@@ -424,22 +385,11 @@ internal static class StudioReferenceImageStripBuilder
                 continue;
             }
 
-            bool anyChanged = false;
-            var rebased = new List<StudioReferenceImageAttachment>(msg.ReferenceImages.Count);
-            foreach (StudioReferenceImageAttachment att in msg.ReferenceImages)
-            {
-                StudioReferenceImageAttachment next = RebaseSingle(att);
-                if (!ReferenceEquals(next, att))
-                {
-                    anyChanged = true;
-                }
-                rebased.Add(next);
-            }
-
-            if (anyChanged)
-            {
-                session.ChatMessages[i] = msg with { ReferenceImages = rebased };
-            }
+            List<StudioReferenceImageAttachment> rebased = StudioImageAttachmentProcessor.MigrateStagingAttachments(
+                sourceAttachmentsDir,
+                destAttachmentsDir,
+                msg.ReferenceImages);
+            session.ChatMessages[i] = msg with { ReferenceImages = rebased };
         }
     }
 
