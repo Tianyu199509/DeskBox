@@ -363,16 +363,40 @@ public sealed class StudioRepairGateTests
 
             if (callIndex == 2)
             {
-                // Round 2: regresses badly — deletes header_bar (leaving logo/title_text/refresh_btn orphaned with deleted parent)
-                // AND drops state.searchQuery!
+                // Round 2: regresses badly via write_bundle — deletes header_bar (leaving logo/title_text/refresh_btn orphaned with deleted parent)
+                // AND drops state.searchQuery! (Tests Layer-2 candidate gate rollback when a full bundle rewrite bypasses edit_manifest guards.)
+                const string regressedManifest = """
+                    {
+                      "schemaVersion": 1,
+                      "id": "custom.rollback-demo",
+                      "name": "Rollback Demo",
+                      "defaultSize": { "width": 360, "height": 180 },
+                      "state": { "activeTab": "all" },
+                      "root": "main",
+                      "elements": {
+                        "main": { "type": "Stack", "spacing": 10, "children": ["body_list"] },
+                        "logo": { "type": "Text", "text": "⚡" },
+                        "title_text": { "type": "Text", "text": "Tasks Updated" },
+                        "refresh_btn": { "type": "Text", "text": "Sync" },
+                        "body_list": { "type": "Stack", "spacing": 12, "children": ["r1", "r2", "r3", "r4", "r5", "r6"] },
+                        "r1": { "type": "Text", "text": "Row 1" },
+                        "r2": { "type": "Text", "text": "Row 2" },
+                        "r3": { "type": "Text", "text": "Row 3" },
+                        "r4": { "type": "Text", "text": "Row 4" },
+                        "r5": { "type": "Text", "text": "Row 5" },
+                        "r6": { "type": "Text", "text": "Row 6" }
+                      }
+                    }
+                    """;
+                string writeArgs = JsonSerializer.Serialize(new { manifestJson = regressedManifest });
                 return SseResponse(
-                    ("em_2", "edit_manifest", """{"upsertElements":{"main":{"type":"Stack","spacing":10,"children":["body_list"]}},"removeElements":["header_bar"],"patchRoot":{"state":{"activeTab":"all"}}}"""),
+                    ("wb_2", "write_bundle", writeArgs),
                     ("fin_2", "finish_turn", """{"kind":"edit","reply":"Attempted fix.","changeSummary":"Attempted fix"}"""));
             }
 
-            // Round 3: workspace was already rolled back to Round 1; convert body_list to Scroll so overflow is resolved cleanly!
+            // Round 3: workspace was already rolled back to Round 1; convert body_list to Scroll at row 1 so overflow is resolved cleanly!
             return SseResponse(
-                ("em_3", "edit_manifest", """{"upsertElements":{"body_list":{"type":"Scroll","spacing":6,"children":["r1","r2","r3","r4","r5","r6"]},"main":{"type":"Grid","rows":"Auto,*","children":["header_bar","body_list"]},"header_bar":{"type":"Row","row":0,"children":["logo","title_text","refresh_btn"]}}}"""),
+                ("em_3", "edit_manifest", """{"upsertElements":{"body_list":{"type":"Scroll","row":1,"spacing":6,"children":["r1","r2","r3","r4","r5","r6"]},"main":{"type":"Grid","rows":"Auto,*","children":["header_bar","body_list"]},"header_bar":{"type":"Row","row":0,"children":["logo","title_text","refresh_btn"]}}}"""),
                 ("fin_3", "finish_turn", """{"kind":"edit","reply":"Wrapped list in Scroll.","changeSummary":"Fixed overflow cleanly"}"""));
         }, out _);
 
@@ -429,11 +453,26 @@ public sealed class StudioRepairGateTests
             }
             """;
 
-        // Every round deletes hdr while leaving hdr_txt declared & unreachable (edit-induced orphan whose parent was deleted).
+        // Every round rewrites bundle deleting hdr while leaving hdr_txt declared & unreachable (edit-induced orphan whose parent was deleted).
+        const string regressedBundleManifest = """
+            {
+              "schemaVersion": 1,
+              "id": "custom.baseline-flag",
+              "name": "Baseline Flag",
+              "defaultSize": { "width": 320, "height": 240 },
+              "root": "main",
+              "elements": {
+                "main": { "type": "Stack", "children": ["body"] },
+                "hdr_txt": { "type": "Text", "text": "Header" },
+                "body": { "type": "Text", "text": "Body v2" }
+              }
+            }
+            """;
+        string regressedWriteArgs = JsonSerializer.Serialize(new { manifestJson = regressedBundleManifest });
         CustomWidgetAiGeneratorService generator = CreateStubGenerator(temp, (_, callIndex, _) =>
         {
             return Task.FromResult(SseResponse(
-                ($"em_{callIndex}", "edit_manifest", """{"upsertElements":{"main":{"type":"Stack","children":["body"]},"body":{"type":"Text","text":"Body v2"}},"removeElements":["hdr"]}"""),
+                ($"wb_{callIndex}", "write_bundle", regressedWriteArgs),
                 ($"fin_{callIndex}", "finish_turn", """{"kind":"edit","reply":"Updated body.","changeSummary":"Updated body"}""")));
         }, out _);
 
@@ -739,13 +778,32 @@ public sealed class StudioRepairGateTests
             }
             """;
 
+        const string detachedBundleManifest = """
+            {
+              "schemaVersion": 1,
+              "id": "custom.det-autofix",
+              "name": "AutoFix Demo",
+              "defaultSize": { "width": 340, "height": 240 },
+              "root": "main",
+              "elements": {
+                "main": { "type": "Stack", "spacing": 8, "children": ["header_bar", "body_txt"] },
+                "header_bar": { "type": "Row", "spacing": 12 },
+                "c0": { "type": "Text", "text": "Mon" },
+                "c1": { "type": "Text", "text": "Tue" },
+                "c2": { "type": "Text", "text": "Wed" },
+                "c3": { "type": "Text", "text": "Thu" },
+                "body_txt": { "type": "Text", "text": "Schedule updated" }
+              }
+            }
+            """;
+        string detachedWriteArgs = JsonSerializer.Serialize(new { manifestJson = detachedBundleManifest });
         int llmCalls = 0;
         CustomWidgetAiGeneratorService generator = CreateStubGenerator(temp, (_, callIndex, _) =>
         {
             llmCalls = callIndex;
-            // Model updates header_bar spacing & body_txt, but omits header_bar.children (detaching c0..c3).
+            // Model rewrites bundle via write_bundle updating header_bar spacing & body_txt, but omits header_bar.children (detaching c0..c3).
             return Task.FromResult(SseResponse(
-                ("em_1", "edit_manifest", """{"upsertElements":{"header_bar":{"type":"Row","spacing":12},"body_txt":{"type":"Text","text":"Schedule updated"}}}"""),
+                ("wb_1", "write_bundle", detachedWriteArgs),
                 ("fin_1", "finish_turn", """{"kind":"edit","reply":"Updated spacing.","changeSummary":"Adjusted header spacing"}""")));
         }, out _);
 

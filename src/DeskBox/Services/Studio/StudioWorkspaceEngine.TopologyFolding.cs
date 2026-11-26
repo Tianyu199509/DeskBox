@@ -383,6 +383,7 @@ public sealed partial class StudioWorkspaceEngine
                     break;
                 }
 
+                ScanText(issue.Path);
                 ScanText(issue.Message);
                 ScanText(issue.SuggestedPrompt);
             }

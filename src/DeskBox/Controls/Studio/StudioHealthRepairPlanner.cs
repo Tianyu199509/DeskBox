@@ -117,7 +117,7 @@ internal static class StudioHealthRepairPlanner
                     issue.SuggestedPrompt,
                     issue.IsWarning,
                     IsBlockingCode(issue.Code),
-                    ElementId: null));
+                    ElementId: TryExtractElementId(issue.Path)));
             }
         }
 

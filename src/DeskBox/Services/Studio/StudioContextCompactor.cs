@@ -168,13 +168,24 @@ public static class StudioContextCompactor
             sb.AppendLine(briefMarkdown.Trim());
         }
 
+        (string aggregatedDiags, IReadOnlyList<CustomWidgetValidationDiagnostic> activeDiags) =
+            BuildAggregatedRepairDiagnosticsSection(
+                currentManifestJson,
+                currentLogicJs,
+                currentLocales,
+                sampleDataJson,
+                uiLanguage,
+                healthReport);
+
         string manifestSection = StudioWorkspaceEngine.BuildManifestPromptSection(
             currentManifestJson,
             isChinese,
             targetNodePath,
             userMessage,
             forceExpanded: false,
-            contextBudget);
+            contextBudget,
+            activeDiagnostics: activeDiags,
+            healthReport: healthReport);
         if (!string.IsNullOrWhiteSpace(manifestSection))
         {
             sb.AppendLine();
@@ -229,13 +240,6 @@ public static class StudioContextCompactor
             }
         }
 
-        string aggregatedDiags = BuildAggregatedRepairDiagnosticsSection(
-            currentManifestJson,
-            currentLogicJs,
-            currentLocales,
-            sampleDataJson,
-            uiLanguage,
-            healthReport);
         if (!string.IsNullOrWhiteSpace(aggregatedDiags))
         {
             sb.AppendLine();
@@ -271,7 +275,7 @@ public static class StudioContextCompactor
         return sb.ToString().Trim();
     }
 
-    private static string BuildAggregatedRepairDiagnosticsSection(
+    private static (string Formatted, IReadOnlyList<CustomWidgetValidationDiagnostic> ActiveDiagnostics) BuildAggregatedRepairDiagnosticsSection(
         string currentManifestJson,
         string? currentLogicJs,
         CustomWidgetLocaleCatalog? currentLocales,
@@ -280,15 +284,18 @@ public static class StudioContextCompactor
         CustomWidgetHealthReport? healthReport)
     {
         var items = new List<(string? Code, string? Path, string? Message, string? SuggestedPrompt)>();
+        var activeDiagnostics = new List<CustomWidgetValidationDiagnostic>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        void AddItem(string? code, string? path, string? msg, string? suggested)
+        void AddItem(string? code, string? path, string? msg, string? suggested, bool isError = false)
         {
             string normCode = string.IsNullOrWhiteSpace(code) ? "validation.issue" : code.Trim();
-            string key = $"{normCode}|{path}|{msg}";
+            string normPath = string.IsNullOrWhiteSpace(path) ? "$.root" : path;
+            string key = $"{normCode}|{normPath}|{msg}";
             if (seen.Add(key))
             {
-                items.Add((normCode, path, msg, suggested));
+                items.Add((normCode, normPath, msg, suggested));
+                activeDiagnostics.Add(new CustomWidgetValidationDiagnostic(normPath, msg ?? string.Empty, IsError: isError, Code: normCode));
             }
         }
 
@@ -305,7 +312,7 @@ public static class StudioContextCompactor
                 autoWireCapabilities: false);
             foreach (CustomWidgetValidationDiagnostic hard in compiled.HardDiagnostics)
             {
-                AddItem(hard.Code ?? "validation.error", hard.Path, hard.Message, null);
+                AddItem(hard.Code ?? "validation.error", hard.Path, hard.Message, null, isError: true);
             }
 
             foreach (CustomWidgetCompilerDiagnostic soft in compiled.ActionableSoftDiagnostics)
@@ -326,7 +333,7 @@ public static class StudioContextCompactor
             CustomWidgetParseResult parsed = CustomWidgetManifestParser.Parse(currentManifestJson);
             foreach (CustomWidgetValidationDiagnostic d in parsed.Diagnostics)
             {
-                AddItem(d.Code ?? (d.IsError ? "validation.error" : "validation.warning"), d.Path, d.Message, null);
+                AddItem(d.Code ?? (d.IsError ? "validation.error" : "validation.warning"), d.Path, d.Message, null, isError: d.IsError);
             }
         }
 
@@ -334,13 +341,14 @@ public static class StudioContextCompactor
         {
             foreach (CustomWidgetHealthIssue issue in healthReport.Issues)
             {
-                AddItem(issue.Code, "$.root", issue.Message, issue.SuggestedPrompt);
+                AddItem(issue.Code, string.IsNullOrWhiteSpace(issue.Path) ? "$.root" : issue.Path, issue.Message, issue.SuggestedPrompt);
             }
         }
 
-        return items.Count == 0
+        string formatted = items.Count == 0
             ? string.Empty
             : StudioDiagnosticAggregator.Format(StudioDiagnosticAggregator.Aggregate(items));
+        return (formatted, activeDiagnostics);
     }
 
     private static string CompactSyntheticRepairDirective(string? userMessage)
