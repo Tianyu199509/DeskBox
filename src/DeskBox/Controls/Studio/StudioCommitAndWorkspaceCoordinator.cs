@@ -257,7 +257,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
           "description": "External Agent draft workspace",
           "icon": "sparkles",
           "origin": "agent",
-          "minSize": { "width": 260, "height": 200 },
           "defaultSize": { "width": 320, "height": 260 },
           "state": {},
           "collections": {},

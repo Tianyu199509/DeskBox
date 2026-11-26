@@ -645,7 +645,9 @@ public sealed record CustomWidgetManifest
     public string? UpdatedAtUtc { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
     public IReadOnlyList<string> Capabilities { get; init; } = [];
-    public CustomWidgetSizeSpec MinSize { get; init; } = new(260, 220);
+    public CustomWidgetSizeSpec MinSize { get; init; } = new(
+        (int)DeskBox.Services.SettingsService.MinWidgetWidth,
+        (int)DeskBox.Services.SettingsService.MinWidgetHeight);
     public CustomWidgetSizeSpec DefaultSize { get; init; } = new(360, 460);
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> I18n { get; init; } = EmptyI18nCatalog;
     public string? I18nBaseLocale { get; init; }

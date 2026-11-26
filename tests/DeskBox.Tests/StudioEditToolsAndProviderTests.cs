@@ -774,6 +774,81 @@ public sealed class StudioEditToolsAndProviderTests
         Assert.Single(capturedBodies);
     }
 
+    [Fact]
+    public void CustomWidgetMinimumSize_IsHostUnified_AndStudioStripsAiAuthoredMinSizeWhilePreservingDefaultSize()
+    {
+        // 1) Desktop window minimum size contract: ContentWidgetWindow must NOT clamp custom widgets by Manifest.MinSize;
+        //    custom widgets share DeskBox's unified host minimum size (SettingsService.MinWidgetWidth/MinWidgetHeight = 25).
+        string contentWindowCode = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.xaml.cs"));
+        Assert.DoesNotContain("Manifest.MinSize", contentWindowCode, StringComparison.Ordinal);
+
+        // Studio stage preview resize also never clamps by Manifest.MinSize.
+        string stageResizeCode = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Controls/Studio/StudioStageViewportController.HeaderAndResize.cs"));
+        Assert.DoesNotContain("MinSize", stageResizeCode, StringComparison.Ordinal);
+
+        // 2) Parser defaults omitted minSize to host floor (25x25) while keeping AI-authored defaultSize intact.
+        const string manifestWithAiMinSize = """
+            {
+              "schemaVersion": 1,
+              "id": "custom.ai-card",
+              "name": "AI Card",
+              "minSize": { "width": 480, "height": 420 },
+              "defaultSize": { "width": 380, "height": 300 },
+              "root": "main",
+              "elements": {
+                "main": { "type": "Stack", "children": ["t1"] },
+                "t1": { "type": "Text", "text": "Hello" }
+              }
+            }
+            """;
+
+        var engine = new StudioWorkspaceEngine();
+        StudioWorkspaceOpResult writeRes = engine.SetFullBundle(manifestWithAiMinSize, logicJs: null, deleteScript: false);
+        Assert.True(writeRes.Succeeded, writeRes.ErrorMessage);
+        Assert.Null(engine.ManifestRoot!["minSize"]);
+        Assert.Equal(380, engine.ManifestRoot["defaultSize"]!["width"]!.GetValue<int>());
+        Assert.Equal(300, engine.ManifestRoot["defaultSize"]!["height"]!.GetValue<int>());
+
+        // 3) edit_manifest ignores patchRoot.minSize and ops on $.minSize while applying defaultSize & element edits cleanly.
+        StudioWorkspaceOpResult editRes = engine.ApplyFlatManifestEdit(new StudioFlatManifestEditRequest(
+            PatchRoot: new JsonObject
+            {
+                ["minSize"] = new JsonObject { ["width"] = 520, ["height"] = 460 },
+                ["defaultSize"] = new JsonObject { ["width"] = 420, ["height"] = 340 }
+            },
+            Ops:
+            [
+                new StudioManifestPathOp("set", "$.minSize", new JsonObject { ["width"] = 600, ["height"] = 500 })
+            ]));
+        Assert.True(editRes.Succeeded, editRes.ErrorMessage);
+        Assert.Null(engine.ManifestRoot["minSize"]);
+        Assert.Equal(420, engine.ManifestRoot["defaultSize"]!["width"]!.GetValue<int>());
+        Assert.Equal(340, engine.ManifestRoot["defaultSize"]!["height"]!.GetValue<int>());
+
+        CustomWidgetParseResult parsed = CustomWidgetManifestParser.Parse(engine.GetManifestJson()!);
+        Assert.NotNull(parsed.Manifest);
+        Assert.Equal((int)SettingsService.MinWidgetWidth, parsed.Manifest!.MinSize.Width);
+        Assert.Equal((int)SettingsService.MinWidgetHeight, parsed.Manifest.MinSize.Height);
+        Assert.Equal(420, parsed.Manifest.DefaultSize.Width);
+        Assert.Equal(340, parsed.Manifest.DefaultSize.Height);
+
+        // 4) Zero-token Studio metadata resize strips stale minSize and allows compact sizes down to host floor.
+        string resizedJson = CustomWidgetManifestCompatibility.WithUpdatedMetadataJson(
+            manifestWithAiMinSize,
+            newDefaultSize: new CustomWidgetSizeSpec(120, 90));
+        Assert.DoesNotContain("\"minSize\"", resizedJson, StringComparison.Ordinal);
+        CustomWidgetManifest resizedManifest = CustomWidgetManifestParser.Parse(resizedJson).Manifest!;
+        Assert.Equal(120, resizedManifest.DefaultSize.Width);
+        Assert.Equal(90, resizedManifest.DefaultSize.Height);
+
+        // 5) AI prompts explicitly forbid emitting minSize while keeping defaultSize for initial dimensions.
+        string zhPrompt = CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock(isChinese: true);
+        string enPrompt = CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock(isChinese: false);
+        Assert.Contains("禁写 `minSize`", zhPrompt, StringComparison.Ordinal);
+        Assert.Contains("never emit `minSize`", enPrompt, StringComparison.Ordinal);
+    }
+
     private sealed class DelegateHttpMessageHandler(
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
     {

@@ -257,7 +257,11 @@ public static partial class CustomWidgetManifestParser
                     Code: CustomWidgetDiagnosticCodes.IncompatibleAppVersion));
             }
 
-            CustomWidgetSizeSpec minSize = ParseSize(root, "minSize", 260, 220);
+            CustomWidgetSizeSpec minSize = ParseSize(
+                root,
+                "minSize",
+                (int)DeskBox.Services.SettingsService.MinWidgetWidth,
+                (int)DeskBox.Services.SettingsService.MinWidgetHeight);
             CustomWidgetSizeSpec defaultSize = ParseSize(root, "defaultSize", 360, 460);
 
             if (root.TryGetProperty("i18n", out _))
@@ -1610,8 +1614,14 @@ public static partial class CustomWidgetManifestParser
             return new(defaultWidth, defaultHeight);
         }
 
-        int width = Math.Clamp(GetInt(sizeEl, "width", defaultWidth), 180, 1200);
-        int height = Math.Clamp(GetInt(sizeEl, "height", defaultHeight), 80, 1200);
+        int width = Math.Clamp(
+            GetInt(sizeEl, "width", defaultWidth),
+            (int)DeskBox.Services.SettingsService.MinWidgetWidth,
+            1200);
+        int height = Math.Clamp(
+            GetInt(sizeEl, "height", defaultHeight),
+            (int)DeskBox.Services.SettingsService.MinWidgetHeight,
+            1200);
         return new(width, height);
     }
 

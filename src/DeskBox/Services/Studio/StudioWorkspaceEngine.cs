@@ -2146,6 +2146,11 @@ public sealed partial class StudioWorkspaceEngine
         }
 
         bool changed = false;
+        if (_manifestRoot.Remove("minSize"))
+        {
+            changed = true;
+        }
+
         string? inlineLogic = null;
         foreach (string scriptKey in (ReadOnlySpan<string>)["logicJs", "scriptContent"])
         {

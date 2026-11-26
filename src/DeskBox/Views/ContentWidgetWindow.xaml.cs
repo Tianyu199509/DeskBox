@@ -174,17 +174,6 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
 
     protected override SizeInt32 GetPhysicalMinimumWindowSize(int x, int y, int width, int height)
     {
-        if (CurrentContent is CustomWidgetContentAdapter customAdapter &&
-            customAdapter.ViewModel.Manifest.MinSize is { Width: > 0, Height: > 0 } minSize)
-        {
-            double minW = Math.Clamp(minSize.Width, SettingsService.MinWidgetWidth, 640);
-            double minH = Math.Clamp(minSize.Height, SettingsService.MinWidgetHeight, 640);
-            return WidgetPositioningService.GetPhysicalMinimumSizeForBounds(
-                new RectInt32(x, y, Math.Max(1, width), Math.Max(1, height)),
-                minW,
-                minH);
-        }
-
         if (Config.WidgetKind == WidgetKind.Search)
         {
             return WidgetPositioningService.GetPhysicalMinimumSizeForBounds(
@@ -765,7 +754,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         if (persist)
         {
             SettingsService.UpdateWidget(_config, notifySubscribers: false);
-            SettingsService.SaveDebounced();
+            SettingsService.SaveDebounced(notifySubscribers: false);
             SynchronizeWidgetGroupLayout();
         }
     }

@@ -304,6 +304,13 @@ public sealed partial class StudioWorkspaceEngine
                         continue;
                     }
 
+                    if (string.Equals(key, "minSize", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _manifestRoot.Remove("minSize");
+                        ctx.Notes.Add("Ignored host-managed 'minSize' (DeskBox enforces unified minimum widget size; use 'defaultSize' for initial dimensions).");
+                        continue;
+                    }
+
                     if (string.Equals(key, "elements", StringComparison.Ordinal) && kv.Value is JsonObject nestedElems)
                     {
                         foreach (KeyValuePair<string, JsonNode?> ekv in nestedElems)
@@ -1191,6 +1198,16 @@ public sealed partial class StudioWorkspaceEngine
         {
             hardError = $"{label}: 'path' is required.";
             return false;
+        }
+
+        if (string.Equals(path, "minSize", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(path, "$.minSize", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("$.minSize.", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("minSize.", StringComparison.OrdinalIgnoreCase))
+        {
+            root.Remove("minSize");
+            ctx.Notes.Add("Ignored host-managed 'minSize' (DeskBox enforces unified minimum widget size; use 'defaultSize' for initial dimensions).");
+            return true;
         }
 
         bool resolved = TryResolveNodeWithParent(
