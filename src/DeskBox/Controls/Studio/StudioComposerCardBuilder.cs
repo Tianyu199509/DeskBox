@@ -48,9 +48,12 @@ internal sealed class StudioComposerCardBuilder
     }
 
     private readonly List<Action> _refreshActiveComposerCapabilityCallbacks = [];
+    private readonly List<Action> _refreshActiveComposerImagesCallbacks = [];
+    private readonly List<Action> _pulseActiveComposerVisionGuidanceCallbacks = [];
     private readonly List<Action> _refreshApiDocsToggleCallbacks = [];
     private TextBox? _startIdeaTextBox;
     private Button? _activeCapabilityPickerButton;
+    private Button? _activeImagePickerButton;
     private Button? _activeComposerSubmitButton;
     private readonly List<Action> _refreshStartEmojiBadgeCallbacks = [];
     private readonly List<Action> _refreshComposerAsyncStatusCallbacks = [];
@@ -58,6 +61,7 @@ internal sealed class StudioComposerCardBuilder
 
     internal TextBox? StartIdeaTextBox { get => _startIdeaTextBox; set => _startIdeaTextBox = value; }
     internal Button? ActiveCapabilityPickerButton { get => _activeCapabilityPickerButton; set => _activeCapabilityPickerButton = value; }
+    internal Button? ActiveImagePickerButton { get => _activeImagePickerButton; set => _activeImagePickerButton = value; }
     internal Button? ActiveComposerSubmitButton { get => _activeComposerSubmitButton; set => _activeComposerSubmitButton = value; }
 
     private static void InvokeLifecycleCallbacks(List<Action> callbacks)
@@ -68,8 +72,17 @@ internal sealed class StudioComposerCardBuilder
         }
     }
 
-    internal void RefreshActiveComposerCapabilityChrome() =>
+    internal void RefreshActiveComposerCapabilityChrome()
+    {
         InvokeLifecycleCallbacks(_refreshActiveComposerCapabilityCallbacks);
+        InvokeLifecycleCallbacks(_refreshActiveComposerImagesCallbacks);
+    }
+
+    internal void RefreshActiveComposerImagesChrome() =>
+        InvokeLifecycleCallbacks(_refreshActiveComposerImagesCallbacks);
+
+    internal void PulseActiveComposerVisionGuidance() =>
+        InvokeLifecycleCallbacks(_pulseActiveComposerVisionGuidanceCallbacks);
 
     internal void RefreshApiDocsToggleButtons() =>
         InvokeLifecycleCallbacks(_refreshApiDocsToggleCallbacks);
@@ -86,6 +99,8 @@ internal sealed class StudioComposerCardBuilder
     internal void ClearPageLifecycleCallbacks()
     {
         _refreshActiveComposerCapabilityCallbacks.Clear();
+        _refreshActiveComposerImagesCallbacks.Clear();
+        _pulseActiveComposerVisionGuidanceCallbacks.Clear();
         _refreshApiDocsToggleCallbacks.Clear();
         _refreshStartEmojiBadgeCallbacks.Clear();
         _refreshComposerAsyncStatusCallbacks.Clear();
@@ -159,7 +174,12 @@ internal sealed class StudioComposerCardBuilder
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
+        bool isPreviewPage = compactToolbar;
+        List<StudioReferenceImageAttachment> GetComposerImages() =>
+            isPreviewPage ? _session.RefineDraftImages : _session.StartDraftImages;
+
         var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -176,6 +196,16 @@ internal sealed class StudioComposerCardBuilder
             Child = pinnedChipsWrap
         };
         root.Children.Add(pinnedChipsHost);
+
+        Action? notifyComposerImagesMutated = null;
+        Border attachmentSectionHost = StudioReferenceImageStripBuilder.CreateComposerAttachmentSection(
+            _shell,
+            isPreviewPage,
+            onAttachmentsMutated: () => notifyComposerImagesMutated?.Invoke(),
+            out Action refreshAttachmentSection,
+            out Action pulseGuidanceBar);
+        Grid.SetRow(attachmentSectionHost, 1);
+        root.Children.Add(attachmentSectionHost);
 
         var box = new TextBox
         {
@@ -283,8 +313,24 @@ internal sealed class StudioComposerCardBuilder
                 "ComposerEnterSubmit",
                 () => _shell.Generation.BeginGenerationAsync(promptToSubmit));
         };
+        box.Paste += (_, e) =>
+        {
+            if (_session.IsI18nQueueRunning || !StudioImageAttachmentProcessor.ClipboardHasImageOrImageFile())
+            {
+                return;
+            }
 
-        Grid.SetRow(box, 1);
+            e.Handled = true;
+            _ = StudioUiPrimitives.SafeInvokeAsync(
+                _shell,
+                "ComposerPasteImage",
+                () => StudioReferenceImageStripBuilder.IngestFromClipboardToComposerAsync(
+                    _shell,
+                    isPreviewPage,
+                    () => notifyComposerImagesMutated?.Invoke()));
+        };
+
+        Grid.SetRow(box, 2);
         root.Children.Add(box);
 
         double toolbarButtonHeight = compactToolbar ? 28 : 32;
@@ -335,6 +381,28 @@ internal sealed class StudioComposerCardBuilder
         capabilityPickerBtn.Flyout = capabilityFlyout;
         _activeCapabilityPickerButton = capabilityPickerBtn;
         leftBar.Children.Add(capabilityPickerBtn);
+
+        var imagePickerBtn = new Button
+        {
+            Height = toolbarButtonHeight,
+            Padding = new Thickness(10, 0, 10, 0),
+            CornerRadius = new CornerRadius(6),
+            FontSize = 12,
+            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+        };
+        ToolTipService.SetToolTip(imagePickerBtn, _loc.T("CustomWidget.Workshop.Image.Tooltip"));
+        AutomationProperties.SetName(imagePickerBtn, _loc.T("CustomWidget.Workshop.Image.Button"));
+        imagePickerBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
+            _shell,
+            "ComposerPickImages",
+            () => StudioReferenceImageStripBuilder.PickAndIngestFilesAsync(
+                _shell,
+                isPreviewPage,
+                () => notifyComposerImagesMutated?.Invoke()));
+        _activeImagePickerButton = imagePickerBtn;
+        leftBar.Children.Add(imagePickerBtn);
 
         void RefreshComposerCapabilityChrome()
         {
@@ -459,17 +527,21 @@ internal sealed class StudioComposerCardBuilder
             BorderThickness = new Thickness(0),
             Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
             Content = _loc.T("CustomWidget.Workshop.Composer.Clear"),
-            Visibility = string.IsNullOrWhiteSpace(initialText) ? Visibility.Collapsed : Visibility.Visible
+            Visibility = string.IsNullOrWhiteSpace(initialText) && GetComposerImages().Count == 0
+                ? Visibility.Collapsed
+                : Visibility.Visible
         };
         clearButton.Click += (_, _) =>
         {
             box.Text = string.Empty;
+            _session.ClearComposerImages(isPreviewPage);
             if (!compactToolbar)
             {
                 _session.SelectedEmoji = null;
                 RefreshStartEmojiBadge();
             }
 
+            notifyComposerImagesMutated?.Invoke();
             onTextEdited?.Invoke(string.Empty);
             box.Focus(FocusState.Programmatic);
         };
@@ -626,7 +698,7 @@ internal sealed class StudioComposerCardBuilder
             isShowingStopChrome = false;
 
             bool isAgentMcp = _session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp;
-            bool hasText = !string.IsNullOrWhiteSpace(currentText);
+            bool hasText = !string.IsNullOrWhiteSpace(currentText) || GetComposerImages().Count > 0;
             if (hasText)
             {
                 submitButton.Style = StudioUiPrimitives.AccentButtonStyle();
@@ -702,6 +774,41 @@ internal sealed class StudioComposerCardBuilder
         }
 
         double latestCardWidth = 760;
+        void RefreshComposerImageChrome()
+        {
+            int imgCount = GetComposerImages().Count;
+            string imgLabel = StudioReferenceImageStripBuilder.FormatImageToolbarButtonLabel(_loc, compactToolbar, imgCount);
+            imagePickerBtn.Content = compactToolbar && latestCardWidth < 420 && imgCount == 0
+                ? new FontIcon { Glyph = "\uEB9F", FontSize = 12 }
+                : StudioUiPrimitives.CreateSmallIconLabel("\uEB9F", imgLabel);
+            imagePickerBtn.Padding = compactToolbar && latestCardWidth < 420 && imgCount == 0
+                ? new Thickness(8, 0, 8, 0)
+                : new Thickness(10, 0, 10, 0);
+            imagePickerBtn.BorderBrush = imgCount > 0
+                ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
+                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
+            clearButton.Visibility = string.IsNullOrWhiteSpace(box.Text) && imgCount == 0
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+            refreshAttachmentSection();
+            RefreshCompactSubmitChrome(box.Text ?? string.Empty);
+        }
+
+        notifyComposerImagesMutated = () =>
+        {
+            RefreshComposerImageChrome();
+            _session.PersistActiveDraftIfDirty();
+        };
+        BindLifecycleCallback(card, _refreshActiveComposerImagesCallbacks, RefreshComposerImageChrome);
+        BindLifecycleCallback(card, _pulseActiveComposerVisionGuidanceCallbacks, pulseGuidanceBar);
+        StudioReferenceImageStripBuilder.AttachComposerDragAndDrop(
+            _shell,
+            card,
+            () => isBoxFocused,
+            isPreviewPage,
+            () => notifyComposerImagesMutated());
+
         refreshPasteVisibility = () =>
         {
             StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? activeDirectId);
@@ -751,6 +858,8 @@ internal sealed class StudioComposerCardBuilder
             {
                 RefreshCompactSubmitChrome(box.Text ?? string.Empty);
             }
+
+            RefreshComposerImageChrome();
         };
 
         RefreshCompactSubmitChrome(initialText ?? string.Empty);
@@ -760,7 +869,7 @@ internal sealed class StudioComposerCardBuilder
         box.TextChanged += (_, _) =>
         {
             string current = box.Text ?? string.Empty;
-            clearButton.Visibility = string.IsNullOrWhiteSpace(current)
+            clearButton.Visibility = string.IsNullOrWhiteSpace(current) && GetComposerImages().Count == 0
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             RefreshCompactSubmitChrome(current);
@@ -792,15 +901,15 @@ internal sealed class StudioComposerCardBuilder
             refreshPasteVisibility();
             if (!compactToolbar)
             {
-                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 340, 140, 260);
+                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 410, 132, 250);
             }
             else
             {
-                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 230, 128, 228);
+                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 280, 118, 214);
             }
         };
 
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         root.Children.Add(footer);
 
         card.Child = root;
@@ -1593,6 +1702,7 @@ internal sealed class StudioComposerCardBuilder
         ClearPageLifecycleCallbacks();
         _startIdeaTextBox = null;
         _activeCapabilityPickerButton = null;
+        _activeImagePickerButton = null;
         _activeComposerSubmitButton = null;
     }
 }

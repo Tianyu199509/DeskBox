@@ -413,6 +413,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 _session.Revisions[lastIdx] = _session.Revisions[lastIdx] with { IsCommitted = true };
                 if (wasCreate)
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, widgetId);
                     _sessionStore.PromoteCreateSessionToWidget(
                         widgetId,
                         _session.BriefMarkdown,
@@ -481,6 +482,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         if (wasCreateMode)
         {
+            StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, widgetId);
             _sessionStore.PromoteCreateSessionToWidget(
                 widgetId,
                 _session.BriefMarkdown,
@@ -1041,6 +1043,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 }
                 else
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, info.Id);
                     _sessionStore.PromoteCreateSessionToWidget(info.Id, _session.BriefMarkdown, committedRevisions, _session.ChatMessages);
                 }
 
@@ -1187,6 +1190,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 }
                 else
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, resolvedWidgetId);
                     _sessionStore.PromoteCreateSessionToWidget(resolvedWidgetId, _session.BriefMarkdown, committedRevisions, _session.ChatMessages);
                 }
 

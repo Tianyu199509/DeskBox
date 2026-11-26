@@ -728,7 +728,10 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 FlushManualDividersUpTo(stopBeforeRevIndexExclusive: null, maxCreatedTicksInclusive: msg.CreatedAtUtcTicks);
                 string uKey = $"u:{msgIndex}:{msg.CreatedAtUtcTicks}";
-                string uState = $"{msg.Text}|{msg.TargetNodeLabel}|{msg.TargetNodePath}|{msg.IsSuperseded}|{themeCultureSalt}";
+                string uState = StudioReferenceImageStripBuilder.BuildChatUserMessageStateKey(
+                    msg,
+                    _session.TargetWidgetId,
+                    themeCultureSalt);
                 activeKeys.Add(uKey);
                 if (_retainedStreamItems.TryGetValue(uKey, out var cachedUser) &&
                     string.Equals(cachedUser.StateKey, uState, StringComparison.Ordinal))
@@ -737,7 +740,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     continue;
                 }
 
-                var userStack = new StackPanel { Spacing = 4 };
+                var userStack = new StackPanel { Spacing = 6 };
                 string? targetLabel = !string.IsNullOrWhiteSpace(msg.TargetNodeLabel)
                     ? msg.TargetNodeLabel
                     : msg.TargetNodePath;
@@ -765,14 +768,24 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     userStack.Children.Add(targetRow);
                 }
 
-                userStack.Children.Add(new TextBlock
+                if (msg.ReferenceImages.Count > 0)
                 {
-                    Text = msg.Text,
-                    FontSize = 13,
-                    LineHeight = 19,
-                    TextWrapping = TextWrapping.Wrap,
-                    IsTextSelectionEnabled = true
-                });
+                    userStack.Children.Add(StudioReferenceImageStripBuilder.CreateChatBubbleThumbnailsRow(
+                        _shell,
+                        msg.ReferenceImages));
+                }
+
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    userStack.Children.Add(new TextBlock
+                    {
+                        Text = msg.Text,
+                        FontSize = 13,
+                        LineHeight = 19,
+                        TextWrapping = TextWrapping.Wrap,
+                        IsTextSelectionEnabled = true
+                    });
+                }
 
                 Border userBubble = StudioUiPrimitives.CreateUserMessageBubbleChrome(
                     _shell,
@@ -1308,9 +1321,10 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             string pendingDisplay = !string.IsNullOrWhiteSpace(_session.PendingDisplayPrompt)
                 ? _session.PendingDisplayPrompt!
                 : _session.PendingPrompt;
-            if (!string.IsNullOrWhiteSpace(pendingDisplay))
+            IReadOnlyList<StudioReferenceImageAttachment> inFlightImages = _shell.Generation.InFlightReferenceImages;
+            if (!string.IsNullOrWhiteSpace(pendingDisplay) || inFlightImages.Count > 0)
             {
-                var pendingUserStack = new StackPanel { Spacing = 4 };
+                var pendingUserStack = new StackPanel { Spacing = 6 };
                 if (!string.IsNullOrWhiteSpace(_session.InFlightTargetNodeLabel))
                 {
                     var pendingTargetRow = new StackPanel
@@ -1335,14 +1349,24 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     pendingUserStack.Children.Add(pendingTargetRow);
                 }
 
-                pendingUserStack.Children.Add(new TextBlock
+                if (inFlightImages.Count > 0)
                 {
-                    Text = pendingDisplay,
-                    FontSize = 13,
-                    LineHeight = 19,
-                    TextWrapping = TextWrapping.Wrap,
-                    IsTextSelectionEnabled = true
-                });
+                    pendingUserStack.Children.Add(StudioReferenceImageStripBuilder.CreateChatBubbleThumbnailsRow(
+                        _shell,
+                        inFlightImages));
+                }
+
+                if (!string.IsNullOrWhiteSpace(pendingDisplay))
+                {
+                    pendingUserStack.Children.Add(new TextBlock
+                    {
+                        Text = pendingDisplay,
+                        FontSize = 13,
+                        LineHeight = 19,
+                        TextWrapping = TextWrapping.Wrap,
+                        IsTextSelectionEnabled = true
+                    });
+                }
 
                 desiredChildren.Add(StudioUiPrimitives.CreateUserMessageBubbleChrome(_shell, pendingUserStack));
             }

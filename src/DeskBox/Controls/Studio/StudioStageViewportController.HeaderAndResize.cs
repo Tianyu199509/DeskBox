@@ -53,11 +53,13 @@ internal sealed partial class StudioStageViewportController
             }
 
             string preservedIdea = _session.StartDraftIdea;
+            List<StudioReferenceImageAttachment> preservedStartImages = [.. _session.StartDraftImages];
             _shell.ResetSession();
             _session.TargetWidgetId = null;
             _session.TargetWidgetName = null;
             _shell.UpdateWindowTitle();
             _session.StartDraftIdea = preservedIdea;
+            _session.StartDraftImages.AddRange(preservedStartImages);
             _shell.StartGallery.ShowStartPage(preservedIdea);
         });
         header.Children.Add(back);
