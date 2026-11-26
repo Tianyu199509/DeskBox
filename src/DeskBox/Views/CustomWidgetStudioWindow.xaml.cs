@@ -73,6 +73,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private readonly StudioCoCreationChatPanel _chatPanel;
     private readonly StudioGenerationCoordinator _generation;
     private readonly StudioCommitAndWorkspaceCoordinator _commitAndWorkspace;
+    private StudioPreviewGeometryProbe? _previewGeometryProbe;
 
     public bool HasUnsavedWork => _session.HasUnsavedWork;
     private bool IsEditMode => _session.IsEditMode;
@@ -1284,7 +1285,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             measuredH = natural.MeasuredHeight;
         }
 
-        return CustomWidgetHealthAnalyzer.AnalyzeHealth(
+        CustomWidgetHealthReport report = CustomWidgetHealthAnalyzer.AnalyzeHealth(
             rawManifestJson: manifestJson,
             manifest: effectiveManifest,
             storePayload: storeSnapshot,
@@ -1292,6 +1293,42 @@ public sealed partial class CustomWidgetStudioWindow : Window
             measuredHeight: measuredH,
             cultureName: _session.EffectivePreviewCultureName,
             logicJs: _session.CurrentLogicJs);
+
+        // Studio-preview-only render-tree geometry verification (layout.render_overlap / layout.render_clipped).
+        if (_isClosed || !DispatcherQueue.HasThreadAccess)
+        {
+            return report;
+        }
+
+        CustomWidgetContent? livePreview =
+            _session.Page == StudioPage.Preview &&
+            !_session.IsCapsulePreviewMode &&
+            string.Equals(manifestJson, _session.CurrentManifestJson, StringComparison.Ordinal)
+                ? _stageViewport.PreviewContent
+                : null;
+
+        _previewGeometryProbe ??= new StudioPreviewGeometryProbe(
+            DispatcherQueue,
+            () => _session.EffectivePreviewCultureName,
+            OnPreviewGeometryFindingsChanged);
+        return _previewGeometryProbe.TrackAndMerge(livePreview, manifestJson, report);
+    }
+
+    private void OnPreviewGeometryFindingsChanged()
+    {
+        if (_isClosed ||
+            _previewGeometryProbe is null ||
+            _session.Page != StudioPage.Preview ||
+            _session.IsCapsulePreviewMode ||
+            !_previewGeometryProbe.MatchesManifest(_session.CurrentManifestJson))
+        {
+            return;
+        }
+
+        _session.LatestHealthReport = StudioPreviewGeometryProbe.MergeIntoReport(
+            _session.LatestHealthReport,
+            _previewGeometryProbe.LatestIssues);
+        _chatPanel.RefreshSuggestionChips();
     }
 
     internal CustomWidgetStorePayload? BuildLiveOrPreviewStoreSnapshot()
@@ -2136,6 +2173,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private void CustomWidgetStudioWindow_Closed(object sender, WindowEventArgs args)
     {
         _isClosed = true;
+        _previewGeometryProbe?.Dispose();
         Activated -= CustomWidgetStudioWindow_Activated;
         _loc.LanguageChanged -= OnLocalizationLanguageChanged;
         CustomWidgetRemoteCatalogService.Shared.CatalogUpdated -= OnRemoteCatalogUpdated;

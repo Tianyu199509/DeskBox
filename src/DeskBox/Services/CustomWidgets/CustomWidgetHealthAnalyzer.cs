@@ -9,7 +9,8 @@ public sealed record CustomWidgetHealthIssue(
     string Code,
     string Message,
     string? SuggestedPrompt,
-    bool IsWarning = true);
+    bool IsWarning = true,
+    string? Path = null);
 
 public sealed record CustomWidgetHealthReport(
     int TargetWidth,
@@ -70,13 +71,20 @@ public static partial class CustomWidgetHealthAnalyzer
                     Message: LocalizationService.FormatForCulture(
                         cultureName,
                         "CustomWidget.Health.VerticalOverflowMessageFormat",
-                        verticalOverflow),
+                        verticalOverflow) + FormatVerificationSizeSuffix(cultureName, "defaultSize", manifest.DefaultSize),
                     SuggestedPrompt: LocalizationService.FormatForCulture(
                         cultureName,
                         "CustomWidget.Health.VerticalOverflowAdviceFormat",
                         verticalOverflow)));
             }
+            else if (staticOverflowPx <= 24 &&
+                     AnalyzeAdditionalSizeOverflow(rawManifestJson, manifest, cultureName) is { } sizeOverflowIssue)
+            {
+                issues.Add(sizeOverflowIssue);
+            }
         }
+
+        issues.AddRange(AnalyzeGridPlacementAnomalies(manifest, cultureName));
 
         foreach (CustomWidgetNodeSpec pop in manifest.Popovers)
         {
