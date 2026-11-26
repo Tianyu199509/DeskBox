@@ -139,12 +139,13 @@ internal sealed partial class StudioAiTurnOrchestrator
         string? existingSampleDataJson,
         AiContextBudget budget,
         string? runtimeTraceSummary,
-        IReadOnlySet<string>? alreadyInjectedCapabilityIds)
+        IReadOnlySet<string>? alreadyInjectedCapabilityIds,
+        int referenceImageCount = 0)
     {
         if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
             StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
         {
-            return StudioContextCompactor.BuildSlimRepairUserPrompt(
+            string slimPrompt = StudioContextCompactor.BuildSlimRepairUserPrompt(
                 userMessage,
                 currentManifestJson,
                 briefMarkdown,
@@ -159,6 +160,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                 existingSampleDataJson,
                 budget,
                 runtimeTraceSummary);
+            if (referenceImageCount > 0)
+            {
+                bool isZh = CustomWidgetRemotePromptService.IsChineseCulture(effectiveLanguage);
+                slimPrompt = $"{slimPrompt}\n\n{CustomWidgetTemplates.BuildReferenceImageTranslationGuideBlock(referenceImageCount, isZh)}";
+            }
+
+            return slimPrompt;
         }
 
         return CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(
@@ -181,6 +189,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             sampleDataJson: existingSampleDataJson,
             contextBudget: budget,
             runtimeTraceSummary: runtimeTraceSummary,
-            alreadyInjectedCapabilityIds: alreadyInjectedCapabilityIds);
+            alreadyInjectedCapabilityIds: alreadyInjectedCapabilityIds,
+            referenceImageCount: referenceImageCount);
     }
 }

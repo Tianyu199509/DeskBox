@@ -95,11 +95,12 @@ public static class StudioContextCompactor
         IReadOnlyList<StudioChatMessage>? messages,
         string? currentUserPrompt,
         int maxMessages = 6,
-        int maxCharsPerMessage = DefaultMaxCharsPerMessage)
+        int maxCharsPerMessage = DefaultMaxCharsPerMessage,
+        string? uiLanguage = null)
     {
         if (!IsSyntheticRepairOrSystemPrompt(currentUserPrompt))
         {
-            return FilterAndClampRecentMessages(messages, maxMessages, maxCharsPerMessage);
+            return FilterAndClampRecentMessages(messages, maxMessages, maxCharsPerMessage, uiLanguage);
         }
 
         if (messages is null || messages.Count == 0)
@@ -257,11 +258,19 @@ public static class StudioContextCompactor
         }
 
         string? lastAssistantSummary = ExtractLastAssistantSummary(recentMessages);
-        if (!string.IsNullOrWhiteSpace(lastAssistantSummary))
+        int recentReferenceImageCount = CountLatestHistoricalUserReferenceImages(recentMessages);
+        if (!string.IsNullOrWhiteSpace(lastAssistantSummary) || recentReferenceImageCount > 0)
         {
             sb.AppendLine();
             sb.AppendLine(isChinese ? "## 上一轮助手摘要" : "## Last Assistant Summary");
-            sb.Append("- ").AppendLine(lastAssistantSummary);
+            if (!string.IsNullOrWhiteSpace(lastAssistantSummary))
+            {
+                sb.Append("- ").AppendLine(lastAssistantSummary);
+            }
+            if (recentReferenceImageCount > 0)
+            {
+                sb.Append("- ").AppendLine(FormatHistoricalReferenceImagesMarker(recentReferenceImageCount, isChinese));
+            }
         }
 
         string compactDirective = CompactSyntheticRepairDirective(userMessage);
@@ -398,10 +407,80 @@ public static class StudioContextCompactor
         return string.Join("\n", kept) + tail;
     }
 
+    public static string FormatHistoricalReferenceImagesMarker(int count, bool isChinese)
+    {
+        if (count <= 0)
+        {
+            return string.Empty;
+        }
+
+        return isChinese
+            ? $"[附带参考图 ×{count}，布局结构已合入当前组件与 brief.md]"
+            : $"[Attached {count} reference image(s); layout structure recorded in brief.md & manifest]";
+    }
+
+    private static int CountLatestHistoricalUserReferenceImages(IReadOnlyList<StudioChatMessage>? messages)
+    {
+        if (messages is null || messages.Count == 0)
+        {
+            return 0;
+        }
+
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            StudioChatMessage msg = messages[i];
+            if (!msg.IsSuperseded &&
+                !IsRepairMessage(msg) &&
+                string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                msg.ReferenceImages.Count > 0)
+            {
+                return msg.ReferenceImages.Count;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool ResolveHistoricalMarkerChinese(string? uiLanguage, string? messageText)
+    {
+        if (!string.IsNullOrWhiteSpace(uiLanguage))
+        {
+            return CustomWidgetRemotePromptService.IsChineseCulture(uiLanguage);
+        }
+
+        if (!string.IsNullOrWhiteSpace(messageText))
+        {
+            foreach (char ch in messageText)
+            {
+                if (ch is (>= '\u4E00' and <= '\u9FFF') or (>= '\u3400' and <= '\u4DBF'))
+                {
+                    return true;
+                }
+            }
+
+            bool hasAsciiLetters = false;
+            foreach (char ch in messageText)
+            {
+                if (char.IsAsciiLetter(ch))
+                {
+                    hasAsciiLetters = true;
+                    break;
+                }
+            }
+            if (hasAsciiLetters)
+            {
+                return false;
+            }
+        }
+
+        return Localized.IsActiveChinese;
+    }
+
     public static IReadOnlyList<StudioChatMessage> FilterAndClampRecentMessages(
         IReadOnlyList<StudioChatMessage>? messages,
         int maxMessages = 6,
-        int maxCharsPerMessage = DefaultMaxCharsPerMessage)
+        int maxCharsPerMessage = DefaultMaxCharsPerMessage,
+        string? uiLanguage = null)
     {
         if (messages is null || messages.Count == 0 || maxMessages <= 0)
         {
@@ -412,7 +491,7 @@ public static class StudioContextCompactor
         foreach (StudioChatMessage msg in messages)
         {
             if (msg.IsSuperseded ||
-                string.IsNullOrWhiteSpace(msg.Text) ||
+                (string.IsNullOrWhiteSpace(msg.Text) && msg.ReferenceImages.Count == 0) ||
                 IsRepairMessage(msg))
             {
                 continue;
@@ -444,6 +523,21 @@ public static class StudioContextCompactor
                 {
                     trimmed = trimmed[..maxCharsPerMessage];
                 }
+            }
+
+            if (string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                msg.ReferenceImages.Count > 0)
+            {
+                bool markerZh = ResolveHistoricalMarkerChinese(uiLanguage, trimmed);
+                string marker = FormatHistoricalReferenceImagesMarker(msg.ReferenceImages.Count, markerZh);
+                if (!trimmed.Contains(marker, StringComparison.Ordinal))
+                {
+                    trimmed = string.IsNullOrEmpty(trimmed) ? marker : $"{trimmed} {marker}";
+                }
+
+                // Strip historical attachment references on compacted prompt copies so historical turns remain pure text.
+                result.Add(msg with { Text = trimmed, ReferenceImages = [] });
+                continue;
             }
 
             result.Add(ReferenceEquals(trimmed, msg.Text) ? msg : msg with { Text = trimmed });

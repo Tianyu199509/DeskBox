@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DeskBox.Models;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -13,6 +14,8 @@ internal sealed partial class StudioAiTurnOrchestrator
     private readonly CustomWidgetNetworkSourceEngine? _networkSourceEngine;
     private readonly CustomWidgetDiagnosticArchive? _diagnosticArchive;
     private readonly StudioPreFlightProbeService _preFlightProbe;
+
+    internal Action<int, IReadOnlyList<AiChatTurnMessage>>? OnRoundStructuredTurnsInspection { get; set; }
 
     internal StudioAiTurnOrchestrator(
         DeskBoxAiService aiService,
@@ -179,6 +182,10 @@ internal sealed partial class StudioAiTurnOrchestrator
         {
             AiChatTurnMessage m = turns[i];
             total += 48 + (m.Content?.Length ?? 0) + (m.ReasoningContent?.Length ?? 0);
+            if (m.Images is { Count: > 0 })
+            {
+                total += m.Images.Count * 4_000;
+            }
             if (m.ToolCalls is { Count: > 0 })
             {
                 for (int t = 0; t < m.ToolCalls.Count; t++)
@@ -189,6 +196,77 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         return total;
+    }
+
+    internal static List<AiChatImagePart> LoadTurnReferenceImageParts(
+        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages,
+        string? fallbackDataDirectory = null)
+    {
+        var loadedParts = new List<AiChatImagePart>();
+        if (referenceImages is not { Count: > 0 })
+        {
+            return loadedParts;
+        }
+
+        string? widgetsRoot = null;
+        string? defaultDraftAttachmentsDir = null;
+        try
+        {
+            string baseDataDir = !string.IsNullOrWhiteSpace(fallbackDataDirectory)
+                ? fallbackDataDirectory
+                : DeskBoxDataPathService.Current.DataDirectory;
+            if (!string.IsNullOrWhiteSpace(baseDataDir))
+            {
+                widgetsRoot = Path.Combine(baseDataDir, CustomWidgetDataStore.SubdirectoryName);
+                defaultDraftAttachmentsDir = Path.Combine(
+                    widgetsRoot,
+                    CustomWidgetStudioSessionStore.CreateDraftFolderName,
+                    StudioReferenceImageAttachment.SubdirectoryName);
+            }
+        }
+        catch
+        {
+        }
+
+        foreach (StudioReferenceImageAttachment att in referenceImages)
+        {
+            if (loadedParts.Count >= StudioReferenceImageAttachment.MaxAttachmentsPerTurn)
+            {
+                break;
+            }
+
+            if (att is null)
+            {
+                continue;
+            }
+
+            AiChatImagePart? part = StudioImageAttachmentProcessor.TryLoadAsChatImagePart(att, defaultDraftAttachmentsDir);
+            if (part is null && !string.IsNullOrWhiteSpace(widgetsRoot) && Directory.Exists(widgetsRoot))
+            {
+                try
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(widgetsRoot))
+                    {
+                        string candidateAttachmentsDir = Path.Combine(dir, StudioReferenceImageAttachment.SubdirectoryName);
+                        part = StudioImageAttachmentProcessor.TryLoadAsChatImagePart(att, candidateAttachmentsDir);
+                        if (part is not null)
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (part is not null)
+            {
+                loadedParts.Add(part);
+            }
+        }
+
+        return loadedParts;
     }
 
     internal static (int Width, int Height) ResolveHostDefaultWidgetSize(int? widthOverride, int? heightOverride)
@@ -439,10 +517,14 @@ internal sealed partial class StudioAiTurnOrchestrator
             }
         }
 
+        List<AiChatImagePart> imageParts = LoadTurnReferenceImageParts(referenceImages);
+        bool hasInitialMultimodalTurn = imageParts.Count > 0;
+
         int estimatedWorkspacePromptChars =
             (currentManifestJson?.Length ?? 0) +
             (currentLogicJs?.Length ?? 0) +
             (briefMarkdown?.Length ?? 0) +
+            (imageParts.Count * 4_000) +
             18_000;
         AiContextBudget activeBudget = AiContextBudgetResolver.Resolve(
             resolved,
@@ -469,7 +551,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 existingSampleDataJson: existingSampleDataJson,
                 budget: budget,
                 runtimeTraceSummary: runtimeTraceSummary,
-                alreadyInjectedCapabilityIds: tier2CoveredAtomicIds);
+                alreadyInjectedCapabilityIds: tier2CoveredAtomicIds,
+                referenceImageCount: imageParts.Count);
         string userPrompt = BuildCoCreationUserPromptForBudget(activeBudget);
         if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
             StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
@@ -494,6 +577,10 @@ internal sealed partial class StudioAiTurnOrchestrator
             : null;
         var workspace = new StudioWorkspaceEngine(currentManifestJson, currentLogicJs, currentLocales, effectiveLockedTargetPath);
         var structuredTurns = new List<AiChatTurnMessage>();
+        if (hasInitialMultimodalTurn)
+        {
+            structuredTurns.Add(new AiChatTurnMessage("user", userPrompt, Images: imageParts));
+        }
 
         bool isInitialTurn = string.IsNullOrWhiteSpace(currentManifestJson);
         JsonNode? baselineCanonicalNode = null;
@@ -991,8 +1078,23 @@ internal sealed partial class StudioAiTurnOrchestrator
                 StudioContextCompactor.CompactSupersededStructuredTurns(
                     structuredTurns,
                     compactAllWriteBundles: false);
+            OnRoundStructuredTurnsInspection?.Invoke(llmCallsUsed, compactedTurns);
+
+            string wireUserPrompt = hasInitialMultimodalTurn ? string.Empty : userPrompt;
+            Func<string> roundCompactPromptFactory = hasInitialMultimodalTurn
+                ? () =>
+                {
+                    if (structuredTurns.Count > 0 &&
+                        string.Equals(structuredTurns[0].Role, "user", StringComparison.OrdinalIgnoreCase))
+                    {
+                        structuredTurns[0] = structuredTurns[0] with { Content = buildCompactUserPrompt() };
+                    }
+                    return string.Empty;
+                }
+                : buildCompactUserPrompt;
+
             int roundEstimatedPromptChars = activeSystemPrompt.Length +
-                                            userPrompt.Length +
+                                            wireUserPrompt.Length +
                                             (tier2PrefixMessages is { Count: > 0 } ? EstimateStructuredTurnsChars(tier2PrefixMessages) : 0) +
                                             EstimateStructuredTurnsChars(compactedTurns);
             activeBudget = AiContextBudgetResolver.Resolve(
@@ -1004,7 +1106,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 roundResolved,
                 activeSystemPrompt,
                 useNativeTools ? (cachedBlockSystemPrompt ?? activeSystemPrompt) : GetBlockSystemPrompt(),
-                userPrompt,
+                wireUserPrompt,
                 compactedTurns,
                 includeStudioTools: useNativeTools,
                 isRepairRound: repairRoundsUsed > 0,
@@ -1012,7 +1114,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 roundProgress,
                 cancellationToken,
                 studioMaxTokensOverride: activeBudget.MaxStudioOutputTokens,
-                compactUserPromptFactory: buildCompactUserPrompt,
+                compactUserPromptFactory: roundCompactPromptFactory,
                 allowAutoSynthesisThinking: allowRoundSynthesisThinking,
                 prefixMessages: tier2PrefixMessages);
             llmCallsUsed++;

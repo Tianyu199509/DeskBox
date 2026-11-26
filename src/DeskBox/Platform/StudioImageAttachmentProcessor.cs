@@ -52,4 +52,9 @@ public static partial class StudioImageAttachmentProcessor
     public static partial AiChatImagePart? TryLoadAsChatImagePart(
         StudioReferenceImageAttachment attachment,
         string? fallbackDirectory = null);
+
+    public static partial List<StudioReferenceImageAttachment> MigrateStagingAttachments(
+        string sourceAttachmentDir,
+        string targetAttachmentDir,
+        IReadOnlyList<StudioReferenceImageAttachment>? attachments);
 }

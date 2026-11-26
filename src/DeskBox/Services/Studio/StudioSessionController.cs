@@ -6,6 +6,7 @@ using DeskBox.Contracts;
 using DeskBox.Controls.WidgetContents;
 using DeskBox.Helpers;
 using DeskBox.Models;
+using DeskBox.Platform;
 using DeskBox.Services;
 
 namespace DeskBox.Services.Studio;
@@ -57,7 +58,12 @@ internal sealed class StudioSessionController
         {
             if (!string.Equals(_targetWidgetId, value, StringComparison.Ordinal))
             {
+                bool wasCreateDraft = string.IsNullOrWhiteSpace(_targetWidgetId);
                 _targetWidgetId = value;
+                if (wasCreateDraft && !string.IsNullOrWhiteSpace(value))
+                {
+                    MigrateActiveComposerAttachmentsToWidget(value!);
+                }
                 AgentUpsertTargetPotentiallyChanged?.Invoke();
             }
         }
@@ -376,6 +382,21 @@ internal sealed class StudioSessionController
             writer.WriteString("briefMarkdown", BriefMarkdown);
         }
 
+        IReadOnlyList<StudioReferenceImageAttachment> contextImages = CollectContextReferenceImages();
+        writer.WriteStartArray("referenceImages");
+        foreach (StudioReferenceImageAttachment img in contextImages)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id", img.Id);
+            writer.WriteString("path", img.FullFilePath!);
+            writer.WriteString("mimeType", img.MimeType);
+            writer.WriteNumber("width", img.Width);
+            writer.WriteNumber("height", img.Height);
+            writer.WriteString("displayName", !string.IsNullOrWhiteSpace(img.DisplayName) ? img.DisplayName : img.FileName);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+
         writer.WriteBoolean("hasLogicJs", !string.IsNullOrWhiteSpace(CurrentLogicJs));
         writer.WriteBoolean("hasLocales", CurrentLocales is { HasAnyLocale: true });
         if (includeManifest && !string.IsNullOrWhiteSpace(manifestJson))
@@ -675,7 +696,12 @@ internal sealed class StudioSessionController
     {
         if (_suppressDraftPersistOnExit ||
             Committed ||
-            (UncommittedEditCount <= 0 && !HasDirtySettingOverrides && ChatMessages.Count == 0 && PinnedCapabilityIds.Count == 0))
+            (UncommittedEditCount <= 0 &&
+             !HasDirtySettingOverrides &&
+             ChatMessages.Count == 0 &&
+             PinnedCapabilityIds.Count == 0 &&
+             StartDraftImages.Count == 0 &&
+             RefineDraftImages.Count == 0))
         {
             return;
         }
@@ -696,7 +722,9 @@ internal sealed class StudioSessionController
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = LoadedCapabilityPackIds.OrderBy(static x => x, StringComparer.Ordinal).ToList(),
                 Revisions = Revisions.ToList(),
-                ChatMessages = ChatMessages.ToList()
+                ChatMessages = ChatMessages.ToList(),
+                StartDraftImages = StartDraftImages.ToList(),
+                RefineDraftImages = RefineDraftImages.ToList()
             };
 
             if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
@@ -781,6 +809,11 @@ internal sealed class StudioSessionController
         ChatMessages.AddRange(draft.ChatMessages);
         SyncChatSupersededWithRevisionIndex();
 
+        StartDraftImages.Clear();
+        StartDraftImages.AddRange(draft.StartDraftImages);
+        RefineDraftImages.Clear();
+        RefineDraftImages.AddRange(draft.RefineDraftImages);
+
         AiRevisionCount = Math.Max(1, Revisions.Count(static r => string.Equals(r.Source, "ai", StringComparison.OrdinalIgnoreCase)));
         UncommittedEditCount = Math.Max(1, Revisions.Count(static r => !r.IsCommitted));
 
@@ -808,6 +841,8 @@ internal sealed class StudioSessionController
         HasDirtySettingOverrides = false;
         HasDirtyChromeModeOverride = false;
         ChatMessages.Clear();
+        StartDraftImages.Clear();
+        RefineDraftImages.Clear();
         PinnedCapabilityIds.Clear();
         LoadedCapabilityPackIds.Clear();
         if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
@@ -1094,7 +1129,9 @@ internal sealed class StudioSessionController
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = GetSortedLoadedCapabilityPackIds().ToList(),
                 Revisions = trimmed,
-                ChatMessages = ChatMessages.ToList()
+                ChatMessages = ChatMessages.ToList(),
+                StartDraftImages = StartDraftImages.ToList(),
+                RefineDraftImages = RefineDraftImages.ToList()
             };
 
             if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
@@ -1432,13 +1469,88 @@ internal sealed class StudioSessionController
 
     internal string GetActiveAttachmentStagingDirectory()
     {
-        string widgetsRoot = Path.Combine(DeskBoxDataPathService.Current.DataDirectory, CustomWidgetDataStore.SubdirectoryName);
-        string folderName = !string.IsNullOrWhiteSpace(TargetWidgetId)
-            ? TargetWidgetId!
-            : CustomWidgetStudioSessionStore.CreateDraftFolderName;
-        string dir = Path.Combine(widgetsRoot, folderName, StudioReferenceImageAttachment.SubdirectoryName);
+        string dir = !string.IsNullOrWhiteSpace(TargetWidgetId)
+            ? _sessionStore.GetWidgetAttachmentsDirectory(TargetWidgetId!)
+            : _sessionStore.GetCreateDraftAttachmentsDirectory();
         Directory.CreateDirectory(dir);
         return dir;
+    }
+
+    private void MigrateActiveComposerAttachmentsToWidget(string newWidgetId)
+    {
+        if (StartDraftImages.Count == 0 && RefineDraftImages.Count == 0)
+        {
+            return;
+        }
+
+        string sourceDir = _sessionStore.GetCreateDraftAttachmentsDirectory();
+        string targetDir = _sessionStore.GetWidgetAttachmentsDirectory(newWidgetId);
+        if (StartDraftImages.Count > 0)
+        {
+            List<StudioReferenceImageAttachment> migratedStart =
+                StudioImageAttachmentProcessor.MigrateStagingAttachments(sourceDir, targetDir, StartDraftImages);
+            StartDraftImages.Clear();
+            StartDraftImages.AddRange(migratedStart);
+        }
+
+        if (RefineDraftImages.Count > 0)
+        {
+            List<StudioReferenceImageAttachment> migratedRefine =
+                StudioImageAttachmentProcessor.MigrateStagingAttachments(sourceDir, targetDir, RefineDraftImages);
+            RefineDraftImages.Clear();
+            RefineDraftImages.AddRange(migratedRefine);
+        }
+    }
+
+    internal IReadOnlyList<StudioReferenceImageAttachment> CollectContextReferenceImages()
+    {
+        string fallbackDir = !string.IsNullOrWhiteSpace(TargetWidgetId)
+            ? _sessionStore.GetWidgetAttachmentsDirectory(TargetWidgetId!)
+            : _sessionStore.GetCreateDraftAttachmentsDirectory();
+
+        var results = new List<StudioReferenceImageAttachment>(StudioReferenceImageAttachment.MaxAttachmentsPerTurn * 2);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAppend(StudioReferenceImageAttachment? candidate)
+        {
+            if (candidate is null)
+            {
+                return;
+            }
+
+            string? diskPath = StudioImageAttachmentProcessor.ResolveExistingAttachmentPath(candidate, fallbackDir);
+            if (string.IsNullOrWhiteSpace(diskPath) || !seenPaths.Add(diskPath))
+            {
+                return;
+            }
+
+            results.Add(string.Equals(candidate.FullFilePath, diskPath, StringComparison.OrdinalIgnoreCase)
+                ? candidate
+                : candidate with { FullFilePath = diskPath });
+        }
+
+        foreach (StudioReferenceImageAttachment active in ActiveComposerImages)
+        {
+            TryAppend(active);
+        }
+
+        for (int i = ChatMessages.Count - 1; i >= 0; i--)
+        {
+            StudioChatMessage msg = ChatMessages[i];
+            if (!msg.IsSuperseded &&
+                string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                msg.ReferenceImages.Count > 0)
+            {
+                foreach (StudioReferenceImageAttachment chatImg in msg.ReferenceImages)
+                {
+                    TryAppend(chatImg);
+                }
+
+                break;
+            }
+        }
+
+        return results;
     }
 
     internal bool TryAddComposerImage(StudioReferenceImageAttachment attachment, bool isPreviewPage, out bool wasDuplicate)

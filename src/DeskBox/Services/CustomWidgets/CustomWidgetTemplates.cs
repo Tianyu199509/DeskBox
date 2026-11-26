@@ -263,7 +263,7 @@ public static class CustomWidgetTemplates
         If DeskBox is not installed yet on Windows 11, follow `https://github.com/Tianyu199509/deskbox-agent` (`ensure-deskbox.ps1`) or install from Microsoft Store / `https://github.com/Tianyu199509/DeskBox/releases/latest`, then register MCP via `DeskBox.exe --mcp` (supports Claude Code, Codex, Cursor, VS Code, Windsurf, Cline, Roo Code, Trae, Antigravity, OpenCode, and `dsh` via `@deepseek-ai/dsh-mcp-client` in `cordis.patch.yml`).
         When connected via MCP (`DeskBox.exe --mcp`) or CLI (`DeskBox.exe widget <subcommand>`):
         - **MCP Tools**:
-          - `deskbox_get_studio_context`: Read-only snapshot of the active Widget Workshop session (`isOpen`, `page`, `isEditMode`, `targetWidgetId`, `widgetId` — `null` in create/template-remix mode, `manifestId`, `widgetName`, `activePreviewCulture`, `isCapsuleViewport`, `hasUnsavedChanges`, `revisionCount`, `pinnedCapabilities`, `selectedNode` `{ path, nodeType, label }`, `pendingPreviewStageId`, `briefMarkdown`, `hasLogicJs`, `manifestJson`, `logicJs`, `locales`) so you can inspect what the user selected in Studio without asking them to paste JSON.
+          - `deskbox_get_studio_context`: Read-only snapshot of the active Widget Workshop session (`isOpen`, `page`, `isEditMode`, `targetWidgetId`, `widgetId` — `null` in create/template-remix mode, `manifestId`, `widgetName`, `activePreviewCulture`, `isCapsuleViewport`, `hasUnsavedChanges`, `revisionCount`, `pinnedCapabilities`, `selectedNode` `{ path, nodeType, label }`, `pendingPreviewStageId`, `briefMarkdown`, `referenceImages` `[{ id, path, mimeType, width, height, displayName }]`, `hasLogicJs`, `manifestJson`, `logicJs`, `locales`) so you can inspect what the user selected or pasted as reference images in Studio without asking them to paste JSON.
           - `deskbox_get_widget_spec`: Read this specification (`detail`: `"compact"` for fast ~3 KB quick index or `"full"` for complete guide, plus optional `includeSchema`).
           - `deskbox_get_capability_spec`: Search or inspect any of the 12 Domain Capability Packs or atomic capability modules (`API_REFERENCE.md` single source of truth) with exact tokens, verified public endpoints, and configuration snippets.
           - `deskbox_list_widgets`: List all widgets, or pass `{ "widgetId": "<id>" }` to inspect one widget's live `state` (`sourceStatus`, `sourceError`, `sourceUpdatedAt`), `displayMode`, `collectionCounts`, and `sampleItems`.
@@ -2162,7 +2162,8 @@ public static class CustomWidgetTemplates
         string? sampleDataJson = null,
         AiContextBudget? contextBudget = null,
         string? runtimeTraceSummary = null,
-        IReadOnlySet<string>? alreadyInjectedCapabilityIds = null)
+        IReadOnlySet<string>? alreadyInjectedCapabilityIds = null,
+        int referenceImageCount = 0)
     {
         int clampedWidth = Math.Clamp(defaultWidgetWidth, 180, 1200);
         int clampedHeight = Math.Clamp(defaultWidgetHeight, 80, 1200);
@@ -2171,9 +2172,13 @@ public static class CustomWidgetTemplates
         string targetLanguage = CustomWidgetRemotePromptService.DescribeTargetLanguage(uiLanguage);
         string normalizedMessage = !string.IsNullOrWhiteSpace(userMessage)
             ? userMessage.Trim()
-            : (isChinese
-                ? "帮我优化这个格子的布局与交互细节"
-                : $"[Target language: {targetLanguage}] Refine this widget's layout and interaction craft while keeping all UI copy and replies in {targetLanguage}");
+            : (referenceImageCount > 0
+                ? (isChinese
+                    ? "请参考附带的参考图，提取其空间网格拓扑、信息密度与分区层级，设计并实现原生 Fluent 2 风格的桌面小组件"
+                    : $"[Target language: {targetLanguage}] Design and build a native Fluent 2 desktop widget inspired by the attached reference image(s), matching their spatial grid topology, section hierarchy, and data density while keeping all UI copy in {targetLanguage}")
+                : (isChinese
+                    ? "帮我优化这个格子的布局与交互细节"
+                    : $"[Target language: {targetLanguage}] Refine this widget's layout and interaction craft while keeping all UI copy and replies in {targetLanguage}"));
 
         string baseLocaleBlock = StudioContextCompactor.FormatBoundedBaseLocaleBlock(
             currentLocales,
@@ -2415,7 +2420,8 @@ public static class CustomWidgetTemplates
             }
         }
 
-        if (StudioTurnStageRouter.ShouldPreferInitialClarification(userMessage, hasExistingManifest, recentMessages))
+        if (referenceImageCount == 0 &&
+            StudioTurnStageRouter.ShouldPreferInitialClarification(userMessage, hasExistingManifest, recentMessages))
         {
             promptBuilder.AppendLine();
             if (isChinese)
@@ -2473,7 +2479,11 @@ public static class CustomWidgetTemplates
         }
 
         IReadOnlyList<StudioChatMessage> clampedRecentMessages =
-            StudioContextCompactor.FilterAndClampRecentMessages(recentMessages, contextBudget?.MaxRecentChatMessages ?? 6);
+            StudioContextCompactor.FilterAndClampRecentMessages(
+                recentMessages,
+                contextBudget?.MaxRecentChatMessages ?? 6,
+                StudioContextCompactor.DefaultMaxCharsPerMessage,
+                uiLanguage);
         if (clampedRecentMessages.Count > 0)
         {
             promptBuilder.AppendLine();
@@ -2497,10 +2507,38 @@ public static class CustomWidgetTemplates
             }
         }
 
+        if (referenceImageCount > 0)
+        {
+            promptBuilder.AppendLine();
+            promptBuilder.AppendLine(BuildReferenceImageTranslationGuideBlock(referenceImageCount, isChinese));
+        }
+
         promptBuilder.AppendLine();
         promptBuilder.AppendLine(isChinese ? "## 本轮用户需求" : "## Current User Turn");
         promptBuilder.AppendLine(normalizedMessage);
         return promptBuilder.ToString().Trim();
+    }
+
+    public static string BuildReferenceImageTranslationGuideBlock(int referenceImageCount, bool isChinese)
+    {
+        int clampedCount = Math.Max(1, referenceImageCount);
+        var sb = new StringBuilder(1024);
+        if (isChinese)
+        {
+            sb.AppendLine($"## 参考图视觉转译指南（本轮已附带 {clampedCount} 张参考图）");
+            sb.AppendLine("- **提取网格拓扑与原生控件映射**：仔细识别参考图的空间网格拓扑（`Grid` 的 `rows`、`columns`、`row`、`column`、`columnSpan`）、分区主次层级与数据密度，精准映射为 DeskBox 原生组件（`StatCard`、`Ring`、`BarList`、`Sparkline`、`Tabs`、`Segmented`、`Card`、`Badge` 等），严禁把整张图退化成扁平纯文本堆叠。");
+            sb.AppendLine("- **禁止照搬截图硬编码底色 Hex**：严禁直接复制截图背景色值（如 `#1E1E2E`、`#0F172A` 等硬编码深浅底色）；必须将视觉强调色映射为 DeskBox Fluent 2 语义色令牌（`accent`、`subtle`、`cyan`、`success`、`warning`、`danger`）与宿主卡片层级（`Card` 的 `tone`，最多嵌套 2 层），确保桌面深浅色亚克力/云母毛玻璃主题原生自适应。");
+            sb.Append("- **沉淀布局要点至设计简报 (`brief.md`)**：在调用 `finish_turn` 时，务必通过 `briefUpdates`（`addConfirmed` 与 `addStylePreferences`）把从参考图中提炼出的核心网格分区结构、关键指标与视觉密度偏好记录下来，以便后续纯文本微调轮次（不再重传历史图片）依然完整保留该视觉架构。");
+        }
+        else
+        {
+            sb.AppendLine($"## Reference Image Translation Guide ({clampedCount} Reference Image(s) Attached)");
+            sb.AppendLine("- **Extract Spatial Grid Topology & Native Controls**: Translate the reference image's spatial grid topology (`Grid` `rows`, `columns`, `row`, `column`, `columnSpan`), section hierarchy, and data density into matching DeskBox native controls (`StatCard`, `Ring`, `BarList`, `Sparkline`, `Tabs`, `Segmented`, `Card`, `Badge`, etc.) rather than collapsing sections into plain vertical text.");
+            sb.AppendLine("- **Never Copy Raw Screenshot Background Hex Colors**: Explicitly avoid hardcoding raw screenshot background hex colors (such as `#1E1E2E` or `#0F172A`). Map visual accents onto DeskBox Fluent 2 semantic tokens (`accent`, `subtle`, `cyan`, `success`, `warning`, `danger`) and host card surfaces (`Card` `tone`, max 2 nested levels) so both Light and Dark glass themes render natively.");
+            sb.Append("- **Persist Visual Architecture in `brief.md`**: Record key layout structure and style takeaways extracted from the reference image(s) into `finish_turn.briefUpdates` (`addConfirmed` and `addStylePreferences`) so subsequent text-only refinement turns preserve the visual architecture after historical images are compacted.");
+        }
+
+        return sb.ToString();
     }
 
     public static string BuildLocalAgentPrompt(
