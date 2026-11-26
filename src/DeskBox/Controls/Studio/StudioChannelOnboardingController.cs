@@ -113,7 +113,15 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 }
                 else if (_session.Page == StudioPage.Preview)
                 {
-                    _shell.StageViewport.ShowPreviewPage(justLoaded: false);
+                    if (_shell.StageViewport.CanMountOrUpdatePreviewInPlace)
+                    {
+                        _shell.ComposerBuilder.RefreshActiveComposerCapabilityChrome();
+                        _shell.ChatPanel.RefreshInPlaceGenerationChrome(refreshStream: false);
+                    }
+                    else
+                    {
+                        _shell.StageViewport.ShowPreviewPage(justLoaded: false);
+                    }
                 }
             }
         }

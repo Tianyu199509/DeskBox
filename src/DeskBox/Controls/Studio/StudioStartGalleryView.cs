@@ -468,7 +468,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             maxTextHeight: 210,
             compactToolbar: false,
             includeCodeToolInMore: true,
-            onTextEdited: text => _session.StartDraftIdea = text.Trim(),
+            onTextEdited: text => _session.StartDraftIdea = text,
             out TextBox ideaBox);
         _shell.ComposerBuilder.StartIdeaTextBox = ideaBox;
         composer.Margin = new Thickness(0, 18, 0, 0);

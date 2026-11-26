@@ -523,7 +523,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         return button;
     }
 
-    internal string BuildCombinedHealthAndDiagnosticsRepairPrompt(CustomWidgetHealthIssue? primaryHealthIssue)
+    internal string BuildCombinedHealthAndDiagnosticsRepairPrompt(CustomWidgetHealthIssue? primaryHealthIssue, bool diagnosticsForCurrentRevisionOnly = false)
     {
         var sb = new StringBuilder();
         sb.Append("[Target language: ")
@@ -552,27 +552,20 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         if (_session.LatestHealthReport is { HasIssues: true })
         {
-            foreach (CustomWidgetHealthIssue issue in _session.LatestHealthReport.Issues.Take(6))
-            {
-                if (string.IsNullOrWhiteSpace(issue.SuggestedPrompt) ||
-                    issue.Code.StartsWith("layout.", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(issue.Code, "i18n.incomplete", StringComparison.OrdinalIgnoreCase) ||
-                    !emittedPrompts.Add(issue.SuggestedPrompt))
-                {
-                    continue;
-                }
-
-                sb.Append("- ").AppendLine(issue.SuggestedPrompt);
-            }
+            // P0-4：不再只取前 6 条、也不再排除 layout.* —— 布局类问题（重叠/溢出/游离）恰恰最需要修。
+            StudioHealthRepairPlanner.AppendHealthIssueLines(sb, _session.LatestHealthReport.Issues, emittedPrompts);
         }
 
-        foreach (CustomWidgetValidationDiagnostic diag in _session.LastDiagnostics.Take(12))
+        // P0-4：不再 Take(12) 截断；按诊断码聚合并附元素 ID 列表，文本长度有界但覆盖全部诊断码。
+        bool includeDiagnostics = !diagnosticsForCurrentRevisionOnly ||
+            string.Equals(_session.LastBrokenJson, _session.CurrentManifestJson, StringComparison.Ordinal);
+        string aggregatedDiagnostics = includeDiagnostics
+            ? StudioHealthRepairPlanner.BuildAggregatedDiagnosticsSection(_session.LastDiagnostics)
+            : string.Empty;
+        if (!string.IsNullOrWhiteSpace(aggregatedDiagnostics))
         {
-            string line = $"{diag.Path}: {diag.Message}";
-            if (emittedPrompts.Add(line))
-            {
-                sb.Append("- ").AppendLine(line);
-            }
+            sb.AppendLine("Validation diagnostics (grouped by code, with affected element ids):");
+            sb.AppendLine(aggregatedDiagnostics);
         }
 
         if (!string.IsNullOrWhiteSpace(_session.LastBrokenLogicJs) &&
@@ -717,7 +710,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         _shell.ChatPanel.DirectLastTokenTotal = 0;
         _shell.ChatPanel.DirectThinkingCollapsedByUser = true;
         _shell.ChatPanel.InFlightTraceSteps = [];
-        _shell.ChatPanel.ChatStickToBottom = true;
+        if (_shell.ChatPanel.HealthRepair.ActiveRepairRound <= 1)
+        {
+            _shell.ChatPanel.ChatStickToBottom = true;
+        }
         _shell.ChatPanel.ThinkingStickToBottom = true;
 
         if (_shell.PageInfoBar is not null)
@@ -902,7 +898,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 _session.PendingDisplayPrompt = null;
                 _session.PersistActiveDraftIfDirty();
 
-                if (_session.Page == StudioPage.Preview && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson))
+                if (_session.Page == StudioPage.Preview && _shell.ChatPanel.ChatStreamPanel is not null)
                 {
                     _shell.ChatPanel.RefreshInPlaceGenerationChrome();
                     _shell.ChatPanel.RefreshBriefButtonChrome();
@@ -1035,7 +1031,6 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         if (canRestoreToComposer)
         {
-            _session.RefineDraftIdea = prompt;
             RestorePromptToComposerAfterFailure(prompt);
         }
 
@@ -1046,8 +1041,15 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
     private void RestorePromptToComposerAfterFailure(string prompt)
     {
-        if (_shell.ChatPanel.RefineTextBox is not null && string.IsNullOrWhiteSpace(_shell.ChatPanel.RefineTextBox.Text))
+        if (_shell.ChatPanel.RefineTextBox is null)
         {
+            _session.RefineDraftIdea = prompt;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_shell.ChatPanel.RefineTextBox.Text))
+        {
+            _session.RefineDraftIdea = prompt;
             _shell.ChatPanel.RefineTextBox.Text = prompt;
             _shell.ChatPanel.RefineTextBox.SelectionStart = _shell.ChatPanel.RefineTextBox.Text.Length;
         }
@@ -1076,13 +1078,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         if (!string.IsNullOrWhiteSpace(refineRestore))
         {
-            _session.RefineDraftIdea = refineRestore;
-            if (_shell.ChatPanel.RefineTextBox is not null &&
-                string.IsNullOrWhiteSpace(_shell.ChatPanel.RefineTextBox.Text))
-            {
-                _shell.ChatPanel.RefineTextBox.Text = refineRestore;
-                _shell.ChatPanel.RefineTextBox.SelectionStart = _shell.ChatPanel.RefineTextBox.Text.Length;
-            }
+            RestorePromptToComposerAfterFailure(refineRestore);
         }
 
         _shell.StageViewport.RevertUncommittedProgressivePreview();
@@ -1096,10 +1092,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         string? displayPrompt = null,
         bool hasRepairableDraft = false)
     {
-        var actionsRow = new StackPanel
+        var actionsRow = new CustomWidgetWrapPanel
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            HorizontalSpacing = 8,
+            VerticalSpacing = 6,
             Margin = new Thickness(0, 0, 0, 10)
         };
 
@@ -1109,6 +1105,42 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             repairBtn.CornerRadius = new CornerRadius(6);
             repairBtn.Style = StudioUiPrimitives.AccentButtonStyle();
             actionsRow.Children.Add(repairBtn);
+        }
+
+        bool canQuickDisableThinking = false;
+        if (!string.IsNullOrWhiteSpace(providerId) &&
+            StudioUxInteractionHelper.IsThinkingOrTimeoutFailure(errorDetail, _loc))
+        {
+            ResolvedAiInvocation activeResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
+            AiProviderCredentialEntry? cred = CustomWidgetAiCredentialStore.Shared.Get(activeResolved.Preset.Id);
+            canQuickDisableThinking = StudioUxInteractionHelper.CanDisableThinkingForRetry(
+                activeResolved.Preset,
+                activeResolved.Model,
+                activeResolved.ThinkingMode,
+                cred?.FetchedModels);
+            if (canQuickDisableThinking)
+            {
+                string activePresetId = activeResolved.Preset.Id;
+                var disableThinkingRetryBtn = new Button
+                {
+                    Content = _loc.T("CustomWidget.Workshop.Direct.RetryWithoutThinking"),
+                    CornerRadius = new CornerRadius(6),
+                    Style = !hasRepairableDraft ? StudioUiPrimitives.AccentButtonStyle() : null
+                };
+                disableThinkingRetryBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
+                    _shell,
+                    "DirectErrorRetryWithoutThinking",
+                    () =>
+                    {
+                        CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(
+                            activePresetId,
+                            thinkingMode: DeskBoxAiService.ToThinkingWireValue(AiThinkingMode.Disabled));
+                        DeskBoxAiService.Shared.ClearRouteFallbacks();
+                        _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
+                        return BeginGenerationAsync(prompt, displayPrompt);
+                    });
+                actionsRow.Children.Add(disableThinkingRetryBtn);
+            }
         }
 
         var retryBtn = new Button
@@ -1146,11 +1178,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 }));
         actionsRow.Children.Add(configBtn);
 
-        string messageKey = StudioManifestInspector.ClassifyDirectErrorMessageKey(errorDetail);
         _shell.ShowPageMessage(
             InfoBarSeverity.Error,
             string.Empty,
-            _loc.Format(messageKey, errorDetail),
+            StudioUxInteractionHelper.FormatDirectFailureMessage(_loc, errorDetail),
             action: null,
             extraContent: actionsRow);
     }

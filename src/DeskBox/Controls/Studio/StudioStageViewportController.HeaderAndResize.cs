@@ -266,7 +266,13 @@ internal sealed partial class StudioStageViewportController
                 sessionMoreFlyout,
                 "\uE8A1",
                 "CustomWidget.ApiDocs.Button",
-                async () => await _shell.ShowApiDocsDialogInStudioAsync());
+                async () =>
+                {
+                    if (!_shell.IsApiDocsDrawerOpen)
+                    {
+                        await _shell.ShowApiDocsDialogInStudioAsync();
+                    }
+                });
             _shell.AddMenuItem(
                 sessionMoreFlyout,
                 "\uE756",

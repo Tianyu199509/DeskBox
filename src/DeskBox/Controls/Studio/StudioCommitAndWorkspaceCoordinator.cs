@@ -822,6 +822,12 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
             return;
         }
 
+        // 提交门禁：当前版本存在阻塞级问题（重叠/溢出/不可达）时先确认，避免把明显坏掉的版本放到桌面。
+        if (!await _shell.ChatPanel.HealthRepair.ConfirmCommitDespiteBlockingIssuesAsync())
+        {
+            return;
+        }
+
         // P2：外部 Agent 的待确认暂存必须经 Bridge 的 stage_commit 落盘，
         // 这样校验、stageId 一次性消费与审计都留在同一条写入路径上。
         string? stagedId = _session.PendingAgentStageId;

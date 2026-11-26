@@ -83,12 +83,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private readonly List<string> _mcpActivityItems = [];
     private bool _chatStickToBottom = true;
     private bool _thinkingStickToBottom = true;
+    private double _lastChatScrollOffset;
+    private double _lastChatScrollableHeight;
     private int _programmaticChatScrollDepth;
     private int _programmaticThinkingScrollDepth;
     private bool _pendingChatStickyScrollQueued;
     private bool _pendingThinkingStickyScrollQueued;
     private StackPanel? _retainedStreamHostPanel;
     private readonly Dictionary<string, (string StateKey, UIElement Element)> _retainedStreamItems = new(StringComparer.Ordinal);
+    private StudioHealthRepairController? _healthRepair;
+
+    internal StudioHealthRepairController HealthRepair => _healthRepair ??= new StudioHealthRepairController(_shell);
 
     internal int LastRenderedChatMessageCount { get => _lastRenderedChatMessageCount; set => _lastRenderedChatMessageCount = value; }
     internal Button? UndoButton { get => _undoButton; set => _undoButton = value; }
@@ -219,12 +224,26 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         };
         _chatStreamScroller.ViewChanged += (s, _) =>
         {
-            if (_programmaticChatScrollDepth > 0 || s is not ScrollViewer sv)
+            if (s is not ScrollViewer sv)
             {
                 return;
             }
 
-            _chatStickToBottom = (sv.ScrollableHeight - sv.VerticalOffset) <= 24.0;
+            if (_programmaticChatScrollDepth > 0)
+            {
+                _lastChatScrollOffset = sv.VerticalOffset;
+                _lastChatScrollableHeight = sv.ScrollableHeight;
+                return;
+            }
+
+            _chatStickToBottom = StudioUxInteractionHelper.ComputeNextChatStickToBottom(
+                _chatStickToBottom,
+                _lastChatScrollOffset,
+                _lastChatScrollableHeight,
+                sv.VerticalOffset,
+                sv.ScrollableHeight);
+            _lastChatScrollOffset = sv.VerticalOffset;
+            _lastChatScrollableHeight = sv.ScrollableHeight;
         };
         _chatStreamScroller.PointerWheelChanged += (s, e) =>
         {
@@ -405,7 +424,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             maxTextHeight: 164,
             compactToolbar: true,
             includeCodeToolInMore: true,
-            onTextEdited: text => _session.RefineDraftIdea = text.Trim(),
+            onTextEdited: text => _session.RefineDraftIdea = text,
             out TextBox refineBox,
             out Button refineSubmitBtn);
         _refineTextBox = refineBox;
@@ -472,106 +491,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 _shell.StageViewport.IsBlockingPageDiagnosticOpen ||
                 !string.IsNullOrWhiteSpace(_session.LiveRuntimeScriptError);
 
-            CustomWidgetHealthIssue? topIssue = null;
+            bool isUserFork = false;
             if (!suppressHealthBar)
             {
                 CustomWidgetManifest? curManifest = _shell.StageViewport.ResolvePreviewManifestWithSidecar(_session.CurrentManifestJson);
-                bool isUserFork = curManifest is not null &&
+                isUserFork = curManifest is not null &&
                     (curManifest.Id.StartsWith("user.fork-", StringComparison.OrdinalIgnoreCase) ||
                      !string.IsNullOrWhiteSpace(curManifest.ForkedFromId));
-                topIssue = _session.LatestHealthReport is { HasIssues: true }
-                    ? _session.LatestHealthReport.Issues.FirstOrDefault(i =>
-                        !string.IsNullOrWhiteSpace(i.SuggestedPrompt) &&
-                        !i.Code.StartsWith("layout.", StringComparison.OrdinalIgnoreCase) &&
-                        !(isUserFork && string.Equals(i.Code, "i18n.incomplete", StringComparison.OrdinalIgnoreCase)))
-                    : null;
-
-                if (topIssue is null &&
-                    !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) &&
-                    string.Equals(_session.LastBrokenJson, _session.CurrentManifestJson, StringComparison.Ordinal) &&
-                    _session.LastDiagnostics.FirstOrDefault(static d => !d.IsError && !string.IsNullOrWhiteSpace(d.Message)) is { } firstWarn)
-                {
-                    topIssue = new CustomWidgetHealthIssue(
-                        "validation.warning",
-                        firstWarn.Message,
-                        $"{firstWarn.Path}: {firstWarn.Message}",
-                        IsWarning: true);
-                }
             }
 
-            if (topIssue is not null)
-            {
-                var healthGrid = new Grid { ColumnSpacing = 8 };
-                healthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                healthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                healthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var warnIcon = new FontIcon
-                {
-                    Glyph = "\uE7BA",
-                    FontSize = 13,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, topIssue.IsWarning
-                        ? "SystemFillColorCautionBrush"
-                        : "SystemFillColorCriticalBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                healthGrid.Children.Add(warnIcon);
-
-                var msgText = new TextBlock
-                {
-                    Text = topIssue.Message,
-                    FontSize = 12,
-                    LineHeight = 16,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxLines = 2,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                ToolTipService.SetToolTip(msgText, topIssue.Message);
-                Grid.SetColumn(msgText, 1);
-                healthGrid.Children.Add(msgText);
-
-                string issueCode = topIssue.Code;
-                string fixDisplayPrompt = _loc.Format("CustomWidget.Workshop.CoCreate.AutoFixDisplayFormat", topIssue.Message);
-                var autoFixBtn = new Button
-                {
-                    Content = _loc.T("CustomWidget.Workshop.Health.AutoFixBtn"),
-                    Height = 26,
-                    Padding = new Thickness(10, 0, 10, 0),
-                    CornerRadius = new CornerRadius(6),
-                    FontSize = 11.5,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                autoFixBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
-                    _shell,
-                    "HealthDiagnosticAutoFix",
-                    async () =>
-                    {
-                        if (string.Equals(issueCode, "i18n.incomplete", StringComparison.Ordinal))
-                        {
-                            string[]? existingLocaleCodes = _session.CurrentLocales?.Locales.Keys.ToArray();
-                            await _shell.LocaleCenter.RunIncrementalI18nBatchAsync(
-                                existingLocaleCodes is { Length: > 0 } ? existingLocaleCodes : null);
-                            return;
-                        }
-
-                        string combinedFixPrompt = _shell.Generation.BuildCombinedHealthAndDiagnosticsRepairPrompt(topIssue);
-                        await _shell.Generation.BeginGenerationAsync(combinedFixPrompt, displayPrompt: fixDisplayPrompt);
-                    });
-                Grid.SetColumn(autoFixBtn, 2);
-                healthGrid.Children.Add(autoFixBtn);
-
-                _stageHealthDiagnosticBar.Child = healthGrid;
-                _stageHealthDiagnosticBar.Visibility = Visibility.Visible;
-                _stageHealthDiagnosticBar.IsHitTestVisible = !_session.IsAnyStudioJobRunning;
-                _stageHealthDiagnosticBar.Opacity = _session.IsAnyStudioJobRunning ? 0.55 : 1.0;
-            }
-            else
-            {
-                _stageHealthDiagnosticBar.Child = null;
-                _stageHealthDiagnosticBar.Visibility = Visibility.Collapsed;
-            }
+            // P0-4：健康卡片显示“共 N 个问题”（可展开分组）+“修复全部”循环，见 StudioHealthRepairController。
+            HealthRepair.Render(_stageHealthDiagnosticBar, suppressHealthBar, isUserFork);
         }
 
         if (_suggestionChipsPanel is null)
@@ -1435,11 +1365,40 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             desiredChildren.Add(activeWaitingCard);
         }
 
+        bool preserveReadingOffset = !_chatStickToBottom && _chatStreamScroller is { VerticalOffset: > 0.5 };
+        double savedReadingOffset = preserveReadingOffset ? _chatStreamScroller!.VerticalOffset : 0;
+
         ReconcilePanelChildren(_chatStreamPanel, desiredChildren);
 
         if (_chatStickToBottom)
         {
             QueueStickyScrollToBottomChat();
+        }
+        else if (preserveReadingOffset && _chatStreamScroller is { } readingScroller)
+        {
+            _shell.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_shell.IsClosed || _chatStickToBottom || !ReferenceEquals(_chatStreamScroller, readingScroller))
+                {
+                    return;
+                }
+
+                double targetOffset = Math.Clamp(savedReadingOffset, 0.0, readingScroller.ScrollableHeight);
+                if (Math.Abs(readingScroller.VerticalOffset - targetOffset) > 1.0)
+                {
+                    _programmaticChatScrollDepth++;
+                    try
+                    {
+                        readingScroller.ChangeView(null, targetOffset, null, disableAnimation: true);
+                        _lastChatScrollOffset = targetOffset;
+                        _lastChatScrollableHeight = readingScroller.ScrollableHeight;
+                    }
+                    finally
+                    {
+                        _programmaticChatScrollDepth--;
+                    }
+                }
+            });
         }
     }
 
@@ -2486,12 +2445,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         });
     }
 
-    private static void ScrollToBottomExact(ScrollViewer scroller, ref int programmaticDepth)
+    private void ScrollToBottomExact(ScrollViewer scroller, ref int programmaticDepth)
     {
         programmaticDepth++;
         try
         {
             scroller.ChangeView(null, double.MaxValue, null, disableAnimation: true);
+            if (ReferenceEquals(scroller, _chatStreamScroller))
+            {
+                _lastChatScrollOffset = scroller.ScrollableHeight;
+                _lastChatScrollableHeight = scroller.ScrollableHeight;
+            }
         }
         finally
         {
@@ -2903,6 +2867,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _lastRenderedChatMessageCount = 0;
         _chatStickToBottom = true;
         _thinkingStickToBottom = true;
+        _lastChatScrollOffset = 0;
+        _lastChatScrollableHeight = 0;
         _pendingChatStickyScrollQueued = false;
         _pendingThinkingStickyScrollQueued = false;
         _inFlightTraceSteps = [];
@@ -2914,6 +2880,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     public void Dispose()
     {
+        _healthRepair?.Dispose();
         ClearPreviewElementRefs();
         ResetRenderState();
     }
