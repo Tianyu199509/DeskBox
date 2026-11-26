@@ -19,7 +19,8 @@ public sealed record AiChatTurnMessage(
     string? ReasoningContent = null,
     IReadOnlyList<AiToolCallSpec>? ToolCalls = null,
     string? ToolCallId = null,
-    string? ToolName = null);
+    string? ToolName = null,
+    IReadOnlyList<AiChatImagePart>? Images = null);
 
 public sealed record StudioFinishTurnSpec(
     string Kind,

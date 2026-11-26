@@ -70,6 +70,10 @@ internal sealed class StudioSessionController
     // ── Session Collections ─────────────────────────────────────────────
     internal List<StudioPersistedRevision> Revisions { get; } = [];
     internal List<StudioChatMessage> ChatMessages { get; } = [];
+    internal List<StudioReferenceImageAttachment> StartDraftImages { get; } = [];
+    internal List<StudioReferenceImageAttachment> RefineDraftImages { get; } = [];
+    internal IReadOnlyList<StudioReferenceImageAttachment> ActiveComposerImages =>
+        Page == StudioPage.Preview ? RefineDraftImages : StartDraftImages;
     internal List<string> PinnedCapabilityIds { get; } = [];
     internal HashSet<string> LoadedCapabilityPackIds { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal Dictionary<string, string> SessionSettingOverrides { get; } = new(StringComparer.Ordinal);
@@ -1229,6 +1233,8 @@ internal sealed class StudioSessionController
         WaitingKind = WaitingKind.None;
         Revisions.Clear();
         ChatMessages.Clear();
+        StartDraftImages.Clear();
+        RefineDraftImages.Clear();
         PinnedCapabilityIds.Clear();
         LoadedCapabilityPackIds.Clear();
         BriefMarkdown = string.Empty;
@@ -1422,5 +1428,56 @@ internal sealed class StudioSessionController
         {
             _hostBridge.Log($"[CustomWidgetStudio] Persist preview settings on commit failed: {ex.Message}");
         }
+    }
+
+    internal string GetActiveAttachmentStagingDirectory()
+    {
+        string widgetsRoot = Path.Combine(DeskBoxDataPathService.Current.DataDirectory, CustomWidgetDataStore.SubdirectoryName);
+        string folderName = !string.IsNullOrWhiteSpace(TargetWidgetId)
+            ? TargetWidgetId!
+            : CustomWidgetStudioSessionStore.CreateDraftFolderName;
+        string dir = Path.Combine(widgetsRoot, folderName, StudioReferenceImageAttachment.SubdirectoryName);
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    internal bool TryAddComposerImage(StudioReferenceImageAttachment attachment, bool isPreviewPage, out bool wasDuplicate)
+    {
+        ArgumentNullException.ThrowIfNull(attachment);
+        wasDuplicate = false;
+        List<StudioReferenceImageAttachment> list = isPreviewPage ? RefineDraftImages : StartDraftImages;
+        if (list.Any(a => string.Equals(a.Id, attachment.Id, StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(a.FileName, attachment.FileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            wasDuplicate = true;
+            return true;
+        }
+
+        if (list.Count >= StudioReferenceImageAttachment.MaxAttachmentsPerTurn)
+        {
+            return false;
+        }
+
+        list.Add(attachment);
+        _suppressDraftPersistOnExit = false;
+        return true;
+    }
+
+    internal bool RemoveComposerImage(string attachmentId, bool isPreviewPage)
+    {
+        if (string.IsNullOrWhiteSpace(attachmentId))
+        {
+            return false;
+        }
+
+        List<StudioReferenceImageAttachment> list = isPreviewPage ? RefineDraftImages : StartDraftImages;
+        int removed = list.RemoveAll(a => string.Equals(a.Id, attachmentId, StringComparison.OrdinalIgnoreCase));
+        return removed > 0;
+    }
+
+    internal void ClearComposerImages(bool isPreviewPage)
+    {
+        List<StudioReferenceImageAttachment> list = isPreviewPage ? RefineDraftImages : StartDraftImages;
+        list.Clear();
     }
 }

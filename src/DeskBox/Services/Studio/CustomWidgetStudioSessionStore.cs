@@ -93,6 +93,7 @@ public sealed record StudioChatMessage
     public IReadOnlyList<StudioClarifyQuestionSpec> ClarifyQuestions { get; init; } = [];
     public string? SubmittedSummary { get; init; }
     public string? LimitationNote { get; init; }
+    public IReadOnlyList<StudioReferenceImageAttachment> ReferenceImages { get; init; } = [];
 }
 
 public sealed record StudioDraftSnapshot
@@ -110,6 +111,8 @@ public sealed record StudioDraftSnapshot
     public IReadOnlyList<string> LoadedCapabilityPackIds { get; init; } = [];
     public IReadOnlyList<StudioPersistedRevision> Revisions { get; init; } = [];
     public IReadOnlyList<StudioChatMessage> ChatMessages { get; init; } = [];
+    public IReadOnlyList<StudioReferenceImageAttachment> StartDraftImages { get; init; } = [];
+    public IReadOnlyList<StudioReferenceImageAttachment> RefineDraftImages { get; init; } = [];
 }
 
 public sealed record StudioLoadedSession(

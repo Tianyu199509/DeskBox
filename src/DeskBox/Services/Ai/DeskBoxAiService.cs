@@ -67,6 +67,36 @@ public sealed class DeskBoxAiService
     public static string ToContextWindowWireValue(AiContextWindowMode mode) =>
         AiProviderCatalog.ToContextWindowWireValue(mode);
 
+    public static AiVisionSupportMode ParseVisionSupportMode(string? raw) =>
+        string.Equals(raw?.Trim(), "supported", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(raw?.Trim(), "enabled", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase)
+            ? AiVisionSupportMode.Supported
+            : (string.Equals(raw?.Trim(), "unsupported", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(raw?.Trim(), "disabled", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(raw?.Trim(), "false", StringComparison.OrdinalIgnoreCase)
+                ? AiVisionSupportMode.Unsupported
+                : AiVisionSupportMode.Auto);
+
+    public static string ToVisionSupportWireValue(AiVisionSupportMode mode) => mode switch
+    {
+        AiVisionSupportMode.Supported => "supported",
+        AiVisionSupportMode.Unsupported => "unsupported",
+        _ => "auto"
+    };
+
+    public AiVisionCapabilityResolution ResolveVisionCapability(
+        string providerId,
+        string? modelOverride = null,
+        string? endpointOverride = null) =>
+        new(false, AiVisionResolutionSource.DefaultConservativeDisabled);
+
+    public IReadOnlyList<AiVisionCapableModelOption> GetConfiguredVisionCapableOptions() => [];
+
+    public void SetModelVisionSupportOverride(string providerId, string model, bool supported)
+    {
+    }
+
     private const string DefaultMicroTaskSystemPrompt =
         "You are a fast, precise structured JSON assistant inside DeskBox. " +
         "Respond ONLY with a single valid JSON object (or JSON array when explicitly requested). " +

@@ -223,7 +223,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         string? existingSampleDataJson = null,
         AiThinkingMode? thinkingOverride = null,
         string? runtimeTraceSummary = null,
-        IReadOnlyList<string>? sessionCapabilityPackIds = null)
+        IReadOnlyList<string>? sessionCapabilityPackIds = null,
+        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null)
     {
         ResolvedAiInvocation resolved = ResolveEffectiveStudioInvocation(providerId, thinkingOverride: thinkingOverride);
         if (thinkingOverride is null)

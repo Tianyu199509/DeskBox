@@ -102,7 +102,10 @@ public sealed record AiProviderCredentialEntry(
     string CustomModel = "",
     string ThinkingMode = "auto",
     IReadOnlyList<string>? FetchedModels = null,
-    string ContextWindowMode = "auto");
+    string ContextWindowMode = "auto",
+    string VisionSupportMode = "auto",
+    IReadOnlyList<string>? DiscoveredVisionModels = null,
+    IReadOnlyList<string>? UserEnabledVisionModels = null);
 
 /// <summary>
 /// Per-user Windows DPAPI (<c>CryptProtectData</c> / <c>CryptUnprotectData</c>) credential store
