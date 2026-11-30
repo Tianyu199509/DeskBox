@@ -140,6 +140,29 @@ public sealed class SettingsIpcClient : IAsyncDisposable
             [SettingsIpcMethods.DataQuickCaptureClear] = TimeSpan.FromMinutes(2),
             [SettingsIpcMethods.DataQuickCaptureClearRecent] = TimeSpan.FromMinutes(2),
             [SettingsIpcMethods.AppForceExternalRecovery] = TimeSpan.FromSeconds(60),
+            // App-data root family (PR-4 review): these walk or copy the
+            // whole data tree (AppDataRootMigrationService: the commit
+            // copies data/ + backups/ with verification, then persists the
+            // new root pointer; the overview enumerates data/ five times;
+            // cleanup deletes the legacy copy). A 15s default reported
+            // "failed" while the main process kept copying and committed the
+            // root behind the user's back — the same split-brain R9 removed
+            // for the storage migration family above. The running main
+            // process keeps writing to the OLD root until the relaunch the
+            // host never schedules, so every write in that window is stranded.
+            [SettingsIpcMethods.DataAppDataOverview] = TimeSpan.FromMinutes(2),
+            [SettingsIpcMethods.DataAppDataPreview] = TimeSpan.FromMinutes(10),
+            [SettingsIpcMethods.DataAppDataCommit] = TimeSpan.FromMinutes(30),
+            [SettingsIpcMethods.DataAppDataCleanupLegacy] = TimeSpan.FromMinutes(10),
+            // PR-4 review: confirm/cancel only rewrite the pending-restore
+            // marker, but they queue on the backup service gate that a
+            // running snapshot/upload/export holds for minutes. The 15s
+            // default made a contended confirm throw inside the host's
+            // restore flow: the catch block's own cancel timed out too, so
+            // the "failed" dialog never showed and the confirmed restore
+            // silently did nothing. Same family ceiling as restore.prepare.
+            [SettingsIpcMethods.RestoreConfirm] = TimeSpan.FromMinutes(10),
+            [SettingsIpcMethods.RestoreCancel] = TimeSpan.FromMinutes(10),
             [Studio.StudioIpcMethods.CreateWidget] = TimeSpan.FromSeconds(60),
             [Studio.StudioIpcMethods.UpdateWidgetManifest] = TimeSpan.FromSeconds(60),
             [Studio.StudioIpcMethods.CommitAgentStage] = TimeSpan.FromSeconds(60),
