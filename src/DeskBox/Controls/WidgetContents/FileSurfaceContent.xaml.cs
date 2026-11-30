@@ -2004,7 +2004,14 @@ public sealed partial class FileSurfaceContent :
             if (_activeDragSessionId is not null)
             {
                 ActiveDeskBoxDragRegistry.End(_activeDragSessionId);
+                // The drag is cancelled below, so DropCompleted never arrives.
+                // Without this the surface keeps reporting an active outbound
+                // drag (stays cached across group switches, unload cleanup
+                // skipped) until the next gesture starts from here.
+                _sourceDragSession.Complete(_activeDragSessionId);
             }
+
+            _activeDragSessionId = null;
             CancelDrag("package-setup-exception");
         }
     }
