@@ -626,7 +626,13 @@ public sealed partial class SettingsWindow
             configDialog.IsPrimaryButtonEnabled = panel.CanExport;
         };
 
-        if (await configDialog.ShowAsync() != ContentDialogResult.Primary || !panel.CanExport)
+        // Coordinated like every other dialog on this root: this handler
+        // awaits a store load first, so a programmatic dialog (update,
+        // failure notice) can already be showing when the export dialog
+        // opens — a raw ShowAsync would throw past the async-void handler
+        // and the user's click would silently do nothing.
+        if (await ShowDialogWhenFreeAsync(() => configDialog) != ContentDialogResult.Primary ||
+            !panel.CanExport)
         {
             return;
         }
@@ -683,7 +689,10 @@ public sealed partial class SettingsWindow
             Content = doneContent
         };
 
-        ContentDialogResult doneResult = await doneDialog.ShowAsync();
+        // The save picker between the two dialogs yields for seconds; by the
+        // time it returns another dialog may hold the root, and the file is
+        // already exported — losing this confirmation would hide where it went.
+        ContentDialogResult doneResult = await ShowDialogWhenFreeAsync(() => doneDialog);
         if (doneResult == ContentDialogResult.Primary)
         {
             TodoExportWorkflow.OpenExportedFile(savedPath);
