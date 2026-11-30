@@ -49,6 +49,15 @@ public partial class App
 
         _trayHost.RightClickRequested += ShowTrayContextMenuFromTray;
         _trayHost.LeftClickRequested += OnTrayLeftClickRequested;
+        NativeTrayIconHost trayHost = _trayHost;
+        trayHost.TaskbarRestartRecovery = () =>
+        {
+            // A taskbar restart outside the startup window (Explorer started
+            // late, or crashed and relaunched) goes through the same bounded
+            // retry pass instead of a single shell call.
+            _ = StartTrayIconCreationWithRetry();
+            return trayHost.IsCreated;
+        };
 
         if (IsTrayIconHiddenByUserSetting())
         {
@@ -116,9 +125,31 @@ public partial class App
     /// </summary>
     private Task<bool> StartTrayIconCreationWithRetry()
     {
-        _trayIconCreationTask ??= CreateTrayIconSurfaceWithRetryAsync();
-        return _trayIconCreationTask;
+        Task<bool>? existing = _trayIconCreationTask;
+        if (existing is null ||
+            !TrayCreationPassStillReusable(
+                passCompleted: existing.IsCompleted,
+                iconIsCreated: _trayHost is { IsCreated: true }))
+        {
+            existing = CreateTrayIconSurfaceWithRetryAsync();
+            _trayIconCreationTask = existing;
+        }
+
+        return existing;
     }
+
+    /// <summary>
+    /// Whether the existing creation pass can stand in for a new request. A
+    /// running pass is reused: every attempt re-checks the host, so a taskbar
+    /// restart or an unhide is picked up by its next iteration. A finished
+    /// pass is reusable only while the icon it produced is still registered.
+    /// Caching a finished pass unconditionally (the old <c>??=</c>) meant a
+    /// pass that ran out of attempts, or ended because the user hid the tray,
+    /// blocked every later request — the icon then stayed missing until the
+    /// process restarted.
+    /// </summary>
+    internal static bool TrayCreationPassStillReusable(bool passCompleted, bool iconIsCreated) =>
+        !passCompleted || iconIsCreated;
 
     private async Task<bool> CreateTrayIconSurfaceWithRetryAsync()
     {
@@ -1320,17 +1351,10 @@ public partial class App
         _trayHost.SetIconPath(AppBranding.ResolveTrayIconPath(style, IsTaskbarDarkThemeActive()));
         if (!_trayHost.IsCreated)
         {
-            try
-            {
-                if (_trayHost.TryCreateIcon())
-                {
-                    Log("[Tray] Tray icon re-created after leaving the hidden style");
-                }
-            }
-            catch (Exception ex)
-            {
-                Log($"[Tray] Failed to re-create the tray icon after unhide: {ex.Message}");
-            }
+            // Same bounded retry as startup: the taskbar may be absent or
+            // restarting when the user leaves the hidden style, and a single
+            // attempt here left the icon missing with nothing to retry it.
+            _ = StartTrayIconCreationWithRetry();
         }
 
         ScheduleTrayContextMenuPrewarm();
