@@ -12,7 +12,11 @@ public sealed class AppUpdateManifest
     public string NotifyMode { get; set; } = "normal";
     public bool PushPaused { get; set; }
     public string PublicVersion { get; set; } = string.Empty;
-    public List<string> BlockedVersions { get; set; } = [];
+    public List<string> BlockedVersions
+    {
+        get => _blockedVersions;
+        set => _blockedVersions = value ?? [];
+    }
     public bool ServerControlled { get; set; }
     public string DownloadUrl { get; set; } = string.Empty;
     /// <summary>
@@ -27,13 +31,33 @@ public sealed class AppUpdateManifest
     public long Size { get; set; }
     public long Arm64Size { get; set; }
     public string ReleaseNotesUrl { get; set; } = string.Empty;
-    public Dictionary<string, string> Summary { get; set; } = [];
+
+    // A feed may publish an explicit JSON null for a collection. The
+    // deserializer hands that null straight to the setter even though the
+    // property is non-nullable, and every consumer (blocked-version gating,
+    // release-notes display, the IPC mirror) dereferences these directly.
+    // Normalize at the model boundary so one malformed field cannot turn
+    // into a NullReferenceException in the update check or notes window.
+    private Dictionary<string, string> _summary = [];
+    private Dictionary<string, string> _releaseNotes = [];
+    private List<string> _blockedVersions = [];
+
+    public Dictionary<string, string> Summary
+    {
+        get => _summary;
+        set => _summary = value ?? [];
+    }
+
     /// <summary>
     /// Full release notes in Markdown, keyed by locale. This is optional so
     /// older manifests remain compatible with clients that only understand
     /// the short summary fields.
     /// </summary>
-    public Dictionary<string, string> ReleaseNotes { get; set; } = [];
+    public Dictionary<string, string> ReleaseNotes
+    {
+        get => _releaseNotes;
+        set => _releaseNotes = value ?? [];
+    }
 
     public string GetLocalizedSummary(string cultureName)
     {

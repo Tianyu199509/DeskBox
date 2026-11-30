@@ -1229,7 +1229,10 @@ public sealed partial class AppUpdateService : IAppUpdateService
             return null;
         }
 
-        var installerAsset = release.Assets.FirstOrDefault(IsInstallerAsset);
+        // A release object from a proxy or mirror may carry "assets": null;
+        // treat it like a release without assets instead of throwing.
+        GitHubReleaseAsset[] assets = release.Assets ?? [];
+        var installerAsset = assets.FirstOrDefault(IsInstallerAsset);
         if (installerAsset is null || string.IsNullOrWhiteSpace(installerAsset.BrowserDownloadUrl))
         {
             return null;
@@ -1238,7 +1241,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         string sha256 = ExtractSha256FromDigest(installerAsset.Digest);
         if (string.IsNullOrWhiteSpace(sha256))
         {
-            var shaAsset = release.Assets.FirstOrDefault(asset =>
+            var shaAsset = assets.FirstOrDefault(asset =>
                 string.Equals(asset.Name, installerAsset.Name + ".sha256", StringComparison.OrdinalIgnoreCase));
             sha256 = await DownloadSha256FromAssetAsync(shaAsset, cancellationToken);
         }
@@ -1471,6 +1474,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
     internal static bool IsInstallerAssetName(string assetName, string architectureSuffix)
     {
         return !string.IsNullOrWhiteSpace(architectureSuffix) &&
+            !string.IsNullOrWhiteSpace(assetName) &&
             assetName.StartsWith("DeskBox_Setup_", StringComparison.OrdinalIgnoreCase) &&
             assetName.EndsWith($"_{architectureSuffix}.exe", StringComparison.OrdinalIgnoreCase);
     }
