@@ -120,15 +120,7 @@ public partial class App
         }
 
         MemoryCleanupActivitySnapshot activity = CaptureMemoryCleanupActivity();
-        bool isUserBusy =
-            activity.IsWidgetInteractionActive ||
-            activity.IsDeskBoxForeground ||
-            activity.IsPointerOverDeskBox ||
-            activity.IsSettingsOpen ||
-            activity.IsOnboardingOpen ||
-            activity.IsSearchPopupVisible ||
-            activity.IsDesktopOrganizationOpen ||
-            WidgetManager?.HasActiveVisualWork == true;
+        bool isUserBusy = IsImmediateReclaimUserBusyNow(activity);
         if (isUserBusy)
         {
             _postStartupMemorySettleAttempts++;
@@ -145,7 +137,10 @@ public partial class App
         _postStartupMemorySettleTimer!.Tick -= PostStartupMemorySettleTimer_Tick;
         _postStartupMemorySettleTimer = null;
 
-        _ = Task.Run(() =>
+        // Read on the UI thread: the setting and the activity snapshot below
+        // are captured before leaving for the collection.
+        bool workingSetTrimAllowed = IsWorkingSetTrimAllowed();
+        _ = Task.Run(async () =>
         {
             if (IsShuttingDown)
             {
@@ -160,8 +155,8 @@ public partial class App
             long workingSetAfter = Environment.WorkingSet;
             if (result.Executed &&
                 !IsShuttingDown &&
-                IsQuiescenceWorkingSetTrimEnabled &&
-                !ShouldSuppressWorkingSetTrimForWarmCapsules)
+                workingSetTrimAllowed &&
+                await CanTrimWorkingSetNowAsync().ConfigureAwait(false))
             {
                 workingSetTrimmed = Win32Helper.TrimWorkingSet();
                 workingSetAfter = CompleteWorkingSetTrim(
@@ -227,7 +222,28 @@ public partial class App
         Localized.PruneDeadTargets();
         Helpers.WidgetTextShadow.CompactTrackedReferences();
 
-        _ = Task.Run(() =>
+        // The disabled feature is commonly applied while the desktop is busy:
+        // a music view model constructed with lyrics off (startup restore,
+        // capsule rehydration) reaches this tick 2.2 s later, which can land in
+        // the middle of a drag or a show animation. The blocking compacting
+        // collection would freeze both, so an in-flight interaction or
+        // animation skips the reclaim; the hidden deep-cleanup path collects
+        // later.
+        MemoryCleanupActivitySnapshot activity = CaptureMemoryCleanupActivity();
+        bool hasActiveVisualWork = WidgetManager?.HasActiveVisualWork == true;
+        if (MemoryCleanupPolicy.IsImmediateReclaimBlocked(activity, hasActiveVisualWork))
+        {
+            Volatile.Write(ref _deferredFeatureMemoryReclaimRunning, 0);
+            Log(
+                "[Memory] Feature-disable reclaim skipped reason=interaction-or-animation " +
+                $"activeVisualWork={hasActiveVisualWork} trigger={reason}");
+            return;
+        }
+
+        bool workingSetTrimAllowed =
+            !MemoryCleanupPolicy.IsImmediateReclaimUserBusy(activity, hasActiveVisualWork) &&
+            IsWorkingSetTrimAllowed();
+        _ = Task.Run(async () =>
         {
             try
             {
@@ -244,8 +260,8 @@ public partial class App
                 long workingSetAfter = Environment.WorkingSet;
                 if (result.Executed &&
                     !IsShuttingDown &&
-                    IsQuiescenceWorkingSetTrimEnabled &&
-                    !ShouldSuppressWorkingSetTrimForWarmCapsules)
+                    workingSetTrimAllowed &&
+                    await CanTrimWorkingSetNowAsync().ConfigureAwait(false))
                 {
                     workingSetTrimmed = Win32Helper.TrimWorkingSet();
                     workingSetAfter = CompleteWorkingSetTrim(
@@ -266,6 +282,53 @@ public partial class App
                 Volatile.Write(ref _deferredFeatureMemoryReclaimRunning, 0);
             }
         });
+    }
+
+    // Upper bound on the UI-thread re-read in front of an immediate trim. The
+    // UI thread services the probe at normal priority; a queue that stays busy
+    // longer than this is itself a reason not to trim under the user.
+    private static readonly TimeSpan WorkingSetTrimRecheckTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Whether the immediate reclaim paths may trim the working set at all:
+    /// the idle-trim master switch, read on the UI thread before the reclaim
+    /// leaves for the thread pool.
+    /// </summary>
+    private bool IsWorkingSetTrimAllowed() =>
+        IsQuiescenceWorkingSetTrimEnabled && !ShouldSuppressWorkingSetTrimForWarmCapsules;
+
+    /// <summary>
+    /// User-busy snapshot for the immediate reclaim paths. Must run on the UI
+    /// thread: both inputs are live UI-thread state.
+    /// </summary>
+    private bool IsImmediateReclaimUserBusyNow(MemoryCleanupActivitySnapshot? activity = null) =>
+        MemoryCleanupPolicy.IsImmediateReclaimUserBusy(
+            activity ?? CaptureMemoryCleanupActivity(),
+            WidgetManager?.HasActiveVisualWork == true);
+
+    /// <summary>
+    /// Fail-closed re-check for a working-set trim that was approved before a
+    /// blocking collection: the collection can take long enough for the user
+    /// to come back. The gates are re-read on the UI thread; no answer within
+    /// <see cref="WorkingSetTrimRecheckTimeout"/>, a shut-down dispatcher, or
+    /// any dispatch failure means "do not trim".
+    /// </summary>
+    private async Task<bool> CanTrimWorkingSetNowAsync()
+    {
+        try
+        {
+            bool userBusy = await Platform.UiDispatch
+                .RunAsync<bool>(() => Task.FromResult(IsImmediateReclaimUserBusyNow()))
+                .WaitAsync(WorkingSetTrimRecheckTimeout)
+                .ConfigureAwait(false);
+            return !userBusy;
+        }
+        catch (Exception)
+        {
+            // Fail closed: timeout, shutdown cancel, or a failed probe all
+            // mean the activity gates are unknown, and unknown is busy.
+            return false;
+        }
     }
 
     private void StopQuiescenceWorkingSetTrim()

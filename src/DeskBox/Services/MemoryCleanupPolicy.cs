@@ -79,6 +79,37 @@ internal static class MemoryCleanupPolicy
             !snapshot.IsPointerOverDeskBox;
     }
 
+    /// <summary>
+    /// User-busy gate for the immediate reclaim paths that run outside the
+    /// quiescence tracker (post-startup settle, deferred feature-disable
+    /// reclaim). A process-wide trim moves the whole working set to the
+    /// standby list, so it must not run while the user drags, while an
+    /// animation is in flight, or while any DeskBox surface is active.
+    /// </summary>
+    internal static bool IsImmediateReclaimUserBusy(
+        MemoryCleanupActivitySnapshot snapshot,
+        bool hasActiveVisualWork) =>
+        hasActiveVisualWork ||
+        snapshot.IsWidgetInteractionActive ||
+        snapshot.IsDeskBoxForeground ||
+        snapshot.IsPointerOverDeskBox ||
+        snapshot.IsSettingsOpen ||
+        snapshot.IsOnboardingOpen ||
+        snapshot.IsSearchPopupVisible ||
+        snapshot.IsDesktopOrganizationOpen;
+
+    /// <summary>
+    /// The blocking compacting collection that precedes an immediate trim
+    /// suspends every managed thread including the UI thread, so a drag or an
+    /// in-flight animation vetoes the collection itself. The remaining
+    /// user-busy facts (transient windows, foreground, pointer) only veto the
+    /// trim, whose back-faults are what jitters frame pacing.
+    /// </summary>
+    internal static bool IsImmediateReclaimBlocked(
+        MemoryCleanupActivitySnapshot snapshot,
+        bool hasActiveVisualWork) =>
+        hasActiveVisualWork || snapshot.IsWidgetInteractionActive;
+
     public static BackgroundMemoryCleanupStage GetDueBackgroundStages(
         TimeSpan hiddenDuration,
         int softDelaySeconds,
