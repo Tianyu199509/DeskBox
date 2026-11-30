@@ -145,6 +145,7 @@ public sealed partial class SettingsWindow
         }
         if (string.Equals(_currentSettingsSection, "Maintenance", StringComparison.Ordinal))
         {
+            RefreshStorageOverviewCards();
             _ = RefreshBackupSnapshotInventoryAsync();
         }
     }

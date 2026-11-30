@@ -121,7 +121,8 @@ public sealed class CustomWidgetLocaleCatalog
         new("ru-RU", "Русский", "Russian"),
         new("ar-SA", "العربية", "Arabic"),
         new("hi-IN", "हिन्दी", "Hindi"),
-        new("bn-BD", "বাংলা", "Bengali")
+        new("bn-BD", "বাংলা", "Bengali"),
+        new("tr-TR", "Türkçe", "Turkish")
     ];
 
     public static IReadOnlyList<string> SupportedCultureCodes { get; } =

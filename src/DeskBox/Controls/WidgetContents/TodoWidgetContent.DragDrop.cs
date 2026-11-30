@@ -217,6 +217,7 @@ public sealed partial class TodoWidgetContent
             _isStartingColorFilterDrag = false;
             // StartDragAsync 返回即拖拽已终结（无论落点）：清掉进程内标记兜底。
             _draggedColorMarker = null;
+            OutboundDragCompleted?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -237,33 +238,34 @@ public sealed partial class TodoWidgetContent
     {
         if (sender is Border
             {
-                DataContext: TodoItemViewModel targetTodoItem
-            } reorderBorder &&
+                DataContext: TodoItemViewModel
+            } &&
             !string.IsNullOrWhiteSpace(_draggedTodoItemId))
         {
-            if (ViewModel?.FindItem(_draggedTodoItemId) is { } draggedTodoItem &&
-                draggedTodoItem.IsCompleted != targetTodoItem.IsCompleted)
+            e.Handled = true;
+            if (TryResolveTodoListReorderTarget(
+                    e.GetPosition(TodoListView),
+                    out Border? resolvedBorder,
+                    out TodoItemViewModel? resolvedTarget,
+                    out bool insertAfter) &&
+                resolvedBorder is not null &&
+                resolvedTarget is not null)
             {
-                e.Handled = true;
-                e.AcceptedOperation = DataPackageOperation.None;
+                e.AcceptedOperation =
+                    DeskBoxDragData.ResolveInternalMetadataOperation(
+                        e.AllowedOperations);
+                e.DragUIOverride.IsGlyphVisible = true;
                 ApplyTodoReorderDropState(
-                    reorderBorder,
-                    active: false,
-                    insertAfter: false);
-                return;
+                    resolvedBorder,
+                    active: true,
+                    insertAfter);
+            }
+            else
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                ClearTodoReorderDropState();
             }
 
-            bool insertAfter =
-                e.GetPosition(reorderBorder).Y >= reorderBorder.ActualHeight / 2;
-            e.Handled = true;
-            e.AcceptedOperation =
-                DeskBoxDragData.ResolveInternalMetadataOperation(
-                    e.AllowedOperations);
-            e.DragUIOverride.IsGlyphVisible = true;
-            ApplyTodoReorderDropState(
-                reorderBorder,
-                active: true,
-                insertAfter);
             return;
         }
 
@@ -293,13 +295,10 @@ public sealed partial class TodoWidgetContent
     private void TodoItem_DragLeave(object sender, DragEventArgs e)
     {
         if (!string.IsNullOrWhiteSpace(_draggedTodoItemId) &&
-            sender is Border reorderBorder)
+            sender is Border)
         {
             e.Handled = true;
-            ApplyTodoReorderDropState(
-                reorderBorder,
-                active: false,
-                insertAfter: false);
+            ClearTodoReorderDropState();
             return;
         }
 
@@ -523,7 +522,7 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        ViewModel.ToggleRecurringHistoryGroup(item.RecurrenceSeriesId);
+        ViewModel.ToggleRecurringHistoryGroup(item);
     }
 
     private void TodoListView_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
@@ -680,6 +679,7 @@ public sealed partial class TodoWidgetContent
                 border,
                 active: false,
                 insertAfter: false);
+            _elevatedReorderController?.ApplyRealizedRowOpacity(border, item);
         }
 
         var parts = _rowVisuals.GetOrResolveParts(
@@ -696,22 +696,44 @@ public sealed partial class TodoWidgetContent
         ApplyHostFocusSelectionVisualToRow(sender);
     }
 
-    private async Task DropTodoItemAtRowAsync(
+    private Task DropTodoItemAtRowAsync(
         Border border,
         TodoItemViewModel targetItem,
         DragEventArgs e)
     {
+        if (TryResolveTodoListReorderTarget(
+                e.GetPosition(TodoListView),
+                out Border? resolvedBorder,
+                out TodoItemViewModel? resolvedTarget,
+                out bool insertAfter) &&
+            resolvedBorder is not null &&
+            resolvedTarget is not null)
+        {
+            return CommitTodoReorderDropAsync(resolvedBorder, resolvedTarget, insertAfter, e);
+        }
+
+        bool fallbackInsertAfter = e.GetPosition(border).Y >= border.ActualHeight / 2;
+        return CommitTodoReorderDropAsync(border, targetItem, fallbackInsertAfter, e);
+    }
+
+    private async Task CommitTodoReorderDropAsync(
+        Border border,
+        TodoItemViewModel targetItem,
+        bool insertAfter,
+        DragEventArgs e)
+    {
+        e.Handled = true;
         string? draggedItemId = _draggedTodoItemId;
         if (ViewModel is null ||
             string.IsNullOrWhiteSpace(draggedItemId) ||
-            (ViewModel.FindItem(draggedItemId) is { } draggedTodoItem &&
-             draggedTodoItem.IsCompleted != targetItem.IsCompleted))
+            ViewModel.FindItem(draggedItemId) is not { } draggedTodoItem ||
+            !ViewModel.CanReorderItemsTogether(draggedTodoItem, targetItem))
         {
             e.AcceptedOperation = DataPackageOperation.None;
+            ClearTodoReorderDropState();
             return;
         }
 
-        bool insertAfter = e.GetPosition(border).Y >= border.ActualHeight / 2;
         int targetIndex = TodoDragPackage.ResolveManualDropTargetIndex(
             ViewModel.VisibleItems,
             draggedItemId,
@@ -720,10 +742,10 @@ public sealed partial class TodoWidgetContent
         if (targetIndex < 0)
         {
             e.AcceptedOperation = DataPackageOperation.None;
+            ClearTodoReorderDropState();
             return;
         }
 
-        e.Handled = true;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         ApplyTodoReorderDropState(
             border,
@@ -754,6 +776,33 @@ public sealed partial class TodoWidgetContent
         }
     }
 
+    private bool TryResolveTodoListReorderTarget(
+        Windows.Foundation.Point listPosition,
+        out Border? targetBorder,
+        out TodoItemViewModel? targetItem,
+        out bool insertAfter)
+    {
+        targetBorder = null;
+        targetItem = null;
+        insertAfter = false;
+        if (ViewModel is null ||
+            string.IsNullOrWhiteSpace(_draggedTodoItemId) ||
+            ViewModel.FindItem(_draggedTodoItemId) is not { } draggedTodoItem)
+        {
+            return false;
+        }
+
+        return ListReorderGeometry.TryResolveRealizedListTarget(
+            TodoListView,
+            "TodoItemRoot",
+            listPosition.Y,
+            candidate => ViewModel.CanReorderItemsTogether(draggedTodoItem, candidate),
+            out targetBorder,
+            out targetItem,
+            out insertAfter,
+            static item => string.IsNullOrEmpty(item.ActiveRecurringHistoryGroupKey) ? null : item.ActiveRecurringHistoryGroupKey);
+    }
+
     private void ApplyTodoReorderDropState(
         Border border,
         bool active,
@@ -763,19 +812,129 @@ public sealed partial class TodoWidgetContent
     private void ClearTodoReorderDropState() =>
         _rowVisuals.ClearReorderDropState();
 
+    internal bool HasActiveReorderDrag =>
+        !string.IsNullOrWhiteSpace(_draggedTodoItemId) ||
+        _draggedTodoItemIds.Count > 0 ||
+        _elevatedReorderController?.IsDragging == true;
+
+    internal bool HasActiveOutboundDrag =>
+        _draggedTodoItemIds.Count > 0 ||
+        _isStartingColorFilterDrag ||
+        _draggedColorMarker is not null;
+
+    internal bool HasActiveInternalPointerInteraction =>
+        _isBoxSelecting ||
+        _isStartingColorFilterDrag ||
+        _draggedColorMarker is not null ||
+        _isDetailTitleHeightDragging;
+
+    internal event EventHandler? OutboundDragCompleted;
+
+    private void ClearStaleTodoOutboundDrag(bool raiseCompleted = true)
+    {
+        bool wasActive = HasActiveOutboundDrag;
+        _draggedTodoItemId = null;
+        _draggedTodoItemIds.Clear();
+        _isStartingColorFilterDrag = false;
+        _draggedColorMarker = null;
+        _pressedColorFilterButton = null;
+        FileDragSourceGuardDataObject.ClearActiveManagedRoot();
+        ResetTodoReorderVisualState();
+        if (wasActive && raiseCompleted)
+        {
+            OutboundDragCompleted?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private bool CanStartElevatedTodoReorder() =>
+        !_isDisposed &&
+        ViewModel is not null &&
+        !HasActiveInlineEdit &&
+        !HasActiveInlineOverlay &&
+        !_isBoxSelecting;
+
+    private bool CanReorderTodoItemsInElevatedSession(
+        TodoItemViewModel draggedItem,
+        TodoItemViewModel candidate) =>
+        ViewModel?.CanReorderItemsTogether(draggedItem, candidate) == true;
+
+    private void OnElevatedTodoDragStarted(TodoItemViewModel draggedItem)
+    {
+        _ = draggedItem;
+        _selectionPointerPressed = false;
+        if (HasCopySelection())
+        {
+            ClearCopySelection();
+        }
+    }
+
+    private async Task CommitElevatedTodoReorderAsync(
+        TodoItemViewModel draggedItem,
+        TodoItemViewModel targetItem,
+        bool insertAfter)
+    {
+        if (ViewModel is null ||
+            !ViewModel.CanReorderItemsTogether(draggedItem, targetItem))
+        {
+            return;
+        }
+
+        int targetIndex = TodoDragPackage.ResolveManualDropTargetIndex(
+            ViewModel.VisibleItems,
+            draggedItem.Id,
+            targetItem.Id,
+            insertAfter);
+        if (targetIndex < 0)
+        {
+            return;
+        }
+
+        await ViewModel.MoveItemAsync(draggedItem.Id, targetIndex);
+    }
+
     private void TodoListView_DragItemsCompleted(
         ListViewBase sender,
         DragItemsCompletedEventArgs args)
     {
+        bool wasDragging = _draggedTodoItemIds.Count > 0 || !string.IsNullOrWhiteSpace(_draggedTodoItemId);
         _draggedTodoItemId = null;
         _draggedTodoItemIds.Clear();
         ResetTodoReorderVisualState();
+        if (wasDragging)
+        {
+            OutboundDragCompleted?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private Border? _colorDropHoveredBorder;
+
+    private void SetActiveColorDropHoverBorder(Border? border)
+    {
+        if (ReferenceEquals(_colorDropHoveredBorder, border))
+        {
+            return;
+        }
+
+        if (_colorDropHoveredBorder is { } previous)
+        {
+            SetTodoItemHoverState(previous, false);
+        }
+
+        _colorDropHoveredBorder = border;
+        if (border is not null)
+        {
+            SetTodoItemHoverState(border, true);
+        }
     }
 
     private void RootGrid_DragOver(object sender, DragEventArgs e)
     {
-        if (_draggedTodoItemIds.Count > 0)
+        if (_draggedTodoItemIds.Count > 0 || _draggedColorMarker is not null)
         {
+            SetActiveColorDropHoverBorder(null);
+            ResetTodoReorderVisualState();
+            e.AcceptedOperation = DataPackageOperation.None;
+            e.Handled = true;
             return;
         }
 
@@ -787,6 +946,55 @@ public sealed partial class TodoWidgetContent
     {
         if (_draggedTodoItemIds.Count > 0)
         {
+            e.Handled = true;
+            if (TryResolveTodoListReorderTarget(
+                    e.GetPosition(TodoListView),
+                    out Border? targetBorder,
+                    out _,
+                    out bool insertAfter) &&
+                targetBorder is not null)
+            {
+                e.AcceptedOperation =
+                    DeskBoxDragData.ResolveInternalMetadataOperation(
+                        e.AllowedOperations);
+                e.DragUIOverride.IsGlyphVisible = true;
+                ApplyTodoReorderDropState(
+                    targetBorder,
+                    active: true,
+                    insertAfter);
+            }
+            else
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                ClearTodoReorderDropState();
+            }
+
+            return;
+        }
+
+        if (_draggedColorMarker is not null)
+        {
+            e.Handled = true;
+            if (ListReorderGeometry.TryResolveRealizedListTarget<TodoItemViewModel>(
+                    TodoListView,
+                    "TodoItemRoot",
+                    e.GetPosition(TodoListView).Y,
+                    static _ => true,
+                    out Border? colorBorder,
+                    out _,
+                    out _) &&
+                colorBorder is not null)
+            {
+                e.AcceptedOperation = DataPackageOperation.Link;
+                e.DragUIOverride.IsGlyphVisible = true;
+                SetActiveColorDropHoverBorder(colorBorder);
+            }
+            else
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                SetActiveColorDropHoverBorder(null);
+            }
+
             return;
         }
 
@@ -794,8 +1002,80 @@ public sealed partial class TodoWidgetContent
         HandleExternalDragOver(e);
     }
 
+    private async void TodoListView_Drop(object sender, DragEventArgs e)
+    {
+        if (_draggedColorMarker is { } dragColor)
+        {
+            e.Handled = true;
+            SetActiveColorDropHoverBorder(null);
+            _draggedColorMarker = null;
+            string? colorMarker = TodoItem.NormalizeColorMarker(dragColor);
+            if (colorMarker is null ||
+                ViewModel is null ||
+                !ListReorderGeometry.TryResolveRealizedListTarget<TodoItemViewModel>(
+                    TodoListView,
+                    "TodoItemRoot",
+                    e.GetPosition(TodoListView).Y,
+                    static _ => true,
+                    out Border? colorBorder,
+                    out TodoItemViewModel? colorTargetItem,
+                    out _) ||
+                colorTargetItem is null)
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                ResetTodoReorderVisualState();
+                return;
+            }
+
+            SetTodoItemHoverState(colorBorder, false);
+            var colorDeferral = e.GetDeferral();
+            try
+            {
+                await ViewModel.SetColorMarkerAsync(colorTargetItem.Id, colorMarker);
+                e.AcceptedOperation = DataPackageOperation.Link;
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[Todo] Color marker list drop failed color={colorMarker}: {ex.Message}");
+                e.AcceptedOperation = DataPackageOperation.None;
+            }
+            finally
+            {
+                colorDeferral.Complete();
+            }
+
+            return;
+        }
+
+        if (_draggedTodoItemIds.Count == 0)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        if (TryResolveTodoListReorderTarget(
+                e.GetPosition(TodoListView),
+                out Border? targetBorder,
+                out TodoItemViewModel? targetItem,
+                out bool insertAfter) &&
+            targetBorder is not null &&
+            targetItem is not null)
+        {
+            await CommitTodoReorderDropAsync(
+                targetBorder,
+                targetItem,
+                insertAfter,
+                e);
+            return;
+        }
+
+        e.AcceptedOperation = DataPackageOperation.None;
+        ResetTodoReorderVisualState();
+    }
+
     private void ExternalTodoDrag_DragLeave(object sender, DragEventArgs e)
     {
+        SetActiveColorDropHoverBorder(null);
         ResetTodoReorderVisualState();
     }
 
@@ -843,7 +1123,8 @@ public sealed partial class TodoWidgetContent
 
     private static void ApplyFileAssociationDragFeedback(DragEventArgs e)
     {
-        if (!DeskBoxDragData.IsInternalFileDrag(e.DataView))
+        if (!DeskBoxDragData.IsInternalFileDrag(e.DataView) &&
+            NativeDropTarget.HasAnyActiveShellDragWindow)
         {
             SuppressNativeFileDragOverride(e);
             return;
@@ -858,6 +1139,11 @@ public sealed partial class TodoWidgetContent
 
     private async void RootGrid_Drop(object sender, DragEventArgs e)
     {
+        if (_draggedTodoItemIds.Count > 0 && !DeskBox.Platform.Win32Helper.IsAnyMouseButtonDown())
+        {
+            ClearStaleTodoOutboundDrag(raiseCompleted: true);
+        }
+
         if (_draggedTodoItemIds.Count > 0)
         {
             return;
@@ -979,9 +1265,7 @@ public sealed partial class TodoWidgetContent
             }
 
             await ViewModel.AddItemAsync(text);
-            ShowUndoToast(
-                App.Current.LocalizationService.T("Todo.Dropped"),
-                clearUndoOnHide: false);
+            ShowTodoDroppedToast();
             return true;
         }
         catch (Exception ex)
@@ -996,6 +1280,30 @@ public sealed partial class TodoWidgetContent
         {
             ResetTodoReorderVisualState();
         }
+    }
+
+    private void ShowTodoDroppedToast()
+    {
+        ShowUndoToast(
+            App.Current.LocalizationService.T("Todo.Dropped"),
+            clearUndoOnHide: false);
+    }
+
+    internal async Task<bool> ImportNativeDroppedTextAsync(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || ViewModel is null)
+        {
+            return false;
+        }
+
+        TodoItemViewModel? created = await ViewModel.AddItemAsync(text.Trim());
+        if (created is null)
+        {
+            return false;
+        }
+
+        ShowTodoDroppedToast();
+        return true;
     }
 
     internal async Task<bool> ImportNativeDroppedFilesAsync(

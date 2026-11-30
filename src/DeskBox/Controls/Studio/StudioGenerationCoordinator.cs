@@ -47,8 +47,50 @@ internal sealed class StudioGenerationCoordinator : IDisposable
     }
     private CancellationTokenSource? _generationCts;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _waitingElapsedTimer;
+    private IReadOnlyList<StudioReferenceImageAttachment> _inFlightReferenceImages = [];
+    private bool _inFlightImagesFromPreview;
 
     internal CancellationTokenSource? GenerationCts { get => _generationCts; set => _generationCts = value; }
+    internal IReadOnlyList<StudioReferenceImageAttachment> InFlightReferenceImages => _inFlightReferenceImages;
+
+    private IReadOnlyList<StudioReferenceImageAttachment> ConsumePendingReferenceImagesForCandidate(
+        string? prompt,
+        bool isSystemComposed)
+    {
+        if (isSystemComposed || string.IsNullOrWhiteSpace(prompt))
+        {
+            _inFlightReferenceImages = [];
+            return [];
+        }
+
+        List<StudioReferenceImageAttachment> snapshot = _inFlightReferenceImages.Count > 0
+            ? [.. _inFlightReferenceImages]
+            : [.. _session.ActiveComposerImages];
+        _inFlightReferenceImages = [];
+        if (snapshot.Count > 0)
+        {
+            _session.StartDraftImages.Clear();
+            _session.RefineDraftImages.Clear();
+            _shell.ComposerBuilder.RefreshActiveComposerImagesChrome();
+        }
+
+        return snapshot;
+    }
+
+    private void RestoreInFlightImagesOnAbort(bool toPreviewPage)
+    {
+        if (_inFlightReferenceImages.Count == 0)
+        {
+            return;
+        }
+
+        List<StudioReferenceImageAttachment> target = toPreviewPage
+            ? _session.RefineDraftImages
+            : _session.StartDraftImages;
+        StudioReferenceImageStripBuilder.MergeRestoredDraftImages(target, _inFlightReferenceImages);
+        _inFlightReferenceImages = [];
+        _shell.ComposerBuilder.RefreshActiveComposerImagesChrome();
+    }
 
     /// <summary>
     /// Applies an AI reply (from the clipboard or external code tool).
@@ -93,6 +135,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             _session.InFlightDetectedWidgetName = string.Empty;
 
             bool envelopeSystemComposed = _session.IsSystemComposedPrompt(prompt);
+            IReadOnlyList<StudioReferenceImageAttachment> consumedEnvelopeImages =
+                ConsumePendingReferenceImagesForCandidate(prompt, envelopeSystemComposed);
             if (!string.IsNullOrWhiteSpace(prompt))
             {
                 string userVisibleText = !string.IsNullOrWhiteSpace(_session.PendingDisplayPrompt) &&
@@ -106,7 +150,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     Kind = envelopeSystemComposed ? StudioContextCompactor.RepairMessageKind : "prompt",
                     Text = userVisibleText,
                     TargetNodePath = targetNodePath,
-                    TargetNodeLabel = targetNodeLabel
+                    TargetNodeLabel = targetNodeLabel,
+                    ReferenceImages = consumedEnvelopeImages
                 });
             }
 
@@ -134,6 +179,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 Text = envelopeReply,
                 Suggestions = parsedEnvelope.Suggestions,
                 ClarifyQuestions = parsedEnvelope.ClarifyQuestions ?? [],
+                PlanChecklist = parsedEnvelope.PlanChecklist ?? [],
                 ActionChips = envelopeChips
             });
             _session.SelectedTargetNode = null;
@@ -229,6 +275,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         _session.InFlightTargetNodeLabel = null;
         _session.InFlightDetectedWidgetName = string.Empty;
 
+        bool candidateSystemComposed = !string.IsNullOrWhiteSpace(prompt) && _session.IsSystemComposedPrompt(prompt);
+        IReadOnlyList<StudioReferenceImageAttachment> consumedCandidateImages =
+            ConsumePendingReferenceImagesForCandidate(prompt, candidateSystemComposed);
+
         return ApplyValidatedEditTurn(
             normalized,
             parsed,
@@ -248,7 +298,9 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             nextLocales: validatedLocales,
             hasExplicitLocales: true,
             previousLogicJs: prevLogicJs,
-            limitationNote: parsedEnvelope.LimitationNote);
+            limitationNote: parsedEnvelope.LimitationNote,
+            referenceImages: consumedCandidateImages,
+            planChecklist: parsedEnvelope.PlanChecklist);
     }
 
     private bool ApplyValidatedEditTurn(
@@ -276,11 +328,14 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         string? displayPrompt = null,
         IReadOnlyList<StudioActionChip>? actionChips = null,
         string? thinkingText = null,
-        string? limitationNote = null)
+        string? limitationNote = null,
+        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
+        bool suppressUserPromptMessage = false,
+        IReadOnlyList<string>? planChecklist = null)
     {
         bool editSystemComposed = !string.IsNullOrWhiteSpace(prompt) &&
                                   (!string.IsNullOrWhiteSpace(displayPrompt) || _session.IsSystemComposedPrompt(prompt));
-        if (!string.IsNullOrWhiteSpace(prompt))
+        if (!suppressUserPromptMessage && !string.IsNullOrWhiteSpace(prompt))
         {
             string userVisibleText = !string.IsNullOrWhiteSpace(displayPrompt)
                 ? displayPrompt!
@@ -295,7 +350,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 Kind = editSystemComposed ? StudioContextCompactor.RepairMessageKind : "prompt",
                 Text = userVisibleText,
                 TargetNodePath = targetNodePath,
-                TargetNodeLabel = targetNodeLabel
+                TargetNodeLabel = targetNodeLabel,
+                ReferenceImages = editSystemComposed ? [] : (referenceImages ?? [])
             });
         }
 
@@ -434,6 +490,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             DiffPills = didMutateRevision ? diffPills : [],
             Suggestions = suggestions ?? [],
             ActionChips = effectiveActionChips,
+            PlanChecklist = planChecklist ?? [],
             LimitationNote = string.IsNullOrWhiteSpace(resolvedLimitationNote) ? null : resolvedLimitationNote.Trim()
         });
 
@@ -523,7 +580,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         return button;
     }
 
-    internal string BuildCombinedHealthAndDiagnosticsRepairPrompt(CustomWidgetHealthIssue? primaryHealthIssue)
+    internal string BuildCombinedHealthAndDiagnosticsRepairPrompt(CustomWidgetHealthIssue? primaryHealthIssue, bool diagnosticsForCurrentRevisionOnly = false)
     {
         var sb = new StringBuilder();
         sb.Append("[Target language: ")
@@ -552,27 +609,20 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         if (_session.LatestHealthReport is { HasIssues: true })
         {
-            foreach (CustomWidgetHealthIssue issue in _session.LatestHealthReport.Issues.Take(6))
-            {
-                if (string.IsNullOrWhiteSpace(issue.SuggestedPrompt) ||
-                    issue.Code.StartsWith("layout.", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(issue.Code, "i18n.incomplete", StringComparison.OrdinalIgnoreCase) ||
-                    !emittedPrompts.Add(issue.SuggestedPrompt))
-                {
-                    continue;
-                }
-
-                sb.Append("- ").AppendLine(issue.SuggestedPrompt);
-            }
+            // P0-4：不再只取前 6 条、也不再排除 layout.* —— 布局类问题（重叠/溢出/游离）恰恰最需要修。
+            StudioHealthRepairPlanner.AppendHealthIssueLines(sb, _session.LatestHealthReport.Issues, emittedPrompts);
         }
 
-        foreach (CustomWidgetValidationDiagnostic diag in _session.LastDiagnostics.Take(12))
+        // P0-4：不再 Take(12) 截断；按诊断码聚合并附元素 ID 列表，文本长度有界但覆盖全部诊断码。
+        bool includeDiagnostics = !diagnosticsForCurrentRevisionOnly ||
+            string.Equals(_session.LastBrokenJson, _session.CurrentManifestJson, StringComparison.Ordinal);
+        string aggregatedDiagnostics = includeDiagnostics
+            ? StudioHealthRepairPlanner.BuildAggregatedDiagnosticsSection(_session.LastDiagnostics)
+            : string.Empty;
+        if (!string.IsNullOrWhiteSpace(aggregatedDiagnostics))
         {
-            string line = $"{diag.Path}: {diag.Message}";
-            if (emittedPrompts.Add(line))
-            {
-                sb.Append("- ").AppendLine(line);
-            }
+            sb.AppendLine("Validation diagnostics (grouped by code, with affected element ids):");
+            sb.AppendLine(aggregatedDiagnostics);
         }
 
         if (!string.IsNullOrWhiteSpace(_session.LastBrokenLogicJs) &&
@@ -588,11 +638,116 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         return sb.ToString().Trim();
     }
 
-    internal async Task BeginGenerationAsync(string? idea, string? displayPrompt = null)
+    internal async Task BeginConfirmedPlanGenerationAsync(
+        StudioChatMessage clarifyMessage,
+        string composedPrompt,
+        string receiptSummary,
+        IReadOnlyList<string> confirmedChecklist)
     {
-        string trimmed = idea?.Trim() ?? string.Empty;
+        var phase1Steps = new List<StudioStreamStepItem>(clarifyMessage.ExecutionSteps.Count + 2);
+        bool isChinese = _loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(clarifyMessage.ThinkingText) &&
+            !clarifyMessage.ExecutionSteps.Any(static s => s.Kind == StudioProcessStepKind.Thinking))
+        {
+            string title = StudioProcessTracePlanner.ResolveThoughtTitle(
+                explicitThoughtTitle: null,
+                rawThinkingText: clarifyMessage.ThinkingText,
+                phase: StudioProcessPhase.Understand,
+                isChinese: isChinese,
+                translate: key => _loc.T(key));
+            string detail = clarifyMessage.ThinkingText.Trim();
+            if (detail.Length > 2400)
+            {
+                detail = "…\n" + detail[^2400..];
+            }
+
+            phase1Steps.Add(new StudioStreamStepItem(
+                "p1-r1-think",
+                StudioStreamStepState.Completed,
+                title,
+                Phase: StudioProcessPhase.Understand,
+                Kind: StudioProcessStepKind.Thinking,
+                Detail: detail));
+        }
+
+        foreach (StudioStreamStepItem existing in clarifyMessage.ExecutionSteps)
+        {
+            string prefixedId = existing.Id.StartsWith("p1-", StringComparison.Ordinal)
+                ? existing.Id
+                : $"p1-{existing.Id}";
+            phase1Steps.Add(existing with
+            {
+                Id = prefixedId,
+                State = existing.State == StudioStreamStepState.Running
+                    ? StudioStreamStepState.Completed
+                    : existing.State,
+                Phase = existing.Phase ?? StudioProcessPhase.Understand
+            });
+        }
+
+        phase1Steps.Add(new StudioStreamStepItem(
+            "p1-plan-confirmed",
+            StudioStreamStepState.Completed,
+            receiptSummary,
+            Phase: StudioProcessPhase.Understand,
+            Kind: StudioProcessStepKind.PlanConfirmation));
+
+        IReadOnlyList<StudioReferenceImageAttachment>? carriedImages = null;
+        int clarifyIdx = -1;
+        for (int i = 0; i < _session.ChatMessages.Count; i++)
+        {
+            if (string.Equals(_session.ChatMessages[i].Id, clarifyMessage.Id, StringComparison.Ordinal))
+            {
+                clarifyIdx = i;
+                break;
+            }
+        }
+        if (clarifyIdx > 0 && _session.ChatMessages[clarifyIdx - 1] is { Role: "user", ReferenceImages.Count: > 0 } prevUserMsg)
+        {
+            carriedImages = [.. prevUserMsg.ReferenceImages];
+        }
+
+        _session.ActivePlanContinuation = new StudioPendingPlanContinuation(
+            clarifyMessage.Id,
+            phase1Steps,
+            confirmedChecklist,
+            receiptSummary,
+            carriedImages);
+
+        await BeginGenerationAsync(composedPrompt);
+    }
+
+    internal async Task BeginGenerationAsync(
+        string? idea,
+        string? displayPrompt = null,
+        bool isFromInspirationOrTemplate = false)
+    {
+        void CancelPendingContinuationOnEarlyAbort()
+        {
+            if (_session.ActivePlanContinuation is { } pendingCont)
+            {
+                _session.ActivePlanContinuation = null;
+                ReopenClarifyMessageOnAbort(pendingCont);
+            }
+        }
+
+        string? normalizedDisplayPrompt = string.IsNullOrWhiteSpace(displayPrompt) ? null : displayPrompt.Trim();
+        bool isSystemComposed = normalizedDisplayPrompt is not null;
+        bool isPreviewComposer = _session.Page == StudioPage.Preview;
+        IReadOnlyList<StudioReferenceImageAttachment> composerImages = isSystemComposed
+            ? []
+            : (isPreviewComposer ? _session.RefineDraftImages : _session.StartDraftImages);
+
+        string trimmed = isSystemComposed
+            ? (idea?.Trim() ?? string.Empty)
+            : StudioReferenceImageStripBuilder.ResolvePromptForSubmission(
+                _loc,
+                idea,
+                composerImages.Count,
+                isPreviewComposer);
         if (trimmed.Length == 0)
         {
+            CancelPendingContinuationOnEarlyAbort();
             _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty, _loc.T("CustomWidget.Workshop.EmptyIdea"), null);
             return;
         }
@@ -630,7 +785,56 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             _session.IsInPlaceGenerating = false;
         }
 
-        string? normalizedDisplayPrompt = string.IsNullOrWhiteSpace(displayPrompt) ? null : displayPrompt.Trim();
+        StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? directProviderId);
+        if (channel == StudioAiChannelKind.DirectApi)
+        {
+            if (directProviderId is null)
+            {
+                await _shell.ChannelOnboarding.ShowAiConfigDialogInStudioAsync(null, _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh);
+                directProviderId = CustomWidgetWorkshopFlow.ResolveDirectProvider(
+                    CustomWidgetAiGeneratorService.Shared.GetConfiguredProviders(),
+                    _prefs.PreferredAiProviderId);
+                if (directProviderId is null)
+                {
+                    CancelPendingContinuationOnEarlyAbort();
+                    return;
+                }
+            }
+
+            if (!isSystemComposed && composerImages.Count > 0)
+            {
+                StudioVisionGuidanceEvaluation visionEval = StudioReferenceImageStripBuilder.EvaluateVisionGuidance(
+                    StudioAiChannelKind.DirectApi,
+                    directProviderId,
+                    composerImages.Count,
+                    CustomWidgetAiGeneratorService.Shared);
+                if (visionEval.ShouldGateSendOnDirectChannel)
+                {
+                    _shell.ComposerBuilder.PulseActiveComposerVisionGuidance();
+                    NonVisionSendDecision decision =
+                        await StudioReferenceImageStripBuilder.PromptNonVisionSendDecisionAsync(_shell, visionEval);
+                    if (decision == NonVisionSendDecision.OpenAiSettings)
+                    {
+                        CancelPendingContinuationOnEarlyAbort();
+                        await _shell.ChannelOnboarding.ShowAiConfigDialogInStudioAsync(
+                            directProviderId,
+                            _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh);
+                        return;
+                    }
+
+                    if (decision != NonVisionSendDecision.Proceed)
+                    {
+                        CancelPendingContinuationOnEarlyAbort();
+                        return;
+                    }
+
+                    directProviderId = CustomWidgetWorkshopFlow.ResolveDirectProvider(
+                        CustomWidgetAiGeneratorService.Shared.GetConfiguredProviders(),
+                        _prefs.PreferredAiProviderId) ?? directProviderId;
+                }
+            }
+        }
+
         if (_session.Page == StudioPage.Start && normalizedDisplayPrompt is null)
         {
             _session.StartDraftIdea = trimmed;
@@ -642,33 +846,46 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         string? contextJson = _session.CurrentManifestJson;
         _session.InFlightTargetNodeLabel = StudioManifestInspector.FormatPickedNodeDisplayLabel(_session.SelectedTargetNode, _loc, contextJson);
 
-        StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? directProviderId);
         if (channel == StudioAiChannelKind.AgentMcp)
         {
+            _session.ActivePlanContinuation = null;
+            List<StudioReferenceImageAttachment> mcpImages = isSystemComposed ? [] : [.. composerImages];
+            _inFlightReferenceImages = mcpImages;
+            _inFlightImagesFromPreview = isPreviewComposer;
+            if (!isSystemComposed && mcpImages.Count > 0 && !isPreviewComposer)
+            {
+                // Keep ActiveComposerImages populated across Start -> Preview transition so deskbox_get_studio_context exposes them.
+                _session.StartDraftImages.Clear();
+                foreach (StudioReferenceImageAttachment img in mcpImages)
+                {
+                    _session.TryAddComposerImage(img, isPreviewPage: true, out _);
+                }
+                _shell.ComposerBuilder.RefreshActiveComposerImagesChrome();
+            }
+
             await _shell.CommitAndWorkspace.StartAgentMcpFlowAsync(trimmed, contextJson);
             return;
         }
 
-        if (directProviderId is null)
-        {
-            await _shell.ChannelOnboarding.ShowAiConfigDialogInStudioAsync(null, _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh);
-            directProviderId = CustomWidgetWorkshopFlow.ResolveDirectProvider(
-                CustomWidgetAiGeneratorService.Shared.GetConfiguredProviders(),
-                _prefs.PreferredAiProviderId);
-            if (directProviderId is null)
-            {
-                return;
-            }
-        }
-
-        await RunDirectGenerationAsync(directProviderId, trimmed, contextJson, normalizedDisplayPrompt);
+        List<StudioReferenceImageAttachment> directImages = isSystemComposed ? [] : [.. composerImages];
+        await RunDirectGenerationAsync(
+            directProviderId!,
+            trimmed,
+            contextJson,
+            normalizedDisplayPrompt,
+            directImages,
+            isPreviewComposer,
+            isFromInspirationOrTemplate);
     }
 
     private async Task RunDirectGenerationAsync(
         string providerId,
         string prompt,
         string? contextJson,
-        string? displayPrompt = null)
+        string? displayPrompt = null,
+        IReadOnlyList<StudioReferenceImageAttachment>? attachedImages = null,
+        bool fromPreviewComposer = true,
+        bool isFromInspirationOrTemplate = false)
     {
         CancelGeneration();
         var cts = new CancellationTokenSource();
@@ -678,6 +895,23 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         _session.PendingPrompt = prompt;
         _session.PendingDisplayPrompt = normalizedDisplayPrompt;
 
+        IReadOnlyList<StudioReferenceImageAttachment> effectiveAttachedImages = attachedImages is { Count: > 0 }
+            ? [.. attachedImages]
+            : [];
+        _inFlightReferenceImages = effectiveAttachedImages;
+        _inFlightImagesFromPreview = fromPreviewComposer;
+        if (effectiveAttachedImages.Count > 0)
+        {
+            _session.ClearComposerImages(fromPreviewComposer);
+            _shell.ComposerBuilder.RefreshActiveComposerImagesChrome();
+        }
+
+        StudioPendingPlanContinuation? continuation = _session.ActivePlanContinuation;
+        if (effectiveAttachedImages.Count == 0 &&
+            continuation?.CarriedReferenceImages is { Count: > 0 } carriedImages)
+        {
+            effectiveAttachedImages = [.. carriedImages];
+        }
         string? effectiveContextJson = contextJson;
         string? currentLogicJs = _session.CurrentLogicJs;
         CustomWidgetLocaleCatalog? currentLocales = _session.CurrentLocales;
@@ -690,6 +924,21 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             .FilterAndClampRecentMessages(_session.ChatMessages, maxMessages: 8)
             .ToList();
         IReadOnlyList<string> effectivePinnedCapabilities = _session.ResolveEffectivePinnedCapabilitiesForPrompt(prompt);
+        bool hasPriorClarifyTurn = _session.ChatMessages.Any(
+            static m => string.Equals(m.Kind, "clarify", StringComparison.OrdinalIgnoreCase));
+        bool effectiveFromInspirationOrTemplate = isFromInspirationOrTemplate ||
+            (!string.IsNullOrWhiteSpace(_session.SelectedStarterPromptText) &&
+             prompt.Contains(_session.SelectedStarterPromptText, StringComparison.Ordinal));
+        _session.SelectedStarterPromptText = null;
+        bool shouldRequestPlanConfirmation = StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+            prompt,
+            hasExistingManifest: !string.IsNullOrWhiteSpace(effectiveContextJson),
+            targetNodePath: targetNodePromptCtx,
+            isSystemOrRepairPrompt: !string.IsNullOrWhiteSpace(normalizedDisplayPrompt),
+            isConfirmedContinuation: continuation is not null,
+            hasPriorClarifyTurn: hasPriorClarifyTurn,
+            hasReferenceImages: effectiveAttachedImages.Count > 0,
+            isFromInspirationOrTemplate: effectiveFromInspirationOrTemplate);
 
         ResolvedAiInvocation baseResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
         AiProviderCredentialEntry? credEntry = CustomWidgetAiCredentialStore.Shared.Get(baseResolved.Preset.Id);
@@ -708,17 +957,18 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         _session.WaitingKind = WaitingKind.Direct;
         _session.IsInPlaceGenerating = true;
-        _session.InFlightStage = AiGenerationStage.Connecting;
+        _session.InFlightStage = continuation is not null ? AiGenerationStage.GeneratingJson : AiGenerationStage.Connecting;
         _session.InFlightDetectedWidgetName = string.Empty;
         _shell.ChatPanel.DirectActiveProviderName = resolved.Preset.DisplayName;
         _shell.ChatPanel.DirectActiveModelName = resolved.Model;
         _shell.ChatPanel.DirectStartTickMs = Environment.TickCount64;
         _shell.ChatPanel.DirectLastCharTotal = 0;
         _shell.ChatPanel.DirectLastTokenTotal = 0;
-        _shell.ChatPanel.DirectThinkingCollapsedByUser = true;
-        _shell.ChatPanel.InFlightTraceSteps = [];
-        _shell.ChatPanel.ChatStickToBottom = true;
-        _shell.ChatPanel.ThinkingStickToBottom = true;
+        _shell.ChatPanel.InFlightTraceSteps = continuation?.Phase1Steps ?? [];
+        if (_shell.ChatPanel.HealthRepair.ActiveRepairRound <= 1)
+        {
+            _shell.ChatPanel.ChatStickToBottom = true;
+        }
 
         if (_shell.PageInfoBar is not null)
         {
@@ -737,7 +987,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
         else
         {
-            if (normalizedDisplayPrompt is null && _shell.ChatPanel.RefineTextBox is not null)
+            if (normalizedDisplayPrompt is null && continuation is null && _shell.ChatPanel.RefineTextBox is not null)
             {
                 _shell.ChatPanel.RefineTextBox.Text = string.Empty;
                 _session.RefineDraftIdea = string.Empty;
@@ -747,14 +997,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         StartWaitingElapsedTimer(() =>
         {
-            if (_shell.ChatPanel.DirectStatsBadgeText is not null)
-            {
-                TimeSpan elapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _shell.ChatPanel.DirectStartTickMs));
-                _shell.ChatPanel.DirectStatsBadgeText.Text = _shell.ChatPanel.FormatDirectStatsText(
-                    _shell.ChatPanel.DirectActiveModelName,
-                    elapsed,
-                    _shell.ChatPanel.DirectLastTokenTotal);
-            }
+            _shell.ChatPanel.RefreshDirectElapsedTick();
         });
 
         (int defaultWidgetWidth, int defaultWidgetHeight) = _hostBridge.GetDefaultWidgetSize();
@@ -805,7 +1048,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 defaultWidgetHeight: defaultWidgetHeight,
                 existingSampleDataJson: _session.PreviewSampleDataJson,
                 thinkingOverride: uiThinkingOverride,
-                sessionCapabilityPackIds: _session.GetSortedLoadedCapabilityPackIds());
+                sessionCapabilityPackIds: _session.GetSortedLoadedCapabilityPackIds(),
+                referenceImages: effectiveAttachedImages.Count > 0 ? effectiveAttachedImages : null,
+                requirePlanConfirmation: shouldRequestPlanConfirmation,
+                seedSteps: continuation?.Phase1Steps);
 
             if (result.DiscoveredCapabilityPackIds is { Count: > 0 })
             {
@@ -846,19 +1092,25 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             if (result.Success && !string.IsNullOrWhiteSpace(result.Kind) &&
                 !string.Equals(result.Kind, "edit", StringComparison.OrdinalIgnoreCase))
             {
+                _session.ActivePlanContinuation = null;
+                _inFlightReferenceImages = [];
                 bool resultSystemComposed = !string.IsNullOrWhiteSpace(normalizedDisplayPrompt);
-                string userVisibleText = resultSystemComposed
-                    ? normalizedDisplayPrompt!
-                    : prompt;
-                _session.AppendChatMessage(new StudioChatMessage
+                if (continuation is null)
                 {
-                    Id = $"msg-u-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
-                    Role = "user",
-                    Kind = resultSystemComposed ? StudioContextCompactor.RepairMessageKind : "prompt",
-                    Text = userVisibleText,
-                    TargetNodePath = targetNodePath,
-                    TargetNodeLabel = targetNodeLabel
-                });
+                    string userVisibleText = resultSystemComposed
+                        ? normalizedDisplayPrompt!
+                        : prompt;
+                    _session.AppendChatMessage(new StudioChatMessage
+                    {
+                        Id = $"msg-u-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
+                        Role = "user",
+                        Kind = resultSystemComposed ? StudioContextCompactor.RepairMessageKind : "prompt",
+                        Text = userVisibleText,
+                        TargetNodePath = targetNodePath,
+                        TargetNodeLabel = targetNodeLabel,
+                        ReferenceImages = resultSystemComposed ? [] : effectiveAttachedImages
+                    });
+                }
                 bool isConsultOrUnsupported =
                     string.Equals(result.Kind, "answer", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(result.Kind, "unsupported", StringComparison.OrdinalIgnoreCase);
@@ -866,7 +1118,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     _session.MergeTurnBriefUpdates(
                         result.BriefUpdates,
                         null,
-                        (resultSystemComposed || isConsultOrUnsupported) ? null : prompt);
+                        (resultSystemComposed || isConsultOrUnsupported || continuation is not null) ? null : prompt);
                 List<StudioActionChip> resultChips = [];
                 string resultReply = result.Reply;
                 if (deferredBriefReset)
@@ -890,7 +1142,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     ThinkingText = string.IsNullOrWhiteSpace(result.ThinkingText) ? null : result.ThinkingText,
                     Suggestions = result.Suggestions,
                     ActionChips = resultChips,
-                    ClarifyQuestions = result.ClarifyQuestions ?? []
+                    ClarifyQuestions = result.ClarifyQuestions ?? [],
+                    PlanChecklist = result.PlanChecklist ?? []
                 });
                 _session.SelectedTargetNode = null;
                 if (_shell.StageViewport.PreviewContent is not null)
@@ -902,7 +1155,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 _session.PendingDisplayPrompt = null;
                 _session.PersistActiveDraftIfDirty();
 
-                if (_session.Page == StudioPage.Preview && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson))
+                if (_session.Page == StudioPage.Preview && _shell.ChatPanel.ChatStreamPanel is not null)
                 {
                     _shell.ChatPanel.RefreshInPlaceGenerationChrome();
                     _shell.ChatPanel.RefreshBriefButtonChrome();
@@ -920,6 +1173,16 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 !string.IsNullOrWhiteSpace(result.ManifestJson) &&
                 result.ParseResult is { Manifest: not null })
             {
+                _session.ActivePlanContinuation = null;
+                _inFlightReferenceImages = [];
+                if (continuation is not null)
+                {
+                    _session.ChatMessages.RemoveAll(m =>
+                        string.Equals(m.Id, continuation.ClarifyMessageId, StringComparison.Ordinal));
+                }
+                IReadOnlyList<string> effectiveChecklist = result.PlanChecklist is { Count: > 0 }
+                    ? result.PlanChecklist
+                    : (continuation?.ConfirmedChecklist ?? []);
                 string? nextLogicJs = CustomWidgetAiGeneratorService.ResolveEffectiveLogicJs(
                     currentLogicJs,
                     result.LogicJsPatchMode,
@@ -928,7 +1191,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 ApplyValidatedEditTurn(
                     result.ManifestJson,
                     result.ParseResult,
-                    prompt,
+                    continuation is not null ? null : prompt,
                     replyText: result.Reply,
                     changeSummary: result.ChangeSummary,
                     briefUpdates: result.BriefUpdates,
@@ -949,7 +1212,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     executionSteps: completedTurnSteps,
                     displayPrompt: normalizedDisplayPrompt,
                     thinkingText: result.ThinkingText,
-                    limitationNote: result.LimitationNote);
+                    limitationNote: result.LimitationNote,
+                    referenceImages: effectiveAttachedImages,
+                    suppressUserPromptMessage: continuation is not null,
+                    planChecklist: effectiveChecklist);
                 return;
             }
 
@@ -990,6 +1256,19 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
     }
 
+    private void ReopenClarifyMessageOnAbort(StudioPendingPlanContinuation abortedCont)
+    {
+        for (int i = 0; i < _session.ChatMessages.Count; i++)
+        {
+            if (string.Equals(_session.ChatMessages[i].Id, abortedCont.ClarifyMessageId, StringComparison.Ordinal))
+            {
+                _session.ChatMessages[i] = _session.ChatMessages[i] with { SubmittedSummary = null };
+                _session.PersistActiveDraftIfDirty();
+                break;
+            }
+        }
+    }
+
     private void HandleDirectGenerationFailure(
         string providerId,
         string prompt,
@@ -997,6 +1276,13 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         string? displayPrompt = null,
         StudioTurnResult? failedResult = null)
     {
+        StudioPendingPlanContinuation? abortedContinuation = _session.ActivePlanContinuation;
+        _session.ActivePlanContinuation = null;
+        if (abortedContinuation is not null)
+        {
+            ReopenClarifyMessageOnAbort(abortedContinuation);
+        }
+
         _session.InFlightTargetNodeLabel = null;
         _session.InFlightDetectedWidgetName = string.Empty;
 
@@ -1011,7 +1297,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             hasRepairableDraft = true;
         }
 
-        bool canRestoreToComposer = string.IsNullOrWhiteSpace(displayPrompt);
+        bool canRestoreToComposer = string.IsNullOrWhiteSpace(displayPrompt) && abortedContinuation is null;
         _session.PendingPrompt = string.Empty;
         _session.PendingDisplayPrompt = null;
 
@@ -1021,11 +1307,13 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             _session.LiveRuntimeScriptErrorLine = null;
             if (canRestoreToComposer)
             {
+                RestoreInFlightImagesOnAbort(toPreviewPage: false);
                 _session.StartDraftIdea = prompt;
                 _shell.StartGallery.ShowStartPage(prompt);
             }
             else
             {
+                _inFlightReferenceImages = [];
                 _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
             }
 
@@ -1035,8 +1323,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         if (canRestoreToComposer)
         {
-            _session.RefineDraftIdea = prompt;
             RestorePromptToComposerAfterFailure(prompt);
+            RestoreInFlightImagesOnAbort(toPreviewPage: true);
+        }
+        else
+        {
+            _inFlightReferenceImages = [];
         }
 
         _shell.StageViewport.RevertUncommittedProgressivePreview();
@@ -1046,8 +1338,15 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
     private void RestorePromptToComposerAfterFailure(string prompt)
     {
-        if (_shell.ChatPanel.RefineTextBox is not null && string.IsNullOrWhiteSpace(_shell.ChatPanel.RefineTextBox.Text))
+        if (_shell.ChatPanel.RefineTextBox is null)
         {
+            _session.RefineDraftIdea = prompt;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_shell.ChatPanel.RefineTextBox.Text))
+        {
+            _session.RefineDraftIdea = prompt;
             _shell.ChatPanel.RefineTextBox.Text = prompt;
             _shell.ChatPanel.RefineTextBox.SelectionStart = _shell.ChatPanel.RefineTextBox.Text.Length;
         }
@@ -1055,7 +1354,14 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
     internal void RestoreAfterCancelledInPlaceWait()
     {
-        bool canRestore = string.IsNullOrWhiteSpace(_session.PendingDisplayPrompt);
+        StudioPendingPlanContinuation? abortedContinuation = _session.ActivePlanContinuation;
+        _session.ActivePlanContinuation = null;
+        if (abortedContinuation is not null)
+        {
+            ReopenClarifyMessageOnAbort(abortedContinuation);
+        }
+
+        bool canRestore = string.IsNullOrWhiteSpace(_session.PendingDisplayPrompt) && abortedContinuation is null;
         string restoredPrompt = canRestore
             ? (!string.IsNullOrWhiteSpace(_session.PendingPrompt) ? _session.PendingPrompt : _session.StartDraftIdea)
             : _session.StartDraftIdea;
@@ -1069,6 +1375,19 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         {
             _session.LiveRuntimeScriptError = null;
             _session.LiveRuntimeScriptErrorLine = null;
+            if (canRestore)
+            {
+                if (_session.WaitingKind == WaitingKind.AgentMcp && !_inFlightImagesFromPreview)
+                {
+                    _session.RefineDraftImages.Clear();
+                }
+                RestoreInFlightImagesOnAbort(toPreviewPage: false);
+            }
+            else
+            {
+                _inFlightReferenceImages = [];
+            }
+
             _session.StartDraftIdea = restoredPrompt;
             _shell.StartGallery.ShowStartPage(restoredPrompt);
             return;
@@ -1076,13 +1395,16 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         if (!string.IsNullOrWhiteSpace(refineRestore))
         {
-            _session.RefineDraftIdea = refineRestore;
-            if (_shell.ChatPanel.RefineTextBox is not null &&
-                string.IsNullOrWhiteSpace(_shell.ChatPanel.RefineTextBox.Text))
-            {
-                _shell.ChatPanel.RefineTextBox.Text = refineRestore;
-                _shell.ChatPanel.RefineTextBox.SelectionStart = _shell.ChatPanel.RefineTextBox.Text.Length;
-            }
+            RestorePromptToComposerAfterFailure(refineRestore);
+        }
+
+        if (canRestore)
+        {
+            RestoreInFlightImagesOnAbort(toPreviewPage: true);
+        }
+        else
+        {
+            _inFlightReferenceImages = [];
         }
 
         _shell.StageViewport.RevertUncommittedProgressivePreview();
@@ -1096,10 +1418,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         string? displayPrompt = null,
         bool hasRepairableDraft = false)
     {
-        var actionsRow = new StackPanel
+        var actionsRow = new CustomWidgetWrapPanel
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            HorizontalSpacing = 8,
+            VerticalSpacing = 6,
             Margin = new Thickness(0, 0, 0, 10)
         };
 
@@ -1109,6 +1431,42 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             repairBtn.CornerRadius = new CornerRadius(6);
             repairBtn.Style = StudioUiPrimitives.AccentButtonStyle();
             actionsRow.Children.Add(repairBtn);
+        }
+
+        bool canQuickDisableThinking = false;
+        if (!string.IsNullOrWhiteSpace(providerId) &&
+            StudioUxInteractionHelper.IsThinkingOrTimeoutFailure(errorDetail, _loc))
+        {
+            ResolvedAiInvocation activeResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
+            AiProviderCredentialEntry? cred = CustomWidgetAiCredentialStore.Shared.Get(activeResolved.Preset.Id);
+            canQuickDisableThinking = StudioUxInteractionHelper.CanDisableThinkingForRetry(
+                activeResolved.Preset,
+                activeResolved.Model,
+                activeResolved.ThinkingMode,
+                cred?.FetchedModels);
+            if (canQuickDisableThinking)
+            {
+                string activePresetId = activeResolved.Preset.Id;
+                var disableThinkingRetryBtn = new Button
+                {
+                    Content = _loc.T("CustomWidget.Workshop.Direct.RetryWithoutThinking"),
+                    CornerRadius = new CornerRadius(6),
+                    Style = !hasRepairableDraft ? StudioUiPrimitives.AccentButtonStyle() : null
+                };
+                disableThinkingRetryBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
+                    _shell,
+                    "DirectErrorRetryWithoutThinking",
+                    () =>
+                    {
+                        CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(
+                            activePresetId,
+                            thinkingMode: DeskBoxAiService.ToThinkingWireValue(AiThinkingMode.Disabled));
+                        DeskBoxAiService.Shared.ClearRouteFallbacks();
+                        _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
+                        return BeginGenerationAsync(prompt, displayPrompt);
+                    });
+                actionsRow.Children.Add(disableThinkingRetryBtn);
+            }
         }
 
         var retryBtn = new Button
@@ -1146,11 +1504,10 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                 }));
         actionsRow.Children.Add(configBtn);
 
-        string messageKey = StudioManifestInspector.ClassifyDirectErrorMessageKey(errorDetail);
         _shell.ShowPageMessage(
             InfoBarSeverity.Error,
             string.Empty,
-            _loc.Format(messageKey, errorDetail),
+            StudioUxInteractionHelper.FormatDirectFailureMessage(_loc, errorDetail),
             action: null,
             extraContent: actionsRow);
     }

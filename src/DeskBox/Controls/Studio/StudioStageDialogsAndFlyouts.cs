@@ -394,16 +394,16 @@ internal sealed class StudioStageDialogsAndFlyouts
         var widthBox = new NumberBox
         {
             Header = _loc.T("CustomWidget.Workshop.CoCreate.SizeWidth"),
-            Minimum = 200,
-            Maximum = 640,
+            Minimum = SettingsService.MinWidgetWidth,
+            Maximum = 1200,
             SmallChange = 10,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
         };
         var heightBox = new NumberBox
         {
             Header = _loc.T("CustomWidget.Workshop.CoCreate.SizeHeight"),
-            Minimum = 140,
-            Maximum = 720,
+            Minimum = SettingsService.MinWidgetHeight,
+            Maximum = 1200,
             SmallChange = 10,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
         };
@@ -438,8 +438,8 @@ internal sealed class StudioStageDialogsAndFlyouts
         };
         applyBtn.Click += (_, _) =>
         {
-            int w = double.IsNaN(widthBox.Value) ? 320 : Math.Clamp((int)Math.Round(widthBox.Value), 200, 640);
-            int h = double.IsNaN(heightBox.Value) ? 260 : Math.Clamp((int)Math.Round(heightBox.Value), 140, 720);
+            int w = double.IsNaN(widthBox.Value) ? 320 : Math.Clamp((int)Math.Round(widthBox.Value), (int)SettingsService.MinWidgetWidth, 1200);
+            int h = double.IsNaN(heightBox.Value) ? 260 : Math.Clamp((int)Math.Round(heightBox.Value), (int)SettingsService.MinWidgetHeight, 1200);
             flyout.Hide();
             _shell.ApplyZeroTokenMetadataEdit(newSize: new CustomWidgetSizeSpec { Width = w, Height = h });
         };

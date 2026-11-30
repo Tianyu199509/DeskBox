@@ -1239,20 +1239,21 @@ public sealed class SearchEngineService : IDisposable
             return false;
         }
 
-        ReadOnlySpan<char> querySpan = query.AsSpan();
-        ReadOnlySpan<char> primary = (clip.TextContent ?? clip.Summary ?? string.Empty).AsSpan();
+        string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
+        ReadOnlySpan<char> querySpan = foldedQuery.AsSpan();
+        ReadOnlySpan<char> primary = SettingsSearchMatcher.FoldTurkishI(clip.TextContent ?? clip.Summary ?? string.Empty).AsSpan();
         if (!primary.IsEmpty && primary.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        ReadOnlySpan<char> urlTitle = (clip.UrlTitle ?? string.Empty).AsSpan();
+        ReadOnlySpan<char> urlTitle = SettingsSearchMatcher.FoldTurkishI(clip.UrlTitle ?? string.Empty).AsSpan();
         if (!urlTitle.IsEmpty && urlTitle.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        ReadOnlySpan<char> note = (clip.Note ?? string.Empty).AsSpan();
+        ReadOnlySpan<char> note = SettingsSearchMatcher.FoldTurkishI(clip.Note ?? string.Empty).AsSpan();
         if (!note.IsEmpty && note.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -2147,9 +2148,10 @@ public sealed class SearchEngineService : IDisposable
             }
             else
             {
-                bool titleMatches = document.Title.Contains(query, StringComparison.OrdinalIgnoreCase);
-                bool bodyMatches = document.BodyText?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
-                bool auxiliaryMatches = document.AuxiliaryText?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+                string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
+                bool titleMatches = SettingsSearchMatcher.FoldTurkishI(document.Title).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase);
+                bool bodyMatches = document.BodyText is not null && SettingsSearchMatcher.FoldTurkishI(document.BodyText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase);
+                bool auxiliaryMatches = document.AuxiliaryText is not null && SettingsSearchMatcher.FoldTurkishI(document.AuxiliaryText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase);
 
                 score = 1;
                 if (titleMatches)
@@ -2375,10 +2377,13 @@ public sealed class SearchEngineService : IDisposable
             }
 
             int matchScore = SettingsSearchMatcher.GetScore(effectiveQuery, name, string.Empty, id);
-            if (name.Contains(effectiveQuery, StringComparison.OrdinalIgnoreCase) ||
+            bool nameMatches = SettingsSearchMatcher.FoldTurkishI(name).Contains(
+                SettingsSearchMatcher.FoldTurkishI(effectiveQuery),
+                StringComparison.OrdinalIgnoreCase);
+            if (nameMatches ||
                 matchScore != SettingsSearchMatcher.NoMatch)
             {
-                double baseScore = name.Contains(effectiveQuery, StringComparison.OrdinalIgnoreCase)
+                double baseScore = nameMatches
                     ? ComputeTextRelevance(name, effectiveQuery) + 8
                     : SettingsSearchMatcher.ConvertMatchScoreToSearchRelevance(matchScore) + 4;
                 results.Add(new SearchResultItem
@@ -2597,17 +2602,19 @@ public sealed class SearchEngineService : IDisposable
 
     private static double ComputeTextRelevance(string text, string query)
     {
-        if (text.Equals(query, StringComparison.OrdinalIgnoreCase))
+        string foldedText = SettingsSearchMatcher.FoldTurkishI(text);
+        string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
+        if (foldedText.Equals(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return 100;
         }
 
-        if (text.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+        if (foldedText.StartsWith(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return 80;
         }
 
-        if (text.Contains(query, StringComparison.OrdinalIgnoreCase))
+        if (foldedText.Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return 50;
         }

@@ -516,9 +516,10 @@ public partial class App
         }
 
         int delaySeconds = s_heavyOperationDeepCleanupRetryDelaysSeconds[attempt - 1];
-        if (isCooldownDeferral && delaySeconds < 15)
+        if (isCooldownDeferral)
         {
-            delaySeconds = 15;
+            int remainingCooldownSeconds = (int)Math.Ceiling(MemoryReclaimer.GetRemainingCooldown().TotalSeconds) + 1;
+            delaySeconds = Math.Max(delaySeconds, Math.Max(15, remainingCooldownSeconds));
         }
 
         int retryGen = Interlocked.Increment(ref s_heavyOperationDeepCleanupRetryGeneration);

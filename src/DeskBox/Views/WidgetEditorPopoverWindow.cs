@@ -79,6 +79,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
     private readonly RightTappedEventHandler _rightTappedHandler;
     private readonly Dictionary<Popup, EventHandler<object>> _watchedChildPopups = [];
     private readonly HashSet<DependencyObject> _imeTrackedControls = [];
+    private WindowWheelAndFocusGuard? _wheelAndFocusGuard;
 
     private FlyoutBridgeBandPromoter? _bridgeBandPromoter;
     private DispatcherQueueTimer? _textInputHostWatchTimer;
@@ -103,8 +104,25 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
     private long _shownAtTickMs;
     private int _activeCompositionCount;
     private long _lastCompositionEndedTickMs = -10_000;
+    private bool _suppressDeactivationDismiss;
+    private int _modalPickerSuppressionCount;
+    private bool _closeOnNextDeactivate;
 
-    public bool SuppressDeactivationDismiss { get; set; }
+    public bool SuppressDeactivationDismiss
+    {
+        get => _suppressDeactivationDismiss || _modalPickerSuppressionCount > 0;
+        set => _suppressDeactivationDismiss = value;
+    }
+
+    private sealed class ModalPickerScopeLease(WidgetEditorPopoverWindow owner) : IDisposable
+    {
+        private WidgetEditorPopoverWindow? _owner = owner;
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _owner, null)?.SetModalPickerActive(false);
+        }
+    }
 
     public WidgetEditorPopoverWindow(
         IntPtr ownerWindowHandle,
@@ -162,6 +180,11 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         _hostRoot.GotFocus += HostRoot_GotFocus;
 
         Content = _hostRoot;
+        _wheelAndFocusGuard = WindowWheelAndFocusGuard.Attach(
+            this,
+            WindowHandle,
+            () => _hostRoot,
+            shouldSuppressActivateFocus: () => !IsShown);
 
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
@@ -177,22 +200,108 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
 
     internal bool IsShown => !_isClosed && !_isClosing && _isShown;
 
-    internal static bool IsActivePopoverWindow(IntPtr windowHandle)
+    internal static bool IsActivePopoverWindow(IntPtr windowHandle) =>
+        TryFindShownByHandle(windowHandle) is not null;
+
+    internal static WidgetEditorPopoverWindow? TryFindShownByHandle(IntPtr windowHandle)
     {
         if (windowHandle == IntPtr.Zero || s_activePopovers.Count == 0)
         {
-            return false;
+            return null;
         }
 
         foreach (WidgetEditorPopoverWindow popover in s_activePopovers)
         {
             if (popover.IsShown && popover.WindowHandle == windowHandle)
             {
-                return true;
+                return popover;
             }
         }
 
-        return false;
+        return null;
+    }
+
+    internal static WidgetEditorPopoverWindow? TryFindShownByElement(DependencyObject? element)
+    {
+        IntPtr hwnd = ResolveOwnerWindowHandle(element as FrameworkElement);
+        return TryFindShownByHandle(hwnd);
+    }
+
+    internal static WidgetEditorPopoverWindow? TryFindTopmostShownForOwner(IntPtr ownerOrPopoverHwnd)
+    {
+        if (ownerOrPopoverHwnd == IntPtr.Zero || s_activePopovers.Count == 0)
+        {
+            return null;
+        }
+
+        if (TryFindShownByHandle(ownerOrPopoverHwnd) is { } direct)
+        {
+            return direct;
+        }
+
+        WidgetEditorPopoverWindow? match = null;
+        foreach (WidgetEditorPopoverWindow popover in s_activePopovers)
+        {
+            if (popover.IsShown && popover._ownerWindowHandle == ownerOrPopoverHwnd)
+            {
+                match = popover;
+            }
+        }
+
+        return match;
+    }
+
+    internal IDisposable BeginModalPickerScope()
+    {
+        SetModalPickerActive(true);
+        return new ModalPickerScopeLease(this);
+    }
+
+    internal void SetModalPickerActive(bool active)
+    {
+        if (active)
+        {
+            _modalPickerSuppressionCount++;
+            return;
+        }
+
+        if (_modalPickerSuppressionCount > 0)
+        {
+            _modalPickerSuppressionCount--;
+        }
+
+        if (_modalPickerSuppressionCount > 0 || _suppressDeactivationDismiss || !IsShown)
+        {
+            return;
+        }
+
+        long sessionId = _showSessionId;
+        ActivateInput();
+        UiDispatch.PostAfterCallback(() =>
+        {
+            if (!IsShown || sessionId != _showSessionId || SuppressDeactivationDismiss)
+            {
+                return;
+            }
+
+            if (Win32Helper.GetForegroundWindow() != WindowHandle)
+            {
+                ReconcilePostDeactivation(sessionId, deactivationCursor: null);
+            }
+        });
+    }
+
+    internal void HandoffToExternalDialogAndClose()
+    {
+        if (!IsShown)
+        {
+            return;
+        }
+
+        _closeOnNextDeactivate = true;
+        _suppressDeactivationDismiss = true;
+        SetCloaked(true);
+        _ = Win32Helper.AllowSetForegroundWindow(0xFFFF_FFFFu);
     }
 
     internal static bool HasOpenPopoverForOwner(IntPtr ownerWindowHandle)
@@ -715,6 +824,8 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         NotifyPopoverClosedOnce();
 
         ReleaseAndDisposeBackdrops();
+        _wheelAndFocusGuard?.Dispose();
+        _wheelAndFocusGuard = null;
         _scrollViewer.Content = null;
         _content = null;
         _anchor = null;
@@ -1189,6 +1300,13 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
             return;
         }
 
+        if (_closeOnNextDeactivate)
+        {
+            _closeOnNextDeactivate = false;
+            ClosePopover(restoreOwnerForeground: false);
+            return;
+        }
+
         if (SuppressDeactivationDismiss)
         {
             return;
@@ -1655,6 +1773,8 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         }
 
         ReleaseAndDisposeBackdrops();
+        _wheelAndFocusGuard?.Dispose();
+        _wheelAndFocusGuard = null;
         _scrollViewer.Content = null;
         _content = null;
         _anchor = null;

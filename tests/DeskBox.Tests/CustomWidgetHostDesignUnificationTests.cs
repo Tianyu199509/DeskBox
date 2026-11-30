@@ -103,11 +103,13 @@ public sealed class CustomWidgetHostDesignUnificationTests
             Assert.Equal(16.0, renderer.MetricFontSize);
             Assert.Equal(21.0, renderer.HeroFontSize);
 
-            Assert.Equal(10.5, renderer.SnapLegacyFontSizeToHostTier(9.0));
-            Assert.Equal(11.5, renderer.SnapLegacyFontSizeToHostTier(12.0));
-            Assert.Equal(12.5, renderer.SnapLegacyFontSizeToHostTier(14.0));
-            Assert.Equal(16.0, renderer.SnapLegacyFontSizeToHostTier(18.0));
-            Assert.Equal(21.0, renderer.SnapLegacyFontSizeToHostTier(28.0));
+            Assert.Equal(9.0, renderer.SnapLegacyFontSizeToHostTier(9.0));
+            Assert.Equal(12.0, renderer.SnapLegacyFontSizeToHostTier(12.0));
+            Assert.Equal(14.0, renderer.SnapLegacyFontSizeToHostTier(14.0));
+            Assert.Equal(18.0, renderer.SnapLegacyFontSizeToHostTier(18.0));
+            Assert.Equal(28.0, renderer.SnapLegacyFontSizeToHostTier(28.0));
+            Assert.Equal(6.0, renderer.SnapLegacyFontSizeToHostTier(4.0));
+            Assert.Equal(96.0, renderer.SnapLegacyFontSizeToHostTier(120.0));
 
             Assert.Equal("74%", CustomWidgetNativeRenderer.FormatStatValueWithUnit("74", "%"));
             Assert.Equal("74%", CustomWidgetNativeRenderer.FormatStatValueWithUnit("74%", "%"));

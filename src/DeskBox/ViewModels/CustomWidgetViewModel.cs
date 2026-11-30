@@ -33,10 +33,71 @@ public sealed record CustomWidgetScriptRuntimeError(
     string? Arg = null,
     long TimestampUtcTicks = 0);
 
+public sealed record CustomWidgetWindowResizeRequest(
+    double? WidthDip = null,
+    double? HeightDip = null,
+    bool FitHeightToContent = false,
+    bool ClearAutoSizePause = false,
+    bool IsDeclarativeAutoSizePass = false);
+
 public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposable
 {
     public const string TemplateMetadataKey = "custom.templateId";
+    public const string AutoSizeHeightPausedMetadataKey = "custom.autoSizeHeightPaused";
     internal const string TrustedExternalTargetsSettingKey = "__trustedTargets";
+
+    public event Action<CustomWidgetWindowResizeRequest>? WindowResizeRequested;
+
+    public bool IsAutoSizeHeightPaused =>
+        Config.Metadata.TryGetValue(AutoSizeHeightPausedMetadataKey, out string? raw) &&
+        string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+    public void SetAutoSizeHeightPaused(bool paused, bool persist = true)
+    {
+        bool changed;
+        if (paused)
+        {
+            changed = !IsAutoSizeHeightPaused;
+            Config.Metadata[AutoSizeHeightPausedMetadataKey] = "true";
+        }
+        else
+        {
+            changed = Config.Metadata.Remove(AutoSizeHeightPausedMetadataKey);
+        }
+
+        if (changed && persist && !_isPreviewOnly && _settingsService is not null)
+        {
+            _settingsService.UpdateWidget(Config, notifySubscribers: false);
+            _settingsService.SaveDebounced(notifySubscribers: false);
+        }
+    }
+
+    public void RequestWindowResize(CustomWidgetWindowResizeRequest request)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        if (request.ClearAutoSizePause)
+        {
+            SetAutoSizeHeightPaused(false, persist: true);
+        }
+
+        if (_dispatcherQueue is { } dq && !dq.HasThreadAccess)
+        {
+            dq.TryEnqueue(() =>
+            {
+                if (!_isDisposed)
+                {
+                    WindowResizeRequested?.Invoke(request);
+                }
+            });
+            return;
+        }
+
+        WindowResizeRequested?.Invoke(request);
+    }
 
     private readonly CustomWidgetDataStore _store;
     private readonly LocalizationService _localizationService;
@@ -2721,14 +2782,37 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         IReadOnlyList<string> filePaths,
         IReadOnlyList<CustomWidgetActionSpec> nodeDropActions,
         bool forceCopyToPortableStore = false,
-        string? nodeDropMode = null) =>
-        _dropZoneCoordinator.HandleDropZoneFilesAsync(filePaths, nodeDropActions, forceCopyToPortableStore, nodeDropMode);
+        string? nodeDropMode = null,
+        string? nodeAcceptSpec = null) =>
+        _dropZoneCoordinator.HandleDropZoneFilesAsync(filePaths, nodeDropActions, forceCopyToPortableStore, nodeDropMode, nodeAcceptSpec);
     public Task<bool> HandleStructuredDropAsync(
         CustomWidgetStructuredDropPayload payload,
         IReadOnlyList<CustomWidgetActionSpec>? nodeDropActions = null,
         string? nodeDropMode = null,
         string? nodeAcceptSpec = null) =>
         _dropZoneCoordinator.HandleStructuredDropAsync(payload, nodeDropActions, nodeDropMode, nodeAcceptSpec);
+    internal bool CanAcceptExternalDataPackage(
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView,
+        Windows.ApplicationModel.DataTransfer.DataPackageOperation allowedOperations,
+        out Windows.ApplicationModel.DataTransfer.DataPackageOperation negotiatedOperation) =>
+        _dropZoneCoordinator.CanAcceptExternalDataPackage(dataView, allowedOperations, out negotiatedOperation);
+    internal Task<(bool Handled, bool WasFileDrop)> ImportExternalDataPackageAsync(
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView) =>
+        _dropZoneCoordinator.ImportExternalDataPackageAsync(dataView);
+    internal bool AllowsAnyTextDrop() => _dropZoneCoordinator.AllowsAnyTextDrop();
+    internal Task<bool> ImportDefaultDroppedTextAsync(string text, bool isUrl) =>
+        _dropZoneCoordinator.ImportDefaultDroppedTextAsync(text, isUrl);
+    internal static bool CanManifestAcceptDataPackage(
+        CustomWidgetManifest? manifest,
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView,
+        Windows.ApplicationModel.DataTransfer.DataPackageOperation allowedOperations,
+        out Windows.ApplicationModel.DataTransfer.DataPackageOperation negotiatedOperation) =>
+        CustomWidgetDropZoneCoordinator.CanManifestAcceptDataPackage(
+            manifest,
+            dataView,
+            allowedOperations,
+            string.Equals(manifest?.OnDrop?.Mode, "link", StringComparison.OrdinalIgnoreCase),
+            out negotiatedOperation);
     internal static bool DoesManifestAcceptFileDrops(CustomWidgetManifest? manifest) =>
         CustomWidgetDropZoneCoordinator.DoesManifestAcceptFileDrops(manifest);
     internal static bool DoesManifestJsonAcceptFileDrops(string? rawJson) =>

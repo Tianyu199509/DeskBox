@@ -262,6 +262,12 @@ public partial class SettingsViewModel
         !IsDownloadingUpdate &&
         !string.IsNullOrWhiteSpace(_appUpdateService.LastDownloadedInstallerPath) &&
         File.Exists(_appUpdateService.LastDownloadedInstallerPath);
+    public bool CanRetryMissingUpdateDownload =>
+        IsDirectInstallerUpdateDelivery &&
+        _availableUpdateManifest is not null &&
+        !IsUpdateDownloaded &&
+        !IsCheckingForUpdates &&
+        !IsDownloadingUpdate;
     public string UpdateDownloadActionText => _localizationService.T(IsStoreUpdateDelivery
         ? "Settings.Update.StoreInstall"
         : "Settings.Update.Download");
@@ -326,10 +332,28 @@ public partial class SettingsViewModel
         // failure over a download that is still running. Mirror the
         // in-progress state instead — the service's completion event
         // settles it.
+        (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
         if (_appUpdateService.IsDownloadInProgress)
         {
             IsDownloadingUpdate = true;
+            if (_availableUpdateManifest is not null)
+            {
+                UpdateStatusText = _localizationService.Format(
+                    "Settings.Update.Status.Downloading",
+                    _availableUpdateManifest.Version);
+                UpdateDetailText = _localizationService.T("Settings.Update.Detail.Downloading");
+            }
+
             NotifyUpdateActionPropertiesChanged();
+            // Re-probe fresh remote state in case the background download already
+            // completed while the cached snapshot still showed in-progress (GH#659).
+            (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
+            if (!_appUpdateService.IsDownloadInProgress)
+            {
+                IsDownloadingUpdate = false;
+                ApplyCachedUpdateResult();
+            }
+
             return null;
         }
 
@@ -545,6 +569,7 @@ public partial class SettingsViewModel
 
     public AppUpdateInstallResult StartDownloadedUpdateInstall()
     {
+        (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
         string? installerPath = _appUpdateService.LastDownloadedInstallerPath;
         if (!CanInstallUpdate || string.IsNullOrWhiteSpace(installerPath))
         {
@@ -553,7 +578,17 @@ public partial class SettingsViewModel
                 $"direct={IsDirectInstallerUpdateDelivery} checking={IsCheckingForUpdates} " +
                 $"downloading={IsDownloadingUpdate} hasPath={!string.IsNullOrWhiteSpace(installerPath)} " +
                 $"fileExists={!string.IsNullOrWhiteSpace(installerPath) && File.Exists(installerPath)}");
+            IsDownloadingUpdate = false;
+            _lastUpdateDownloadFailed = _availableUpdateManifest is not null;
             _showManualUpdateFallback = IsDirectInstallerUpdateDelivery;
+            if (_availableUpdateManifest is not null)
+            {
+                UpdateStatusText = _localizationService.Format(
+                    "Settings.Update.Status.Available",
+                    _availableUpdateManifest.Version);
+            }
+
+            UpdateDetailText = _localizationService.T("Settings.Update.Detail.DownloadMissing");
             NotifyUpdateActionPropertiesChanged();
             return AppUpdateInstallResult.Failed(_localizationService.T("Settings.Update.Detail.DownloadMissing"));
         }
@@ -579,9 +614,27 @@ public partial class SettingsViewModel
 
     private void ApplyCachedUpdateResult()
     {
+        (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
         if (_appUpdateService.LastCheckResult is { } result)
         {
             ApplyUpdateCheckResult(result);
+        }
+
+        if (!_isVmDownloadInFlight)
+        {
+            bool serviceDownloading = _appUpdateService.IsDownloadInProgress;
+            if (IsDownloadingUpdate != serviceDownloading)
+            {
+                IsDownloadingUpdate = serviceDownloading;
+            }
+
+            if (serviceDownloading && _availableUpdateManifest is not null)
+            {
+                UpdateStatusText = _localizationService.Format(
+                    "Settings.Update.Status.Downloading",
+                    _availableUpdateManifest.Version);
+                UpdateDetailText = _localizationService.T("Settings.Update.Detail.Downloading");
+            }
         }
 
         // A background auto-download may have finished while this surface
@@ -590,11 +643,15 @@ public partial class SettingsViewModel
         // downloaded state when the package is on disk.
         if (_availableUpdateManifest is not null && IsUpdateDownloaded)
         {
+            IsDownloadingUpdate = false;
+            _lastUpdateDownloadFailed = false;
             UpdateStatusText = _localizationService.Format(
                 "Settings.Update.Status.Downloaded",
                 _availableUpdateManifest.Version);
             UpdateDetailText = _localizationService.T("Settings.Update.Detail.Downloaded");
         }
+
+        NotifyUpdateActionPropertiesChanged();
     }
 
     private void ApplyUpdateCheckResult(AppUpdateCheckResult result)

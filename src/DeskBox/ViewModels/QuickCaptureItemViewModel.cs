@@ -411,7 +411,8 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
             return -1;
         }
 
-        return DisplayText.IndexOf(_searchText, StringComparison.CurrentCultureIgnoreCase);
+        return SettingsSearchMatcher.FoldTurkishI(DisplayText)
+            .IndexOf(SettingsSearchMatcher.FoldTurkishI(_searchText), StringComparison.OrdinalIgnoreCase);
     }
 
     private string CreateDisplayText()

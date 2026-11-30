@@ -95,9 +95,82 @@ public readonly record struct CustomWidgetHostAppearanceProfile(
 
 public sealed partial class CustomWidgetNativeRenderer
 {
+    internal const string IconFallbackFontFamilies = "Segoe Fluent Icons, Segoe MDL2 Assets";
+    private static readonly FontFamily DefaultIconFallbackFontFamily = new("Segoe UI Variable Text, Segoe UI, Segoe Fluent Icons, Segoe MDL2 Assets");
     private static readonly FontFamily DisplayFontFamily = new("Segoe UI Variable Display, Segoe UI");
+    private static readonly FontFamily DisplayIconFallbackFontFamily = new("Segoe UI Variable Display, Segoe UI, Segoe Fluent Icons, Segoe MDL2 Assets");
     private static readonly FontFamily MonoFontFamily = new("Cascadia Mono, Consolas");
     private static readonly FontFamily MonoFallbackFontFamily = new("Cascadia Mono, Consolas, Segoe UI");
+    private static readonly FontFamily MonoIconFallbackFontFamily = new("Cascadia Mono, Consolas, Segoe UI, Segoe Fluent Icons, Segoe MDL2 Assets");
+
+    internal static bool ContainsSegoeIconGlyph(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        foreach (char c in text)
+        {
+            if (c >= '\uE000' && c <= '\uF8FF')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static string ResolveIconAwareFontFamilySource(string? baseFontFamilySource, string? text)
+    {
+        if (!ContainsSegoeIconGlyph(text))
+        {
+            return baseFontFamilySource ?? string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(baseFontFamilySource))
+        {
+            return $"Segoe UI Variable Text, Segoe UI, {IconFallbackFontFamilies}";
+        }
+
+        if (baseFontFamilySource.Contains("Segoe Fluent Icons", StringComparison.OrdinalIgnoreCase) ||
+            baseFontFamilySource.Contains("Segoe MDL2 Assets", StringComparison.OrdinalIgnoreCase))
+        {
+            return baseFontFamilySource;
+        }
+
+        return $"{baseFontFamilySource.Trim().TrimEnd(',')}, {IconFallbackFontFamilies}";
+    }
+
+    private static void ApplyIconFallbackFontIfNeeded(TextBlock tb, string? text)
+    {
+        if (!ContainsSegoeIconGlyph(text))
+        {
+            return;
+        }
+
+        if (ReferenceEquals(tb.FontFamily, MonoFontFamily) ||
+            ReferenceEquals(tb.FontFamily, MonoFallbackFontFamily))
+        {
+            tb.FontFamily = MonoIconFallbackFontFamily;
+            return;
+        }
+
+        if (ReferenceEquals(tb.FontFamily, DisplayFontFamily))
+        {
+            tb.FontFamily = DisplayIconFallbackFontFamily;
+            return;
+        }
+
+        string? current = tb.FontFamily?.Source;
+        string resolved = ResolveIconAwareFontFamilySource(current, text);
+        if (!string.Equals(current, resolved, StringComparison.Ordinal))
+        {
+            tb.FontFamily = string.IsNullOrWhiteSpace(current)
+                ? DefaultIconFallbackFontFamily
+                : new FontFamily(resolved);
+        }
+    }
 
     private static HorizontalAlignment ParseHorizontalAlignment(
         string? raw,

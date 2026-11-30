@@ -461,7 +461,9 @@ public abstract partial class WidgetWindowBase
         // (align beside / stack onto) never fight over the window position.
         bool groupTargetEngaged =
             !IsCompactBoundsStateActive &&
-            App.Current?.WidgetManager?.UpdateWidgetGroupDragPreview(Config.Id) == true;
+            App.Current?.WidgetManager?.UpdateWidgetGroupDragPreview(
+                Config.Id,
+                new PointInt32(currentPointerX, currentPointerY)) == true;
         RectInt32 snappedBounds =
             App.Current?.ResizeGuideOverlay.UpdateGuidesAndSnapForDrag(
                 crossDpiBounds,

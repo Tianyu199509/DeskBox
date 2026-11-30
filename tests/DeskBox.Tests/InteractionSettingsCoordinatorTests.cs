@@ -130,18 +130,24 @@ public sealed class InteractionSettingsCoordinatorTests : IDisposable
 
         coordinator.SetDynamicClickRaiseScope("InvalidScope");
         Assert.Equal(
-            SettingsService.DynamicClickRaiseScopeGroup,
+            SettingsService.DynamicClickRaiseScopeCurrentDisplay,
             settings.Settings.DynamicClickRaiseScope);
         Assert.Equal(0, notified);
+
+        coordinator.SetDynamicClickRaiseScope(SettingsService.DynamicClickRaiseScopeGroup);
+        Assert.Equal(
+            SettingsService.DynamicClickRaiseScopeAllDisplays,
+            settings.Settings.DynamicClickRaiseScope);
+        Assert.Equal(1, notified);
 
         coordinator.SetDynamicClickRaiseScope(SettingsService.DynamicClickRaiseScopeSingle);
         Assert.Equal(
             SettingsService.DynamicClickRaiseScopeSingle,
             settings.Settings.DynamicClickRaiseScope);
-        Assert.Equal(1, notified);
+        Assert.Equal(2, notified);
 
         coordinator.SetDynamicClickRaiseScope(SettingsService.DynamicClickRaiseScopeSingle);
-        Assert.Equal(1, notified);
+        Assert.Equal(2, notified);
     }
 
     [Fact]
@@ -229,7 +235,7 @@ public sealed class InteractionSettingsCoordinatorTests : IDisposable
             SettingsService.WidgetLayerModeDynamic,
             settings.Settings.WidgetLayerMode);
         Assert.Equal(
-            SettingsService.DynamicClickRaiseScopeGroup,
+            SettingsService.DynamicClickRaiseScopeCurrentDisplay,
             settings.Settings.DynamicClickRaiseScope);
     }
 }

@@ -35,6 +35,7 @@ public sealed partial class WidgetManager
             await DesktopOrganizationTransaction.OperationGate.WaitAsync(options.CancellationToken);
             organizationGateAcquired = true;
             _isStorageMigrationRunning = true;
+            StopManagedStorageRootWatcher();
 
             string oldRoot = SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
             string newRoot = SettingsService.NormalizeManagedStorageRootPath(newRootPath);
@@ -271,6 +272,7 @@ public sealed partial class WidgetManager
         finally
         {
             _isStorageMigrationRunning = false;
+            EnsureManagedStorageRootWatcherStarted();
             try { await SetManagedStorageMigrationBusyAsync(activeFolders.Select(f => f.WidgetId), false); }
             finally
             {
@@ -505,6 +507,7 @@ public sealed partial class WidgetManager
                         folder.DestinationFolder);
                     widget.ManagedFolderName = folder.ManagedFolderName;
                     widget.MappedFolderPath = folder.DestinationFolder;
+                    DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(widget);
                 }
             });
         }
@@ -839,6 +842,7 @@ public sealed partial class WidgetManager
             return null;
         }
 
+        StopManagedStorageRootWatcher();
         ManagedStorageMigrationResult result = await UpdateDefaultManagedStorageRootAsync(
             newRoot,
             new ManagedStorageMigrationOptions(CancellationToken: token));
@@ -847,6 +851,7 @@ public sealed partial class WidgetManager
             oldRoot,
             plannedFolders.Select(static f => f.ManagedFolderName).ToArray(),
             ManagedStorageMigrationService.TemporaryFolderName);
+        EnsureManagedStorageRootWatcherStarted();
 
         return result with
         {

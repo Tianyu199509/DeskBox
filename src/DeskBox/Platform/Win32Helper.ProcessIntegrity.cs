@@ -137,7 +137,7 @@ public static partial class Win32Helper
             }
 
             int selfRid = s_cachedCurrentProcessIntegrityRid ??=
-                TryReadProcessIntegrityRid(DragDropPermissionNativeMethods.GetCurrentProcess(), out int currentRid)
+                TryReadProcessIntegrityRid(DragDropPermissionNativeMethods.GetCurrentProcess(), out int currentRid, out _)
                     ? currentRid
                     : 0x2000; // SECURITY_MANDATORY_MEDIUM_RID
 
@@ -148,14 +148,14 @@ public static partial class Win32Helper
                 pid);
             if (hProcess == IntPtr.Zero)
             {
-                return Marshal.GetLastWin32Error() == 5;
+                return Marshal.GetLastPInvokeError() == 5;
             }
 
             try
             {
-                if (!TryReadProcessIntegrityRid(hProcess, out int targetRid))
+                if (!TryReadProcessIntegrityRid(hProcess, out int targetRid, out int win32Error))
                 {
-                    return Marshal.GetLastWin32Error() == 5;
+                    return win32Error == 5;
                 }
 
                 return targetRid > selfRid;
@@ -171,12 +171,17 @@ public static partial class Win32Helper
         }
     }
 
-    private static bool TryReadProcessIntegrityRid(IntPtr processHandle, out int integrityRid)
+    internal static bool TryReadProcessIntegrityRid(
+        IntPtr processHandle,
+        out int integrityRid,
+        out int win32Error)
     {
         integrityRid = 0;
+        win32Error = 0;
         const uint TokenQuery = 0x0008;
         if (!DragDropPermissionNativeMethods.OpenProcessToken(processHandle, TokenQuery, out IntPtr tokenHandle))
         {
+            win32Error = Marshal.GetLastPInvokeError();
             return false;
         }
 
@@ -190,6 +195,7 @@ public static partial class Win32Helper
                 out int length);
             if (length <= 0)
             {
+                win32Error = Marshal.GetLastPInvokeError();
                 return false;
             }
 
@@ -203,6 +209,7 @@ public static partial class Win32Helper
                         length,
                         out _))
                 {
+                    win32Error = Marshal.GetLastPInvokeError();
                     return false;
                 }
 
@@ -231,6 +238,34 @@ public static partial class Win32Helper
         finally
         {
             _ = DragDropPermissionNativeMethods.CloseHandle(tokenHandle);
+        }
+    }
+
+    private static readonly Lazy<bool> s_isRedirectionTrustEnforced = new(ProbeCurrentProcessRedirectionTrustEnforced);
+
+    internal static bool HasEnforceRedirectionTrustFlag(uint flags) => (flags & 0x1u) != 0;
+
+    internal static bool IsCurrentProcessRedirectionTrustEnforced() => s_isRedirectionTrustEnforced.Value;
+
+    private static unsafe bool ProbeCurrentProcessRedirectionTrustEnforced()
+    {
+        try
+        {
+            uint flags = 0;
+            if (!Kernel32NativeMethods.GetProcessMitigationPolicy(
+                    unchecked((nint)(-1)),
+                    Kernel32NativeMethods.ProcessRedirectionTrustPolicyId,
+                    &flags,
+                    sizeof(uint)))
+            {
+                return false;
+            }
+
+            return HasEnforceRedirectionTrustFlag(flags);
+        }
+        catch
+        {
+            return false;
         }
     }
 }

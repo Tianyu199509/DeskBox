@@ -267,6 +267,8 @@ public sealed class MusicSpectrumFftTests
         Assert.Contains("Settings.Music.SpectrumStyle.Title", settingsXaml, StringComparison.Ordinal);
         Assert.Contains("ItemsSource=\"{x:Bind AvailableSpectrumStyleOptions, Mode=OneWay}\"", settingsXaml, StringComparison.Ordinal);
         Assert.Contains("controls:SettingsComboBox.Value=\"{x:Bind SpectrumStyle, Mode=TwoWay}\"", settingsXaml, StringComparison.Ordinal);
+        Assert.Contains("Settings.Music.SpectrumLiveAudioCapture.Title", settingsXaml, StringComparison.Ordinal);
+        Assert.Contains("IsOn=\"{x:Bind SpectrumLiveAudioCapture, Mode=TwoWay}\"", settingsXaml, StringComparison.Ordinal);
         Assert.Contains("MusicWidgetContextMenuBuilder.Append(", commandsCode, StringComparison.Ordinal);
 
         // Dispose releases all 8 spectrum hosts
@@ -292,6 +294,50 @@ public sealed class MusicSpectrumFftTests
         Assert.True(stopSpectrumStart > updateSpectrumStart);
         string updateSpectrumBody = code[updateSpectrumStart..stopSpectrumStart];
         Assert.DoesNotContain("VinylRotationAnimationsEnabled()", updateSpectrumBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShouldAcquireCapture_RequiresVisibleLoadedNonDisposedAnimatingControl()
+    {
+        Assert.True(MusicSpectrumControl.ShouldAcquireCapture(
+            isDisposed: false,
+            isLoaded: true,
+            isVisible: true,
+            shouldAnimate: true));
+        Assert.False(MusicSpectrumControl.ShouldAcquireCapture(
+            isDisposed: false,
+            isLoaded: true,
+            isVisible: true,
+            shouldAnimate: true,
+            enableLiveAudioCapture: false));
+        Assert.False(MusicSpectrumControl.ShouldAcquireCapture(
+            isDisposed: true,
+            isLoaded: true,
+            isVisible: true,
+            shouldAnimate: true));
+        Assert.False(MusicSpectrumControl.ShouldAcquireCapture(
+            isDisposed: false,
+            isLoaded: false,
+            isVisible: true,
+            shouldAnimate: true));
+        Assert.False(MusicSpectrumControl.ShouldAcquireCapture(
+            isDisposed: false,
+            isLoaded: true,
+            isVisible: false,
+            shouldAnimate: true));
+        Assert.False(MusicSpectrumControl.ShouldAcquireCapture(
+            isDisposed: false,
+            isLoaded: true,
+            isVisible: true,
+            shouldAnimate: false));
+
+        string controlCode = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/MusicSpectrumControl.cs"));
+        int visStart = controlCode.IndexOf("private void OnVisibilityChanged(", StringComparison.Ordinal);
+        int loadedStart = controlCode.IndexOf("private void MusicSpectrumControl_Loaded(", visStart, StringComparison.Ordinal);
+        Assert.True(visStart >= 0 && loadedStart > visStart);
+        string visBody = controlCode[visStart..loadedStart];
+        Assert.Contains("ReleaseCaptureSubscription();", visBody, StringComparison.Ordinal);
     }
 
     private static float[] GenerateSineWave(float frequencyHz, float amplitude, int sampleRate, int length)

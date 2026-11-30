@@ -36,24 +36,451 @@ public static class StudioContextCompactor
         string trimmed = text.Trim();
         if (trimmed.StartsWith("[Target language:", StringComparison.OrdinalIgnoreCase) &&
             (trimmed.Contains("Please repair all validation diagnostics", StringComparison.OrdinalIgnoreCase) ||
-             trimmed.Contains("Please repair all active diagnostics", StringComparison.OrdinalIgnoreCase)))
+             trimmed.Contains("Please repair all active diagnostics", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.Contains("Please repair all ", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         return trimmed.StartsWith("Please repair all validation diagnostics", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("Please repair all active diagnostics", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("Please repair all ", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("请修复校验提示：", StringComparison.Ordinal) ||
                trimmed.StartsWith("一键修复体验诊断问题：", StringComparison.Ordinal) ||
+               trimmed.StartsWith("一键修复全部", StringComparison.Ordinal) ||
+               trimmed.StartsWith("修复全部诊断", StringComparison.Ordinal) ||
+               trimmed.StartsWith("组件运行时脚本逻辑报错", StringComparison.Ordinal) ||
                trimmed.StartsWith("Please repair validation prompt:", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("Auto-fix layout/health issue:", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("The widget runtime script encountered an error", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(trimmed, "让 AI 自动修复", StringComparison.Ordinal) ||
+               string.Equals(trimmed, "一键自适应修复", StringComparison.Ordinal) ||
                string.Equals(trimmed, "Auto-fix with AI", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Extracts the most recent non-superseded, non-repair assistant summary for slim repair turns.
+    /// </summary>
+    public static string? ExtractLastAssistantSummary(
+        IReadOnlyList<StudioChatMessage>? messages,
+        int maxChars = 320)
+    {
+        if (messages is null || messages.Count == 0 || maxChars <= 0)
+        {
+            return null;
+        }
+
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            StudioChatMessage msg = messages[i];
+            if (msg.IsSuperseded ||
+                string.IsNullOrWhiteSpace(msg.Text) ||
+                IsRepairMessage(msg) ||
+                !string.Equals(msg.Role, "assistant", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return NormalizeSingleLine(msg.Text, maxChars);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Slims chat history for the active turn: system repair prompts receive at most the last assistant summary
+    /// instead of replaying multi-turn conversation history.
+    /// </summary>
+    public static IReadOnlyList<StudioChatMessage> SlimMessagesForTurn(
+        IReadOnlyList<StudioChatMessage>? messages,
+        string? currentUserPrompt,
+        int maxMessages = 6,
+        int maxCharsPerMessage = DefaultMaxCharsPerMessage,
+        string? uiLanguage = null)
+    {
+        if (!IsSyntheticRepairOrSystemPrompt(currentUserPrompt))
+        {
+            return FilterAndClampRecentMessages(messages, maxMessages, maxCharsPerMessage, uiLanguage);
+        }
+
+        if (messages is null || messages.Count == 0)
+        {
+            return [];
+        }
+
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            StudioChatMessage msg = messages[i];
+            if (msg.IsSuperseded ||
+                string.IsNullOrWhiteSpace(msg.Text) ||
+                IsRepairMessage(msg) ||
+                !string.Equals(msg.Role, "assistant", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string summary = NormalizeSingleLine(msg.Text, Math.Min(320, Math.Max(120, maxCharsPerMessage)));
+            return [ReferenceEquals(summary, msg.Text) ? msg : msg with { Text = summary }];
+        }
+
+        return [];
+    }
+
+    /// <summary>
+    /// Builds a slim, high-signal user prompt for system repair turns (P2-3 / item 8):
+    /// brief + current workspace + aggregated diagnostics + last assistant summary, omitting
+    /// full conversation history, archetype blueprints, and unpinned capability catalogs.
+    /// </summary>
+    public static string BuildSlimRepairUserPrompt(
+        string userMessage,
+        string currentManifestJson,
+        string? briefMarkdown = null,
+        IReadOnlyList<StudioChatMessage>? recentMessages = null,
+        CustomWidgetHealthReport? healthReport = null,
+        string? targetNodePath = null,
+        string? uiLanguage = null,
+        string? currentLogicJs = null,
+        CustomWidgetLocaleCatalog? currentLocales = null,
+        int defaultWidgetWidth = 280,
+        int defaultWidgetHeight = 400,
+        string? sampleDataJson = null,
+        AiContextBudget? contextBudget = null,
+        string? runtimeTraceSummary = null)
+    {
+        int clampedWidth = Math.Clamp(defaultWidgetWidth, 180, 1200);
+        int clampedHeight = Math.Clamp(defaultWidgetHeight, 80, 1200);
+        bool isChinese = CustomWidgetRemotePromptService.IsChineseCulture(uiLanguage);
+        string targetLanguage = CustomWidgetRemotePromptService.DescribeTargetLanguage(uiLanguage);
+
+        var sb = new StringBuilder(3072);
+        sb.AppendLine(isChinese
+            ? $"## 一键修复精简模式（目标语言：`{targetLanguage}` | 尺寸锚点：`{clampedWidth} × {clampedHeight}` px）"
+            : $"## Slim Repair Mode (Target language: `{targetLanguage}` | Size baseline: `{clampedWidth} × {clampedHeight}` px)");
+        sb.AppendLine(isChinese
+            ? "请用最小范围的 `edit_manifest` / `patch_script` 一次性修完下方全部诊断并调用 `finish_turn(kind=\"edit\")`：保留已有容器的 `children`/`rows`/`columns`、状态键、数据源与功能，禁止通过调大 `defaultSize`/`minSize` 刷掉溢出。"
+            : "Resolve ALL diagnostics below in one pass via targeted `edit_manifest` / `patch_script` + `finish_turn(kind=\"edit\")`: preserve existing container `children`/`rows`/`columns`, state keys, sources, and features; never enlarge `defaultSize`/`minSize` to mask overflow.");
+
+        if (!string.IsNullOrWhiteSpace(briefMarkdown))
+        {
+            sb.AppendLine();
+            sb.AppendLine(isChinese
+                ? "## 当前组件设计简报 (`brief.md`) — 严格遵守约束"
+                : "## Current Widget Design Brief (`brief.md`) — Honor All Constraints");
+            sb.AppendLine(briefMarkdown.Trim());
+        }
+
+        (string aggregatedDiags, IReadOnlyList<CustomWidgetValidationDiagnostic> activeDiags) =
+            BuildAggregatedRepairDiagnosticsSection(
+                currentManifestJson,
+                currentLogicJs,
+                currentLocales,
+                sampleDataJson,
+                uiLanguage,
+                healthReport);
+
+        string manifestSection = StudioWorkspaceEngine.BuildManifestPromptSection(
+            currentManifestJson,
+            isChinese,
+            targetNodePath,
+            userMessage,
+            forceExpanded: false,
+            contextBudget,
+            activeDiagnostics: activeDiags,
+            healthReport: healthReport);
+        if (!string.IsNullOrWhiteSpace(manifestSection))
+        {
+            sb.AppendLine();
+            sb.AppendLine(manifestSection);
+        }
+
+        string scriptSection = StudioWorkspaceEngine.BuildScriptPromptSection(
+            currentLogicJs,
+            isChinese,
+            targetNodePath,
+            userMessage,
+            forceExpanded: false,
+            currentManifestJson,
+            contextBudget);
+        if (!string.IsNullOrWhiteSpace(scriptSection))
+        {
+            sb.AppendLine();
+            sb.AppendLine(scriptSection);
+        }
+
+        if (!StudioWorkspaceEngine.IsWorkspaceFolded(currentManifestJson, currentLogicJs, targetNodePath, contextBudget))
+        {
+            sb.AppendLine();
+            sb.AppendLine(isChinese
+                ? "> 注：`manifest.json` 与 `logic.js` 已完整内联，**不要**调用 `read_workspace`，直接输出修改调用。"
+                : "> Note: Full `manifest.json` and `logic.js` are shown inline above; do NOT call `read_workspace`.");
+        }
+        else
+        {
+            string foldedOutline = StudioWorkspaceEngine.BuildCompactViewOutline(currentManifestJson, maxLines: 24);
+            if (!string.IsNullOrWhiteSpace(foldedOutline))
+            {
+                sb.AppendLine();
+                sb.AppendLine(isChinese
+                    ? "## 扁平元素图 `#id` 拓扑大纲"
+                    : "## Flat Element Graph `#id` Topology Outline");
+                sb.AppendLine("```text");
+                sb.AppendLine(foldedOutline);
+                sb.AppendLine("```");
+            }
+        }
+
+        if (currentLocales is { HasAnyLocale: true })
+        {
+            int maxLocaleKeys = Math.Min(24, contextBudget?.MaxBaseLocaleKeys ?? 24);
+            int maxLocaleChars = Math.Min(1_200, contextBudget?.MaxBaseLocaleChars ?? 1_200);
+            string compactLocales = FormatBoundedBaseLocaleBlock(currentLocales, isChinese, uiLanguage, maxLocaleKeys, maxLocaleChars);
+            if (!string.IsNullOrWhiteSpace(compactLocales))
+            {
+                sb.AppendLine();
+                sb.AppendLine(compactLocales);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(aggregatedDiags))
+        {
+            sb.AppendLine();
+            sb.AppendLine(isChinese
+                ? "## 聚合诊断全集（按代码合并并列出全部受影响元素 ID）"
+                : "## Aggregated Diagnostics (Grouped by Code with Affected Element IDs)");
+            sb.AppendLine(aggregatedDiags);
+        }
+
+        if (!string.IsNullOrWhiteSpace(runtimeTraceSummary))
+        {
+            sb.AppendLine();
+            sb.AppendLine(isChinese ? "## 运行时最近报错追踪" : "## Recent Runtime Trace");
+            sb.AppendLine(runtimeTraceSummary.Trim());
+        }
+
+        string? lastAssistantSummary = ExtractLastAssistantSummary(recentMessages);
+        int recentReferenceImageCount = CountLatestHistoricalUserReferenceImages(recentMessages);
+        if (!string.IsNullOrWhiteSpace(lastAssistantSummary) || recentReferenceImageCount > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine(isChinese ? "## 上一轮助手摘要" : "## Last Assistant Summary");
+            if (!string.IsNullOrWhiteSpace(lastAssistantSummary))
+            {
+                sb.Append("- ").AppendLine(lastAssistantSummary);
+            }
+            if (recentReferenceImageCount > 0)
+            {
+                sb.Append("- ").AppendLine(FormatHistoricalReferenceImagesMarker(recentReferenceImageCount, isChinese));
+            }
+        }
+
+        string compactDirective = CompactSyntheticRepairDirective(userMessage);
+        if (!string.IsNullOrWhiteSpace(compactDirective))
+        {
+            sb.AppendLine();
+            sb.AppendLine(isChinese ? "## 本轮修复指令" : "## Active Repair Request");
+            sb.AppendLine(compactDirective);
+        }
+
+        return sb.ToString().Trim();
+    }
+
+    private static (string Formatted, IReadOnlyList<CustomWidgetValidationDiagnostic> ActiveDiagnostics) BuildAggregatedRepairDiagnosticsSection(
+        string currentManifestJson,
+        string? currentLogicJs,
+        CustomWidgetLocaleCatalog? currentLocales,
+        string? sampleDataJson,
+        string? uiLanguage,
+        CustomWidgetHealthReport? healthReport)
+    {
+        var items = new List<(string? Code, string? Path, string? Message, string? SuggestedPrompt)>();
+        var activeDiagnostics = new List<CustomWidgetValidationDiagnostic>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddItem(string? code, string? path, string? msg, string? suggested, bool isError = false)
+        {
+            string normCode = string.IsNullOrWhiteSpace(code) ? "validation.issue" : code.Trim();
+            string normPath = string.IsNullOrWhiteSpace(path) ? "$.root" : path;
+            string key = $"{normCode}|{normPath}|{msg}";
+            if (seen.Add(key))
+            {
+                items.Add((normCode, normPath, msg, suggested));
+                activeDiagnostics.Add(new CustomWidgetValidationDiagnostic(normPath, msg ?? string.Empty, IsError: isError, Code: normCode));
+            }
+        }
+
+        try
+        {
+            CustomWidgetCompilerResult compiled = CustomWidgetCompilerPipeline.Compile(
+                currentManifestJson,
+                currentLogicJs,
+                currentLocales,
+                sampleDataJson: sampleDataJson,
+                cultureName: uiLanguage,
+                runOnInitDryRun: true,
+                normalizeDom: false,
+                autoWireCapabilities: false);
+            foreach (CustomWidgetValidationDiagnostic hard in compiled.HardDiagnostics)
+            {
+                AddItem(hard.Code ?? "validation.error", hard.Path, hard.Message, null, isError: true);
+            }
+
+            foreach (CustomWidgetCompilerDiagnostic soft in compiled.ActionableSoftDiagnostics)
+            {
+                AddItem(soft.Code, soft.Path, soft.Message, soft.SuggestedPrompt);
+            }
+
+            foreach (CustomWidgetCompilerDiagnostic soft in compiled.SoftDiagnostics)
+            {
+                if (StudioGateDiagnosticPolicy.IsBlocking(soft.Code) || StudioGateDiagnosticPolicy.IsAdditionalSoft(soft.Code))
+                {
+                    AddItem(soft.Code, soft.Path, soft.Message, soft.SuggestedPrompt);
+                }
+            }
+        }
+        catch
+        {
+            CustomWidgetParseResult parsed = CustomWidgetManifestParser.Parse(currentManifestJson);
+            foreach (CustomWidgetValidationDiagnostic d in parsed.Diagnostics)
+            {
+                AddItem(d.Code ?? (d.IsError ? "validation.error" : "validation.warning"), d.Path, d.Message, null, isError: d.IsError);
+            }
+        }
+
+        if (healthReport is { HasIssues: true })
+        {
+            foreach (CustomWidgetHealthIssue issue in healthReport.Issues)
+            {
+                AddItem(issue.Code, string.IsNullOrWhiteSpace(issue.Path) ? "$.root" : issue.Path, issue.Message, issue.SuggestedPrompt);
+            }
+        }
+
+        string formatted = items.Count == 0
+            ? string.Empty
+            : StudioDiagnosticAggregator.Format(StudioDiagnosticAggregator.Aggregate(items));
+        return (formatted, activeDiagnostics);
+    }
+
+    private static string CompactSyntheticRepairDirective(string? userMessage)
+    {
+        if (string.IsNullOrWhiteSpace(userMessage))
+        {
+            return string.Empty;
+        }
+
+        string normalized = userMessage.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        int brokenJsIdx = normalized.IndexOf("Broken logic.js:", StringComparison.Ordinal);
+        string head = brokenJsIdx >= 0 ? normalized[..brokenJsIdx].TrimEnd() : normalized;
+        string tail = brokenJsIdx >= 0 ? "\n\n" + normalized[brokenJsIdx..].Trim() : string.Empty;
+
+        string[] lines = head.Split('\n');
+        var kept = new List<string>(Math.Min(lines.Length, 16));
+        var seenLines = new HashSet<string>(StringComparer.Ordinal);
+        int omitted = 0;
+        foreach (string rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            if (!seenLines.Add(line))
+            {
+                omitted++;
+                continue;
+            }
+
+            if (kept.Count >= 14)
+            {
+                omitted++;
+                continue;
+            }
+
+            kept.Add(line.Length <= 260 ? line : line[..259] + "…");
+        }
+
+        if (omitted > 0)
+        {
+            kept.Add($"… (+{omitted} duplicate/detail line(s) consolidated into Aggregated Diagnostics above)");
+        }
+
+        return string.Join("\n", kept) + tail;
+    }
+
+    public static string FormatHistoricalReferenceImagesMarker(int count, bool isChinese)
+    {
+        if (count <= 0)
+        {
+            return string.Empty;
+        }
+
+        return isChinese
+            ? $"[附带参考图 ×{count}，布局结构已合入当前组件与 brief.md]"
+            : $"[Attached {count} reference image(s); layout structure recorded in brief.md & manifest]";
+    }
+
+    private static int CountLatestHistoricalUserReferenceImages(IReadOnlyList<StudioChatMessage>? messages)
+    {
+        if (messages is null || messages.Count == 0)
+        {
+            return 0;
+        }
+
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            StudioChatMessage msg = messages[i];
+            if (!msg.IsSuperseded &&
+                !IsRepairMessage(msg) &&
+                string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                msg.ReferenceImages.Count > 0)
+            {
+                return msg.ReferenceImages.Count;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool ResolveHistoricalMarkerChinese(string? uiLanguage, string? messageText)
+    {
+        if (!string.IsNullOrWhiteSpace(uiLanguage))
+        {
+            return CustomWidgetRemotePromptService.IsChineseCulture(uiLanguage);
+        }
+
+        if (!string.IsNullOrWhiteSpace(messageText))
+        {
+            foreach (char ch in messageText)
+            {
+                if (ch is (>= '\u4E00' and <= '\u9FFF') or (>= '\u3400' and <= '\u4DBF'))
+                {
+                    return true;
+                }
+            }
+
+            bool hasAsciiLetters = false;
+            foreach (char ch in messageText)
+            {
+                if (char.IsAsciiLetter(ch))
+                {
+                    hasAsciiLetters = true;
+                    break;
+                }
+            }
+            if (hasAsciiLetters)
+            {
+                return false;
+            }
+        }
+
+        return Localized.IsActiveChinese;
     }
 
     public static IReadOnlyList<StudioChatMessage> FilterAndClampRecentMessages(
         IReadOnlyList<StudioChatMessage>? messages,
         int maxMessages = 6,
-        int maxCharsPerMessage = DefaultMaxCharsPerMessage)
+        int maxCharsPerMessage = DefaultMaxCharsPerMessage,
+        string? uiLanguage = null)
     {
         if (messages is null || messages.Count == 0 || maxMessages <= 0)
         {
@@ -64,7 +491,7 @@ public static class StudioContextCompactor
         foreach (StudioChatMessage msg in messages)
         {
             if (msg.IsSuperseded ||
-                string.IsNullOrWhiteSpace(msg.Text) ||
+                (string.IsNullOrWhiteSpace(msg.Text) && msg.ReferenceImages.Count == 0) ||
                 IsRepairMessage(msg))
             {
                 continue;
@@ -96,6 +523,21 @@ public static class StudioContextCompactor
                 {
                     trimmed = trimmed[..maxCharsPerMessage];
                 }
+            }
+
+            if (string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                msg.ReferenceImages.Count > 0)
+            {
+                bool markerZh = ResolveHistoricalMarkerChinese(uiLanguage, trimmed);
+                string marker = FormatHistoricalReferenceImagesMarker(msg.ReferenceImages.Count, markerZh);
+                if (!trimmed.Contains(marker, StringComparison.Ordinal))
+                {
+                    trimmed = string.IsNullOrEmpty(trimmed) ? marker : $"{trimmed} {marker}";
+                }
+
+                // Strip historical attachment references on compacted prompt copies so historical turns remain pure text.
+                result.Add(msg with { Text = trimmed, ReferenceImages = [] });
+                continue;
             }
 
             result.Add(ReferenceEquals(trimmed, msg.Text) ? msg : msg with { Text = trimmed });

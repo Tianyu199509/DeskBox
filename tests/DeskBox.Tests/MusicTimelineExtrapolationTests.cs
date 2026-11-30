@@ -195,4 +195,59 @@ public sealed class MusicTimelineExtrapolationTests
         TimeSpan loopedPos = extrapolator.GetPosition(t20.AddSeconds(5 + 103));
         Assert.Equal(3.0, loopedPos.TotalSeconds, precision: 3);
     }
+
+    [Fact]
+    public void MinimizedPlayer_WithUnchangedPositionAndMissingTimestamp_PreservesExtrapolationUntilSeek()
+    {
+        var extrapolator = new MusicTimelineExtrapolator();
+        extrapolator.ApplyFullSnapshot(
+            "cloudmusic.exe",
+            "Track M",
+            "Artist M",
+            MusicPlaybackState.Playing,
+            rawPosition: TimeSpan.FromSeconds(30),
+            smtcDuration: TimeSpan.FromSeconds(240),
+            smtcLastUpdatedUtc: BaseUtc,
+            playbackRate: 1.0,
+            nowUtc: BaseUtc);
+
+        // Player minimizes at t+15s and emits an identical raw position with invalid WinRT timestamp.
+        DateTimeOffset t15 = BaseUtc.AddSeconds(15);
+        (TimeSpan pos15, _) = extrapolator.ApplyTimelineSnapshot(
+            MusicPlaybackState.Playing,
+            rawPosition: TimeSpan.FromSeconds(30),
+            smtcDuration: TimeSpan.FromSeconds(240),
+            smtcLastUpdatedUtc: default,
+            playbackRate: 1.0,
+            nowUtc: t15);
+
+        Assert.Equal(45.0, pos15.TotalSeconds, precision: 3);
+
+        // Full snapshot refresh 10s later still holding frozen rawPosition=30s and stale 1601 timestamp keeps advancing.
+        DateTimeOffset t25 = BaseUtc.AddSeconds(25);
+        DateTimeOffset winRtZero = new(1601, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        (TimeSpan pos25, _) = extrapolator.ApplyFullSnapshot(
+            "cloudmusic.exe",
+            "Track M",
+            "Artist M",
+            MusicPlaybackState.Playing,
+            rawPosition: TimeSpan.FromSeconds(30),
+            smtcDuration: TimeSpan.FromSeconds(240),
+            smtcLastUpdatedUtc: winRtZero,
+            playbackRate: 1.0,
+            nowUtc: t25);
+
+        Assert.Equal(55.0, pos25.TotalSeconds, precision: 3);
+
+        // If rawPosition itself changes (explicit seek), it snaps to the new reported position.
+        (TimeSpan seekPos, _) = extrapolator.ApplyTimelineSnapshot(
+            MusicPlaybackState.Playing,
+            rawPosition: TimeSpan.FromSeconds(120),
+            smtcDuration: TimeSpan.FromSeconds(240),
+            smtcLastUpdatedUtc: winRtZero,
+            playbackRate: 1.0,
+            nowUtc: t25.AddSeconds(1));
+
+        Assert.Equal(120.0, seekPos.TotalSeconds, precision: 3);
+    }
 }

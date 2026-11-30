@@ -315,7 +315,7 @@ public partial class SettingsViewModel
             memberCount,
             GetWidgetGroupNavigationDisplayName(effectiveNavigation));
 
-        var members = new List<WidgetGroupMemberSettingsItem>(group.MemberIds.Count);
+        var members = new object[group.MemberIds.Count];
         for (int index = 0; index < group.MemberIds.Count; index++)
         {
             string widgetId = group.MemberIds[index];
@@ -324,12 +324,12 @@ public partial class SettingsViewModel
                     candidate.Id,
                     widgetId,
                     StringComparison.Ordinal));
-            members.Add(new WidgetGroupMemberSettingsItem(
+            members[index] = new WidgetGroupMemberSettingsItem(
                 group.Id,
                 widgetId,
                 widget is null ? widgetId : GetWidgetDisplayName(widget),
                 index > 0 ? group.MemberIds[index - 1] : null,
-                index + 1 < group.MemberIds.Count ? group.MemberIds[index + 1] : null));
+                index + 1 < group.MemberIds.Count ? group.MemberIds[index + 1] : null);
         }
 
         return new WidgetGroupSettingsItem(

@@ -81,10 +81,32 @@ public enum StudioStreamStepState
     Warning = 2
 }
 
+public enum StudioProcessPhase
+{
+    Understand = 1,
+    Assemble = 2,
+    Script = 3,
+    Validate = 4
+}
+
+public enum StudioProcessStepKind
+{
+    ToolCall = 0,
+    Thinking = 1,
+    Validation = 2,
+    Repair = 3,
+    PlanConfirmation = 4
+}
+
 public sealed record StudioStreamStepItem(
     string Id,
     StudioStreamStepState State,
-    string Label);
+    string Label,
+    StudioProcessPhase? Phase = null,
+    StudioProcessStepKind Kind = StudioProcessStepKind.ToolCall,
+    string? Detail = null,
+    IReadOnlyList<string>? TargetNodes = null,
+    long DurationMs = 0);
 
 public sealed record CustomWidgetAiProviderPreset(
     string Id,
@@ -133,7 +155,8 @@ public sealed record AiGenerationStreamProgress(
     string? ProgressiveManifestJson = null,
     int ThinkingTokens = 0,
     int ContentTokens = 0,
-    int TotalOutputTokens = 0);
+    int TotalOutputTokens = 0,
+    string? LiveThoughtTitle = null);
 
 public sealed record AiConnectionTestResult(
     bool Success,
@@ -146,7 +169,8 @@ public sealed record AiConnectionTestResult(
 public sealed record AiModelListResult(
     bool Success,
     IReadOnlyList<string> Models,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    IReadOnlyList<string>? DiscoveredVisionModels = null);
 
 public enum StudioLogicJsPatchMode
 {
@@ -178,7 +202,8 @@ public sealed record StudioTurnResult(
     string? ThinkingText = null,
     IReadOnlyList<StudioClarifyQuestionSpec>? ClarifyQuestions = null,
     IReadOnlyList<string>? DiscoveredCapabilityPackIds = null,
-    string? LimitationNote = null);
+    string? LimitationNote = null,
+    IReadOnlyList<string>? PlanChecklist = null);
 
 public enum LocaleTranslationJobState
 {

@@ -1,6 +1,17 @@
+// Shared source file: compiled into DeskBox AND DeskBox.Updater (linked in
+// DeskBox.Updater.csproj). Keep it self-contained — BCL and P/Invoke only,
+// no app-project types. The updater compiles this source under the
+// DeskBox.UpdaterPlatform namespace so test code that references both
+// assemblies never sees two internals-visible copies of the same full type
+// name (CS0433).
+
 using System.Runtime.InteropServices;
 
+#if DESKBOX_UPDATER
+namespace DeskBox.UpdaterPlatform;
+#else
 namespace DeskBox.Platform;
+#endif
 
 /// <summary>
 /// Relaunches a packaged (MSIX / Microsoft Store) application at Explorer's

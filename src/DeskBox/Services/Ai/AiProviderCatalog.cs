@@ -543,6 +543,196 @@ internal static class AiProviderCatalog
                leaf.StartsWith("glm-z1", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Conservative built-in multimodal whitelist used under <see cref="AiVisionSupportMode.Auto"/>.
+    /// Returns <see langword="true"/> only for explicitly known multimodal families or explicit vision suffixes;
+    /// unknown, custom, or text-only models default conservatively to <see langword="false"/>.
+    /// </summary>
+    internal static bool IsBuiltInVisionCapableModel(string? providerId, string? model)
+    {
+        _ = providerId;
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            return false;
+        }
+
+        string lower = model.Trim().ToLowerInvariant();
+        if (lower.StartsWith("models/", StringComparison.Ordinal))
+        {
+            lower = lower["models/".Length..];
+        }
+
+        string leaf = lower.Contains('/') ? lower[(lower.LastIndexOf('/') + 1)..] : lower;
+        if (string.IsNullOrWhiteSpace(leaf) || AiChatTransportClient.IsNonChatModelId(leaf))
+        {
+            return false;
+        }
+
+        string baseLeaf = leaf.Contains(':') ? leaf[..leaf.IndexOf(':')] : leaf;
+
+        if (IsExplicitTextOnlyModelLeaf(leaf, baseLeaf))
+        {
+            return false;
+        }
+
+        // OpenAI multimodal families
+        if (leaf.StartsWith("gpt-4o", StringComparison.Ordinal) ||
+            leaf.StartsWith("chatgpt-4o", StringComparison.Ordinal) ||
+            leaf.StartsWith("gpt-4.1", StringComparison.Ordinal) ||
+            leaf.StartsWith("gpt-4.5", StringComparison.Ordinal) ||
+            leaf.StartsWith("gpt-5", StringComparison.Ordinal) ||
+            string.Equals(baseLeaf, "o1", StringComparison.Ordinal) ||
+            leaf.StartsWith("o1-20", StringComparison.Ordinal) ||
+            leaf.StartsWith("o1-pro", StringComparison.Ordinal) ||
+            string.Equals(baseLeaf, "o3", StringComparison.Ordinal) ||
+            leaf.StartsWith("o3-20", StringComparison.Ordinal) ||
+            leaf.StartsWith("o3-pro", StringComparison.Ordinal) ||
+            leaf.StartsWith("o4-mini", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Anthropic multimodal families
+        if (leaf.StartsWith("claude-3", StringComparison.Ordinal) ||
+            leaf.StartsWith("claude-sonnet-4", StringComparison.Ordinal) ||
+            leaf.StartsWith("claude-opus-4", StringComparison.Ordinal) ||
+            leaf.StartsWith("claude-haiku-4", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Google Gemini & Gemma 3 (4B/12B/27B) multimodal families
+        if (leaf.StartsWith("gemini-1.5", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemini-2", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemini-3", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemma3:4b", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemma3:12b", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemma3:27b", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemma-3-4b", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemma-3-12b", StringComparison.Ordinal) ||
+            leaf.StartsWith("gemma-3-27b", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Kimi multimodal families
+        if (leaf.StartsWith("kimi-k2.5", StringComparison.Ordinal) ||
+            leaf.StartsWith("kimi-k2-5", StringComparison.Ordinal) ||
+            leaf.StartsWith("kimi-latest", StringComparison.Ordinal) ||
+            (leaf.StartsWith("moonshot-v1-", StringComparison.Ordinal) && leaf.Contains("-vision", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        // Doubao multimodal families
+        if (leaf.StartsWith("doubao-seed-1-6", StringComparison.Ordinal) ||
+            leaf.StartsWith("doubao-seed-1.6", StringComparison.Ordinal) ||
+            leaf.StartsWith("doubao-1-5-vision", StringComparison.Ordinal) ||
+            (leaf.StartsWith("doubao-", StringComparison.Ordinal) && leaf.Contains("-vision", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        // Zhipu GLM multimodal families
+        if (leaf.StartsWith("glm-4v", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-4.5v", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-4.6v", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-4.1v", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Qwen & open-weight multimodal families
+        if (leaf.StartsWith("qwen-vl", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen2-vl", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen2.5-vl", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen3-vl", StringComparison.Ordinal) ||
+            leaf.StartsWith("qvq", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen-omni", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen2.5-omni", StringComparison.Ordinal) ||
+            leaf.StartsWith("pixtral", StringComparison.Ordinal) ||
+            leaf.StartsWith("llava", StringComparison.Ordinal) ||
+            leaf.StartsWith("minicpm-v", StringComparison.Ordinal) ||
+            leaf.StartsWith("internvl", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama-3.2-11b-vision", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama-3.2-90b-vision", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama3.2-vision", StringComparison.Ordinal) ||
+            leaf.StartsWith("deepseek-vl", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Explicit vision suffixes/tokens
+        return HasExplicitVisionSuffixOrToken(leaf, baseLeaf);
+    }
+
+    private static bool HasExplicitVisionSuffixOrToken(string leaf, string baseLeaf) =>
+        baseLeaf.EndsWith("-vl", StringComparison.Ordinal) ||
+        leaf.Contains("-vl-", StringComparison.Ordinal) ||
+        leaf.Contains("-vision", StringComparison.Ordinal) ||
+        leaf.Contains("-multimodal", StringComparison.Ordinal) ||
+        baseLeaf.EndsWith("-omni", StringComparison.Ordinal) ||
+        leaf.Contains("-omni-", StringComparison.Ordinal);
+
+    private static bool IsExplicitTextOnlyModelLeaf(string leaf, string baseLeaf)
+    {
+        if (leaf.StartsWith("deepseek-chat", StringComparison.Ordinal) ||
+            leaf.StartsWith("deepseek-reasoner", StringComparison.Ordinal) ||
+            leaf.StartsWith("deepseek-v3", StringComparison.Ordinal) ||
+            leaf.StartsWith("deepseek-r1", StringComparison.Ordinal) ||
+            leaf.StartsWith("o1-mini", StringComparison.Ordinal) ||
+            leaf.StartsWith("o1-preview", StringComparison.Ordinal) ||
+            leaf.StartsWith("o3-mini", StringComparison.Ordinal) ||
+            leaf.StartsWith("gpt-3.5", StringComparison.Ordinal) ||
+            leaf.StartsWith("gpt-oss", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwq", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen-coder", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen2-coder", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen2.5-coder", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen3-coder", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen3-32b", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen3-max", StringComparison.Ordinal) ||
+            leaf.StartsWith("qwen3:8b", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-z1", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-4-flash", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-4-air", StringComparison.Ordinal) ||
+            leaf.StartsWith("glm-4-plus", StringComparison.Ordinal) ||
+            leaf.StartsWith("kimi-k2-0711", StringComparison.Ordinal) ||
+            leaf.StartsWith("kimi-k2-turbo", StringComparison.Ordinal) ||
+            leaf.StartsWith("kimi-thinking", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama-3.3", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama3.3", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama3.1", StringComparison.Ordinal) ||
+            leaf.StartsWith("llama-3.1", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!HasExplicitVisionSuffixOrToken(leaf, baseLeaf))
+        {
+            if (string.Equals(baseLeaf, "qwen-plus", StringComparison.Ordinal) ||
+                leaf.StartsWith("qwen-plus-", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "qwen-turbo", StringComparison.Ordinal) ||
+                leaf.StartsWith("qwen-turbo-", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "qwen-max", StringComparison.Ordinal) ||
+                leaf.StartsWith("qwen-max-", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "qwen-flash", StringComparison.Ordinal) ||
+                leaf.StartsWith("qwen-flash-", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "glm-4.5", StringComparison.Ordinal) ||
+                leaf.StartsWith("glm-4.5-", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "glm-4.6", StringComparison.Ordinal) ||
+                leaf.StartsWith("glm-4.6-", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "moonshot-v1-8k", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "moonshot-v1-32k", StringComparison.Ordinal) ||
+                string.Equals(baseLeaf, "moonshot-v1-128k", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
 
     internal static string ResolveConfiguredEndpointUrl(
         CustomWidgetAiProviderPreset preset,

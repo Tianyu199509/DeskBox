@@ -776,6 +776,7 @@ public sealed partial class SearchPopupWindow
         bool lastShiftHeld = false;
         bool lastAltHeld = false;
         bool canceledByEscape = false;
+        bool hoveredWidgetCanDrop = false;
 
         try
         {
@@ -822,6 +823,7 @@ public sealed partial class SearchPopupWindow
                     hoveredPopover = null;
                     hoveredWidget?.LeaveElevatedPointerDrag();
                     hoveredWidget = null;
+                    hoveredWidgetCanDrop = false;
                     lastOutboundHitHwnd = IntPtr.Zero;
                     lastOutboundRootHwnd = IntPtr.Zero;
                     ghost.UpdateTracking(cursor.X, cursor.Y, string.Empty, canDrop: false);
@@ -839,6 +841,7 @@ public sealed partial class SearchPopupWindow
 
                     hoveredWidget?.LeaveElevatedPointerDrag();
                     hoveredWidget = null;
+                    hoveredWidgetCanDrop = false;
                     lastOutboundHitHwnd = IntPtr.Zero;
                     lastOutboundRootHwnd = IntPtr.Zero;
 
@@ -873,6 +876,7 @@ public sealed partial class SearchPopupWindow
                         _localizationService,
                         out bool canDrop,
                         forceCopyUnlessExplicit: true);
+                    hoveredWidgetCanDrop = canDrop;
                     ghost.UpdateTracking(cursor.X, cursor.Y, caption, canDrop);
                     await Task.Delay(16);
                     continue;
@@ -880,6 +884,7 @@ public sealed partial class SearchPopupWindow
 
                 hoveredWidget?.LeaveElevatedPointerDrag();
                 hoveredWidget = null;
+                hoveredWidgetCanDrop = false;
 
                 bool immediatelyClassified = ElevatedShellOutboundDropInterop.TryClassifyImmediateOutboundTarget(
                     hitHwnd,
@@ -964,6 +969,12 @@ public sealed partial class SearchPopupWindow
             if (hoveredWidget is { } targetWidget)
             {
                 hoveredWidget = null;
+                if (!hoveredWidgetCanDrop)
+                {
+                    targetWidget.LeaveElevatedPointerDrag();
+                    return false;
+                }
+
                 bool moveRequested = lastShiftHeld && !forceCopyOnly;
                 bool controlOverride = lastCtrlHeld || (!useSecondaryDragButton && !lastAltHeld && !moveRequested);
                 return await targetWidget.AcceptElevatedPointerDropAsync(

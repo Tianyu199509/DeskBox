@@ -32,6 +32,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DeskBoxDiagnosticsBundleService.cs"] = 1,
             ["src/DeskBox/Services/DesktopAutoOrganizationSuppressionRegistry.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganization/DesktopIconPositionLedgerStore.cs"] = 2,
+            ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
@@ -94,8 +95,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(43, actual.Count);
-        Assert.Equal(144, actual.Values.Sum());
+        Assert.Equal(44, actual.Count);
+        Assert.Equal(146, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -108,6 +109,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/DeskBoxDataBackupService.cs",
             "src/DeskBox/Services/DeskBoxDiagnosticsBundleService.cs",
             "src/DeskBox/Services/DesktopOrganization/DesktopIconPositionLedgerStore.cs",
+            "src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs",
             "src/DeskBox/Services/DesktopOrganizationHistoryStore.cs",
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs",
             "src/DeskBox/Services/FeedbackService.cs",
@@ -143,7 +145,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(35, actualContextOwners.Length);
+        Assert.Equal(36, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
 
         // External AOT smoke sources must also stay reflection-free and source-generated.

@@ -60,6 +60,7 @@ public abstract partial class WidgetWindowBase : Window
     private BackdropSignature? _lastAppliedBackdropSignature;
     private SolidTintSystemBackdrop? _solidColorBackdrop;
     private ElementBackdropTargetBridge? _materialBackdropBridge;
+    private WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     protected SystemBackdropConfiguration? BackdropConfiguration;
     protected ICompositionSupportsSystemBackdrop? BackdropTarget;
     protected bool IsSolidColorBackdropActive { get; private set; }
@@ -211,6 +212,13 @@ public abstract partial class WidgetWindowBase : Window
         // auto-collapses while the user browses a menu that extends past the
         // expanded bounds (the pointer reads as outside the window).
         if (ShellContextMenuProxy.IsMenuRoundInFlight)
+        {
+            return true;
+        }
+
+        if (HWnd != IntPtr.Zero &&
+            (Services.FileOpenPickerService.IsPickInFlightForOwner(HWnd) ||
+             Services.FolderPickerService.IsPickInFlightForOwner(HWnd)))
         {
             return true;
         }
@@ -374,6 +382,8 @@ public abstract partial class WidgetWindowBase : Window
         RootElement.ActualThemeChanged -= WidgetRootElement_ActualThemeChanged;
         WidgetShellControl.HostedContentChanged -= WidgetShellControl_HostedContentChanged;
         CleanupWidgetGrouping();
+        _wheelAndFocusGuard?.Dispose();
+        _wheelAndFocusGuard = null;
         CleanupWidgetCollapse();
         try { TrayAnimation?.Dispose(); }
         catch (Exception ex) { App.LogVerbose($"[Composition] Tray cleanup failed: {ex.Message}"); }

@@ -127,7 +127,10 @@ internal sealed class ReservedHotkeyHookService : IDisposable
         {
             Volatile.Write(ref _lastErrorCode, injectError);
             Interlocked.Increment(ref _probeFailureCount);
-            return false;
+            // SendInput was blocked by OS policy (UIPI, fullscreen game, lock screen,
+            // or secure desktop); zero canary events entered the input stream, so the
+            // hook must not be falsely torn down and re-registered.
+            return true;
         }
 
         await Task.Delay(echoWaitMilliseconds).ConfigureAwait(false);
@@ -483,6 +486,8 @@ internal sealed class ReservedHotkeyHookService : IDisposable
                     _doubleAltStateMachine.Process(data.vkCode, isKeyDown, data.time),
                 ReservedHotkeyMode.DoubleWindows =>
                     _doubleWindowsStateMachine.Process(data.vkCode, isKeyDown, data.time),
+                ReservedHotkeyMode.DoubleSpace =>
+                    _doubleSpaceStateMachine.Process(data.vkCode, isKeyDown, data.time),
                 ReservedHotkeyMode.WindowsTap =>
                     _windowsTapStateMachine.Process(data.vkCode, isKeyDown),
                 _ => _modifierSpaceStateMachine.Process(data.vkCode, isKeyDown)

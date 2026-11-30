@@ -532,6 +532,7 @@ public sealed class AppUpdateServiceTests : IDisposable
         { LocalizationService.LanguageBengali, "bengali" },
         { LocalizationService.LanguageRussian, "russian" },
         { LocalizationService.LanguageKorean, "korean" },
+        { LocalizationService.LanguageTurkish, "turkish" },
     };
 
     [Theory]
@@ -989,6 +990,42 @@ public sealed class AppUpdateServiceTests : IDisposable
 
         Assert.False(result.Success);
         Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Fact]
+    public async Task LastDownloadedInstallerPath_ClearsWhenDeletedAndAllowsRetryRecovery()
+    {
+        byte[] payload = "stub-installer-payload"u8.ToArray();
+        string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+        string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
+        string installerDir = Path.Combine(_tempRoot, "1.6.3");
+        string installerPath = Path.Combine(installerDir, $"DeskBox_Setup_1.6.3_{arch}.exe");
+
+        using var httpClient = CreateHttpClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(payload)
+            {
+                Headers = { ContentLength = payload.Length }
+            }
+        });
+        var service = new AppUpdateService(httpClient, updateRootPath: _tempRoot);
+        var manifest = new DeskBox.Models.AppUpdateManifest
+        {
+            Version = "1.6.3",
+            DownloadUrl = $"https://deskbox.fun/update/DeskBox_Setup_1.6.3_{arch}.exe",
+            Sha256 = sha256,
+            Size = payload.Length
+        };
+
+        AppUpdateDownloadResult downloadResult = await service.DownloadUpdateAsync(manifest);
+        Assert.True(downloadResult.Success);
+        Assert.False(service.IsDownloadInProgress);
+        Assert.Equal(installerPath, service.LastDownloadedInstallerPath);
+
+        // Simulate Defender/user deleting the downloaded installer before install runs.
+        File.Delete(installerPath);
+
+        Assert.Null(service.LastDownloadedInstallerPath);
     }
 
     private sealed class ChunkedAsyncStream(byte[] data, int chunkSize) : Stream

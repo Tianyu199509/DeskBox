@@ -99,6 +99,14 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
     /// </summary>
     public Func<string, string, bool>? ConfirmExtensionChangeHandler;
 
+    /// <summary>
+    /// Host callback wired by <see cref="WidgetManager"/> to reconcile external
+    /// root folder renames/moves observed by the per-widget watcher or unavailability probe.
+    /// </summary>
+    internal Func<string, string?, Task<bool>>? ExternalRootFolderSignalHandler { get; set; }
+
+    internal bool IsSurfaceActivitySuspended => _surfaceActivity.IsSuspended;
+
     public string Name
     {
         get => _name;
@@ -440,6 +448,8 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
         {
             _folderWatcher.FolderChanged -= OnFolderChanged;
             _folderWatcher.FolderIconChanged -= OnFolderIconChanged;
+            _folderWatcher.WatchedRootRenamed -= OnWatchedRootRenamed;
+            _folderWatcher.WatchedRootUnavailable -= OnWatchedRootUnavailable;
             _folderWatcher.Dispose();
             _folderWatcher = null;
         }

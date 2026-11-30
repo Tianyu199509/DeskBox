@@ -1,5 +1,6 @@
 using DeskBox.Controls;
 using DeskBox.Services;
+using DeskBox.Services.DesktopOrganization;
 
 namespace DeskBox.Helpers;
 
@@ -351,16 +352,23 @@ internal static class DesktopOutboundDropCoordinator
 
         if (settingsService is null ||
             organizerService is null ||
-            sourcePaths.Count == 0 ||
-            !settingsService.Settings.DesktopOrganization.DesktopAutoOrganizationEnabled)
+            sourcePaths.Count == 0)
+        {
+            return;
+        }
+
+        bool generalAutoEnabled = settingsService.Settings.DesktopOrganization.DesktopAutoOrganizationEnabled;
+        bool shortcutAutoUpdateEnabled = settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled;
+        if (!generalAutoEnabled && !shortcutAutoUpdateEnabled)
         {
             return;
         }
 
         try
         {
-            TimeSpan organizationDelay = DesktopAutoOrganizationPolicy.GetDelay(
-                settingsService.Settings);
+            TimeSpan organizationDelay = generalAutoEnabled
+                ? DesktopAutoOrganizationPolicy.GetDelay(settingsService.Settings)
+                : TimeSpan.FromSeconds(DesktopAutoOrganizationPolicy.DefaultDelaySeconds);
             string userDesktop = Environment.GetFolderPath(
                 Environment.SpecialFolder.DesktopDirectory);
             if (string.IsNullOrWhiteSpace(userDesktop))
@@ -414,6 +422,12 @@ internal static class DesktopOutboundDropCoordinator
                         }
                     }
                 }
+            }
+
+            if (!generalAutoEnabled)
+            {
+                arrivals.RemoveAll(static item =>
+                    !DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(item.DestinationPath));
             }
 
             if (arrivals.Count == 0)
@@ -488,6 +502,14 @@ internal static class DesktopOutboundDropCoordinator
                 AddIfNew(results, $"{name}{localizedShortcutSuffix}.lnk");
             }
         }
+        else
+        {
+            AddIfNew(results, $"{stem} - Shortcut.lnk");
+            if (!string.IsNullOrEmpty(localizedShortcutSuffix))
+            {
+                AddIfNew(results, $"{stem}{localizedShortcutSuffix}.lnk");
+            }
+        }
 
         return results;
     }
@@ -507,7 +529,8 @@ internal static class DesktopOutboundDropCoordinator
         ("ru", " - копия", null),
         ("ar", " - نسخة", null),
         ("hi", " - प्रतिलिपि", null),
-        ("bn", " - প্রতিलिपि", null),
+        ("bn", " - প্রতিলিপি", null),
+        ("tr", " - Kopya", " - Kısayol"),
     ];
 
     private static (string? CopySuffix, string? ShortcutSuffix) ResolveLocalizedSuffixesForCulture(
@@ -568,6 +591,7 @@ internal static class DesktopOutboundDropCoordinator
         " - نسخة",
         " - प्रतिलिपि",
         " - প্রতিলিপি",
+        " - Kopya",
     ];
 
     internal static IEnumerable<string> GetArrivalNameCandidates(

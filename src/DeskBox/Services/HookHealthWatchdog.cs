@@ -269,7 +269,9 @@ internal sealed class HookHealthWatchdog : IDisposable
         }
 
         bool inputKnown = Win32Helper.TryGetLastInputTickCount(out uint lastInputTick);
-        bool foregroundUipiBlocked = inputKnown && Win32Helper.IsForegroundHigherIntegrityThanCurrentProcess();
+        bool foregroundUipiBlocked = inputKnown &&
+            (Win32Helper.IsForegroundHigherIntegrityThanCurrentProcess() ||
+             Win32Helper.IsFullscreenAppActive());
         return RunCycleOnceAsync(inputKnown, lastInputTick, Environment.TickCount64, foregroundUipiBlocked);
     }
 

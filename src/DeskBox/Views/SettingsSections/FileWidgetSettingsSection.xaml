@@ -108,6 +108,18 @@
                     </toolkit:SettingsCard>
 
                     <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.ManagedPath.SyncMappedShortcuts.Description"
+                        svc:Localized.HeaderKey="Settings.ManagedPath.SyncMappedShortcuts.Title">
+                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.ManagedPath.SyncMappedShortcuts.Title"
+                            x:Name="ManagedStorageSyncMappedShortcutsToggle"
+                            MinWidth="0"
+                            OffContent=""
+                            OnContent=""
+                            IsOn="{x:Bind ManagedStorage.SyncMappedWidgetShortcuts, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
                         x:Name="OrphanManagedStorageCard"
                         HorizontalContentAlignment="Right"
                         svc:Localized.HeaderKey="Settings.ManagedStorage.OrphanRow.Title">
@@ -470,6 +482,17 @@
                             OffContent=""
                             OnContent=""
                             IsOn="{x:Bind FileDisplay.ShowFileItemPathTooltips, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.FileScrollBar.Description"
+                        svc:Localized.HeaderKey="Settings.FileScrollBar.Title">
+                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.FileScrollBar.Title"
+                            MinWidth="0"
+                            OffContent=""
+                            OnContent=""
+                            IsOn="{x:Bind FileDisplay.ShowFileWidgetScrollBar, Mode=TwoWay}" />
                     </toolkit:SettingsCard>
                 </toolkit:SettingsExpander.Items>
             </toolkit:SettingsExpander>

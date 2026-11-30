@@ -117,6 +117,30 @@
                     </toolkit:SettingsCard>
 
                     <toolkit:SettingsCard
+                        x:Name="AiInlineVisionSupportCard"
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="CustomWidget.AiConfig.VisionSupportDesc"
+                        svc:Localized.HeaderKey="CustomWidget.AiConfig.VisionSupportLabel">
+                        <ComboBox
+                            x:Name="AiInlineVisionSupportComboBox"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            SelectionChanged="AiInlineVisionSupportComboBox_SelectionChanged"
+                            svc:Localized.AutomationNameKey="CustomWidget.AiConfig.VisionSupportLabel" />
+                    </toolkit:SettingsCard>
+                </toolkit:SettingsExpander.Items>
+            </toolkit:SettingsExpander>
+
+            <!-- 2. Advanced Endpoint & Context Budget -->
+            <toolkit:SettingsExpander
+                x:Name="AiAdvancedParametersExpander"
+                IsExpanded="True"
+                svc:Localized.HeaderKey="CustomWidget.AiConfig.AdvancedExpanderHeader">
+                <toolkit:SettingsExpander.HeaderIcon>
+                    <FontIcon Glyph="&#xE713;" />
+                </toolkit:SettingsExpander.HeaderIcon>
+                <toolkit:SettingsExpander.Items>
+                    <toolkit:SettingsCard
                         x:Name="AiInlineContextWindowCard"
                         HorizontalContentAlignment="Right"
                         svc:Localized.HeaderKey="CustomWidget.AiConfig.ContextWindowHeader">

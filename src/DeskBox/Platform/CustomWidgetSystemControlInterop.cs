@@ -35,7 +35,7 @@ internal static class CustomWidgetSystemControlInterop
     private static readonly object ExternalBrightnessSync = new();
     private const long ExternalBrightnessSupportedTtlMs = 60_000L;
     private const long ExternalBrightnessUnsupportedTtlMs = 300_000L;
-    private static byte[]? s_activePlaySoundBuffer;
+    private static GCHandle s_activePlaySoundHandle;
     private static IntPtr s_keepAwakePowerRequest;
     private static IntPtr s_cachedBrightnessMonitor;
     private static int s_cachedBrightnessPercent = 80;
@@ -48,16 +48,27 @@ internal static class CustomWidgetSystemControlInterop
 
     internal static void PlayPinnedWaveMemoryAsync(byte[] pinnedWav)
     {
+        if (pinnedWav.Length == 0)
+        {
+            return;
+        }
+
         lock (PlaySoundSync)
         {
-            if (s_activePlaySoundBuffer is not null)
+            if (s_activePlaySoundHandle.IsAllocated)
             {
                 _ = PlaySoundW(IntPtr.Zero, IntPtr.Zero, SndNodefault);
+                s_activePlaySoundHandle.Free();
+                s_activePlaySoundHandle = default;
             }
 
-            s_activePlaySoundBuffer = pinnedWav;
-            IntPtr bufferPtr = Marshal.UnsafeAddrOfPinnedArrayElement(pinnedWav, 0);
-            _ = PlaySoundW(bufferPtr, IntPtr.Zero, SndMemory | SndAsync | SndNodefault);
+            s_activePlaySoundHandle = GCHandle.Alloc(pinnedWav, GCHandleType.Pinned);
+            IntPtr bufferPtr = s_activePlaySoundHandle.AddrOfPinnedObject();
+            if (!PlaySoundW(bufferPtr, IntPtr.Zero, SndMemory | SndAsync | SndNodefault))
+            {
+                s_activePlaySoundHandle.Free();
+                s_activePlaySoundHandle = default;
+            }
         }
     }
 
@@ -65,10 +76,11 @@ internal static class CustomWidgetSystemControlInterop
     {
         lock (PlaySoundSync)
         {
-            if (s_activePlaySoundBuffer is not null)
+            if (s_activePlaySoundHandle.IsAllocated)
             {
                 _ = PlaySoundW(IntPtr.Zero, IntPtr.Zero, SndNodefault);
-                s_activePlaySoundBuffer = null;
+                s_activePlaySoundHandle.Free();
+                s_activePlaySoundHandle = default;
             }
         }
     }

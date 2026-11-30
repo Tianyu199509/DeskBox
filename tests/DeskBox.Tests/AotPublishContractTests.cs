@@ -313,8 +313,10 @@ public sealed class AotPublishContractTests
         Assert.Contains("#define DESKBOX_NATIVE_CAPABILITIES_STAGE_4D4A", header, StringComparison.Ordinal);
         Assert.Contains("#define DESKBOX_NATIVE_CAPABILITIES_STAGE_4D4B", header, StringComparison.Ordinal);
         Assert.Contains("#define DESKBOX_NATIVE_CAPABILITIES_STAGE_5B4C1B1", header, StringComparison.Ordinal);
+        Assert.Contains("#define DESKBOX_NATIVE_CAPABILITIES_STAGE_5C", header, StringComparison.Ordinal);
         Assert.Contains("DESKBOX_NATIVE_CAPABILITY_RECYCLE_BIN_V1", header, StringComparison.Ordinal);
-        Assert.Contains("DESKBOX_NATIVE_CAPABILITIES DESKBOX_NATIVE_CAPABILITIES_STAGE_5B4C1B1", header, StringComparison.Ordinal);
+        Assert.Contains("DESKBOX_NATIVE_CAPABILITY_INPUT_HOOK_V1", header, StringComparison.Ordinal);
+        Assert.Contains("DESKBOX_NATIVE_CAPABILITIES DESKBOX_NATIVE_CAPABILITIES_STAGE_5C", header, StringComparison.Ordinal);
         Assert.Contains("DESKBOX_SHORTCUT_READ_REQUEST_V2_SIZE_64 144u", header, StringComparison.Ordinal);
         Assert.Contains("DESKBOX_SHORTCUT_READ_RESULT_V2_SIZE_64 136u", header, StringComparison.Ordinal);
         Assert.Contains("DESKBOX_SHORTCUT_RESOLVE_REQUEST_V2_SIZE_64 192u", header, StringComparison.Ordinal);
@@ -339,7 +341,7 @@ public sealed class AotPublishContractTests
         Assert.Contains("x86_64-pc-windows-msvc", buildScript, StringComparison.Ordinal);
         Assert.Contains("ReadContract", buildScript, StringComparison.Ordinal);
         Assert.Contains("Rust native ABI mismatch", buildScript, StringComparison.Ordinal);
-        Assert.Contains("Rust native Stage 5B-4C1B2B capability mismatch: expected 511", buildScript, StringComparison.Ordinal);
+        Assert.Contains("Rust native Stage 5C capability mismatch: expected 1023", buildScript, StringComparison.Ordinal);
         Assert.Contains("deskbox_shortcut_read_v2", buildScript, StringComparison.Ordinal);
         Assert.Contains("deskbox_shortcut_resolve_no_ui_v2", buildScript, StringComparison.Ordinal);
         Assert.Contains("deskbox_shortcut_write_v2", buildScript, StringComparison.Ordinal);

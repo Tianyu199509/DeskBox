@@ -17,7 +17,7 @@ public sealed class CustomWidgetWorldClockTests
     private static readonly string[] ManifestLocales =
     [
         "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "de-DE", "es-ES",
-        "fr-FR", "pt-BR", "ru-RU", "hi-IN", "ar-SA", "bn-BD"
+        "fr-FR", "pt-BR", "ru-RU", "hi-IN", "ar-SA", "bn-BD", "tr-TR"
     ];
 
     private static CustomWidgetEvaluationContext Context(
@@ -128,7 +128,7 @@ public sealed class CustomWidgetWorldClockTests
         Assert.NotNull(FindNode(m.View, static n =>
             n.Type == "ItemsGrid" && n.Items != null && n.Items.Contains("$computed.cities", StringComparison.Ordinal)));
         Assert.NotNull(FindNode(m.View, static n =>
-            n.OnClick.Any(a => a.Type == "script.run" && a.Fn == "toggleFocus" && a.Args.TryGetValue("slot", out string? slot) && slot == "${$item.slot}")));
+            n.OnClick.Any(a => a.Type == "script.run" && a.Fn == "toggleFocus" && a.Args is not null && a.Args.TryGetValue("slot", out string? slot) && slot == "${$item.slot}")));
 
         // Meeting popover houses the 24h overlap bar, golden-window jump, scrubber Slider, $computed.meetingRows preview, and copy script.
         CustomWidgetNodeSpec? slider = FindNode(meetingPopover, static n => n.Type == "Slider");
@@ -180,13 +180,14 @@ public sealed class CustomWidgetWorldClockTests
     {
         CustomWidgetTemplateBundle bundle =
             CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.WorldClockTemplateId);
-        Assert.False(bundle.Locales.IsEmpty);
+        Assert.NotNull(bundle.Locales);
+        Assert.False(bundle.Locales!.IsEmpty);
 
         CustomWidgetManifest raw = CustomWidgetManifestParser.Parse(bundle.ManifestJson).Manifest!;
         Assert.Empty(raw.I18n);
 
         CustomWidgetManifest m = raw.WithLocales(bundle.Locales);
-        Assert.Equal(13, m.I18n.Count);
+        Assert.Equal(14, m.I18n.Count);
 
         string[] firstKeys = m.I18n["en-US"].Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray();
         Assert.Equal(
@@ -466,6 +467,7 @@ public sealed class CustomWidgetWorldClockTests
         Assert.Equal("Пекин", CustomWidgetUtilityEngine.ResolveTimeZoneCityName("Asia/Shanghai", "ru-RU"));
         Assert.Equal("بكين", CustomWidgetUtilityEngine.ResolveTimeZoneCityName("Asia/Shanghai", "ar-SA"));
         Assert.Equal("বেইজিং", CustomWidgetUtilityEngine.ResolveTimeZoneCityName("Asia/Shanghai", "bn-BD"));
+        Assert.Equal("İstanbul", CustomWidgetUtilityEngine.ResolveTimeZoneCityName("Europe/Istanbul", "tr-TR"));
         Assert.Equal("新德里", CustomWidgetUtilityEngine.ResolveTimeZoneCityName("Asia/Kolkata", "zh-CN"));
 
         // Unknown cultures fall back to English; unknown zones fall back to the raw id; UTC stays verbatim.

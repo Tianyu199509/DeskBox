@@ -285,6 +285,25 @@ internal static class ActiveDeskBoxDragRegistry
         TryMatchDetailed(paths, out MatchedDragEntry matched, utcNow) &&
         !string.IsNullOrWhiteSpace(matched.StackReorderKey);
 
+    internal static bool HasActiveDragForWidget(
+        string? widgetId,
+        DateTime? utcNow = null)
+    {
+        if (string.IsNullOrWhiteSpace(widgetId))
+        {
+            return false;
+        }
+
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        lock (Gate)
+        {
+            Active.RemoveAll(
+                entry => now - entry.RegisteredAtUtc > EntryLifetime);
+            return Active.Any(entry =>
+                string.Equals(entry.WidgetId, widgetId, StringComparison.Ordinal));
+        }
+    }
+
     internal static bool TryMatchDetailed(
         IReadOnlyCollection<string> paths,
         out MatchedDragEntry matched,

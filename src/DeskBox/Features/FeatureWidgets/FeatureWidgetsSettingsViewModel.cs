@@ -68,20 +68,20 @@ public sealed partial class FeatureWidgetsSettingsViewModel : ObservableObject
             // Build a real SettingsOption[] (not a collection expression): the
             // hidden read-only-array type cannot marshal across the WinRT ABI
             // in Native AOT builds and would leave the ItemsSource empty.
-            _cachedFolderOpenBehaviorNames ??=
-            [
+            _cachedFolderOpenBehaviorNames ??= new string[]
+            {
                 _localize("Settings.FileWidget.FolderOpenBehavior.Explorer"),
                 _localize("Settings.FileWidget.FolderOpenBehavior.Embedded")
-            ];
-            return
-            [
+            };
+            return new SettingsOption[]
+            {
                 new SettingsOption(
                     FileWidgetFolderOpenBehaviors.Explorer,
                     _cachedFolderOpenBehaviorNames[0]),
                 new SettingsOption(
                     FileWidgetFolderOpenBehaviors.Embedded,
                     _cachedFolderOpenBehaviorNames[1])
-            ];
+            };
         }
     }
 

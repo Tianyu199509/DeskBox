@@ -157,13 +157,24 @@ public sealed partial class NativeDropTarget : IDisposable
     // ole32/user32/kernel32/shell32 entry points live in
     // DeskBox.Platform.OleDropTargetNativeMethods.
 
+    private const ushort CF_TEXT = 1;
+    private const ushort CF_UNICODETEXT = 13;
     private const uint CF_HDROP = 15;
+    private const int MaxDroppedTextChars = 4 * 1024 * 1024;
     private static readonly ushort s_fileGroupDescriptorFormat;
     private static readonly ushort s_fileContentsFormat;
     private static readonly ushort s_shellIdListFormat;
     private static readonly ushort s_performedDropEffectFormat;
     private static readonly ushort s_logicalPerformedDropEffectFormat;
+    private static readonly ushort s_uniformResourceLocatorWFormat;
+    private static readonly ushort s_uniformResourceLocatorFormat;
+    private static readonly ushort s_deskBoxInternalTextFormat;
+    private static readonly ushort s_deskBoxInternalSourceFormat;
+    private static int s_activeShellDragWindowCount;
     private static long s_nextGestureId;
+
+    internal static bool HasAnyActiveShellDragWindow =>
+        System.Threading.Volatile.Read(ref s_activeShellDragWindowCount) > 0;
 
     // ── State ──
 
@@ -186,6 +197,7 @@ public sealed partial class NativeDropTarget : IDisposable
     private bool _hasVirtualDescriptorData;
     private bool _hasShellIdListFormat;
     private bool _isAsyncCapableSource;
+    private bool _countedActiveShellDragWindow;
     private long _activeGestureId;
     private IReadOnlyList<string> _dragPathHints = [];
     private SourceOriginSnapshot? _cachedDragSourceOriginSnapshot;
@@ -351,6 +363,16 @@ public sealed partial class NativeDropTarget : IDisposable
     /// </summary>
     public bool HasShellNamespaceData { get; private set; }
 
+    public bool HasTextData { get; private set; }
+
+    public bool HasUrlData { get; private set; }
+
+    internal bool HasUrlShortcutOnlyVirtualFiles { get; private set; }
+
+    internal Func<int, int, bool, bool>? TextDropProbe { get; set; }
+
+    internal event Action<string, bool, int, int>? TextDropEvent;
+
     internal bool HasActiveShellDragWindow { get; private set; }
 
     internal bool IsRegistered => _registered;
@@ -372,6 +394,10 @@ public sealed partial class NativeDropTarget : IDisposable
         s_shellIdListFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW("Shell IDList Array");
         s_performedDropEffectFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW("Performed DropEffect");
         s_logicalPerformedDropEffectFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW("Logical Performed DropEffect");
+        s_uniformResourceLocatorWFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW("UniformResourceLocatorW");
+        s_uniformResourceLocatorFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW("UniformResourceLocator");
+        s_deskBoxInternalTextFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW(DeskBoxDragData.TextFormat);
+        s_deskBoxInternalSourceFormat = (ushort)OleDropTargetNativeMethods.RegisterClipboardFormatW(DeskBoxDragData.SourceFormat);
     }
 
     public NativeDropTarget(IntPtr hwnd, Func<bool>? defaultMoveProvider = null)
@@ -460,11 +486,14 @@ public sealed partial class NativeDropTarget : IDisposable
     {
         _disposed = true;
         Unregister();
+        ResetDragDataState();
         DragEnterEvent = null;
         DragOverEvent = null;
         DragLeaveEvent = null;
         DropEvent = null;
         DropIntentEvent = null;
+        TextDropEvent = null;
+        TextDropProbe = null;
         UndisplayableDropBlocked = null;
         ZeroResultDropBlocked = null;
         ImportBusyDropBlocked = null;
@@ -567,6 +596,18 @@ public sealed partial class NativeDropTarget : IDisposable
             : [];
         DragEnterEvent?.Invoke(point.X, point.Y, HasFileData);
 
+        if (ShouldPreferTextDropAtPoint(point.X, point.Y))
+        {
+            effect = ResolveTextDropFeedbackEffect(allowedEffects);
+            if (HasFileData)
+            {
+                RetainActiveDataObject(dataObject);
+                UpdateShellVisual(point, effect);
+            }
+
+            return S_OK;
+        }
+
         SourceOriginSnapshot sourceOrigin = _cachedDragSourceOriginSnapshot ??=
             ClassifyHoverOrDropSources(_dragPathHints);
         effect = NativeDropEffectPolicy.ResolveFeedbackEffect(
@@ -617,6 +658,13 @@ public sealed partial class NativeDropTarget : IDisposable
         _rightButtonDragActive |=
             NativeDropEffectPolicy.IsRightButtonDrag(keyState);
         DragOverEvent?.Invoke(point.X, point.Y);
+
+        if (ShouldPreferTextDropAtPoint(point.X, point.Y))
+        {
+            effect = ResolveTextDropFeedbackEffect(allowedEffects);
+            UpdateShellVisual(point, effect);
+            return S_OK;
+        }
 
         SourceOriginSnapshot sourceOrigin = _cachedDragSourceOriginSnapshot ??=
             ClassifyHoverOrDropSources(_dragPathHints);
@@ -684,8 +732,61 @@ public sealed partial class NativeDropTarget : IDisposable
         ref uint effect)
     {
         keyState = AugmentWin10BrokeredModifierKeyState(keyState);
+        if (!HasFileData && !HasTextData && dataObject != 0)
+        {
+            InspectDragData(dataObject);
+        }
+
         long gestureId = _activeGestureId != 0 ? _activeGestureId : AllocateGestureId();
         uint allowedEffects = effect;
+        if (ShouldPreferTextDropAtPoint(point.X, point.Y) && dataObject != 0)
+        {
+            uint textEffect = ResolveTextDropFeedbackEffect(allowedEffects);
+            if (textEffect == NativeDropEffectPolicy.None || IsImportBusy())
+            {
+                if (textEffect != NativeDropEffectPolicy.None)
+                {
+                    NotifyImportBusyRefused();
+                }
+
+                FinishDragVisualAndState(dataObject, point, NativeDropEffectPolicy.None);
+                effect = NativeDropEffectPolicy.None;
+                WritePerformedDropEffect(dataObject, effect);
+                WriteLogicalPerformedDropEffect(dataObject, effect);
+                return S_OK;
+            }
+
+            bool preferUrl = HasUrlData || HasUrlShortcutOnlyVirtualFiles;
+            string? extractedText = TryExtractDroppedTextOrUrl(dataObject, preferUrl, out bool extractedAsUrl);
+            if (!string.IsNullOrWhiteSpace(extractedText))
+            {
+                FinishDragVisualAndState(dataObject, point, textEffect);
+                effect = textEffect;
+                WritePerformedDropEffect(dataObject, effect);
+                WriteLogicalPerformedDropEffect(dataObject, effect);
+                TextDropEvent?.Invoke(extractedText, extractedAsUrl, point.X, point.Y);
+                return S_OK;
+            }
+
+            if (!HasFileData)
+            {
+                FinishDragVisualAndState(dataObject, point, NativeDropEffectPolicy.None);
+                effect = NativeDropEffectPolicy.None;
+                WritePerformedDropEffect(dataObject, effect);
+                WriteLogicalPerformedDropEffect(dataObject, effect);
+                return S_OK;
+            }
+        }
+
+        if (!HasFileData)
+        {
+            FinishDragVisualAndState(dataObject, point, NativeDropEffectPolicy.None);
+            effect = NativeDropEffectPolicy.None;
+            WritePerformedDropEffect(dataObject, effect);
+            WriteLogicalPerformedDropEffect(dataObject, effect);
+            return S_OK;
+        }
+
         bool shellApplicationDrop = HasShellApplicationData;
         bool shellNamespaceDrop = HasShellNamespaceData;
         bool virtualFileDrop = HasVirtualFileData;
@@ -2022,16 +2123,52 @@ public sealed partial class NativeDropTarget : IDisposable
         HasFileData =
             hasHDropData || HasVirtualFileData || HasShellApplicationData ||
             HasShellNamespaceData;
-        HasActiveShellDragWindow =
+        bool isInternalManagedTextDrag =
+            ActiveDeskBoxDragRegistry.HasActiveDrag ||
+            TryQueryFormat(dataObject, s_deskBoxInternalTextFormat, TYMED_HGLOBAL, -1) ||
+            TryQueryFormat(dataObject, s_deskBoxInternalSourceFormat, TYMED_HGLOBAL, -1);
+        HasUrlData = !isInternalManagedTextDrag &&
+            (TryQueryFormat(dataObject, s_uniformResourceLocatorWFormat, TYMED_HGLOBAL, -1) ||
+             TryQueryFormat(dataObject, s_uniformResourceLocatorFormat, TYMED_HGLOBAL, -1));
+        HasTextData = !isInternalManagedTextDrag &&
+            (HasUrlData ||
+             TryQueryFormat(dataObject, CF_UNICODETEXT, TYMED_HGLOBAL, -1) ||
+             TryQueryFormat(dataObject, CF_TEXT, TYMED_HGLOBAL, -1));
+        HasUrlShortcutOnlyVirtualFiles =
+            !hasHDropData &&
+            hasVirtualDescriptorData &&
+            HasTextData &&
+            TryIsAllInternetShortcutVirtualDescriptors(dataObject);
+        bool nextActiveShellDragWindow =
             HasFileData && NativeDropDescriptionWriter.HasDragWindow(dataObject);
+        HasActiveShellDragWindow = nextActiveShellDragWindow;
+        if (nextActiveShellDragWindow && !_countedActiveShellDragWindow)
+        {
+            _countedActiveShellDragWindow = true;
+            System.Threading.Interlocked.Increment(ref s_activeShellDragWindowCount);
+        }
+        else if (!nextActiveShellDragWindow && _countedActiveShellDragWindow)
+        {
+            _countedActiveShellDragWindow = false;
+            System.Threading.Interlocked.Decrement(ref s_activeShellDragWindowCount);
+        }
     }
 
     private void ResetDragDataState()
     {
+        if (_countedActiveShellDragWindow)
+        {
+            _countedActiveShellDragWindow = false;
+            System.Threading.Interlocked.Decrement(ref s_activeShellDragWindowCount);
+        }
+
         HasFileData = false;
         HasVirtualFileData = false;
         HasShellApplicationData = false;
         HasShellNamespaceData = false;
+        HasTextData = false;
+        HasUrlData = false;
+        HasUrlShortcutOnlyVirtualFiles = false;
         HasActiveShellDragWindow = false;
         _hasVirtualDescriptorData = false;
         _hasShellIdListFormat = false;
@@ -2039,6 +2176,46 @@ public sealed partial class NativeDropTarget : IDisposable
         _activeGestureId = 0;
         _dragPathHints = [];
         _cachedDragSourceOriginSnapshot = null;
+    }
+
+    private bool ShouldPreferTextDropAtPoint(int screenX, int screenY)
+    {
+        if (!HasTextData || (HasFileData && !HasUrlShortcutOnlyVirtualFiles))
+        {
+            return false;
+        }
+
+        try
+        {
+            return TextDropProbe?.Invoke(
+                screenX,
+                screenY,
+                HasUrlData || HasUrlShortcutOnlyVirtualFiles) == true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static uint ResolveTextDropFeedbackEffect(uint allowedEffects)
+    {
+        if ((allowedEffects & NativeDropEffectPolicy.Copy) != 0)
+        {
+            return NativeDropEffectPolicy.Copy;
+        }
+
+        if ((allowedEffects & NativeDropEffectPolicy.Link) != 0)
+        {
+            return NativeDropEffectPolicy.Link;
+        }
+
+        if ((allowedEffects & NativeDropEffectPolicy.Move) != 0)
+        {
+            return NativeDropEffectPolicy.Move;
+        }
+
+        return NativeDropEffectPolicy.None;
     }
 
     private static bool TryQueryAsyncModeEnabled(nint dataObject)

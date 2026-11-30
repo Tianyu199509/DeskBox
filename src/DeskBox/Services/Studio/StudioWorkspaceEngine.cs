@@ -13,7 +13,8 @@ public sealed record StudioFlatManifestEditRequest(
     JsonObject? UpsertElements = null,
     IReadOnlyList<string>? RemoveElements = null,
     JsonObject? PatchRoot = null,
-    IReadOnlyList<string>? RemoveRootKeys = null);
+    IReadOnlyList<string>? RemoveRootKeys = null,
+    IReadOnlyList<StudioManifestPathOp>? Ops = null);
 
 public sealed record StudioScriptPatchHunk(
     string Search,
@@ -106,7 +107,7 @@ public sealed partial class StudioWorkspaceEngine
     [GeneratedRegex(@"^\s*L?\d+:\s?")]
     private static partial Regex LineNumberPrefixRegex();
 
-    [GeneratedRegex(@"\bline\s+(\d+)\b|\bL(\d+)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bline\s+(\d+)\b|\bL(\d+)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiagnosticScriptLineRegex();
 
     private readonly List<StudioMutationRecord> _mutations = [];
@@ -170,6 +171,7 @@ public sealed partial class StudioWorkspaceEngine
             ExtractedInlineSampleDataJson = ExtractedInlineSampleDataJson
         };
         clone._mutations.AddRange(_mutations);
+        CopyEditVisibilityStateTo(clone);
         return clone;
     }
 
@@ -187,6 +189,7 @@ public sealed partial class StudioWorkspaceEngine
         LastSubtreeGraftNote = null;
         ExtractedInlineSampleDataJson = null;
         ExtractAndStripStrayBundleFieldsInPlace(allowOverwriteExistingLogic: false, out _);
+        ResetEditVisibilityState(manifestJson);
         InitializeSubtreeGuard(targetNodePath);
     }
 
@@ -277,6 +280,7 @@ public sealed partial class StudioWorkspaceEngine
 
         LastSubtreeGraftNote = graftNote;
         _manifestRoot = parsed;
+        MarkAllElementsSeenInFull();
         _mutations.Add(new StudioMutationRecord("bundle", "$", _manifestRoot["type"]?.ToString(), null));
         bool allowInlineLogicPromotion = !deleteScript && string.IsNullOrWhiteSpace(logicJs);
         if (deleteScript)
@@ -336,6 +340,7 @@ public sealed partial class StudioWorkspaceEngine
         }
 
         _manifestRoot = parsed;
+        MarkAllElementsSeenInFull();
         _mutations.Add(new StudioMutationRecord("replace_manifest", "$", _manifestRoot["type"]?.ToString(), null));
         ExtractAndStripStrayBundleFieldsInPlace(allowOverwriteExistingLogic: !_deleteScript, out bool promotedScript);
         if (promotedScript)
@@ -383,225 +388,8 @@ public sealed partial class StudioWorkspaceEngine
         };
     }
 
-    public StudioWorkspaceOpResult ApplyFlatManifestEdit(StudioFlatManifestEditRequest request)
-    {
-        if (_manifestRoot is null)
-        {
-            return new StudioWorkspaceOpResult(
-                false,
-                "edit_manifest failed",
-                "Workspace does not have an initialized manifest.json yet. Call write_bundle first to create the initial manifest.");
-        }
-
-        if (request is null ||
-            ((request.UpsertElements is null || request.UpsertElements.Count == 0) &&
-             (request.RemoveElements is null || request.RemoveElements.Count == 0) &&
-             (request.PatchRoot is null || request.PatchRoot.Count == 0) &&
-             (request.RemoveRootKeys is null || request.RemoveRootKeys.Count == 0)))
-        {
-            return new StudioWorkspaceOpResult(
-                false,
-                "edit_manifest failed",
-                "Provide at least one of upsertElements, removeElements, patchRoot, or removeRootKeys.");
-        }
-
-        if (_manifestRoot["elements"] is not JsonObject elementsObj)
-        {
-            return new StudioWorkspaceOpResult(
-                false,
-                "edit_manifest failed",
-                "Workspace manifest does not have a canonical schemaVersion 1 flat 'elements' object (root + elements). Call write_bundle with a canonical schemaVersion 1 flat element graph manifest first.");
-        }
-
-        StudioWorkspaceCheckpoint checkpoint = CaptureCheckpoint();
-        var touched = new List<string>();
-        var removedIds = new HashSet<string>(StringComparer.Ordinal);
-
-        try
-        {
-            _manifestRoot["schemaVersion"] = JsonValue.Create(1);
-
-            if (request.RemoveRootKeys is { Count: > 0 })
-            {
-                foreach (string rawKey in request.RemoveRootKeys)
-                {
-                    string key = (rawKey ?? string.Empty).Trim();
-                    if (string.IsNullOrEmpty(key) ||
-                        key is "schemaVersion" or "id" or "elements" or "root")
-                    {
-                        continue;
-                    }
-
-                    if (_manifestRoot.Remove(key))
-                    {
-                        touched.Add($"$.{key}");
-                        _mutations.Add(new StudioMutationRecord("remove", $"$.{key}", null, key));
-                    }
-                }
-            }
-
-            if (request.PatchRoot is { Count: > 0 })
-            {
-                foreach (KeyValuePair<string, JsonNode?> kv in request.PatchRoot)
-                {
-                    string key = kv.Key.Trim();
-                    if (string.IsNullOrEmpty(key))
-                    {
-                        continue;
-                    }
-
-                    if (string.Equals(key, "schemaVersion", StringComparison.Ordinal))
-                    {
-                        _manifestRoot["schemaVersion"] = JsonValue.Create(1);
-                        continue;
-                    }
-
-                    if (string.Equals(key, "elements", StringComparison.Ordinal) && kv.Value is JsonObject nestedElems)
-                    {
-                        foreach (KeyValuePair<string, JsonNode?> ekv in nestedElems)
-                        {
-                            if (ekv.Value is JsonObject eObj)
-                            {
-                                elementsObj[ekv.Key] = eObj.DeepClone();
-                                touched.Add($"#{ekv.Key}");
-                                _mutations.Add(new StudioMutationRecord("upsert_element", $"#{ekv.Key}", eObj["type"]?.ToString(), null));
-                            }
-                            else if (ekv.Value is null && elementsObj.Remove(ekv.Key))
-                            {
-                                removedIds.Add(ekv.Key);
-                                touched.Add($"#{ekv.Key}");
-                                _mutations.Add(new StudioMutationRecord("remove_element", $"#{ekv.Key}", null, null));
-                            }
-                        }
-                        continue;
-                    }
-
-                    if (kv.Value is null)
-                    {
-                        if (key is not ("schemaVersion" or "id" or "elements" or "root") && _manifestRoot.Remove(key))
-                        {
-                            touched.Add($"$.{key}");
-                            _mutations.Add(new StudioMutationRecord("remove", $"$.{key}", null, key));
-                        }
-                    }
-                    else
-                    {
-                        _manifestRoot[key] = kv.Value.DeepClone();
-                        touched.Add($"$.{key}");
-                        _mutations.Add(new StudioMutationRecord("set", $"$.{key}", null, key));
-                    }
-                }
-            }
-
-            if (request.UpsertElements is { Count: > 0 })
-            {
-                foreach (KeyValuePair<string, JsonNode?> kv in request.UpsertElements)
-                {
-                    string elemId = kv.Key.Trim().TrimStart('#');
-                    if (string.IsNullOrEmpty(elemId))
-                    {
-                        continue;
-                    }
-
-                    if (kv.Value is null)
-                    {
-                        if (elementsObj.Remove(elemId))
-                        {
-                            removedIds.Add(elemId);
-                            touched.Add($"#{elemId}");
-                            _mutations.Add(new StudioMutationRecord("remove_element", $"#{elemId}", null, null));
-                        }
-                        continue;
-                    }
-
-                    if (kv.Value is not JsonObject elemObj)
-                    {
-                        RestoreCheckpoint(checkpoint);
-                        return new StudioWorkspaceOpResult(
-                            false,
-                            $"edit_manifest failed at upsertElements.{elemId}",
-                            $"Element '{elemId}' must be a JSON object (with 'type' and properties) or null to remove.");
-                    }
-
-                    elementsObj[elemId] = elemObj.DeepClone();
-                    touched.Add($"#{elemId}");
-                    _mutations.Add(new StudioMutationRecord("upsert_element", $"#{elemId}", elemObj["type"]?.ToString(), null));
-                }
-            }
-
-            if (request.RemoveElements is { Count: > 0 })
-            {
-                foreach (string rawId in request.RemoveElements)
-                {
-                    string elemId = (rawId ?? string.Empty).Trim().TrimStart('#');
-                    if (string.IsNullOrEmpty(elemId))
-                    {
-                        continue;
-                    }
-
-                    if (elementsObj.Remove(elemId))
-                    {
-                        removedIds.Add(elemId);
-                        touched.Add($"#{elemId}");
-                        _mutations.Add(new StudioMutationRecord("remove_element", $"#{elemId}", null, null));
-                    }
-                }
-            }
-
-            // Clean dangling element ID references from remaining elements after removals
-            if (removedIds.Count > 0)
-            {
-                foreach (KeyValuePair<string, JsonNode?> kv in elementsObj)
-                {
-                    if (kv.Value is not JsonObject elemObj)
-                    {
-                        continue;
-                    }
-
-                    foreach (string arrProp in (ReadOnlySpan<string>)["children", "hoverActions"])
-                    {
-                        if (elemObj[arrProp] is JsonArray arr)
-                        {
-                            for (int idx = arr.Count - 1; idx >= 0; idx--)
-                            {
-                                if (arr[idx] is JsonValue v &&
-                                    v.TryGetValue<string>(out string? refId) &&
-                                    !string.IsNullOrWhiteSpace(refId) &&
-                                    removedIds.Contains(refId.Trim()))
-                                {
-                                    arr.RemoveAt(idx);
-                                }
-                            }
-                        }
-                    }
-
-                    foreach (string refProp in (ReadOnlySpan<string>)["itemTemplate", "pane", "actionButton"])
-                    {
-                        if (elemObj[refProp] is JsonValue v &&
-                            v.TryGetValue<string>(out string? refId) &&
-                            !string.IsNullOrWhiteSpace(refId) &&
-                            removedIds.Contains(refId.Trim()))
-                        {
-                            elemObj.Remove(refProp);
-                        }
-                    }
-                }
-            }
-
-            return new StudioWorkspaceOpResult(
-                true,
-                $"Applied flat manifest edit ({touched.Count} target(s) updated).",
-                TouchedPaths: touched);
-        }
-        catch (Exception ex)
-        {
-            RestoreCheckpoint(checkpoint);
-            return new StudioWorkspaceOpResult(
-                false,
-                "edit_manifest rolled back due to unexpected error",
-                ex.Message);
-        }
-    }
+    public StudioWorkspaceOpResult ApplyFlatManifestEdit(StudioFlatManifestEditRequest request) =>
+        ApplyFlatManifestEditCore(request);
 
     public StudioWorkspaceOpResult ApplyScriptPatch(IReadOnlyList<StudioScriptPatchHunk> hunks)
     {
@@ -1220,9 +1008,16 @@ public sealed partial class StudioWorkspaceEngine
         return pills;
     }
 
-    public static bool TrySalvageManifestFromTruncatedWriteBundle(string? rawArgsJson, out string manifestJson)
+    public static bool TrySalvageManifestFromTruncatedWriteBundle(string? rawArgsJson, out string manifestJson) =>
+        TrySalvageManifestFromTruncatedWriteBundle(rawArgsJson, out manifestJson, out _);
+
+    internal static bool TrySalvageManifestFromTruncatedWriteBundle(
+        string? rawArgsJson,
+        out string manifestJson,
+        out List<string> prunedDanglingIds)
     {
         manifestJson = string.Empty;
+        prunedDanglingIds = [];
         if (string.IsNullOrWhiteSpace(rawArgsJson))
         {
             return false;
@@ -1232,6 +1027,22 @@ public sealed partial class StudioWorkspaceEngine
         if (i >= rawArgsJson.Length || rawArgsJson[i] != '{')
         {
             return false;
+        }
+
+        string? companionLogicJs = null;
+        string? companionSampleDataJson = null;
+
+        void AttachCompanionFields(JsonObject targetManifest)
+        {
+            if (!string.IsNullOrWhiteSpace(companionLogicJs) && !targetManifest.ContainsKey("logicJs"))
+            {
+                targetManifest["logicJs"] = JsonValue.Create(companionLogicJs);
+            }
+
+            if (!string.IsNullOrWhiteSpace(companionSampleDataJson) && !targetManifest.ContainsKey("sampleDataJson"))
+            {
+                targetManifest["sampleDataJson"] = JsonValue.Create(companionSampleDataJson);
+            }
         }
 
         i++;
@@ -1277,14 +1088,40 @@ public sealed partial class StudioWorkspaceEngine
                                        string.Equals(keyRaw, "root", StringComparison.Ordinal);
             bool isManifestStringKey = string.Equals(keyRaw, "manifestJson", StringComparison.Ordinal) ||
                                        string.Equals(keyRaw, "manifest", StringComparison.Ordinal);
+            bool isLogicStringKey = string.Equals(keyRaw, "logicJs", StringComparison.Ordinal) ||
+                                    string.Equals(keyRaw, "scriptContent", StringComparison.Ordinal);
+            bool isSampleKey = string.Equals(keyRaw, "sampleData", StringComparison.Ordinal) ||
+                               string.Equals(keyRaw, "sampleDataJson", StringComparison.Ordinal);
+
+            if (isLogicStringKey && rawArgsJson[i] == '"' && TryScanJsonStringEnd(rawArgsJson, i, out int logicStrEnd))
+            {
+                try
+                {
+                    using JsonDocument lDoc = JsonDocument.Parse(rawArgsJson[i..(logicStrEnd + 1)], PermissiveDocOptions);
+                    companionLogicJs = lDoc.RootElement.GetString();
+                }
+                catch
+                {
+                }
+                i = logicStrEnd + 1;
+                continue;
+            }
+
+            if (isSampleKey && rawArgsJson[i] == '{' && TryScanBalancedJsonContainer(rawArgsJson, i, out int sampleEnd))
+            {
+                companionSampleDataJson = rawArgsJson[i..(sampleEnd + 1)];
+                i = sampleEnd + 1;
+                continue;
+            }
 
             if (isManifestObjectKey && rawArgsJson[i] == '{')
             {
                 if (!TryScanBalancedJsonContainer(rawArgsJson, i, out int objEnd))
                 {
-                    if (TrySalvageTruncatedJsonObject(rawArgsJson.AsSpan(i), out JsonObject? partialParsed) &&
+                    if (TrySalvageTruncatedJsonObject(rawArgsJson.AsSpan(i), out JsonObject? partialParsed, out prunedDanglingIds) &&
                         partialParsed is not null)
                     {
+                        AttachCompanionFields(partialParsed);
                         manifestJson = SerializeNode(partialParsed, indented: true);
                         return true;
                     }
@@ -1295,6 +1132,41 @@ public sealed partial class StudioWorkspaceEngine
                 JsonObject? parsed = ParseManifestObject(candidate);
                 if (parsed is not null && parsed["elements"] is JsonObject)
                 {
+                    // Continue scanning subsequent sibling keys in case logicJs/sampleData also completed before truncation.
+                    int tailCursor = objEnd + 1;
+                    while (tailCursor < rawArgsJson.Length)
+                    {
+                        tailCursor = SkipJsonWhitespace(rawArgsJson, tailCursor);
+                        if (tailCursor >= rawArgsJson.Length || rawArgsJson[tailCursor] == '}') break;
+                        if (rawArgsJson[tailCursor] == ',') { tailCursor++; continue; }
+                        if (rawArgsJson[tailCursor] != '"' || !TryScanJsonStringEnd(rawArgsJson, tailCursor, out int tkEnd)) break;
+                        string tk = rawArgsJson[(tailCursor + 1)..tkEnd];
+                        tailCursor = SkipJsonWhitespace(rawArgsJson, tkEnd + 1);
+                        if (tailCursor >= rawArgsJson.Length || rawArgsJson[tailCursor] != ':') break;
+                        tailCursor = SkipJsonWhitespace(rawArgsJson, tailCursor + 1);
+                        if (tailCursor >= rawArgsJson.Length) break;
+                        if ((tk is "logicJs" or "scriptContent") && rawArgsJson[tailCursor] == '"' && TryScanJsonStringEnd(rawArgsJson, tailCursor, out int tlEnd))
+                        {
+                            try
+                            {
+                                using JsonDocument tlDoc = JsonDocument.Parse(rawArgsJson[tailCursor..(tlEnd + 1)], PermissiveDocOptions);
+                                companionLogicJs ??= tlDoc.RootElement.GetString();
+                            }
+                            catch { }
+                            tailCursor = tlEnd + 1;
+                            continue;
+                        }
+                        if ((tk is "sampleData" or "sampleDataJson") && rawArgsJson[tailCursor] == '{' && TryScanBalancedJsonContainer(rawArgsJson, tailCursor, out int tsEnd))
+                        {
+                            companionSampleDataJson ??= rawArgsJson[tailCursor..(tsEnd + 1)];
+                            tailCursor = tsEnd + 1;
+                            continue;
+                        }
+                        if (!TrySkipJsonValue(rawArgsJson, tailCursor, out int nextTail)) break;
+                        tailCursor = nextTail;
+                    }
+
+                    AttachCompanionFields(parsed);
                     manifestJson = SerializeNode(parsed, indented: true);
                     return true;
                 }
@@ -1307,6 +1179,16 @@ public sealed partial class StudioWorkspaceEngine
             {
                 if (!TryScanJsonStringEnd(rawArgsJson, i, out int strEnd))
                 {
+                    string partialUnescaped = UnescapePartialJsonString(rawArgsJson.AsSpan(i + 1));
+                    int braceStart = SkipJsonWhitespace(partialUnescaped, 0);
+                    if (braceStart < partialUnescaped.Length &&
+                        partialUnescaped[braceStart] == '{' &&
+                        TrySalvageTruncatedJsonObject(partialUnescaped.AsSpan(braceStart), out JsonObject? partialFromStr, out prunedDanglingIds) &&
+                        partialFromStr is not null)
+                    {
+                        manifestJson = SerializeNode(partialFromStr, indented: true);
+                        return true;
+                    }
                     return false;
                 }
 
@@ -1345,12 +1227,70 @@ public sealed partial class StudioWorkspaceEngine
             return true;
         }
 
+        if (rawArgsJson.TrimStart().StartsWith('{') &&
+            rawArgsJson.Contains("\"elements\"", StringComparison.Ordinal) &&
+            TrySalvageTruncatedJsonObject(rawArgsJson.TrimStart().AsSpan(), out JsonObject? directTruncated, out prunedDanglingIds) &&
+            directTruncated is not null)
+        {
+            manifestJson = SerializeNode(directTruncated, indented: true);
+            return true;
+        }
+
         return false;
     }
 
-    private static bool TrySalvageTruncatedJsonObject(ReadOnlySpan<char> span, out JsonObject? salvagedObj)
+    private static string UnescapePartialJsonString(ReadOnlySpan<char> escapedBody)
+    {
+        var sb = new StringBuilder(escapedBody.Length);
+        for (int i = 0; i < escapedBody.Length; i++)
+        {
+            char c = escapedBody[i];
+            if (c != '\\')
+            {
+                sb.Append(c);
+                continue;
+            }
+
+            if (i + 1 >= escapedBody.Length)
+            {
+                break;
+            }
+
+            char next = escapedBody[++i];
+            switch (next)
+            {
+                case '"': sb.Append('"'); break;
+                case '\\': sb.Append('\\'); break;
+                case '/': sb.Append('/'); break;
+                case 'n': sb.Append('\n'); break;
+                case 'r': sb.Append('\r'); break;
+                case 't': sb.Append('\t'); break;
+                case 'b': sb.Append('\b'); break;
+                case 'f': sb.Append('\f'); break;
+                case 'u':
+                    if (i + 4 < escapedBody.Length &&
+                        ushort.TryParse(escapedBody.Slice(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort code))
+                    {
+                        sb.Append((char)code);
+                        i += 4;
+                    }
+                    break;
+                default:
+                    sb.Append(next);
+                    break;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TrySalvageTruncatedJsonObject(
+        ReadOnlySpan<char> span,
+        out JsonObject? salvagedObj,
+        out List<string> prunedDanglingIds)
     {
         salvagedObj = null;
+        prunedDanglingIds = [];
         if (span.IsEmpty || span[0] != '{')
         {
             return false;
@@ -1569,12 +1509,126 @@ public sealed partial class StudioWorkspaceEngine
             }
         }
 
-        static (JsonObject? CleanObj, JsonObject? FallbackObj, int CleanCutLength) EvaluateViewCheckpoints(
+        static List<string> SanitizeTruncatedFlatReferences(JsonObject manifestObj)
+        {
+            var pruned = new List<string>();
+            if (manifestObj["elements"] is not JsonObject elementsObj)
+            {
+                return pruned;
+            }
+
+            var seenPruned = new HashSet<string>(StringComparer.Ordinal);
+            void RecordPruned(string id)
+            {
+                if (seenPruned.Add(id))
+                {
+                    pruned.Add(id);
+                }
+            }
+
+            if (manifestObj["popovers"] is JsonObject popMap)
+            {
+                var badPops = new List<string>();
+                foreach (KeyValuePair<string, JsonNode?> kv in popMap)
+                {
+                    string? popRoot = (kv.Value as JsonObject)?["root"]?.GetValue<string?>()?.Trim();
+                    if (string.IsNullOrWhiteSpace(popRoot) || !elementsObj.ContainsKey(popRoot))
+                    {
+                        badPops.Add(kv.Key);
+                        if (!string.IsNullOrWhiteSpace(popRoot))
+                        {
+                            RecordPruned(popRoot);
+                        }
+                    }
+                }
+
+                foreach (string bp in badPops)
+                {
+                    popMap.Remove(bp);
+                }
+            }
+
+            foreach (KeyValuePair<string, JsonNode?> kv in elementsObj.ToList())
+            {
+                if (kv.Value is not JsonObject elemObj)
+                {
+                    elementsObj.Remove(kv.Key);
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(elemObj["type"]?.GetValue<string?>()))
+                {
+                    elementsObj.Remove(kv.Key);
+                    RecordPruned(kv.Key);
+                }
+            }
+
+            foreach (KeyValuePair<string, JsonNode?> kv in elementsObj.ToList())
+            {
+                if (kv.Value is not JsonObject elemObj)
+                {
+                    continue;
+                }
+
+                foreach (string arrProp in (ReadOnlySpan<string>)["children", "hoverActions"])
+                {
+                    if (elemObj[arrProp] is JsonArray arr)
+                    {
+                        for (int i = arr.Count - 1; i >= 0; i--)
+                        {
+                            if (arr[i] is not JsonValue cv ||
+                                !cv.TryGetValue(out string? cid) ||
+                                string.IsNullOrWhiteSpace(cid))
+                            {
+                                arr.RemoveAt(i);
+                            }
+                            else if (!elementsObj.ContainsKey(cid.Trim()))
+                            {
+                                RecordPruned(cid.Trim());
+                                arr.RemoveAt(i);
+                            }
+                        }
+                    }
+                }
+
+                foreach (string refProp in (ReadOnlySpan<string>)["itemTemplate", "pane", "actionButton", "child"])
+                {
+                    if (elemObj[refProp] is JsonValue rv &&
+                        rv.TryGetValue(out string? rid) &&
+                        !string.IsNullOrWhiteSpace(rid) &&
+                        !elementsObj.ContainsKey(rid.Trim()))
+                    {
+                        string missingRef = rid.Trim();
+                        RecordPruned(missingRef);
+                        string? ownerType = elemObj["type"]?.GetValue<string?>()?.Trim();
+                        if (string.Equals(refProp, "itemTemplate", StringComparison.Ordinal) &&
+                            (string.Equals(ownerType, "List", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(ownerType, "ItemsGrid", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            elementsObj[missingRef] = new JsonObject
+                            {
+                                ["type"] = JsonValue.Create("Text"),
+                                ["text"] = JsonValue.Create("...")
+                            };
+                        }
+                        else
+                        {
+                            elemObj.Remove(refProp);
+                        }
+                    }
+                }
+            }
+
+            return pruned;
+        }
+
+        static (JsonObject? CleanObj, JsonObject? FallbackObj, int CleanCutLength, List<string> PrunedIds) EvaluateViewCheckpoints(
             ReadOnlySpan<char> source,
             List<(int CutLength, char[] OpenStack)> checkpoints)
         {
             JsonObject? fallbackWithView = null;
-            int minIndex = Math.Max(0, checkpoints.Count - 20);
+            List<string> fallbackPruned = [];
+            int minIndex = Math.Max(0, checkpoints.Count - 80);
             for (int k = checkpoints.Count - 1; k >= minIndex; k--)
             {
                 JsonObject? parsed = CloseCheckpoint(source, checkpoints[k]);
@@ -1583,18 +1637,24 @@ public sealed partial class StudioWorkspaceEngine
                     continue;
                 }
 
+                List<string> pruned = SanitizeTruncatedFlatReferences(parsed);
                 PruneUnreachableFlatElements(parsed);
-                fallbackWithView ??= parsed;
+                if (fallbackWithView is null)
+                {
+                    fallbackWithView = parsed;
+                    fallbackPruned = pruned;
+                }
+
                 CustomWidgetParseResult parseRes = CustomWidgetManifestParser.Parse(SerializeNode(parsed, indented: false));
                 if (parseRes.Manifest is not null &&
                     !parseRes.Diagnostics.Any(static d => d.IsError) &&
                     HasSubstantiveViewContent(parseRes.Manifest.View))
                 {
-                    return (parsed, fallbackWithView, checkpoints[k].CutLength);
+                    return (parsed, fallbackWithView, checkpoints[k].CutLength, pruned);
                 }
             }
 
-            return (null, fallbackWithView, -1);
+            return (null, fallbackWithView, -1, fallbackPruned);
         }
 
         static (JsonObject? SkeletonObj, int CutLength) EvaluateSkeletonCheckpoints(
@@ -1653,24 +1713,31 @@ public sealed partial class StudioWorkspaceEngine
             return (null, -1);
         }
 
-        (JsonObject? sClean, JsonObject? sFallback, int _) = EvaluateViewCheckpoints(span, structuralCheckpoints);
+        (JsonObject? sClean, JsonObject? sFallback, int _, List<string> sPruned) = EvaluateViewCheckpoints(span, structuralCheckpoints);
         if (sClean is not null)
         {
             salvagedObj = sClean;
+            prunedDanglingIds = sPruned;
             return true;
         }
 
-        (JsonObject? cClean, JsonObject? cFallback, int _) = EvaluateViewCheckpoints(span, commaCheckpoints);
+        (JsonObject? cClean, JsonObject? cFallback, int _, List<string> cPruned) = EvaluateViewCheckpoints(span, commaCheckpoints);
         if (cClean is not null)
         {
             salvagedObj = cClean;
+            prunedDanglingIds = cPruned;
             return true;
         }
 
         (JsonObject? sSkel, int sSkelCut) = EvaluateSkeletonCheckpoints(span, structuralCheckpoints);
         (JsonObject? cSkel, int cSkelCut) = EvaluateSkeletonCheckpoints(span, commaCheckpoints);
         salvagedObj = sSkelCut >= cSkelCut ? (sSkel ?? cSkel) : (cSkel ?? sSkel);
-        salvagedObj ??= sFallback ?? cFallback;
+        if (salvagedObj is null)
+        {
+            salvagedObj = sFallback ?? cFallback;
+            prunedDanglingIds = sFallback is not null ? sPruned : cPruned;
+        }
+
         return salvagedObj is not null;
     }
 
@@ -1865,6 +1932,30 @@ public sealed partial class StudioWorkspaceEngine
         changed |= ExtractInlineCollectionSeedDataInPlace();
         changed |= NormalizeSettingsInPlace(_manifestRoot);
         changed |= NormalizeUnicodeGlyphPropertyInPlace(_manifestRoot, "icon");
+
+        foreach (string aliasKey in (string[])["fitToContent", "sizeToContent"])
+        {
+            if (_manifestRoot.TryGetPropertyValue(aliasKey, out JsonNode? aliasNode))
+            {
+                if (!_manifestRoot.ContainsKey("autoSize") && aliasNode is not null)
+                {
+                    if (aliasNode is JsonValue av && av.TryGetValue(out bool bVal))
+                    {
+                        if (bVal)
+                        {
+                            _manifestRoot["autoSize"] = JsonValue.Create("height");
+                        }
+                    }
+                    else
+                    {
+                        _manifestRoot["autoSize"] = aliasNode.DeepClone();
+                    }
+                }
+
+                _manifestRoot.Remove(aliasKey);
+                changed = true;
+            }
+        }
 
         if (_manifestRoot["capsule"] is JsonObject capObj)
         {
@@ -2079,6 +2170,11 @@ public sealed partial class StudioWorkspaceEngine
         }
 
         bool changed = false;
+        if (_manifestRoot.Remove("minSize"))
+        {
+            changed = true;
+        }
+
         string? inlineLogic = null;
         foreach (string scriptKey in (ReadOnlySpan<string>)["logicJs", "scriptContent"])
         {

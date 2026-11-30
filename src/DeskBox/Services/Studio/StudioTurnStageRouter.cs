@@ -157,8 +157,21 @@ public static class StudioTurnStageRouter
         bool thinkingExhaustedOnRoute = false)
     {
         _ = targetNodePath;
-        if (AiProviderCatalog.IsReasoningOnlyModel(baseInvocation.Model) || thinkingParamsUnsupportedOnRoute)
+        if (thinkingParamsUnsupportedOnRoute)
         {
+            return AiThinkingMode.Auto;
+        }
+
+        if (AiProviderCatalog.IsReasoningOnlyModel(baseInvocation.Model))
+        {
+            if (!isPostMutationRound &&
+                !thinkingExhaustedOnRoute &&
+                baseInvocation.Preset.ThinkingProtocol == AiThinkingProtocol.DeepSeekModelSwap &&
+                baseInvocation.ThinkingMode == AiThinkingMode.Enabled)
+            {
+                return AiThinkingMode.Enabled;
+            }
+
             return AiThinkingMode.Auto;
         }
 

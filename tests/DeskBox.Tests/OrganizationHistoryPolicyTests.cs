@@ -905,6 +905,7 @@ public sealed class OrganizationHistoryPolicyTests : IDisposable
             IsAbandoned = true,
             TransactionId = entry.Id,
             CreatedWidgetIds = ["created-widget"],
+            CreatedDirectories = [widgetDirectory],
             Items = []
         };
         var recovery = new DesktopOrganizationRecoveryStore(Path.Combine(_tempRoot, "recovery.json"));
@@ -919,6 +920,40 @@ public sealed class OrganizationHistoryPolicyTests : IDisposable
             rule => rule.TargetWidgetId == "created-widget");
         Assert.False(Directory.Exists(widgetDirectory));
         Assert.False(recovery.HasPendingJournal);
+
+        // A pre-existing empty directory not recorded in CreatedDirectories must survive abandoned forward recovery.
+        string preExistingDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "preexisting-empty")).FullName;
+        var entry2 = CreateEntry(4, canUndo: false);
+        entry2.Targets = [];
+        settings.OrganizationHistory.Entries.Add(entry2);
+        settings.Settings.Widgets.Add(new WidgetConfig
+        {
+            Id = "created-widget-preexisting",
+            Name = "PreExisting",
+            MappedFolderPath = preExistingDir,
+            ManagedFolderName = Path.GetFileName(preExistingDir)
+        });
+        settings.Settings.DesktopOrganizationRules.Add(new DesktopOrganizationRule
+        {
+            TargetWidgetId = "created-widget-preexisting"
+        });
+        await recovery.SaveAsync(new DesktopOrganizationRecoveryJournal
+        {
+            IsUndo = false,
+            IsAbandoned = true,
+            TransactionId = entry2.Id,
+            CreatedWidgetIds = ["created-widget-preexisting"],
+            Items = []
+        });
+
+        await new DesktopOrganizationTransaction(
+            settings, new FileService(), recovery).RecoverPendingAsync();
+
+        Assert.DoesNotContain(settings.Settings.Widgets, widget => widget.Id == "created-widget-preexisting");
+        Assert.DoesNotContain(
+            settings.Settings.DesktopOrganizationRules,
+            rule => rule.TargetWidgetId == "created-widget-preexisting");
+        Assert.True(Directory.Exists(preExistingDir));
     }
 
     [Fact]

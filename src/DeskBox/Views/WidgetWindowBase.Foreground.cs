@@ -175,6 +175,11 @@ public abstract partial class WidgetWindowBase
     {
         if (!DispatcherQueue.TryEnqueue(() =>
             {
+                if (IsClosing)
+                {
+                    return;
+                }
+
                 ApplyWidgetForegroundAppearance();
                 OnWidgetForegroundChanged();
             }))

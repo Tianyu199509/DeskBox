@@ -131,8 +131,18 @@ public sealed class ManagedStorageAndDropStagingSafetyTests
                     fakeLocalAppData,
                     fakeRoamingAppData).Problem);
 
-            // Internal Store durable .appdata directory cannot be used as file-widget root,
+            // Internal Store durable .deskbox and legacy .appdata directories cannot be used as file-widget root,
             // while %USERPROFILE%\DeskBox itself remains valid.
+            Assert.Equal(
+                ManagedStorageRootValidationProblem.SystemOrProfileRoot,
+                ManagedStoragePathService.ValidateStorageRootCandidate(
+                    Path.Combine(fakeProfile, ".deskbox"),
+                    isStoreChannel: true,
+                    fakeDesktop,
+                    fakePublicDesktop,
+                    fakeProfile,
+                    fakeLocalAppData,
+                    fakeRoamingAppData).Problem);
             Assert.Equal(
                 ManagedStorageRootValidationProblem.SystemOrProfileRoot,
                 ManagedStoragePathService.ValidateStorageRootCandidate(
@@ -307,8 +317,8 @@ public sealed class ManagedStorageAndDropStagingSafetyTests
                 localAppDataPath: fakeLocalAppData,
                 userProfilePath: fakeUserProfile);
 
-            string expectedRoot = Path.Combine(fakeUserProfile, "DeskBox", ".appdata");
-            string expectedRecovery = Path.Combine(fakeUserProfile, "DeskBox", ".appdata-recovery");
+            string expectedRoot = Path.Combine(fakeUserProfile, ".deskbox");
+            string expectedRecovery = Path.Combine(fakeUserProfile, ".deskbox-recovery");
 
             Assert.False(storePaths.IsDevelopmentRoot);
             Assert.Equal("DeskBox_SingleInstance_Mutex_7F3A9B2E", storePaths.SingleInstanceMutexName);
@@ -357,22 +367,7 @@ public sealed class ManagedStorageAndDropStagingSafetyTests
             Directory.CreateDirectory(virtualParent);
             string junctionDir = Path.Combine(virtualParent, "DeskBox");
 
-            using (Process? mklink = Process.Start(new ProcessStartInfo
-                   {
-                       FileName = "cmd.exe",
-                       Arguments = $"/c mklink /J \"{junctionDir}\" \"{physicalDir}\"",
-                       CreateNoWindow = true,
-                       UseShellExecute = false,
-                       RedirectStandardOutput = true,
-                       RedirectStandardError = true,
-                   }))
-            {
-                mklink?.WaitForExit(5000);
-                if (mklink?.ExitCode != 0 || !Directory.Exists(junctionDir))
-                {
-                    return;
-                }
-            }
+            Assert.True(TestJunction.TryCreate(junctionDir, physicalDir));
 
             string virtualFile = Path.Combine(junctionDir, "DeskBox.log");
             (string resolvedFile, bool selectFile) = Win32Helper.ResolveExplorerTarget(virtualFile);
@@ -529,22 +524,7 @@ public sealed class ManagedStorageAndDropStagingSafetyTests
 
         try
         {
-            using (Process? mklink = Process.Start(new ProcessStartInfo
-                   {
-                       FileName = "cmd.exe",
-                       Arguments = $"/c mklink /J \"{junctionDir}\" \"{targetRealDir}\"",
-                       CreateNoWindow = true,
-                       UseShellExecute = false,
-                       RedirectStandardOutput = true,
-                       RedirectStandardError = true,
-                   }))
-            {
-                mklink?.WaitForExit(5000);
-                if (mklink?.ExitCode != 0 || !Directory.Exists(junctionDir))
-                {
-                    return;
-                }
-            }
+            Assert.True(TestJunction.TryCreate(junctionDir, targetRealDir));
 
             long remaining = 1024 * 1024;
             long junctionBytes = 0;

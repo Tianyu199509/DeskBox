@@ -49,40 +49,136 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
     private string? _lastSelfCopiedText;
     private FileSystemWatcher? _codeToolWatcher;
     private CancellationTokenSource? _codeToolDebounceCts;
+    private int _rootDragEpoch;
+    private bool? _cachedRootDragHasPackage;
+    private Task<bool>? _pendingRootPackageProbeTask;
 
     internal string? LastSelfCopiedText { get => _lastSelfCopiedText; set => _lastSelfCopiedText = value; }
 
-    internal void OnStudioRootDragOver(object sender, DragEventArgs e)
+    internal void OnStudioRootDragEnter(object sender, DragEventArgs e)
+    {
+        _rootDragEpoch++;
+        _cachedRootDragHasPackage = null;
+        _pendingRootPackageProbeTask = null;
+    }
+
+    internal void OnStudioRootDragLeave(object sender, DragEventArgs e)
+    {
+        _rootDragEpoch++;
+        _cachedRootDragHasPackage = null;
+        _pendingRootPackageProbeTask = null;
+    }
+
+    internal async void OnStudioRootDragOver(object sender, DragEventArgs e)
     {
         if (e.Handled || _shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning)
         {
             return;
         }
 
-        if (DeskBoxDragData.HasDroppedFiles(e.DataView))
+        if (!DeskBoxDragData.HasDroppedFiles(e.DataView))
         {
-            DataPackageOperation negotiated = DeskBoxDragData.GetFileAssociationOperation(
-                e.DataView,
-                e.AllowedOperations);
-            if (negotiated != DataPackageOperation.None)
+            return;
+        }
+
+        IReadOnlyList<DroppedFilePath> internalFiles = DeskBoxDragData.GetInternalDroppedFiles(e.DataView);
+        if (internalFiles.Count > 0)
+        {
+            if (!internalFiles.Any(static f => IsSupportedPackagePath(f.Path)))
             {
-                e.AcceptedOperation = negotiated;
-                if (e.DragUIOverride is not null)
-                {
-                    e.DragUIOverride.IsCaptionVisible = true;
-                    e.DragUIOverride.Caption = _loc.T("CustomWidget.Workshop.ImportPackageButton");
-                }
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
+
+            AcceptStudioPackageDragOver(e);
+            return;
+        }
+
+        if (_cachedRootDragHasPackage == true)
+        {
+            AcceptStudioPackageDragOver(e);
+            return;
+        }
+
+        if (_cachedRootDragHasPackage == false || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            return;
+        }
+
+        int capturedEpoch = _rootDragEpoch;
+        DragOperationDeferral deferral = e.GetDeferral();
+        try
+        {
+            Task<bool> probeTask = _pendingRootPackageProbeTask ??= ProbeHasSupportedPackageAsync(e.DataView);
+            bool hasPackage = await probeTask;
+            if (capturedEpoch != _rootDragEpoch || _shell.IsClosed || e.Handled)
+            {
+                return;
+            }
+
+            _cachedRootDragHasPackage = hasPackage;
+            if (hasPackage)
+            {
+                AcceptStudioPackageDragOver(e);
+            }
+        }
+        catch
+        {
+            if (capturedEpoch == _rootDragEpoch)
+            {
+                _cachedRootDragHasPackage = false;
+            }
+        }
+        finally
+        {
+            if (capturedEpoch == _rootDragEpoch)
+            {
+                _pendingRootPackageProbeTask = null;
+            }
+
+            deferral.Complete();
+        }
+    }
+
+    private void AcceptStudioPackageDragOver(DragEventArgs e)
+    {
+        DataPackageOperation negotiated = DeskBoxDragData.GetFileAssociationOperation(
+            e.DataView,
+            e.AllowedOperations);
+        if (negotiated != DataPackageOperation.None)
+        {
+            e.AcceptedOperation = negotiated;
+            if (e.DragUIOverride is not null)
+            {
+                e.DragUIOverride.IsCaptionVisible = true;
+                e.DragUIOverride.Caption = _loc.T("CustomWidget.Workshop.ImportPackageButton");
             }
         }
     }
 
+    private static bool IsSupportedPackagePath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        CustomWidgetPackageService.SupportedImportExtensions.Any(ext =>
+            string.Equals(ext, Path.GetExtension(path), StringComparison.OrdinalIgnoreCase));
+
+    private static async Task<bool> ProbeHasSupportedPackageAsync(DataPackageView dataView)
+    {
+        IReadOnlyList<Windows.Storage.IStorageItem> items = await dataView.GetStorageItemsAsync();
+        return items.Any(static item =>
+            IsSupportedPackagePath(item.Name) || IsSupportedPackagePath(item.Path));
+    }
+
     internal async void OnStudioRootDrop(object sender, DragEventArgs e)
     {
+        _rootDragEpoch++;
+        _cachedRootDragHasPackage = null;
+        _pendingRootPackageProbeTask = null;
         if (e.Handled || _shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning || !DeskBoxDragData.HasDroppedFiles(e.DataView))
         {
             return;
         }
 
+        e.Handled = true;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         DragOperationDeferral deferral = e.GetDeferral();
         try
@@ -96,23 +192,75 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                     if (CustomWidgetPackageService.SupportedImportExtensions.Any(s =>
                             string.Equals(s, ext, StringComparison.OrdinalIgnoreCase)))
                     {
-                        e.Handled = true;
-                        e.AcceptedOperation = DeskBoxDragData.GetFileAssociationOperation(
+                        e.AcceptedOperation = DeskBoxDragData.GetFileAssociationDropCompletionOperation(
                             e.DataView,
-                            allowedOperations);
+                            allowedOperations,
+                            "studio-package-import");
                         await ImportPackageFilePathInStudioAsync(file.Path);
                         return;
                     }
                 }
             }
+
+            e.AcceptedOperation = DataPackageOperation.None;
         }
         catch (Exception ex)
         {
+            e.AcceptedOperation = DataPackageOperation.None;
             _hostBridge.Log($"[CustomWidgetStudio] Drag-drop package import failed: {ex.Message}");
         }
         finally
         {
             deferral.Complete();
+        }
+    }
+
+    internal async Task HandleElevatedLegacyFileDropAsync(IReadOnlyList<string> rawPaths)
+    {
+        if (_shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning || rawPaths.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<string> stagedPaths =
+            DropStagingFileOps.StageExternalTempDropPathsWithOrigins(
+                rawPaths,
+                hasShellIdList: false,
+                out _,
+                out bool stagedAny,
+                out _);
+        try
+        {
+            string? packagePath = stagedPaths.FirstOrDefault(IsSupportedPackagePath);
+            if (!string.IsNullOrWhiteSpace(packagePath))
+            {
+                await ImportPackageFilePathInStudioAsync(packagePath);
+                return;
+            }
+
+            string[] imagePaths = stagedPaths
+                .Where(StudioImageAttachmentProcessor.IsSupportedImageFilePath)
+                .ToArray();
+            if (imagePaths.Length > 0)
+            {
+                bool isPreviewPage = _session.Page == StudioPage.Preview;
+                await StudioReferenceImageStripBuilder.IngestFilePathsToComposerAsync(
+                    _shell,
+                    isPreviewPage,
+                    imagePaths,
+                    () => _shell.ComposerBuilder.RefreshActiveComposerImagesChrome());
+            }
+        }
+        catch (Exception ex)
+        {
+            _hostBridge.Log($"[CustomWidgetStudio] Elevated WM_DROPFILES import failed: {ex.Message}");
+        }
+        finally
+        {
+            if (!stagedAny)
+            {
+                DropStagingFileOps.CleanupConsumedStagedPaths(stagedPaths);
+            }
         }
     }
 
@@ -257,7 +405,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
           "description": "External Agent draft workspace",
           "icon": "sparkles",
           "origin": "agent",
-          "minSize": { "width": 260, "height": 200 },
           "defaultSize": { "width": 320, "height": 260 },
           "state": {},
           "collections": {},
@@ -413,6 +560,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 _session.Revisions[lastIdx] = _session.Revisions[lastIdx] with { IsCommitted = true };
                 if (wasCreate)
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, widgetId);
                     _sessionStore.PromoteCreateSessionToWidget(
                         widgetId,
                         _session.BriefMarkdown,
@@ -481,6 +629,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         if (wasCreateMode)
         {
+            StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, widgetId);
             _sessionStore.PromoteCreateSessionToWidget(
                 widgetId,
                 _session.BriefMarkdown,
@@ -822,6 +971,12 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
             return;
         }
 
+        // 提交门禁：当前版本存在阻塞级问题（重叠/溢出/不可达）时先确认，避免把明显坏掉的版本放到桌面。
+        if (!await _shell.ChatPanel.HealthRepair.ConfirmCommitDespiteBlockingIssuesAsync())
+        {
+            return;
+        }
+
         // P2：外部 Agent 的待确认暂存必须经 Bridge 的 stage_commit 落盘，
         // 这样校验、stageId 一次性消费与审计都留在同一条写入路径上。
         string? stagedId = _session.PendingAgentStageId;
@@ -1035,6 +1190,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 }
                 else
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, info.Id);
                     _sessionStore.PromoteCreateSessionToWidget(info.Id, _session.BriefMarkdown, committedRevisions, _session.ChatMessages);
                 }
 
@@ -1181,6 +1337,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 }
                 else
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, resolvedWidgetId);
                     _sessionStore.PromoteCreateSessionToWidget(resolvedWidgetId, _session.BriefMarkdown, committedRevisions, _session.ChatMessages);
                 }
 

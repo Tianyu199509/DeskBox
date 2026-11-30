@@ -728,7 +728,10 @@ public partial class App
             new InProcessSettingsDataActions(
                 QuickCaptureService ?? throw new InvalidOperationException("Quick Capture service is not initialized."),
                 LocalizationService,
-                clipboardServiceProvider: () => _clipboardHistoryService),
+                clipboardServiceProvider: () => _clipboardHistoryService,
+                settingsService: SettingsService,
+                backupService: DataBackupService,
+                quiesceBeforeDataRootCommitAsync: QuiesceForAppDataRootCommitAsync),
             AppUpdateService,
             action => UiDispatcherQueue.TryEnqueue(() => action()));
         _inProcessFallbackSettingsWindow = input.CreateWindow();

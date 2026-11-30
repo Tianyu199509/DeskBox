@@ -29,6 +29,7 @@ internal sealed partial class AgentCommitApprovalWindow : Window
     private readonly LocalizationService _localization;
     private readonly AppWindow _appWindow;
     private readonly IntPtr _hWnd;
+    private readonly WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     private readonly TaskCompletionSource<bool> _completion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DispatcherTimer? _timer;
@@ -50,6 +51,7 @@ internal sealed partial class AgentCommitApprovalWindow : Window
         InitializeComponent();
 
         _hWnd = WindowNative.GetWindowHandle(this);
+        _wheelAndFocusGuard = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => RootGrid);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         AppBranding.ApplyWindowIcon(_appWindow);
@@ -124,6 +126,7 @@ internal sealed partial class AgentCommitApprovalWindow : Window
         Closed += (_, _) =>
         {
             StopAndDetachTimer();
+            _wheelAndFocusGuard?.Dispose();
             SystemBackdrop = null;
             _completion.TrySetResult(_approved);
         };

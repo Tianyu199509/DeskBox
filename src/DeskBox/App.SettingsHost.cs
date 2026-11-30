@@ -408,29 +408,36 @@ public partial class App
 
             UiDispatcherQueue.TryEnqueue(async () =>
             {
-                string beforeTheme = settings.Settings.Theme;
-                string beforeAccent = settings.Settings.AccentColorMode;
-                string beforeCustomAccent = settings.Settings.CustomAccentColor;
-                string beforeLanguage = settings.Settings.Language;
-                // Skip the reload while a debounced save is pending: the
-                // in-memory graph holds newer user edits, and a whole-graph
-                // reload would roll them back AND let the pending save
-                // persist the rollback (batch R7). Convergence comes from
-                // the pending commit itself (or the next push).
-                if (!settings.HasPendingSave &&
-                    await settings.TryReloadFromDiskAsync())
+                try
                 {
-                    if (!string.Equals(beforeTheme, settings.Settings.Theme, StringComparison.Ordinal) ||
-                        !string.Equals(beforeAccent, settings.Settings.AccentColorMode, StringComparison.Ordinal) ||
-                        !string.Equals(beforeCustomAccent, settings.Settings.CustomAccentColor, StringComparison.Ordinal))
+                    string beforeTheme = settings.Settings.Theme;
+                    string beforeAccent = settings.Settings.AccentColorMode;
+                    string beforeCustomAccent = settings.Settings.CustomAccentColor;
+                    string beforeLanguage = settings.Settings.Language;
+                    // Skip the reload while a debounced save is pending: the
+                    // in-memory graph holds newer user edits, and a whole-graph
+                    // reload would roll them back AND let the pending save
+                    // persist the rollback (batch R7). Convergence comes from
+                    // the pending commit itself (or the next push).
+                    if (!settings.HasPendingSave &&
+                        await settings.TryReloadFromDiskAsync())
                     {
-                        theme.RefreshAppearance();
-                    }
+                        if (!string.Equals(beforeTheme, settings.Settings.Theme, StringComparison.Ordinal) ||
+                            !string.Equals(beforeAccent, settings.Settings.AccentColorMode, StringComparison.Ordinal) ||
+                            !string.Equals(beforeCustomAccent, settings.Settings.CustomAccentColor, StringComparison.Ordinal))
+                        {
+                            theme.RefreshAppearance();
+                        }
 
-                    if (!string.Equals(beforeLanguage, settings.Settings.Language, StringComparison.Ordinal))
-                    {
-                        localization.NotifyExternalLanguageChange();
+                        if (!string.Equals(beforeLanguage, settings.Settings.Language, StringComparison.Ordinal))
+                        {
+                            localization.NotifyExternalLanguageChange();
+                        }
                     }
+                }
+                catch (Exception ex)
+                {
+                    Log($"[SettingsHost] SettingsReloaded dispatch failed: {ex.Message}");
                 }
             });
         };

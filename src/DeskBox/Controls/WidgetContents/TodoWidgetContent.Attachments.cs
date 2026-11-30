@@ -13,7 +13,7 @@ public sealed partial class TodoWidgetContent
 {
     private async void DetailAddFileButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel?.SelectedDetailItem is not { } item)
+        if (ViewModel is not { } vm || vm.SelectedDetailItem is not { } item)
         {
             return;
         }
@@ -28,7 +28,7 @@ public sealed partial class TodoWidgetContent
                     PickerLocationId.Desktop);
             foreach (string file in files)
             {
-                await ViewModel.AddAttachmentPathAsync(item.Id, file);
+                await vm.AddAttachmentPathAsync(item.Id, file);
             }
         }
         catch (Exception ex)

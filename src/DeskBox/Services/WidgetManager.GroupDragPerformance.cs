@@ -28,10 +28,17 @@ public sealed partial class WidgetManager
         _widgetWindowsMovedVersion++;
     }
 
+    internal void NotifyWidgetWindowBoundsChanged()
+    {
+        NoteWidgetWindowsMoved();
+    }
+
     private WidgetGroupDragHit? FindWidgetGroupDragCandidateAtPoint(
         string sourceWidgetId,
         int screenX,
-        int screenY)
+        int screenY,
+        string? engagedTargetId = null,
+        bool engagedReady = false)
     {
         EnsureWidgetGroupDragCandidateCache(sourceWidgetId);
         RefreshWidgetGroupDragCandidateBoundsCacheIfStale();
@@ -74,15 +81,25 @@ public sealed partial class WidgetManager
 
             RectInt32? surface = _groupDragCandidateSurfaceBounds[index];
             double dpiScale = _groupDragCandidateDpiScales[index];
+            double safeScale = dpiScale > 0 ? dpiScale : 1.0;
             int minimumCenterSize = (int)Math.Round(
-                WidgetGroupDropHitTestPolicy.CenterZoneMinimumLogicalSize *
-                (dpiScale > 0 ? dpiScale : 1.0));
+                WidgetGroupDropHitTestPolicy.CenterZoneMinimumLogicalSize * safeScale);
+            int maxCenterInset = (int)Math.Round(
+                WidgetGroupDropHitTestPolicy.CenterZoneMaxInsetLogical * safeScale);
+            bool stayEngaged = engagedTargetId is not null &&
+                string.Equals(candidate.Window.Config.Id, engagedTargetId, StringComparison.Ordinal);
+            int stayOuterMargin = stayEngaged && engagedReady
+                ? (int)Math.Round(WidgetGroupDropHitTestPolicy.ReadyStayMarginLogical * safeScale)
+                : 0;
             WidgetGroupDropZone zone = WidgetGroupDropHitTestPolicy.ResolveZone(
                 surface,
                 _groupDragCandidateBounds[index],
                 screenX,
                 screenY,
-                minimumCenterSize);
+                minimumCenterSize,
+                maxCenterInset,
+                stayEngaged,
+                stayOuterMargin);
             if (zone == WidgetGroupDropZone.None)
             {
                 continue;

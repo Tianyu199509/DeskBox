@@ -397,7 +397,7 @@ public sealed class CustomWidgetCompatibilityPromptAndLocaleTests
         [
             "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR",
             "fr-FR", "de-DE", "es-ES", "pt-BR", "ru-RU",
-            "ar-SA", "hi-IN", "bn-BD"
+            "ar-SA", "hi-IN", "bn-BD", "tr-TR"
         ];
 
         HashSet<string>? baseKeys = null;

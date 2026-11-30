@@ -262,7 +262,9 @@ public sealed partial class TodoWidgetViewModel
         return createdViewModels;
     }
 
-    public async Task<int> ImportQuickCaptureItemsAsync(IReadOnlyList<QuickCaptureItem> sourceItems)
+    public async Task<int> ImportQuickCaptureItemsAsync(
+        IReadOnlyList<QuickCaptureItem> sourceItems,
+        bool applyActiveFilterContext = true)
     {
         if (sourceItems is null || sourceItems.Count == 0)
         {
@@ -280,11 +282,11 @@ public sealed partial class TodoWidgetViewModel
 
         string fallbackTitle = _localizationService.T("QuickCapture.Untitled");
         DateTimeOffset now = CurrentUtcNow;
-        bool contextImportant = SelectedFilter == TodoFilter.Important;
-        DateTimeOffset? contextDueDate = SelectedFilter == TodoFilter.Today
+        bool contextImportant = applyActiveFilterContext && SelectedFilter == TodoFilter.Important;
+        DateTimeOffset? contextDueDate = applyActiveFilterContext && SelectedFilter == TodoFilter.Today
             ? TodoWidgetStore.NormalizeAllDayDueDate(_clock())
             : null;
-        string? contextColor = MapColorFilterToMarker(SelectedColorFilter);
+        string? contextColor = applyActiveFilterContext ? MapColorFilterToMarker(SelectedColorFilter) : null;
         bool insertBottom = NewTaskPosition == SettingsService.TodoNewTaskPositionBottom;
         int topInsertIndex = 0;
         var createdIds = new List<string>();

@@ -1107,7 +1107,7 @@ public partial class App : Application
         string? dir = Path.GetDirectoryName(EffectiveLogPath);
         if (dir is not null)
         {
-            if (string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(dir)), DeskBoxDataPathService.StoreDurableSubdirectoryName, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(dir)), DeskBoxDataPathService.LegacyStoreDurableSubdirectoryName, StringComparison.OrdinalIgnoreCase))
                 DeskBox.Platform.StoreUserAssetMigrationFileOps.EnsureHiddenDirectory(dir);
             else
                 Directory.CreateDirectory(dir);
@@ -2027,6 +2027,7 @@ public partial class App : Application
                     OrganizerService,
                     widgetManager);
                 DesktopAutoOrganizationWatcher.ItemOrganized += ShowDesktopAutoOrganizationNotification;
+                DesktopAutoOrganizationWatcher.ShortcutAutoUpdated += ShowDesktopShortcutAutoUpdateNotification;
                 DesktopAutoOrganizationWatcher.AutoOrganizationTargetUnavailable +=
                     ShowDesktopAutoOrganizationTargetUnavailableNotification;
                 if (SuppressFileMutatingStartup)
@@ -2135,16 +2136,7 @@ public partial class App : Application
                         TrayHostWindowHandle);
                 }
             });
-            RunOptionalStartupStep("monitor-occlusion-tracker", () =>
-            {
-                _monitorOcclusionTracker = new MonitorOcclusionTracker(
-                    UiDispatcherQueue,
-                    IsInProcessDeskBoxWindow);
-                _monitorOcclusionTracker.OccludedMonitorsChanged += OnOccludedMonitorsChanged;
-                _monitorOcclusionTracker.Start();
-                WidgetManager?.AttachMonitorOcclusionRefresh(RefreshMonitorOcclusionNow);
-                WidgetManager?.ApplyMonitorOcclusionState(_monitorOcclusionTracker.OccludedMonitors);
-            });
+            RunOptionalStartupStep("monitor-occlusion-tracker", InitializeMonitorOcclusionAndCompositorHooks);
             RunOptionalStartupStep("virtual-display-advisor", () =>
                 VirtualDisplayAdvisor.WarnIfPrimaryDisplayIsVirtual(
                     (titleKey, bodyKey) => ShowSettingsNotification(
@@ -2790,6 +2782,7 @@ public partial class App : Application
                 DesktopDoubleClickActivationService?.RefreshRegistration();
                 _searchHotkeyService?.RefreshRegistration();
                 _clipboardHotkeyService?.RefreshRegistration();
+                _clipboardHistoryService?.RefreshChordObserverRegistration();
             }
             catch (Exception ex)
             {
@@ -3320,15 +3313,7 @@ public partial class App : Application
                      "desktop-organization",
                      StringComparison.OrdinalIgnoreCase))
         {
-            if (notificationArguments.TryGetValue("action", out string? action) &&
-                string.Equals(action, "undo", StringComparison.OrdinalIgnoreCase) &&
-                notificationArguments.TryGetValue("historyId", out string? historyId))
-            {
-                _ = UndoDesktopOrganizationFromNotificationAsync(historyId);
-                return;
-            }
-
-            _ = RaiseTrayWidgetsAsync();
+            HandleDesktopOrganizationNotificationActivation(notificationArguments);
         }
         else if (notificationArguments.TryGetValue("type", out string? updateNotificationType) &&
                  string.Equals(
@@ -4756,14 +4741,7 @@ public partial class App : Application
     {
         // SettingsChanged can arrive off the UI thread and the notification
         // callback owns UI objects, so marshal through the app dispatcher.
-        UiDispatcherQueue?.TryEnqueue(() =>
-            MaterialCapabilityAdvisor.WarnIfMaterialDegraded(
-                SettingsService.Settings.WidgetShell.WidgetMaterialType,
-                (titleKey, bodyKey) => ShowSettingsNotification(
-                    titleKey,
-                    bodyKey,
-                    TrayBalloonIconKind.Warning,
-                    "AppearanceMaterialSettings")));
+        NotifyCompositorAndMaterialCapabilitiesChanged();
     }
 
     private bool IsAnyScheduledBackupEnabled()
@@ -5886,10 +5864,6 @@ public partial class App : Application
                 out long privateBytesAfter);
             _visibleIdleMemoryTracker.CommitMaintenance(
                 DateTimeOffset.UtcNow);
-            if (cacheRelease.ReleasedAnything)
-            {
-                NoteQuiescenceWorkingSetTrimActivity();
-            }
 
             Log(
                 $"[Memory] Visible idle maintenance completed idleSeconds={visibleIdleDelaySeconds} " +
@@ -6033,6 +6007,7 @@ public partial class App : Application
         {
             app._visibleIdleMemoryMaintenanceTimer?.Stop();
         }
+        app.WidgetManager?.RefreshCompositorPressureSnapshot();
         app.RequestQuiescenceScheduleReconcile();
         if (app.WidgetManager is null ||
             app.WidgetManager
@@ -6297,6 +6272,7 @@ public partial class App : Application
         if (IsShuttingDown) return;
         CancelBackgroundMemoryCleanupDelay();
         App app = Current;
+        app.WidgetManager?.RefreshCompositorPressureSnapshot();
         app.RequestQuiescenceScheduleReconcile();
         EffectivePerformanceSettings performance =
             PerformanceSettingsPolicy.Resolve(app.SettingsService.Settings);
@@ -6534,8 +6510,6 @@ public partial class App : Application
                     continue;
                 }
 
-                activityBackoffAttempt = 0;
-
                 if (dueStages.HasFlag(
                         BackgroundMemoryCleanupStage.SoftCache))
                 {
@@ -6608,6 +6582,22 @@ public partial class App : Application
                             continue;
                         }
 
+                        TimeSpan precheckCooldown = MemoryReclaimer.GetRemainingCooldown();
+                        if (precheckCooldown > TimeSpan.Zero)
+                        {
+                            state.DeepReclaimResult = nameof(MemoryReclaimStatus.SkippedCooldown);
+                            TimeSpan cooldownDelay = ResolveDeepReclaimCooldownRetryDelay(
+                                precheckCooldown,
+                                ++activityBackoffAttempt,
+                                BackgroundMemoryCleanupRetryDelaySeconds,
+                                BackgroundMemoryCleanupMaximumRetryDelaySeconds);
+                            LogVerbose(
+                                $"[Memory] Background deep cleanup waiting for cooldown " +
+                                $"generation={generation} waitSeconds={cooldownDelay.TotalSeconds:F1}");
+                            await Task.Delay(cooldownDelay, cancellationToken);
+                            continue;
+                        }
+
                         PerformanceLogger.Mark(
                             "BackgroundMemoryDeepReclaimTriggered",
                             $"generation={generation}");
@@ -6620,11 +6610,11 @@ public partial class App : Application
                         {
                             state.ActivityRetryCount++;
                             activityBackoffAttempt++;
-                            TimeSpan retryDelay =
-                                MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(
-                                    activityBackoffAttempt,
-                                    BackgroundMemoryCleanupRetryDelaySeconds,
-                                    BackgroundMemoryCleanupMaximumRetryDelaySeconds);
+                            TimeSpan retryDelay = ResolveDeepReclaimCooldownRetryDelay(
+                                MemoryReclaimer.GetRemainingCooldown(),
+                                activityBackoffAttempt,
+                                BackgroundMemoryCleanupRetryDelaySeconds,
+                                BackgroundMemoryCleanupMaximumRetryDelaySeconds);
                             await Task.Delay(retryDelay, cancellationToken);
                             continue;
                         }
@@ -7001,6 +6991,15 @@ public partial class App : Application
             CompleteWorkingSetTrim(workingSetTrimmed, triggerReason);
         }
 
+        if (reclaimResult.Status is MemoryReclaimStatus.SkippedCooldown
+            or MemoryReclaimStatus.SkippedInProgress)
+        {
+            LogVerbose(
+                $"[Memory] Deep finalizer cleanup deferred " +
+                $"status={reclaimResult.Status} reason={triggerReason}");
+            return false;
+        }
+
         MemoryCleanupDiagnosticSnapshot after = CaptureMemoryCleanupDiagnosticSnapshot();
         Log(
             $"[Memory] Deep finalizer cleanup completed " +
@@ -7124,6 +7123,7 @@ public partial class App : Application
         {
             return;
         }
+
         MemoryCleanupDiagnosticSnapshot after = CaptureMemoryCleanupDiagnosticSnapshot();
         Log(
             $"[Memory] Heavy-operation deep cleanup completed " +
@@ -7221,8 +7221,15 @@ public partial class App : Application
 
     private async void ExitApplication()
     {
-        Log("ExitApplication invoked");
-        await ShutdownApplicationAsync();
+        try
+        {
+            Log("ExitApplication invoked");
+            await ShutdownApplicationAsync();
+        }
+        catch (Exception ex)
+        {
+            Log($"[Shutdown] ExitApplication failed: {ex}");
+        }
     }
 
     /// <summary>
@@ -7442,7 +7449,12 @@ public partial class App : Application
                 _displayTopologyTransitionCoordinator = null;
             }),
             ShutdownStep.Sync("lifecycle-watcher", () => { _lifecycleRecoveryWatcher?.Dispose(); _lifecycleRecoveryWatcher = null; }),
-            ShutdownStep.Sync("hook-watchdog", () => { _hookHealthWatchdog?.Dispose(); _hookHealthWatchdog = null; }),
+            ShutdownStep.Sync("hook-watchdog", () =>
+            {
+                _hookHealthWatchdog?.Dispose();
+                _hookHealthWatchdog = null;
+                ShellContextMenuProxy.Shutdown();
+            }),
             ShutdownStep.Sync("diagnostics", () => { _diagnosticsService?.Dispose(); _diagnosticsService = null; }),
             ShutdownStep.Bounded("quick-capture", () =>
             {
@@ -7456,6 +7468,7 @@ public partial class App : Application
                 if (DesktopAutoOrganizationWatcher is not null)
                 {
                     DesktopAutoOrganizationWatcher.ItemOrganized -= ShowDesktopAutoOrganizationNotification;
+                    DesktopAutoOrganizationWatcher.ShortcutAutoUpdated -= ShowDesktopShortcutAutoUpdateNotification;
                     DesktopAutoOrganizationWatcher.Dispose();
                     DesktopAutoOrganizationWatcher = null;
                 }
@@ -7657,7 +7670,8 @@ public partial class App : Application
                 QuickCaptureService,
                 widgetId => WidgetManager is { } manager
                     ? manager.RefreshTodoWidgetAsync(widgetId)
-                    : Task.CompletedTask);
+                    : Task.CompletedTask,
+                (widgetId, filePath) => WidgetManager is { } mgr ? mgr.TryAttachLinkedFileToLiveTodoAsync(widgetId, filePath) : Task.FromResult<string?>(null));
 
             _searchSettings?.OnRuntimeChanged();
 

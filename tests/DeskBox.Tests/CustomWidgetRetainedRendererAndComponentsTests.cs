@@ -873,7 +873,8 @@ public sealed class CustomWidgetRetainedRendererAndComponentsTests
             CustomWidgetSourceSpec folderSource = Assert.Single(parsed.Manifest.Sources);
             Assert.Equal(CustomWidgetSourceTypes.LocalFolder, folderSource.Type);
             Assert.Equal("slides", folderSource.TargetCollection);
-            Assert.Equal(2, folderSource.Extensions.Count);
+            Assert.NotNull(folderSource.Extensions);
+            Assert.Equal(2, folderSource.Extensions!.Count);
 
             // 4. UTF-8 percent-encoded file:/// URI authorization + folder expansion + localFolder population
             string widgetId = $"test-media-wall-{Guid.NewGuid():N}";
@@ -2052,7 +2053,7 @@ public sealed class CustomWidgetRetainedRendererAndComponentsTests
             CustomWidgetTemplateBundle inboxBundle =
                 CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.AiInboxStarterId, "zh-CN");
             Assert.NotNull(inboxBundle.Locales);
-            Assert.False(Regex.IsMatch(inboxBundle.ManifestJson, @"[\u4e00-\u9fff]"));
+            Assert.DoesNotMatch(@"[\u4e00-\u9fff]", inboxBundle.ManifestJson);
 
             var ws = new StudioWorkspaceEngine(inboxBundle.ManifestJson, inboxBundle.LogicJs, inboxBundle.Locales);
             string beforeNorm = ws.GetManifestJson(indented: true)!;
@@ -2092,10 +2093,10 @@ public sealed class CustomWidgetRetainedRendererAndComponentsTests
                 "zh-CN",
                 out CustomWidgetLocaleCatalog? updatedCat);
             Assert.NotNull(updatedCat);
-            Assert.Equal(13, updatedCat!.Locales.Count);
+            Assert.Equal(14, updatedCat!.Locales.Count);
             foreach ((string culture, IReadOnlyDictionary<string, string> entries) in updatedCat.Locales)
             {
-                Assert.True(entries.Count == 153, $"Locale '{culture}' expected 153 keys after AutoCompile, got {entries.Count}.");
+                Assert.True(entries.Count == 155, $"Locale '{culture}' expected 155 keys after AutoCompile, got {entries.Count}.");
             }
 
             Thickness rootPad = CustomWidgetNativeRenderer.ResolveRootSafePadding(

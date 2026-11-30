@@ -124,6 +124,10 @@
         {
           "value": "bn-BD",
           "label": "${$i18n.langBn}"
+        },
+        {
+          "value": "tr-TR",
+          "label": "${$i18n.langTr}"
         }
       ]
     },
@@ -799,6 +803,19 @@
               "fn": "setOverrideLang",
               "args": {
                 "lang": "bn-BD"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$i18n.langTr}",
+          "icon": "${$computed.dstIcon_trTR}",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "setOverrideLang",
+              "args": {
+                "lang": "tr-TR"
               }
             }
           ]

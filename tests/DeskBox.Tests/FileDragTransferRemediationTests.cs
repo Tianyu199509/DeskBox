@@ -93,14 +93,7 @@ public sealed class FileDragTransferRemediationTests
                 string junctionDir = Path.Combine(root, "junction-dir");
                 string targetDir = Path.Combine(root, "target-dir");
                 Directory.CreateDirectory(targetDir);
-                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "cmd.exe",
-                    Arguments = $"/c mklink /J \"{junctionDir}\" \"{targetDir}\"",
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                })!;
-                proc.WaitForExit(5000);
+                Assert.True(TestJunction.TryCreate(junctionDir, targetDir));
                 Assert.True(FileService.IsFileSystemLink(junctionDir));
                 return;
             }
@@ -1045,7 +1038,7 @@ public sealed class FileDragTransferRemediationTests
     {
         string stringsDir = TestPaths.FromRepository("src/DeskBox/Strings");
         string[] localeFiles = Directory.GetFiles(stringsDir, "*.json");
-        Assert.Equal(13, localeFiles.Length);
+        Assert.Equal(14, localeFiles.Length);
 
         // MessageMaxLines=3 capacity, minus a safety margin. Scripts with
         // wider average glyphs get tighter caps; the default covers the rest.

@@ -53,11 +53,13 @@ internal sealed partial class StudioStageViewportController
             }
 
             string preservedIdea = _session.StartDraftIdea;
+            List<StudioReferenceImageAttachment> preservedStartImages = [.. _session.StartDraftImages];
             _shell.ResetSession();
             _session.TargetWidgetId = null;
             _session.TargetWidgetName = null;
             _shell.UpdateWindowTitle();
             _session.StartDraftIdea = preservedIdea;
+            _session.StartDraftImages.AddRange(preservedStartImages);
             _shell.StartGallery.ShowStartPage(preservedIdea);
         });
         header.Children.Add(back);
@@ -266,7 +268,13 @@ internal sealed partial class StudioStageViewportController
                 sessionMoreFlyout,
                 "\uE8A1",
                 "CustomWidget.ApiDocs.Button",
-                async () => await _shell.ShowApiDocsDialogInStudioAsync());
+                async () =>
+                {
+                    if (!_shell.IsApiDocsDrawerOpen)
+                    {
+                        await _shell.ShowApiDocsDialogInStudioAsync();
+                    }
+                });
             _shell.AddMenuItem(
                 sessionMoreFlyout,
                 "\uE756",
@@ -989,8 +997,8 @@ internal sealed partial class StudioStageViewportController
             double startH = 0;
             double rawDeltaX = 0;
             double rawDeltaY = 0;
-            int minW = 160;
-            int minH = 96;
+            int minW = (int)SettingsService.MinWidgetWidth;
+            int minH = (int)SettingsService.MinWidgetHeight;
 
             hitZone.PointerEntered += (_, _) => gripVisual.Opacity = 0.72;
             hitZone.PointerExited += (_, _) => gripVisual.Opacity = 0;
@@ -1007,9 +1015,8 @@ internal sealed partial class StudioStageViewportController
                 startH = _widgetFrame.Height > 0 ? _widgetFrame.Height : _widgetFrame.ActualHeight;
                 rawDeltaX = 0;
                 rawDeltaY = 0;
-                CustomWidgetManifest? curManifest = ResolvePreviewManifestWithSidecar(_session.CurrentManifestJson);
-                minW = Math.Clamp(curManifest?.MinSize?.Width ?? 160, 160, 640);
-                minH = Math.Clamp(curManifest?.MinSize?.Height ?? 96, 96, 900);
+                minW = (int)SettingsService.MinWidgetWidth;
+                minH = (int)SettingsService.MinWidgetHeight;
                 if (_resizeDimensionPill is not null && _resizeDimensionText is not null)
                 {
                     _resizeDimensionText.Text = $"{(int)Math.Round(startW)} × {(int)Math.Round(startH)}";
@@ -1071,7 +1078,7 @@ internal sealed partial class StudioStageViewportController
                 int finalH = (int)Math.Round(_widgetFrame.Height);
                 startW = 0;
                 startH = 0;
-                if (finalW >= 160 && finalH >= 96)
+                if (finalW >= (int)SettingsService.MinWidgetWidth && finalH >= (int)SettingsService.MinWidgetHeight)
                 {
                     _shell.ApplyZeroTokenMetadataEdit(null, null, new CustomWidgetSizeSpec { Width = finalW, Height = finalH });
                 }

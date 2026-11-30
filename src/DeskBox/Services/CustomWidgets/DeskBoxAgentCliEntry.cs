@@ -263,7 +263,7 @@ public static partial class DeskBoxAgentCliEntry
     [
         new("deskbox_get_widget_spec", "CustomWidget.AgentHub.Tool.GetSpec", "Read SKILL.md specification & JSON Schema"),
         new("deskbox_get_capability_spec", "CustomWidget.AgentHub.Tool.GetCapabilitySpec", "Search or inspect atomic capability contracts & API Reference"),
-        new("deskbox_get_studio_context", "CustomWidget.AgentHub.Tool.GetStudioContext", "Read live Widget Workshop context, selected node & draft manifest"),
+        new("deskbox_get_studio_context", "CustomWidget.AgentHub.Tool.GetStudioContext", "Read live Widget Workshop context, selected node, referenceImages & draft manifest"),
         new("deskbox_list_widgets", "CustomWidget.AgentHub.Tool.ListWidgets", "List live desktop widgets & workspace directories"),
         new("deskbox_validate_manifest", "CustomWidget.AgentHub.Tool.Validate", "Validate manifest.json syntax, nodes & bindings"),
         new("deskbox_upsert_widget", "CustomWidget.AgentHub.Tool.Upsert", "Validate and stage a widget (desktop unchanged); commit only after user confirmation"),
@@ -549,7 +549,7 @@ public static partial class DeskBoxAgentCliEntry
         // 1c. deskbox_get_studio_context
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_get_studio_context");
-        writer.WriteString("description", "Read live Widget Workshop (Studio) context when collaborating with the user: whether Workshop is open, active widgetId/name, user-selected target node path, capsule vs expanded viewport focus, pinned capabilities, design brief, active draft manifest.json, and pending stageIds.");
+        writer.WriteString("description", "Read live Widget Workshop (Studio) context when collaborating with the user: whether Workshop is open, active widgetId/name, user-selected target node path, capsule vs expanded viewport focus, pinned capabilities, design brief, pasted/recent referenceImages (id, path, mimeType, width, height, displayName), active draft manifest.json, and pending stageIds.");
         writer.WritePropertyName("inputSchema");
         writer.WriteStartObject();
         writer.WriteString("type", "object");
@@ -557,7 +557,7 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStartObject("properties");
         writer.WriteStartObject("includeManifest");
         writer.WriteString("type", "boolean");
-        writer.WriteString("description", "Defaults to true. Set false to inspect Workshop metadata, selectedNode, and pendingStages without the full draft manifestJson.");
+        writer.WriteString("description", "Defaults to true. Set false to inspect Workshop metadata, selectedNode, referenceImages, and pendingStages without the full draft manifestJson.");
         writer.WriteEndObject();
         writer.WriteEndObject();
         writer.WriteEndObject();
@@ -1411,6 +1411,26 @@ public static partial class DeskBoxAgentCliEntry
             w.WriteBoolean("ok", true);
             DeskBoxAgentBridgeServer.WriteCommonStudioContextHeader(w, hostOnline: false, activeCulture: null);
             w.WriteBoolean("isOpen", false);
+
+            IReadOnlyList<StudioReferenceImageAttachment> offlineImages =
+                CustomWidgetAgentConnectorService.ReadPersistedDraftReferenceImages();
+            if (offlineImages.Count > 0)
+            {
+                w.WriteStartArray("referenceImages");
+                foreach (StudioReferenceImageAttachment img in offlineImages)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("id", img.Id);
+                    w.WriteString("path", img.FullFilePath!);
+                    w.WriteString("mimeType", img.MimeType);
+                    w.WriteNumber("width", img.Width);
+                    w.WriteNumber("height", img.Height);
+                    w.WriteString("displayName", !string.IsNullOrWhiteSpace(img.DisplayName) ? img.DisplayName : img.FileName);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }
+
             w.WriteEndObject();
         }
 

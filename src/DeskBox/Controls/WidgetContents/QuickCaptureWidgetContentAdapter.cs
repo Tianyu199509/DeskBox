@@ -79,6 +79,18 @@ public sealed class QuickCaptureWidgetContentAdapter :
 
     public QuickCaptureWidgetViewModel ViewModel { get; }
 
+    internal bool HasActiveReorderDrag =>
+        MaterializedView is QuickCaptureSurfaceContent { HasActiveReorderDrag: true };
+
+    internal bool HasActiveInlineOverlay =>
+        MaterializedView is QuickCaptureSurfaceContent { HasActiveInlineOverlay: true };
+
+    public bool HasActiveOutboundDrag =>
+        !IsDisposed &&
+        MaterializedView is QuickCaptureSurfaceContent { HasActiveOutboundDrag: true };
+
+    public event EventHandler? OutboundDragCompleted;
+
     public bool IsReadyForReuse =>
         !IsDisposed &&
         (MaterializedView is QuickCaptureSurfaceContent content
@@ -92,6 +104,7 @@ public sealed class QuickCaptureWidgetContentAdapter :
         if (view is QuickCaptureSurfaceContent content)
         {
             content.FeedbackRequested += Content_FeedbackRequested;
+            content.OutboundDragCompleted += Content_OutboundDragCompleted;
             content.OnCompactStateChanged(_isCompactCollapsed);
             content.OnWindowVisibilityChanged(_isWindowVisible);
             content.SyncFromResidentViewModel();
@@ -105,6 +118,7 @@ public sealed class QuickCaptureWidgetContentAdapter :
         {
             pendingWork = content.ExtractAndReleasePendingWorkBeforeTeardown();
             content.FeedbackRequested -= Content_FeedbackRequested;
+            content.OutboundDragCompleted -= Content_OutboundDragCompleted;
             content.DisposeLeafOnly();
         }
 
@@ -269,6 +283,11 @@ public sealed class QuickCaptureWidgetContentAdapter :
         WidgetFeedbackRequestedEventArgs e)
     {
         FeedbackRequested?.Invoke(this, e);
+    }
+
+    private void Content_OutboundDragCompleted(object? sender, EventArgs e)
+    {
+        OutboundDragCompleted?.Invoke(this, e);
     }
 
     public override Task InitializeAsync()
@@ -559,11 +578,39 @@ public sealed class QuickCaptureWidgetContentAdapter :
 
     internal Task<bool> ImportNativeDroppedFilesAsync(
         IReadOnlyList<DroppedFilePath> files,
-        QuickCaptureItemViewModel? targetItem)
+        QuickCaptureItemViewModel? targetItem,
+        int? screenX = null,
+        int? screenY = null,
+        IntPtr hostHwnd = default)
     {
         return MaterializedView is QuickCaptureSurfaceContent content
-            ? content.ImportNativeDroppedFilesAsync(files, targetItem)
+            ? content.ImportNativeDroppedFilesAsync(files, targetItem, screenX, screenY, hostHwnd)
             : ImportHibernatedNativeDroppedFilesAsync(files, targetItem);
+    }
+
+    internal async Task<bool> ImportNativeDroppedTextAsync(string text)
+    {
+        if (IsDisposed || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        if (MaterializedView is QuickCaptureSurfaceContent content)
+        {
+            return await content.ImportNativeDroppedTextAsync(text);
+        }
+
+        QuickCaptureWriteResult writeResult = await ViewModel.AddTextAsync(text);
+        if (writeResult.Saved)
+        {
+            RaiseHibernatedFeedback(
+                _localizationService.T("QuickCapture.Dropped"),
+                WidgetFeedbackSeverity.Success,
+                "quick-text-drop");
+            return true;
+        }
+
+        return false;
     }
 
     private async Task<bool> ImportHibernatedNativeDroppedFilesAsync(
@@ -639,6 +686,7 @@ public sealed class QuickCaptureWidgetContentAdapter :
             // The leaf's dispose chain releases view subscriptions and
             // disposes the view model, matching the pre-adapter ownership.
             content.FeedbackRequested -= Content_FeedbackRequested;
+            content.OutboundDragCompleted -= Content_OutboundDragCompleted;
             content.Dispose();
         }
         else

@@ -48,6 +48,7 @@ internal sealed unsafe class MusicSpectrumService
     private int _ringAvailableCount;
     private volatile int _sampleRate = 48000;
     private volatile bool _captureAvailable;
+    private volatile bool _isMatchedSessionSilent;
     private ManualResetEvent? _stopSignal;
     private Thread? _captureThread;
     private int _captureGeneration;
@@ -83,6 +84,8 @@ internal sealed unsafe class MusicSpectrumService
             sub.UpdateSource(sourceAppUserModelId, sourceDisplayName);
         }
     }
+
+    public bool IsMatchedSessionSilent => _isMatchedSessionSilent;
 
     public bool ReadLatestSamples(
         Span<float> destination,
@@ -133,6 +136,7 @@ internal sealed unsafe class MusicSpectrumService
             _stopSignal = null;
             _captureThread = null;
             _captureAvailable = false;
+            _isMatchedSessionSilent = false;
         }
 
         lock (_bufferGate)
@@ -212,6 +216,7 @@ internal sealed unsafe class MusicSpectrumService
                     if (!rebindImmediately)
                     {
                         _captureAvailable = false;
+                        _isMatchedSessionSilent = false;
                         if (stopSignal.WaitOne(450))
                         {
                             break;
@@ -227,6 +232,7 @@ internal sealed unsafe class MusicSpectrumService
         finally
         {
             _captureAvailable = false;
+            _isMatchedSessionSilent = false;
             stopSignal.Dispose();
             if (shouldUninitCom)
             {
@@ -315,6 +321,7 @@ internal sealed unsafe class MusicSpectrumService
             audioClientStarted = true;
             _sampleRate = sampleRate;
             _captureAvailable = true;
+            _isMatchedSessionSilent = false;
 
             string? lastSourceAppId = null;
             string? lastSourceDisplayName = null;
@@ -353,6 +360,7 @@ internal sealed unsafe class MusicSpectrumService
                 }
 
                 bool playerActiveOnSharedMix = IsMatchedPlayerActive(matchedMeters, matchedMeterCount);
+                _isMatchedSessionSilent = matchedMeterCount > 0 && !playerActiveOnSharedMix;
 
                 uint packetFrames = 0;
                 int hrPacket = ((delegate* unmanaged[Stdcall]<nint, uint*, int>)Vtbl(captureClient, 5))(
@@ -429,6 +437,7 @@ internal sealed unsafe class MusicSpectrumService
         }
         finally
         {
+            _isMatchedSessionSilent = false;
             if (audioClientStarted && audioClient != 0)
             {
                 _ = ((delegate* unmanaged[Stdcall]<nint, int>)Vtbl(audioClient, 11))(audioClient); // Stop()

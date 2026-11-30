@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using DeskBox.Helpers;
 
@@ -16,8 +15,8 @@ public sealed class ShellDataObjectBuilderTests
         byte[] payload = ShellDataObjectBuilder.BuildHdropBytes(
             [@"C:\Tools\image.png"]);
 
-        Assert.Equal(DropFilesHeaderSize, Marshal.ReadInt32(payload, 0)); // pFiles
-        Assert.Equal(1, Marshal.ReadInt32(payload, WideCharactersOffset)); // fWide
+        Assert.Equal(DropFilesHeaderSize, BitConverter.ToInt32(payload, 0)); // pFiles
+        Assert.Equal(1, BitConverter.ToInt32(payload, WideCharactersOffset)); // fWide
 
         Assert.Equal(
             "C:\\Tools\\image.png\0\0",
@@ -92,7 +91,7 @@ public sealed class ShellDataObjectBuilderTests
         byte[] payload = ShellDataObjectBuilder.BuildHdropBytes([]);
 
         Assert.Equal(DropFilesHeaderSize + sizeof(char), payload.Length);
-        Assert.Equal(DropFilesHeaderSize, Marshal.ReadInt32(payload, 0));
+        Assert.Equal(DropFilesHeaderSize, BitConverter.ToInt32(payload, 0));
     }
 
     private static string DecodePathList(byte[] payload) =>

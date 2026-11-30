@@ -122,6 +122,7 @@ Name: "arabic"; MessagesFile: "Languages\Arabic.isl"
 Name: "bengali"; MessagesFile: "Languages\Bengali.islu"
 Name: "russian"; MessagesFile: "Languages\Russian.isl"
 Name: "korean"; MessagesFile: "Languages\Korean.islu"
+Name: "turkish"; MessagesFile: "Languages\Turkish.isl"
 
 [Messages]
 #include "DeskBox.HindiBengaliMessages.iss"
@@ -344,6 +345,7 @@ begin
   else if ActiveLanguage = 'bengali' then Result := 'bn-BD'
   else if ActiveLanguage = 'russian' then Result := 'ru-RU'
   else if ActiveLanguage = 'korean' then Result := 'ko-KR'
+  else if ActiveLanguage = 'turkish' then Result := 'tr-TR'
   else if ActiveLanguage = 'chinesesimplified' then Result := 'zh-CN'
   else if ActiveLanguage = 'chinesetraditional' then Result := 'zh-TW'
   else Result := 'en-US';

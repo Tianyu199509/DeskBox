@@ -13,7 +13,10 @@ mod windows_proxy {
         ffi::{OsStr, OsString, c_void},
         io::{self, BufRead, Read, Write},
         mem::size_of,
-        os::windows::ffi::{OsStrExt, OsStringExt},
+        os::windows::{
+            ffi::{OsStrExt, OsStringExt},
+            io::{FromRawHandle, IntoRawHandle, RawHandle},
+        },
         path::{Path, PathBuf},
         sync::{
             Arc, Mutex, OnceLock,
@@ -25,22 +28,35 @@ mod windows_proxy {
 
     use windows::{
         Win32::{
-            Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM},
+            Foundation::{
+                COLORREF, CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle,
+                GetHandleInformation, HANDLE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM,
+            },
             Graphics::Gdi::{
                 AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAP, BITMAPINFO, BLENDFUNCTION,
                 CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
                 GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC, SelectObject,
             },
-            Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+            Storage::FileSystem::{
+                FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+                FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesExW,
+                GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+            },
             System::{
                 Com::{
                     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance,
                     CoInitializeEx, CoTaskMemFree, CoUninitialize,
                 },
+                Console::{GetStdHandle, STD_OUTPUT_HANDLE, SetStdHandle},
+                DataExchange::GetClipboardOwner,
                 LibraryLoader::{
                     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
                 },
-                Threading::GetCurrentThreadId,
+                Ole::{OleFlushClipboard, OleInitialize, OleUninitialize},
+                Threading::{
+                    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+                    SetEvent,
+                },
             },
             UI::{
                 Controls::{IImageList, ILD_TRANSPARENT, SetWindowTheme},
@@ -53,9 +69,10 @@ mod windows_proxy {
                     CMIC_MASK_PTINVOKE, CMIC_MASK_SHIFT_DOWN, CMINVOKECOMMANDINFOEX,
                     Common::{COMDLG_FILTERSPEC, ITEMIDLIST},
                     FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-                    FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST,
-                    FOS_PICKFOLDERS, FileOpenDialog, GCS_VERBA, GCS_VERBW, IContextMenu,
-                    IContextMenu2, IContextMenu3, IFileOpenDialog, IShellFolder, IShellItem,
+                    FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS, FOS_NOREADONLYRETURN,
+                    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+                    FileSaveDialog, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2,
+                    IContextMenu3, IFileOpenDialog, IFileSaveDialog, IShellFolder, IShellItem,
                     IShellItemArray, IShellItemImageFactory, SHBindToParent,
                     SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ADDOVERLAYS, SHGFI_ICON,
                     SHGFI_LARGEICON, SHGFI_OVERLAYINDEX, SHGFI_SYSICONINDEX, SHGetFileInfoW,
@@ -71,15 +88,15 @@ mod windows_proxy {
                     GetWindowThreadProcessId, HICON, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
                     InsertMenuItemW, LWA_ALPHA, MENUITEMINFOW, MF_BYPOSITION, MF_SEPARATOR,
                     MFT_SEPARATOR, MFT_STRING, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MSG,
-                    MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
-                    RegisterClassW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos,
-                    SetWindowsHookExW, ShowWindow, TPM_RETURNCMD, TrackPopupMenuEx,
-                    TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_STYLE, WM_CLOSE,
-                    WM_DRAWITEM, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-                    WM_MBUTTONDOWN, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WM_QUIT, WM_RBUTTONDOWN,
-                    WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                    WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint,
+                    MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+                    PeekMessageW, PostMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW,
+                    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+                    SetLayeredWindowAttributes, SetWindowPos, SetWindowsHookExW, ShowWindow,
+                    TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage, UnhookWindowsHookEx,
+                    WH_MOUSE_LL, WINDOW_STYLE, WM_CLOSE, WM_DRAWITEM, WM_INITMENUPOPUP, WM_KEYDOWN,
+                    WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL,
+                    WM_QUIT, WM_RBUTTONDOWN, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED,
+                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint,
                 },
             },
         },
@@ -234,6 +251,7 @@ mod windows_proxy {
             anchor_y: i32,
             dark: bool,
             watch_stdin: bool,
+            top_most: bool,
         },
         PickFiles {
             anchor_x: i32,
@@ -244,6 +262,18 @@ mod windows_proxy {
             no_dereference_links: bool,
             dark: bool,
             watch_stdin: bool,
+            top_most: bool,
+        },
+        PickSaveFile {
+            anchor_x: i32,
+            anchor_y: i32,
+            default_folder: Option<PathBuf>,
+            default_name: Option<String>,
+            default_extension: Option<String>,
+            filter_entries: Vec<(String, String)>,
+            dark: bool,
+            watch_stdin: bool,
+            top_most: bool,
         },
     }
 
@@ -594,6 +624,27 @@ mod windows_proxy {
         }
     }
 
+    struct OleGuard;
+
+    impl Drop for OleGuard {
+        fn drop(&mut self) {
+            // SAFETY: The guard is created only after a successful OleInitialize.
+            unsafe { OleUninitialize() };
+        }
+    }
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && !self.0.0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
     struct BitmapGuard(HBITMAP);
 
     impl Drop for BitmapGuard {
@@ -634,6 +685,7 @@ mod windows_proxy {
     }
 
     pub fn run() -> Result<i32, String> {
+        let _ = isolate_protocol_stdout();
         match parse_request()? {
             ProxyRequest::SelfTest => {
                 let pixels = vec![
@@ -671,7 +723,8 @@ mod windows_proxy {
                 anchor_y,
                 dark,
                 watch_stdin,
-            } => run_pick_folder(anchor_x, anchor_y, dark, watch_stdin),
+                top_most,
+            } => run_pick_folder(anchor_x, anchor_y, dark, watch_stdin, top_most),
             ProxyRequest::PickFiles {
                 anchor_x,
                 anchor_y,
@@ -681,6 +734,7 @@ mod windows_proxy {
                 no_dereference_links,
                 dark,
                 watch_stdin,
+                top_most,
             } => run_pick_files(
                 anchor_x,
                 anchor_y,
@@ -690,6 +744,28 @@ mod windows_proxy {
                 no_dereference_links,
                 dark,
                 watch_stdin,
+                top_most,
+            ),
+            ProxyRequest::PickSaveFile {
+                anchor_x,
+                anchor_y,
+                default_folder,
+                default_name,
+                default_extension,
+                filter_entries,
+                dark,
+                watch_stdin,
+                top_most,
+            } => run_pick_save_file(
+                anchor_x,
+                anchor_y,
+                default_folder.as_deref(),
+                default_name.as_deref(),
+                default_extension.as_deref(),
+                &filter_entries,
+                dark,
+                watch_stdin,
+                top_most,
             ),
         }
     }
@@ -733,10 +809,12 @@ mod windows_proxy {
             let anchor_y = parse_coordinate(arguments.next(), "y")?;
             let mut dark = false;
             let mut watch_stdin = false;
+            let mut top_most = false;
             while let Some(arg) = arguments.next() {
                 let text = arg.to_string_lossy();
                 match text.as_ref() {
                     "--watch-stdin" => watch_stdin = true,
+                    "--topmost" => top_most = true,
                     "--theme" => {
                         let token = arguments
                             .next()
@@ -754,6 +832,7 @@ mod windows_proxy {
                 anchor_y,
                 dark,
                 watch_stdin,
+                top_most,
             });
         }
         if first == "--pick-files" {
@@ -765,10 +844,12 @@ mod windows_proxy {
             let mut no_dereference_links = true;
             let mut dark = false;
             let mut watch_stdin = false;
+            let mut top_most = false;
             while let Some(arg) = arguments.next() {
                 let text = arg.to_string_lossy();
                 match text.as_ref() {
                     "--watch-stdin" => watch_stdin = true,
+                    "--topmost" => top_most = true,
                     "--single" => allow_multi_select = false,
                     "--dereference-links" => no_dereference_links = false,
                     "--theme" => {
@@ -814,6 +895,103 @@ mod windows_proxy {
                 no_dereference_links,
                 dark,
                 watch_stdin,
+                top_most,
+            });
+        }
+        if first == "--pick-save" {
+            let anchor_x = parse_coordinate(arguments.next(), "x")?;
+            let anchor_y = parse_coordinate(arguments.next(), "y")?;
+            let mut default_folder: Option<PathBuf> = None;
+            let mut default_name: Option<String> = None;
+            let mut default_extension: Option<String> = None;
+            let mut filter_entries: Vec<(String, String)> = Vec::new();
+            let mut dark = false;
+            let mut watch_stdin = false;
+            let mut top_most = false;
+            while let Some(arg) = arguments.next() {
+                let text = arg.to_string_lossy();
+                match text.as_ref() {
+                    "--watch-stdin" => watch_stdin = true,
+                    "--topmost" => top_most = true,
+                    "--theme" => {
+                        let token = arguments
+                            .next()
+                            .ok_or_else(|| "missing --theme value".to_string())?;
+                        dark = menu_dark_from_token(&token.to_string_lossy());
+                    }
+                    "--default-folder" => {
+                        let folder = arguments
+                            .next()
+                            .ok_or_else(|| "missing --default-folder value".to_string())?
+                            .to_string_lossy()
+                            .into_owned();
+                        if !folder.trim().is_empty() {
+                            default_folder = Some(PathBuf::from(folder));
+                        }
+                    }
+                    "--default-name" => {
+                        let name = arguments
+                            .next()
+                            .ok_or_else(|| "missing --default-name value".to_string())?
+                            .to_string_lossy()
+                            .into_owned();
+                        if !name.trim().is_empty() {
+                            default_name = Some(name);
+                        }
+                    }
+                    "--default-ext" => {
+                        let ext = arguments
+                            .next()
+                            .ok_or_else(|| "missing --default-ext value".to_string())?
+                            .to_string_lossy()
+                            .trim()
+                            .trim_start_matches('.')
+                            .to_string();
+                        if !ext.is_empty() {
+                            default_extension = Some(ext);
+                        }
+                    }
+                    "--filter-choice" => {
+                        let label = arguments
+                            .next()
+                            .ok_or_else(|| "missing --filter-choice label".to_string())?
+                            .to_string_lossy()
+                            .into_owned();
+                        let spec = arguments
+                            .next()
+                            .ok_or_else(|| "missing --filter-choice spec".to_string())?
+                            .to_string_lossy()
+                            .into_owned();
+                        if !spec.trim().is_empty() {
+                            let resolved_label = if label.trim().is_empty() {
+                                spec.clone()
+                            } else {
+                                label
+                            };
+                            filter_entries.push((resolved_label, spec));
+                        }
+                    }
+                    "--filter" => {
+                        let raw_filter = arguments
+                            .next()
+                            .ok_or_else(|| "missing --filter value".to_string())?
+                            .to_string_lossy()
+                            .into_owned();
+                        filter_entries.extend(parse_file_filter_entries(Some(&raw_filter)));
+                    }
+                    _ => return Err("unexpected extra arguments".to_string()),
+                }
+            }
+            return Ok(ProxyRequest::PickSaveFile {
+                anchor_x,
+                anchor_y,
+                default_folder,
+                default_name,
+                default_extension,
+                filter_entries,
+                dark,
+                watch_stdin,
+                top_most,
             });
         }
         if first == "--extract-batch" {
@@ -1670,11 +1848,58 @@ mod windows_proxy {
     }
 
     fn write_batch_frame(frame: &[u8]) -> Result<(), String> {
-        let stdout = io::stdout();
-        let mut lock = stdout.lock();
-        lock.write_all(frame)
-            .and_then(|()| lock.flush())
-            .map_err(|error| format!("batch stdout: {error}"))
+        write_stdout(frame).map_err(|error| format!("batch stdout: {error}"))
+    }
+
+    fn initialize_ole() -> Result<OleGuard, String> {
+        // SAFETY: Context-menu hosting uses OLE clipboard & drag-drop services
+        // (CFSFolder "copy"/"cut" calls OleSetClipboard); balanced by OleGuard.
+        unsafe { OleInitialize(None) }
+            .map_err(|error| format!("OLE initialization failed: {error}"))?;
+        Ok(OleGuard)
+    }
+
+    fn current_thread_owns_clipboard() -> bool {
+        let owner = unsafe { GetClipboardOwner() }.unwrap_or_default();
+        if owner.0.is_null() {
+            return false;
+        }
+        let mut owner_pid = 0u32;
+        let owner_tid = unsafe { GetWindowThreadProcessId(owner, Some(&mut owner_pid)) };
+        owner_pid == unsafe { GetCurrentProcessId() }
+            && owner_tid == unsafe { GetCurrentThreadId() }
+    }
+
+    fn is_safe_local_clipboard_flush_source(path: &Path) -> bool {
+        let raw = path.as_os_str().to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            if stripped.starts_with("UNC\\") || stripped.starts_with("unc\\") {
+                return false;
+            }
+        } else if raw.starts_with(r"\\") {
+            // UNC shares / WebDAV / WSL paths can stall synchronously inside
+            // OleFlushClipboard if the server is slow or unreachable.
+            return false;
+        }
+
+        let wide = encode_wide_path(path);
+        let mut attr_data = WIN32_FILE_ATTRIBUTE_DATA::default();
+        if unsafe {
+            GetFileAttributesExW(
+                PCWSTR(wide.as_ptr()),
+                GetFileExInfoStandard,
+                (&mut attr_data as *mut WIN32_FILE_ATTRIBUTE_DATA).cast(),
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+
+        let cloud_or_offline_mask = FILE_ATTRIBUTE_OFFLINE.0
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN.0;
+        (attr_data.dwFileAttributes & cloud_or_offline_mask) == 0
     }
 
     /// Validates the batch manifest parser against a handcrafted two-request
@@ -1731,7 +1956,7 @@ mod windows_proxy {
     ) -> Result<i32, String> {
         apply_per_monitor_dpi_awareness();
         set_process_menu_theme(dark);
-        let _com_guard = initialize_com()?;
+        let _ole_guard = initialize_ole()?;
         let owner = create_context_menu_window()?;
         run_menu_on_owner(
             owner.0,
@@ -1951,10 +2176,38 @@ mod windows_proxy {
             return Ok(classify_invoke_failure(hresult));
         }
 
+        pump_messages_once();
+        let is_copy_verb = selected_verb
+            .as_deref()
+            .is_some_and(|verb| verb.eq_ignore_ascii_case("copy"));
+        let is_cut_verb = selected_verb
+            .as_deref()
+            .is_some_and(|verb| verb.eq_ignore_ascii_case("cut"));
+        if current_thread_owns_clipboard()
+            && (is_copy_verb || (!is_cut_verb && selected_verb.is_none()))
+            && is_safe_local_clipboard_flush_source(path)
+        {
+            // Materialize HGLOBAL clipboard formats (CF_HDROP, Shell IDList Array,
+            // Preferred DropEffect) immediately for local non-placeholder files so
+            // Explorer paste never blocks on cross-process STA RPC and survives
+            // proxy server idle teardown. Cut and cloud/UNC items stay live on the
+            // zero-latency STA message pump to preserve move feedback & avoid hydration.
+            unsafe {
+                let _ = OleFlushClipboard();
+            }
+            pump_messages_once();
+        }
+
         // Verbs that return before finishing (posted-message completion, STA
         // callbacks, dialogs parented to the owner) need a pumping thread; the
         // grace window lets that work drain instead of dying with the round.
-        pump_messages(CONTEXT_MENU_INVOKE_GRACE);
+        // Synchronous clipboard verbs ("copy"/"cut") settle immediately.
+        let grace = if is_copy_verb || is_cut_verb {
+            Duration::from_millis(30)
+        } else {
+            CONTEXT_MENU_INVOKE_GRACE
+        };
+        pump_messages(grace);
         Ok(CONTEXT_MENU_EXIT_INVOKED)
     }
 
@@ -2318,8 +2571,13 @@ mod windows_proxy {
         // The process-wide theme should be in place before the first window or
         // menu exists; later rounds re-apply it when DeskBox's theme changes.
         set_process_menu_theme(initial_dark);
-        let _com_guard = initialize_com()?;
+        let _ole_guard = initialize_ole()?;
         let owner = create_context_menu_window()?;
+        let command_event = HandleGuard(
+            unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+                .map_err(|error| format!("Context menu event creation failed: {error}"))?,
+        );
+        let command_event_raw = command_event.0.0 as isize;
         write_stdout(b"ready\n")?;
 
         let (command_sender, command_receiver) = mpsc::channel::<String>();
@@ -2330,6 +2588,9 @@ mod windows_proxy {
         // while the menu is open, and only a posted key ends its modal loop.
         let owner_raw = owner.0.0 as isize;
         std::thread::spawn(move || {
+            let notify_sta = || unsafe {
+                let _ = SetEvent(HANDLE(command_event_raw as *mut c_void));
+            };
             let stdin = io::stdin();
             let mut lines = stdin.lock();
             loop {
@@ -2337,6 +2598,8 @@ mod windows_proxy {
                 match lines.read_line(&mut line) {
                     Ok(0) | Err(_) => {
                         dismiss_open_menu(owner_raw);
+                        drop(command_sender);
+                        notify_sta();
                         break;
                     }
                     Ok(_) => {
@@ -2345,9 +2608,16 @@ mod windows_proxy {
                             dismiss_open_menu(owner_raw);
                             continue;
                         }
+                        if command == "quit" {
+                            dismiss_open_menu(owner_raw);
+                            let _ = command_sender.send("quit".to_string());
+                            notify_sta();
+                            break;
+                        }
                         if command_sender.send(command.to_string()).is_err() {
                             break;
                         }
+                        notify_sta();
                     }
                 }
             }
@@ -2355,16 +2625,29 @@ mod windows_proxy {
 
         let mut menus_served: u32 = 0;
         let mut consecutive_failures: u32 = 0;
+        let mut last_menu_source_safe_for_flush = false;
         loop {
-            let line = match command_receiver.recv_timeout(CONTEXT_MENU_SERVER_POLL) {
+            pump_messages_once();
+            let line = match command_receiver.try_recv() {
                 Ok(line) => line,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    pump_messages_once();
+                Err(mpsc::TryRecvError::Empty) => {
+                    unsafe {
+                        let wait_handles = [command_event.0];
+                        let _ = MsgWaitForMultipleObjectsEx(
+                            Some(&wait_handles),
+                            5_000,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
+                        );
+                    }
                     continue;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Disconnected) => break,
             };
             let command = line;
+            if command == "quit" {
+                break;
+            }
             if command == "warmup" {
                 match warm_context_menu_handlers(owner.0) {
                     Ok(()) => write_stdout(b"warm ok\n")?,
@@ -2386,6 +2669,8 @@ mod windows_proxy {
             };
             let result_code = match parse_menu_command(payload) {
                 Ok((path, screen_x, screen_y, dark, rename_label)) => {
+                    last_menu_source_safe_for_flush =
+                        is_safe_local_clipboard_flush_source(&path);
                     match run_menu_on_owner(
                         owner.0,
                         &path,
@@ -2449,9 +2734,21 @@ mod windows_proxy {
                 consecutive_failures = 0;
             }
             if should_retire_context_menu_server(result_code, menus_served, consecutive_failures) {
+                if last_menu_source_safe_for_flush && current_thread_owns_clipboard() {
+                    unsafe {
+                        let _ = OleFlushClipboard();
+                    }
+                    pump_messages_once();
+                }
                 write_stdout(b"bye\n")?;
                 return Ok(0);
             }
+        }
+        if last_menu_source_safe_for_flush && current_thread_owns_clipboard() {
+            unsafe {
+                let _ = OleFlushClipboard();
+            }
+            pump_messages_once();
         }
         Ok(0)
     }
@@ -2623,12 +2920,31 @@ mod windows_proxy {
 
     /// Keeps the STA thread dispatching for `duration` so verbs that complete
     /// through posted messages or callbacks after InvokeCommand returns are
-    /// not terminated mid-flight.
+    /// not terminated mid-flight. Uses MsgWaitForMultipleObjectsEx so incoming
+    /// cross-process COM/OLE SendMessage calls wake the STA immediately.
     fn pump_messages(duration: Duration) {
         let deadline = Instant::now() + duration;
         pump_messages_once();
-        while Instant::now() < deadline {
-            std::thread::sleep(CONTEXT_MENU_SERVER_POLL);
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining_ms = deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(CONTEXT_MENU_SERVER_POLL.as_millis()) as u32;
+            if remaining_ms == 0 {
+                break;
+            }
+            unsafe {
+                let _ = MsgWaitForMultipleObjectsEx(
+                    None,
+                    remaining_ms,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                );
+            }
             pump_messages_once();
         }
     }
@@ -2695,14 +3011,22 @@ mod windows_proxy {
         }
     }
 
-    fn create_picker_owner_window(anchor_x: i32, anchor_y: i32) -> Result<WindowGuard, String> {
+    fn create_picker_owner_window(
+        anchor_x: i32,
+        anchor_y: i32,
+        top_most: bool,
+    ) -> Result<WindowGuard, String> {
         let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let window_name: Vec<u16> = "DeskBox Picker Host\0".encode_utf16().collect();
         let module = unsafe { GetModuleHandleW(None) }
             .map_err(|error| format!("Module handle lookup failed: {error}"))?;
+        let mut ex_style = WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        if top_most {
+            ex_style |= WS_EX_TOPMOST;
+        }
         let window = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                ex_style,
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR(window_name.as_ptr()),
                 WS_POPUP,
@@ -2722,8 +3046,11 @@ mod windows_proxy {
         unsafe {
             let _ = SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA);
             let _ = ShowWindow(window, SW_SHOWNORMAL);
-            if !SetForegroundWindow(window).as_bool() {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            if top_most {
+                let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetForegroundWindow(window);
+            } else if !SetForegroundWindow(window).as_bool() {
                 let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                 let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
             }
@@ -2859,6 +3186,7 @@ mod windows_proxy {
         anchor_y: i32,
         dark: bool,
         watch_stdin: bool,
+        top_most: bool,
     ) -> Result<i32, String> {
         apply_per_monitor_dpi_awareness();
         set_process_menu_theme(dark);
@@ -2868,7 +3196,7 @@ mod windows_proxy {
         }
         let _com_guard = initialize_com()?;
         let outcome: Result<Option<String>, windows::core::Error> = (|| {
-            let owner = create_picker_owner_window(anchor_x, anchor_y).ok();
+            let owner = create_picker_owner_window(anchor_x, anchor_y, top_most).ok();
             let owner_hwnd = owner.as_ref().map(|guard| guard.0);
             if let Some(hwnd) = owner_hwnd {
                 apply_menu_theme(hwnd, dark);
@@ -2878,7 +3206,11 @@ mod windows_proxy {
             let options: FILEOPENDIALOGOPTIONS =
                 FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
             unsafe { dialog.SetOptions(options) }?;
-            unsafe { dialog.Show(owner_hwnd) }?;
+            let show_result = unsafe { dialog.Show(owner_hwnd) };
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            show_result?;
             let item = unsafe { dialog.GetResult() }?;
             let picked = shell_item_filesystem_path(&item)?;
             drop(item);
@@ -2918,6 +3250,7 @@ mod windows_proxy {
         no_dereference_links: bool,
         dark: bool,
         watch_stdin: bool,
+        top_most: bool,
     ) -> Result<i32, String> {
         apply_per_monitor_dpi_awareness();
         set_process_menu_theme(dark);
@@ -2928,7 +3261,7 @@ mod windows_proxy {
         let _com_guard = initialize_com()?;
         let filter_entries = parse_file_filter_entries(filter_spec);
         let outcome: Result<Vec<String>, windows::core::Error> = (|| {
-            let owner = create_picker_owner_window(anchor_x, anchor_y).ok();
+            let owner = create_picker_owner_window(anchor_x, anchor_y, top_most).ok();
             let owner_hwnd = owner.as_ref().map(|guard| guard.0);
             if let Some(hwnd) = owner_hwnd {
                 apply_menu_theme(hwnd, dark);
@@ -2980,7 +3313,11 @@ mod windows_proxy {
                 }
             }
 
-            unsafe { dialog.Show(owner_hwnd) }?;
+            let show_result = unsafe { dialog.Show(owner_hwnd) };
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            show_result?;
             let mut paths = Vec::new();
             if allow_multi_select {
                 let results: IShellItemArray = unsafe { dialog.GetResults() }?;
@@ -3008,6 +3345,123 @@ mod windows_proxy {
         match outcome {
             Ok(paths) if !paths.is_empty() => {
                 let mut payload = paths.join("\n");
+                payload.push('\n');
+                write_stdout(payload.as_bytes())?;
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                Ok(PICK_DIALOG_EXIT_PICKED)
+            }
+            Ok(_) => Ok(PICK_DIALOG_EXIT_CANCELLED),
+            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => Ok(PICK_DIALOG_EXIT_CANCELLED),
+            Err(error) => {
+                eprintln!("hr=0x{:08X} {error}", error.code().0 as u32);
+                Ok(PICK_DIALOG_EXIT_FAILED)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_pick_save_file(
+        anchor_x: i32,
+        anchor_y: i32,
+        default_folder: Option<&Path>,
+        default_name: Option<&str>,
+        default_extension: Option<&str>,
+        filter_entries: &[(String, String)],
+        dark: bool,
+        watch_stdin: bool,
+        top_most: bool,
+    ) -> Result<i32, String> {
+        apply_per_monitor_dpi_awareness();
+        set_process_menu_theme(dark);
+        let picker_done = Arc::new(AtomicBool::new(false));
+        if watch_stdin {
+            spawn_picker_stdin_eof_watchdog(&picker_done);
+        }
+        let _com_guard = initialize_com()?;
+        let outcome: Result<Option<String>, windows::core::Error> = (|| {
+            let owner = create_picker_owner_window(anchor_x, anchor_y, top_most).ok();
+            let owner_hwnd = owner.as_ref().map(|guard| guard.0);
+            if let Some(hwnd) = owner_hwnd {
+                apply_menu_theme(hwnd, dark);
+            }
+            let dialog: IFileSaveDialog =
+                unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }?;
+            let options: FILEOPENDIALOGOPTIONS = FOS_FORCEFILESYSTEM
+                | FOS_PATHMUSTEXIST
+                | FOS_OVERWRITEPROMPT
+                | FOS_NOREADONLYRETURN;
+            unsafe { dialog.SetOptions(options) }?;
+
+            let wide_filters: Vec<(Vec<u16>, Vec<u16>)> = filter_entries
+                .iter()
+                .map(|(label, spec)| {
+                    let wide_label: Vec<u16> =
+                        label.encode_utf16().chain(std::iter::once(0)).collect();
+                    let wide_spec: Vec<u16> =
+                        spec.encode_utf16().chain(std::iter::once(0)).collect();
+                    (wide_label, wide_spec)
+                })
+                .collect();
+            if !wide_filters.is_empty() {
+                let specs: Vec<COMDLG_FILTERSPEC> = wide_filters
+                    .iter()
+                    .map(|(wide_label, wide_spec)| COMDLG_FILTERSPEC {
+                        pszName: PCWSTR(wide_label.as_ptr()),
+                        pszSpec: PCWSTR(wide_spec.as_ptr()),
+                    })
+                    .collect();
+                unsafe { dialog.SetFileTypes(&specs) }?;
+                unsafe { dialog.SetFileTypeIndex(1) }?;
+            }
+
+            if let Some(ext) = default_extension.filter(|value| !value.trim().is_empty()) {
+                let wide_ext: Vec<u16> = ext
+                    .trim()
+                    .trim_start_matches('.')
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                unsafe { dialog.SetDefaultExtension(PCWSTR(wide_ext.as_ptr())) }?;
+            }
+
+            if let Some(name) = default_name.filter(|value| !value.trim().is_empty()) {
+                let wide_name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                unsafe { dialog.SetFileName(PCWSTR(wide_name.as_ptr())) }?;
+            }
+
+            if let Some(folder_path) = default_folder {
+                let wide: Vec<u16> = folder_path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Ok(folder_item) =
+                    unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
+                {
+                    let _ = unsafe { dialog.SetDefaultFolder(&folder_item) };
+                }
+            }
+
+            let show_result = unsafe { dialog.Show(owner_hwnd) };
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            show_result?;
+            let item = unsafe { dialog.GetResult() }?;
+            let picked = shell_item_filesystem_path(&item)?;
+            drop(item);
+            drop(dialog);
+            drop(owner);
+            pump_messages_once();
+            Ok(picked)
+        })();
+        picker_done.store(true, Ordering::Release);
+
+        match outcome {
+            Ok(Some(path)) if !path.trim().is_empty() => {
+                let mut payload = path;
                 payload.push('\n');
                 write_stdout(payload.as_bytes())?;
                 unsafe {
@@ -3185,7 +3639,167 @@ mod windows_proxy {
         Ok(output)
     }
 
-    fn write_stdout(bytes: &[u8]) -> Result<(), String> {
+    static PROTOCOL_STDOUT: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+
+    fn isolate_protocol_stdout() -> &'static Mutex<Option<std::fs::File>> {
+        PROTOCOL_STDOUT.get_or_init(|| {
+            // SAFETY: Duplicates the inherited stdout pipe into a private File
+            // handle before any third-party Shell/WIC/cloud DLL runs, then
+            // redirects Win32 STD_OUTPUT_HANDLE and ucrtbase fd=1 to NUL so
+            // stray printf/cout bytes can never corrupt structured payloads.
+            unsafe {
+                let Ok(raw_stdout) = GetStdHandle(STD_OUTPUT_HANDLE) else {
+                    return Mutex::new(None);
+                };
+                if raw_stdout.is_invalid() || raw_stdout.0.is_null() {
+                    return Mutex::new(None);
+                }
+
+                let current_process = GetCurrentProcess();
+                let mut private_stdout = HANDLE::default();
+                if DuplicateHandle(
+                    current_process,
+                    raw_stdout,
+                    current_process,
+                    &mut private_stdout,
+                    0,
+                    false,
+                    DUPLICATE_SAME_ACCESS,
+                )
+                .is_err()
+                    || private_stdout.is_invalid()
+                    || private_stdout.0.is_null()
+                {
+                    return Mutex::new(None);
+                }
+
+                let protocol_file =
+                    std::fs::File::from_raw_handle(private_stdout.0 as RawHandle);
+
+                if let Ok(nul_file) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open("NUL")
+                {
+                    let nul_base = HANDLE(nul_file.into_raw_handle() as *mut c_void);
+                    let mut nul_for_std = HANDLE::default();
+                    if DuplicateHandle(
+                        current_process,
+                        nul_base,
+                        current_process,
+                        &mut nul_for_std,
+                        0,
+                        false,
+                        DUPLICATE_SAME_ACCESS,
+                    )
+                    .is_ok()
+                        && !nul_for_std.is_invalid()
+                        && !nul_for_std.0.is_null()
+                    {
+                        let _ = SetStdHandle(STD_OUTPUT_HANDLE, nul_for_std);
+                    }
+
+                    redirect_ucrtbase_stdout_to_nul(current_process, nul_base);
+                    let _ = CloseHandle(nul_base);
+                }
+
+                Mutex::new(Some(protocol_file))
+            }
+        })
+    }
+
+    unsafe fn redirect_ucrtbase_stdout_to_nul(current_process: HANDLE, nul_base: HANDLE) {
+        type GetOsfHandleFn = unsafe extern "C" fn(i32) -> isize;
+        type OpenOsfHandleFn = unsafe extern "C" fn(isize, i32) -> i32;
+        type Dup2Fn = unsafe extern "C" fn(i32, i32) -> i32;
+        type CloseFn = unsafe extern "C" fn(i32) -> i32;
+
+        const UCRTBASE_NAME: [u16; 13] = [
+            b'u' as u16, b'c' as u16, b'r' as u16, b't' as u16, b'b' as u16, b'a' as u16,
+            b's' as u16, b'e' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+        ];
+
+        let Ok(ucrt) = (unsafe { GetModuleHandleW(PCWSTR(UCRTBASE_NAME.as_ptr())) }) else {
+            return;
+        };
+        if ucrt.is_invalid() {
+            return;
+        }
+
+        let get_ptr = unsafe { GetProcAddress(ucrt, PCSTR(b"_get_osfhandle\0".as_ptr())) };
+        let open_ptr = unsafe { GetProcAddress(ucrt, PCSTR(b"_open_osfhandle\0".as_ptr())) };
+        let dup2_ptr = unsafe { GetProcAddress(ucrt, PCSTR(b"_dup2\0".as_ptr())) };
+        let close_ptr = unsafe { GetProcAddress(ucrt, PCSTR(b"_close\0".as_ptr())) };
+        let (Some(get_raw), Some(open_raw), Some(dup2_raw), Some(close_raw)) =
+            (get_ptr, open_ptr, dup2_ptr, close_ptr)
+        else {
+            return;
+        };
+
+        let get_osfhandle: GetOsfHandleFn = unsafe { std::mem::transmute(get_raw) };
+        let existing_handle = unsafe { get_osfhandle(1) };
+        if existing_handle <= 0 {
+            return;
+        }
+        let mut handle_flags = 0u32;
+        if unsafe {
+            GetHandleInformation(HANDLE(existing_handle as *mut c_void), &mut handle_flags)
+        }
+        .is_err()
+        {
+            return;
+        }
+
+        let mut nul_for_ucrt = HANDLE::default();
+        if unsafe {
+            DuplicateHandle(
+                current_process,
+                nul_base,
+                current_process,
+                &mut nul_for_ucrt,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        }
+        .is_err()
+            || nul_for_ucrt.is_invalid()
+            || nul_for_ucrt.0.is_null()
+        {
+            return;
+        }
+
+        let open_osfhandle: OpenOsfHandleFn = unsafe { std::mem::transmute(open_raw) };
+        let dup2_fn: Dup2Fn = unsafe { std::mem::transmute(dup2_raw) };
+        let close_fn: CloseFn = unsafe { std::mem::transmute(close_raw) };
+        let fd = unsafe { open_osfhandle(nul_for_ucrt.0 as isize, 0) };
+        if fd < 0 {
+            unsafe {
+                let _ = CloseHandle(nul_for_ucrt);
+            }
+            return;
+        }
+        if fd != 1 {
+            unsafe {
+                let _ = dup2_fn(fd, 1);
+                let _ = close_fn(fd);
+            }
+        }
+    }
+
+    pub(crate) fn write_stdout(bytes: &[u8]) -> Result<(), String> {
+        let protocol = isolate_protocol_stdout();
+        let mut guard = protocol
+            .lock()
+            .map_err(|_| "protocol stdout lock poisoned".to_string())?;
+        if let Some(file) = guard.as_mut() {
+            return file
+                .write_all(bytes)
+                .and_then(|()| file.flush())
+                .map_err(|error| format!("unable to write thumbnail payload: {error}"));
+        }
+        drop(guard);
+
         let stdout = io::stdout();
         let mut handle = stdout.lock();
         handle
@@ -3801,11 +4415,12 @@ mod windows_proxy {
                     anchor_y: 240,
                     dark: false,
                     watch_stdin: false,
+                    top_most: false,
                 }
             ));
 
             let folder_dark_watched = parse_request_from(
-                ["--pick-folder", "320", "240", "--theme", "dark", "--watch-stdin"]
+                ["--pick-folder", "320", "240", "--theme", "dark", "--watch-stdin", "--topmost"]
                     .into_iter()
                     .map(OsString::from),
             )
@@ -3817,6 +4432,7 @@ mod windows_proxy {
                     anchor_y: 240,
                     dark: true,
                     watch_stdin: true,
+                    top_most: true,
                 }
             ));
 
@@ -3837,6 +4453,7 @@ mod windows_proxy {
                     no_dereference_links: true,
                     dark: false,
                     watch_stdin: false,
+                    top_most: false,
                 }
             ));
 
@@ -3856,6 +4473,7 @@ mod windows_proxy {
                     no_dereference_links,
                     dark,
                     watch_stdin,
+                    top_most,
                 } => {
                     assert_eq!((anchor_x, anchor_y), (120, 160));
                     assert_eq!(default_folder, Some(PathBuf::from(r"C:\Work")));
@@ -3864,6 +4482,7 @@ mod windows_proxy {
                     assert!(no_dereference_links);
                     assert!(!dark);
                     assert!(!watch_stdin);
+                    assert!(!top_most);
                 }
                 other => panic!("unexpected request: {other:?}"),
             }
@@ -3876,6 +4495,7 @@ mod windows_proxy {
                     "--theme",
                     "dark",
                     "--watch-stdin",
+                    "--topmost",
                     "--single",
                     "--dereference-links",
                     "--default-folder",
@@ -3897,6 +4517,7 @@ mod windows_proxy {
                     no_dereference_links,
                     dark,
                     watch_stdin,
+                    top_most,
                 } => {
                     assert_eq!((anchor_x, anchor_y), (40, 80));
                     assert_eq!(
@@ -3908,6 +4529,52 @@ mod windows_proxy {
                     assert!(!no_dereference_links);
                     assert!(dark);
                     assert!(watch_stdin);
+                    assert!(top_most);
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
+
+            let save_req = parse_request_from(
+                [
+                    "--pick-save",
+                    "50",
+                    "60",
+                    "--theme",
+                    "dark",
+                    "--watch-stdin",
+                    "--topmost",
+                    "--default-name",
+                    "Export",
+                    "--default-ext",
+                    ".xlsx",
+                    "--filter-choice",
+                    "Excel",
+                    "*.xlsx",
+                ]
+                .into_iter()
+                .map(OsString::from),
+            )
+            .expect("save file request");
+            match save_req {
+                ProxyRequest::PickSaveFile {
+                    anchor_x,
+                    anchor_y,
+                    default_folder,
+                    default_name,
+                    default_extension,
+                    filter_entries,
+                    dark,
+                    watch_stdin,
+                    top_most,
+                } => {
+                    assert_eq!((anchor_x, anchor_y), (50, 60));
+                    assert_eq!(default_folder, None);
+                    assert_eq!(default_name.as_deref(), Some("Export"));
+                    assert_eq!(default_extension.as_deref(), Some("xlsx"));
+                    assert_eq!(filter_entries, vec![("Excel".to_string(), "*.xlsx".to_string())]);
+                    assert!(dark);
+                    assert!(watch_stdin);
+                    assert!(top_most);
                 }
                 other => panic!("unexpected request: {other:?}"),
             }

@@ -297,22 +297,43 @@ internal sealed class CustomWidgetDropZoneCoordinator
             return false;
         }
 
-        IReadOnlyList<CustomWidgetActionSpec> actions = _vm.ManifestInternal.OnDrop?.Actions is { Count: > 0 } rootDrop
-            ? rootDrop
-            : FindAnyDropZoneActions();
-        if (actions.Count == 0)
+        if (!TryResolveDefaultFileDropTarget(
+                out IReadOnlyList<CustomWidgetActionSpec> actions,
+                out string? acceptSpec,
+                out string? resolvedStorageMode) ||
+            actions.Count == 0)
+        {
+            return false;
+        }
+
+        CustomWidgetDropAcceptHelper.ParseAcceptModes(
+            acceptSpec,
+            out bool allowsFiles,
+            out _,
+            out _,
+            out HashSet<string>? allowedExtensions);
+        if (!allowsFiles)
         {
             return false;
         }
 
         bool usePortableStore = _vm.ManifestInternal.OnDrop is not null || _vm.HasDropZoneNode || forceCopyToPortableStore;
-        string mode = forceCopyToPortableStore ? "copy" : _vm.EffectiveDropMode;
+        string effectiveConfiguredMode = !string.IsNullOrWhiteSpace(resolvedStorageMode)
+            ? resolvedStorageMode!
+            : _vm.EffectiveDropMode;
+        string mode = forceCopyToPortableStore ? "copy" : effectiveConfiguredMode;
         int importedCount = 0;
         bool dropInvokesAiRun = CustomWidgetViewModel.ActionsContainAiRun(actions);
 
         var resolvedFiles = new List<CustomWidgetDropFileContext>(filePaths.Count);
         foreach (string rawPath in filePaths)
         {
+            if (string.IsNullOrWhiteSpace(rawPath) ||
+                !CustomWidgetDropAcceptHelper.MatchesFileExtensionFilter(rawPath, allowedExtensions))
+            {
+                continue;
+            }
+
             if (dropInvokesAiRun && resolvedFiles.Count >= CustomWidgetViewModel.MaxAiRunsPerDropBatch)
             {
                 break;
@@ -321,7 +342,8 @@ internal sealed class CustomWidgetDropZoneCoordinator
             CustomWidgetDropFileContext? dropCtx = await BuildDropFileContextAsync(
                 rawPath,
                 usePortableStore,
-                forceCopyToPortableStore);
+                forceCopyToPortableStore,
+                overrideDropMode: resolvedStorageMode);
             if (dropCtx is not null)
             {
                 resolvedFiles.Add(dropCtx);
@@ -381,7 +403,8 @@ internal sealed class CustomWidgetDropZoneCoordinator
         IReadOnlyList<string> filePaths,
         IReadOnlyList<CustomWidgetActionSpec> nodeDropActions,
         bool forceCopyToPortableStore = false,
-        string? nodeDropMode = null)
+        string? nodeDropMode = null,
+        string? nodeAcceptSpec = null)
     {
         if (_vm.IsDisposedInternal || filePaths.Count == 0)
         {
@@ -392,6 +415,20 @@ internal sealed class CustomWidgetDropZoneCoordinator
             ? nodeDropActions
             : (_vm.ManifestInternal.OnDrop?.Actions ?? []);
         if (effectiveActions.Count == 0)
+        {
+            return false;
+        }
+
+        string effectiveAccept = !string.IsNullOrWhiteSpace(nodeAcceptSpec)
+            ? nodeAcceptSpec!
+            : _vm.EffectiveDropAccept;
+        CustomWidgetDropAcceptHelper.ParseAcceptModes(
+            effectiveAccept,
+            out bool allowsFiles,
+            out _,
+            out _,
+            out HashSet<string>? allowedExtensions);
+        if (!allowsFiles)
         {
             return false;
         }
@@ -408,10 +445,17 @@ internal sealed class CustomWidgetDropZoneCoordinator
         var resolvedFiles = new List<CustomWidgetDropFileContext>(filePaths.Count);
         foreach (string rawPath in filePaths)
         {
+            if (string.IsNullOrWhiteSpace(rawPath) ||
+                !CustomWidgetDropAcceptHelper.MatchesFileExtensionFilter(rawPath, allowedExtensions))
+            {
+                continue;
+            }
+
             CustomWidgetDropFileContext? dropCtx = await BuildDropFileContextAsync(
                 rawPath,
                 usePortableStore,
-                forceCopyToPortableStore || nodeRequestsCopy);
+                forceCopyToPortableStore || nodeRequestsCopy,
+                overrideDropMode: evaluatedNodeMode);
             if (dropCtx is not null)
             {
                 resolvedFiles.Add(dropCtx);
@@ -471,7 +515,8 @@ internal sealed class CustomWidgetDropZoneCoordinator
                     payload.FilePaths,
                     nodeDropActions ?? [],
                     forceCopyToPortableStore: payload.ForceCopyFiles,
-                    nodeDropMode: nodeDropMode)
+                    nodeDropMode: nodeDropMode,
+                    nodeAcceptSpec: effectiveAccept)
                 : await ImportDroppedFilesAsync(
                     payload.FilePaths,
                     forceCopyToPortableStore: payload.ForceCopyFiles);
@@ -569,7 +614,8 @@ internal sealed class CustomWidgetDropZoneCoordinator
     internal async Task<CustomWidgetDropFileContext?> BuildDropFileContextAsync(
         string? rawPath,
         bool usePortableStoreMode,
-        bool forceCopyToPortableStore = false)
+        bool forceCopyToPortableStore = false,
+        string? overrideDropMode = null)
     {
         if (string.IsNullOrWhiteSpace(rawPath) ||
             (!File.Exists(rawPath) && !Directory.Exists(rawPath)))
@@ -582,7 +628,13 @@ internal sealed class CustomWidgetDropZoneCoordinator
             bool isDirectory = Directory.Exists(rawPath) && !File.Exists(rawPath);
             bool mustCopyTemporary = forceCopyToPortableStore ||
                 Platform.DropStagingFileOps.IsUnderVirtualDropsDirectory(rawPath);
-            string mode = mustCopyTemporary ? "copy" : _vm.EffectiveDropMode;
+            string resolvedConfiguredMode = string.Equals(overrideDropMode, "link", StringComparison.OrdinalIgnoreCase)
+                ? "link"
+                : string.Equals(overrideDropMode, "copy", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(overrideDropMode, "auto", StringComparison.OrdinalIgnoreCase)
+                    ? "copy"
+                    : _vm.EffectiveDropMode;
+            string mode = mustCopyTemporary ? "copy" : resolvedConfiguredMode;
             bool effectivePortableStore = usePortableStoreMode || mustCopyTemporary;
             (string storedPath, string fullPath, string fileName, string actualMode) =
                 (_vm.IsPreviewOnlyInternal || !effectivePortableStore)
@@ -634,6 +686,259 @@ internal sealed class CustomWidgetDropZoneCoordinator
             App.Log($"[CustomWidget] Failed to inspect dropped/picked file '{rawPath}': {ex.Message}");
             return null;
         }
+    }
+
+    private bool TryResolveDefaultFileDropTarget(
+        out IReadOnlyList<CustomWidgetActionSpec> actions,
+        out string? acceptSpec,
+        out string? storageMode)
+    {
+        CustomWidgetManifest manifest = _vm.ManifestInternal;
+        string? rootAccept = manifest.OnDrop?.Accept;
+        if (manifest.OnDrop is { } rootDrop && CustomWidgetDropAcceptHelper.AllowsFiles(rootAccept))
+        {
+            if (rootDrop.Actions.Count > 0)
+            {
+                actions = rootDrop.Actions;
+                acceptSpec = !string.IsNullOrWhiteSpace(rootAccept)
+                    ? rootAccept
+                    : (FindFirstFileDropZoneSpec(manifest, rootAccept)?.Accept ?? "files");
+                storageMode = !string.IsNullOrWhiteSpace(rootDrop.Mode)
+                    ? rootDrop.Mode
+                    : FindFirstFileDropZoneSpec(manifest, rootAccept)?.StorageMode;
+                return true;
+            }
+
+            if (FindFirstFileDropZoneSpec(manifest, rootAccept) is { } zoneForRoot)
+            {
+                actions = zoneForRoot.OnDropActions;
+                acceptSpec = !string.IsNullOrWhiteSpace(zoneForRoot.Accept) ? zoneForRoot.Accept : rootAccept;
+                storageMode = !string.IsNullOrWhiteSpace(zoneForRoot.StorageMode) ? zoneForRoot.StorageMode : rootDrop.Mode;
+                return actions.Count > 0;
+            }
+        }
+
+        if (FindFirstFileDropZoneSpec(manifest, rootAccept) is { } fileZone)
+        {
+            actions = fileZone.OnDropActions.Count > 0
+                ? fileZone.OnDropActions
+                : (manifest.OnDrop?.Actions ?? []);
+            acceptSpec = !string.IsNullOrWhiteSpace(fileZone.Accept) ? fileZone.Accept : rootAccept;
+            storageMode = !string.IsNullOrWhiteSpace(fileZone.StorageMode) ? fileZone.StorageMode : manifest.OnDrop?.Mode;
+            return actions.Count > 0;
+        }
+
+        actions = [];
+        acceptSpec = null;
+        storageMode = null;
+        return false;
+    }
+
+    private static CustomWidgetNodeSpec? FindFirstFileDropZoneSpec(CustomWidgetManifest manifest, string? rootAccept)
+    {
+        foreach (CustomWidgetNodeSpec candidate in manifest.View.EnumerateAllNodes())
+        {
+            if (string.Equals(candidate.Type, "DropZone", StringComparison.OrdinalIgnoreCase))
+            {
+                string? effectiveAccept = !string.IsNullOrWhiteSpace(candidate.Accept) ? candidate.Accept : rootAccept;
+                if (CustomWidgetDropAcceptHelper.AllowsFiles(effectiveAccept) &&
+                    (candidate.OnDropActions.Count > 0 || manifest.OnDrop?.Actions is { Count: > 0 }))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        foreach (CustomWidgetNodeSpec popover in manifest.Popovers)
+        {
+            foreach (CustomWidgetNodeSpec candidate in popover.EnumerateAllNodes())
+            {
+                if (string.Equals(candidate.Type, "DropZone", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? effectiveAccept = !string.IsNullOrWhiteSpace(candidate.Accept) ? candidate.Accept : rootAccept;
+                    if (CustomWidgetDropAcceptHelper.AllowsFiles(effectiveAccept) &&
+                        (candidate.OnDropActions.Count > 0 || manifest.OnDrop?.Actions is { Count: > 0 }))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    internal static IEnumerable<(string? Accept, string? Mode, IReadOnlyList<CustomWidgetActionSpec> Actions)> EnumerateManifestDropTargets(
+        CustomWidgetManifest? manifest)
+    {
+        if (manifest is null)
+        {
+            yield break;
+        }
+
+        string? rootAccept = manifest.OnDrop?.Accept;
+        if (manifest.OnDrop is { } rootDrop && rootDrop.Actions.Count > 0)
+        {
+            yield return (
+                !string.IsNullOrWhiteSpace(rootAccept) ? rootAccept : "files",
+                rootDrop.Mode,
+                rootDrop.Actions);
+        }
+
+        foreach (CustomWidgetNodeSpec candidate in manifest.View.EnumerateAllNodes())
+        {
+            if (string.Equals(candidate.Type, "DropZone", StringComparison.OrdinalIgnoreCase))
+            {
+                IReadOnlyList<CustomWidgetActionSpec> zoneActions = candidate.OnDropActions.Count > 0
+                    ? candidate.OnDropActions
+                    : (manifest.OnDrop?.Actions ?? []);
+                string? zoneAccept = !string.IsNullOrWhiteSpace(candidate.Accept) ? candidate.Accept : rootAccept;
+                string? zoneMode = !string.IsNullOrWhiteSpace(candidate.StorageMode) ? candidate.StorageMode : manifest.OnDrop?.Mode;
+                yield return (zoneAccept, zoneMode, zoneActions);
+            }
+        }
+
+        foreach (CustomWidgetNodeSpec popover in manifest.Popovers)
+        {
+            foreach (CustomWidgetNodeSpec candidate in popover.EnumerateAllNodes())
+            {
+                if (string.Equals(candidate.Type, "DropZone", StringComparison.OrdinalIgnoreCase))
+                {
+                    IReadOnlyList<CustomWidgetActionSpec> zoneActions = candidate.OnDropActions.Count > 0
+                        ? candidate.OnDropActions
+                        : (manifest.OnDrop?.Actions ?? []);
+                    string? zoneAccept = !string.IsNullOrWhiteSpace(candidate.Accept) ? candidate.Accept : rootAccept;
+                    string? zoneMode = !string.IsNullOrWhiteSpace(candidate.StorageMode) ? candidate.StorageMode : manifest.OnDrop?.Mode;
+                    yield return (zoneAccept, zoneMode, zoneActions);
+                }
+            }
+        }
+    }
+
+    internal bool CanAcceptExternalDataPackage(
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView,
+        Windows.ApplicationModel.DataTransfer.DataPackageOperation allowedOperations,
+        out Windows.ApplicationModel.DataTransfer.DataPackageOperation negotiatedOperation)
+    {
+        negotiatedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.None;
+        if (_vm.IsDisposedInternal || !_vm.AcceptsDrops)
+        {
+            return false;
+        }
+
+        return CanManifestAcceptDataPackage(
+            _vm.ManifestInternal,
+            dataView,
+            allowedOperations,
+            string.Equals(_vm.EffectiveDropMode, "link", StringComparison.OrdinalIgnoreCase),
+            out negotiatedOperation);
+    }
+
+    internal static bool CanManifestAcceptDataPackage(
+        CustomWidgetManifest? manifest,
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView,
+        Windows.ApplicationModel.DataTransfer.DataPackageOperation allowedOperations,
+        bool defaultPreferLinkForFiles,
+        out Windows.ApplicationModel.DataTransfer.DataPackageOperation negotiatedOperation)
+    {
+        negotiatedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.None;
+        if (manifest is null || dataView is null)
+        {
+            return false;
+        }
+
+        foreach ((string? accept, string? mode, _) in EnumerateManifestDropTargets(manifest))
+        {
+            bool preferLink = !string.IsNullOrWhiteSpace(mode)
+                ? string.Equals(mode, "link", StringComparison.OrdinalIgnoreCase)
+                : defaultPreferLinkForFiles;
+            if (DeskBoxDragData.CanAcceptCustomWidgetDrop(
+                    dataView,
+                    accept,
+                    allowedOperations,
+                    preferLink,
+                    out negotiatedOperation,
+                    out _))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal async Task<(bool Handled, bool WasFileDrop)> ImportExternalDataPackageAsync(
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView)
+    {
+        if (_vm.IsDisposedInternal || !_vm.AcceptsDrops || dataView is null)
+        {
+            return (false, false);
+        }
+
+        foreach ((string? accept, string? mode, IReadOnlyList<CustomWidgetActionSpec> actions) in EnumerateManifestDropTargets(_vm.ManifestInternal))
+        {
+            using CustomWidgetExtractedDropBatch? extracted =
+                await DeskBoxDragData.TryExtractCustomWidgetDropAsync(dataView, accept);
+            if (extracted is null)
+            {
+                continue;
+            }
+
+            bool wasFiles = string.Equals(extracted.Payload.Kind, "files", StringComparison.OrdinalIgnoreCase);
+            bool handled = await HandleStructuredDropAsync(
+                extracted.Payload,
+                nodeDropActions: actions,
+                nodeDropMode: mode,
+                nodeAcceptSpec: accept);
+            if (handled)
+            {
+                return (true, wasFiles);
+            }
+        }
+
+        return (false, false);
+    }
+
+    internal bool AllowsAnyTextDrop()
+    {
+        if (_vm.IsDisposedInternal || !_vm.AcceptsDrops)
+        {
+            return false;
+        }
+
+        foreach ((string? accept, _, _) in EnumerateManifestDropTargets(_vm.ManifestInternal))
+        {
+            if (CustomWidgetDropAcceptHelper.AllowsText(accept))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal async Task<bool> ImportDefaultDroppedTextAsync(string text, bool isUrl)
+    {
+        if (_vm.IsDisposedInternal || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        CustomWidgetStructuredDropPayload payload = CustomWidgetStructuredDropPayload.CreateTextOrUrl(text, isUrl);
+        foreach ((string? accept, string? mode, IReadOnlyList<CustomWidgetActionSpec> actions) in EnumerateManifestDropTargets(_vm.ManifestInternal))
+        {
+            if (!CustomWidgetDropAcceptHelper.AllowsText(accept))
+            {
+                continue;
+            }
+
+            if (await HandleStructuredDropAsync(payload, actions, mode, accept))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static string? FindFirstDropZoneStorageMode(CustomWidgetNodeSpec node) =>

@@ -124,6 +124,19 @@ public sealed partial class FeedbackService
     private readonly Func<DateTimeOffset> _utcClock;
     private string? _clientId;
 
+    private static readonly Lazy<HttpClient> s_defaultHttpClient = new(CreateDefaultHttpClient);
+
+    private static HttpClient CreateDefaultHttpClient() =>
+        new(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+            AutomaticDecompression = System.Net.DecompressionMethods.All
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(60)
+        };
+
     public FeedbackService(
         HttpClient? httpClient = null,
         string? apiBaseAddress = null,
@@ -134,15 +147,7 @@ public sealed partial class FeedbackService
         string? cooldownStateFilePath = null,
         Func<DateTimeOffset>? utcClock = null)
     {
-        _httpClient = httpClient ?? new HttpClient(new SocketsHttpHandler
-        {
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
-            AutomaticDecompression = System.Net.DecompressionMethods.All
-        })
-        {
-            Timeout = TimeSpan.FromSeconds(60)
-        };
+        _httpClient = httpClient ?? s_defaultHttpClient.Value;
         _apiBaseUrl = apiBaseAddress ?? DefaultApiBaseUrl;
         _clientStateFilePath = clientStateFilePath ?? Path.Combine(
             DeskBoxDataPathService.Current.DataDirectory,
@@ -536,6 +541,9 @@ public sealed partial class FeedbackService
         }
     }
 
+    /// <summary>Remaining local submit cooldown if active; null once expired.</summary>
+    public TimeSpan? TryGetRemainingCooldown() => TryGetRemainingCooldown(_utcClock());
+
     /// <summary>Remaining cooldown for the current install, or null when the
     /// window has elapsed or no successful submission is on record. The record
     /// is UTC unix seconds, so restarts, locale and DST cannot shift it; a
@@ -727,5 +735,34 @@ public sealed partial class FeedbackService
     [JsonSerializable(typeof(DeskBoxFeedbackMineResponse), TypeInfoPropertyName = "FeedbackMineResponse")]
     private sealed partial class FeedbackJsonContext : JsonSerializerContext
     {
+    }
+}
+
+/// <summary>
+/// Pure helper computing remaining rate-limit wait duration and countdown minute
+/// display so the feedback dialog auto-unlocks once cooldown expires (FB#1270).
+/// </summary>
+public static class FeedbackCooldownPolicy
+{
+    public static TimeSpan ResolveRateLimitWait(TimeSpan? localCooldown, int? serverRetryAfterMinutes)
+    {
+        if (localCooldown is TimeSpan local && local > TimeSpan.Zero)
+        {
+            return local;
+        }
+
+        int minutes = Math.Max(1, serverRetryAfterMinutes ?? 1);
+        return TimeSpan.FromMinutes(minutes);
+    }
+
+    public static int ComputeDisplayRemainingMinutes(DateTimeOffset utcNow, DateTimeOffset cooldownEndsAtUtc)
+    {
+        TimeSpan remaining = cooldownEndsAtUtc - utcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            return 0;
+        }
+
+        return Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes));
     }
 }

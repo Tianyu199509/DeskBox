@@ -117,7 +117,7 @@ public static class CustomWidgetTemplates
         # DeskBox Native Custom Widget Developer Guide (AI Agent Skill)
 
         DeskBox Custom Widgets render **100% native WinUI 3 Fluent 2 controls** from a single declarative `manifest.json` file located at:
-        `{{CUSTOM_WIDGETS_DIR}}\<widgetId>\manifest.json` (Direct install: `%LOCALAPPDATA%\DeskBox\data\custom-widgets\<widgetId>\manifest.json`; Microsoft Store install: `%USERPROFILE%\DeskBox\.appdata\data\custom-widgets\<widgetId>\manifest.json` — with optional sidecar `logic.js` for isolated QuickJS ES2023 pure computation and optional `locales/<culture>.json` + `locales/_meta.json` directory for multi-locale copy).
+        `{{CUSTOM_WIDGETS_DIR}}\<widgetId>\manifest.json` (Direct install: `%LOCALAPPDATA%\DeskBox\data\custom-widgets\<widgetId>\manifest.json`; Microsoft Store install: `%USERPROFILE%\.deskbox\data\custom-widgets\<widgetId>\manifest.json` — with optional sidecar `logic.js` for isolated QuickJS ES2023 pure computation and optional `locales/<culture>.json` + `locales/_meta.json` directory for multi-locale copy).
 
         Writing through `deskbox_upsert_widget` is STAGE-BY-DEFAULT: it validates the bundle, creates a pending stage and returns a `stageId` without changing the desktop. Only an explicit user confirmation (`commit: true` with the same `stageId` — `manifestJson` may be omitted on `stageId`-only commits — or the Workshop's `Place on desktop` button) writes the widget to the desktop. Editing a file inside a Workshop draft workspace refreshes the preview only; never assume a file save is a desktop commit.
 
@@ -126,7 +126,7 @@ public static class CustomWidgetTemplates
         ## 1. Architecture, Canonical Flat Element Graph & Fluent 2 Design Rules
         - **Canonical `"schemaVersion": 1` Flat Element Graph**: Every widget declares `"schemaVersion": 1`, `"root": "<rootElemId>"` (e.g. `"main"`), and a flat `"elements": { "<elemId>": { "type": "...", ... } }` dictionary. Containers store child element IDs as string arrays (`"children": ["header_row", "body_list"]`), and composite references (`itemTemplate`, `pane`, `actionButton`, `hoverActions[*]`, `popovers.<id>.root`) point to element IDs in `"elements"`.
         - **Zero WebView2 / Zero HTML**: Every element in `elements` maps to native WinUI 3 controls (`StackPanel`, `Grid`, `Border`, `TextBlock`, `TextBox`, `Button`, `ToggleSwitch`, `ProgressRing`, `Polyline` sparkline, etc.) and inherits DeskBox's Windows 11 Mica/Acrylic backdrop, theme palette, and compact capsule animations.
-        - **Windows 11 Native Restraint & No Duplicate Header**: DeskBox's host window already provides a translucent glass surface and renders the top header bar (`icon`, `name`, collapse toggle, and context menu). **NEVER add a duplicate static widget-title header bar at the top of the root element (`elements[root]`)**. Keep sibling sections visually consistent (`Card` with `tone`: `"subtle"` or `"default"`, max 2 nested `Card` levels), size `defaultSize.height` so all initial sections fit without vertical clipping (use `Tabs` when combining 3+ panels), and keep root `padding` balanced (`"10"` or `"12"`) with `spacing` at `6`–`10`.
+        - **Windows 11 Native Restraint & No Duplicate Header**: DeskBox's host window already provides a translucent glass surface and renders the top header bar (`icon`, `name`, collapse toggle, and context menu). **NEVER add a duplicate static widget-title header bar at the top of the root element (`elements[root]`)**. Keep sibling sections visually consistent (`Card` with `tone`: `"subtle"` or `"default"`, max 2 nested `Card` levels), size `defaultSize` (`{ width, height }`) so all initial sections fit without vertical clipping (minimum window resize bounds are host-unified — never emit `minSize`; use `Tabs` when combining 3+ panels), and keep root `padding` balanced (`"10"` or `"12"`) with `spacing` at `6`–`10`.
         - **Dual-Surface Continuity, Emoji & Semantic Icons**: Always set `"id"` to `"custom.<kebab-slug>"` (`deskbox.*` is reserved for official built-in presets), set top-level `"icon"` and `"capsule.glyph"` to a single expressive Unicode Emoji matching the widget's purpose (e.g., `"💧"`, `"📝"`, `"📊"`, `"🎯"`, `"🚀"`, `"🤖"`, `"📰"`, `"🔥"`), and on UI buttons/icons use semantic icon names (`add`, `edit`, `delete`, `export`, `folder`, `play`, `pause`, `stop`, `refresh`, `save`, `copy`, `search`, `filter`, `check`, `close`, `settings`, `download`, `upload`, `volume`, `mute`, `pin`, `sparkles`, `calendar`, `clock`, `bell`, `external-link`, `more`) rather than raw PUA hex codes. Define a `"capsule"` block (`title`, `summary`, `badge`, optional `badgeIsWarning`, `progress`, `enableBounceOnUpdate`, and 1-click `primaryAction`: `{ "icon": "add", "tooltip": "...", "onClick": ... }`) so the collapsed desktop capsule displays live status and supports quick actions.
         - **12 Domain Capability Packs**: Query `deskbox_get_capability_spec` (or Studio `inspect_capabilities`) by Domain Pack ID (`layout-and-overlays`, `lists-and-collections`, `forms-and-inputs`, `charts-and-canvas`, `calendar-and-time`, `local-files-and-cli`, `network-and-feeds`, `system-and-device`, `media-and-audio`, `productivity-and-workspace`, `script-sandbox`, `settings-and-secrets`) or atomic capability slug for exact tokens, schemas, and Golden JSON snippets.
         - **Copy Language Strategy**: For user-created widgets, write clean single-language plain strings matching the user's requested/input language (or active DeskBox UI language). Never place an inline `"i18n"` block inside `manifest.json`; when multi-language support is needed, store per-locale dictionaries in `locales/<culture>.json` (`{ "title": "...", "fmt": "{0} items" }`) alongside `locales/_meta.json`, and reference `${$i18n.title}`, parameterized `${t('fmt', state.count)}`, or `ctx.t('title')` inside `logic.js`.
@@ -238,12 +238,13 @@ public static class CustomWidgetTemplates
         - `system.openSetting`: Opens `ms-settings:` URI (`key` or `url`, e.g. `"ms-settings:network-wifi"`).
         - `reminder.notify` / `toast.show`: Sends Windows 11 system Toast notification (`title`, `message`) + widget banner.
         - `url.open`: `{ "type": "url.open", "url": "${$item.url}" }` (opens `https://` link in user's browser)
+        - `window.resize`: `{ "type": "window.resize", "width": 360, "height": 480 }` or `{ "type": "window.resize", "fit": "height" }` (adjusts widget window dimensions within host bounds or fits height to content; for declarative continuous height auto-fitting on quote/calendar cards, set root `"autoSize": "height"` or `{ "mode": "height", "maxHeight": 680 }`)
         - `source.refresh`: `{ "type": "source.refresh", "targetId": "feed" }` (alias `"sourceId": "feed"`; omit ID to refresh all `rss` / `httpJson` / `weather` / `deviceState` / `music` / `todo` sources immediately)
         - `ai.run`: Runs a fast non-thinking structured AI micro-task inside the widget using DeskBox's global AI provider and maps the JSON output into `state` and/or `collections`:
           `{ "type": "ai.run", "guard": "${state.draft != ''}", "prompt": "Summarize and extract actionable tasks:\n${state.draft}", "stateMap": { "summary": "summary" }, "collection": "items", "mode": "prepend", "itemsPath": "items", "fieldMap": { "title": "title", "tag": "tag", "done": "done" }, "maxItems": 6, "then": { "type": "state.set", "key": "draft", "value": "" } }`
           Automatically updates `state.aiStatus` (`"idle"` | `"running"` | `"error"`), `state.aiError`, and `state.aiUpdatedAt` (`"HH:mm"`). On failure or missing API key, `then` is skipped so user input in `state.draft` is preserved.
         - `clipboard.copy`: `{ "type": "clipboard.copy", "text": "..." }`
-        - `script.run`: `{ "type": "script.run", "fn": "step", "arg": "1" }` — invokes exported synchronous ES2023 function `step(ctx, arg)` in sidecar `logic.js` within DeskBox's offline QuickJS sandbox (no network/DOM/filesystem, <= 50ms CPU, <= 4MB RAM). `ctx.state` natively persists structured JSON (`boolean`, `number`, `string`, `array`, `object`) in `store.json` without `JSON.stringify`! `ctx.collections` exposes `get(key)`, `add/append(key, item)`, `prepend(key, item)`, `update(key, id, patch)`, `remove(key, id)`, `clear(key)`, `set(key, items)`; `ctx.ui` exposes `toast(msg)`, `copy(text)`, `notify(title, msg)`, `refreshSource(id)`; `ctx.env` exposes `locale` (active host UI culture e.g. `fr-FR`), `idleSeconds`, `dayType`, `isHoliday`, `isWorkday`, `holidayName`, `weather`, `clipboard`, `transform`, `clockZones`, `sys` (`cpuPercent`, `memoryPercent`, `memoryUsedGb`, `memoryTotalGb`, `memorySummary`, `gpuPercent`, `gpuName`, `gpuVramSummary`, `diskPercent`, `diskSummary`, `netDown`, `netUp`, `batteryPercent`, `batteryStatus`, `uptime`), and `device` (`volume`, `isMuted`, `audioDeviceName`, `brightness`, `wifiEnabled`, `wifiStatus`, `bluetoothEnabled`, `bluetoothStatus`, `networkConnected`, `keepAwake`, `batteryPercent`, `isCharging`) — note that `ctx.sources` does NOT exist. Because exported `script.run` handlers are dry-run validated with empty event context at compile time, ALWAYS guard `ctx.args?.foo` and `ctx.event?.item` with optional chaining! Declare `"script": { "entry": "logic.js", "tickIntervalMs": 0 }` and export `onInit(ctx)` (required cold-start projection for `$computed.*`), plus optional `onSourceData(ctx, sourceId, rawText)` and visibility-aware `onTick(ctx, nowUnixMs)`.
+        - `script.run`: `{ "type": "script.run", "fn": "step", "arg": "1" }` — invokes exported synchronous ES2023 function `step(ctx, arg)` in sidecar `logic.js` within DeskBox's offline QuickJS sandbox (no network/DOM/filesystem, <= 50ms CPU, <= 4MB RAM). `ctx.state` natively persists structured JSON (`boolean`, `number`, `string`, `array`, `object`) in `store.json` without `JSON.stringify`! `ctx.collections` exposes `get(key)`, `add/append(key, item)`, `prepend(key, item)`, `update(key, id, patch)`, `remove(key, id)`, `clear(key)`, `set(key, items)`; `ctx.ui` exposes `toast(msg)`, `copy(text)`, `notify(title, msg)`, `refreshSource(id)`, `resize({ width, height, fit: 'height' })`; `ctx.env` exposes `locale` (active host UI culture e.g. `fr-FR`), `windowWidth`, `windowHeight`, `idleSeconds`, `dayType`, `isHoliday`, `isWorkday`, `holidayName`, `weather`, `clipboard`, `transform`, `clockZones`, `sys` (`cpuPercent`, `memoryPercent`, `memoryUsedGb`, `memoryTotalGb`, `memorySummary`, `gpuPercent`, `gpuName`, `gpuVramSummary`, `diskPercent`, `diskSummary`, `netDown`, `netUp`, `batteryPercent`, `batteryStatus`, `uptime`), and `device` (`volume`, `isMuted`, `audioDeviceName`, `brightness`, `wifiEnabled`, `wifiStatus`, `bluetoothEnabled`, `bluetoothStatus`, `networkConnected`, `keepAwake`, `batteryPercent`, `isCharging`) — note that `ctx.sources` does NOT exist. Because exported `script.run` handlers are dry-run validated with empty event context at compile time, ALWAYS guard `ctx.args?.foo` and `ctx.event?.item` with optional chaining! Declare `"script": { "entry": "logic.js", "tickIntervalMs": 0 }` and export `onInit(ctx)` (required cold-start projection for `$computed.*`), plus optional `onSourceData(ctx, sourceId, rawText)` and visibility-aware `onTick(ctx, nowUnixMs)`.
         - `popover.open` / `popover.close` / `popover.toggle`: `{ "type": "popover.toggle", "popoverId": "detail" }`
         - `collection.reorder`: `{ "type": "collection.reorder", "collection": "tasks", "fromIndex": 0, "toIndex": 2 }`
         - `http.request`: Interactive REST/Webhook call (`id`, `jobKey`, `method`: `GET|POST|PUT|PATCH|DELETE`, `url`, `headers` with `${$secrets.*}`, `body`, `stateMap`, `collection`, and `onComplete` / `export function onHttpResponse(ctx, res)` receiving unified `res = { id, jobKey, type, ok, status, text, data, error, timedOut, cancelled, durationMs, meta }`).
@@ -263,12 +264,12 @@ public static class CustomWidgetTemplates
         If DeskBox is not installed yet on Windows 11, follow `https://github.com/Tianyu199509/deskbox-agent` (`ensure-deskbox.ps1`) or install from Microsoft Store / `https://github.com/Tianyu199509/DeskBox/releases/latest`, then register MCP via `DeskBox.exe --mcp` (supports Claude Code, Codex, Cursor, VS Code, Windsurf, Cline, Roo Code, Trae, Antigravity, OpenCode, and `dsh` via `@deepseek-ai/dsh-mcp-client` in `cordis.patch.yml`).
         When connected via MCP (`DeskBox.exe --mcp`) or CLI (`DeskBox.exe widget <subcommand>`):
         - **MCP Tools**:
-          - `deskbox_get_studio_context`: Read-only snapshot of the active Widget Workshop session (`isOpen`, `page`, `isEditMode`, `targetWidgetId`, `widgetId` — `null` in create/template-remix mode, `manifestId`, `widgetName`, `activePreviewCulture`, `isCapsuleViewport`, `hasUnsavedChanges`, `revisionCount`, `pinnedCapabilities`, `selectedNode` `{ path, nodeType, label }`, `pendingPreviewStageId`, `briefMarkdown`, `hasLogicJs`, `manifestJson`, `logicJs`, `locales`) so you can inspect what the user selected in Studio without asking them to paste JSON.
+          - `deskbox_get_studio_context`: Read-only snapshot of the active Widget Workshop session (`isOpen`, `page`, `isEditMode`, `targetWidgetId`, `widgetId` — `null` in create/template-remix mode, `manifestId`, `widgetName`, `activePreviewCulture`, `isCapsuleViewport`, `hasUnsavedChanges`, `revisionCount`, `pinnedCapabilities`, `selectedNode` `{ path, nodeType, label }`, `pendingPreviewStageId`, `briefMarkdown`, `referenceImages` `[{ id, path, mimeType, width, height, displayName }]`, `hasLogicJs`, `manifestJson`, `logicJs`, `locales`) so you can inspect what the user selected or pasted as reference images in Studio without asking them to paste JSON.
           - `deskbox_get_widget_spec`: Read this specification (`detail`: `"compact"` for fast ~3 KB quick index or `"full"` for complete guide, plus optional `includeSchema`).
           - `deskbox_get_capability_spec`: Search or inspect any of the 12 Domain Capability Packs or atomic capability modules (`API_REFERENCE.md` single source of truth) with exact tokens, verified public endpoints, and configuration snippets.
           - `deskbox_list_widgets`: List all widgets, or pass `{ "widgetId": "<id>" }` to inspect one widget's live `state` (`sourceStatus`, `sourceError`, `sourceUpdatedAt`), `displayMode`, `collectionCounts`, and `sampleItems`.
           - `deskbox_validate_manifest`: Validate `manifest.json` + optional `logicJs` (including QuickJS compilation & `onInit` dry-run) + optional `locales` map.
-          - `deskbox_upsert_widget`: Validate and STAGE a desktop widget (`manifestJson` — canonical `"schemaVersion": 1` Flat Element Graph with `root`, `elements`, `popovers[*].root`, and semantic icon names — or incremental `upsertElements` / `removeElements` / `patchRoot` / `removeRootKeys` / `scriptHunks` `[{ search, replace }]`; optional `logicJs`, `locales`, `widgetId`, `resizeToDefault`, and `confirmDataLoss`). By default it returns a `stageId` without changing the desktop. Only after the user confirms, call again with `commit: true` and the same `stageId` (`manifestJson` may be omitted on `stageId`-only commits) to write it to the desktop. Re-committing the same `stageId` is safe: it returns `idempotent: true` instead of an error and does not touch the desktop twice.
+          - `deskbox_upsert_widget`: Validate and STAGE a desktop widget (`manifestJson` — canonical `"schemaVersion": 1` Flat Element Graph with `root`, `elements`, `popovers[*].root`, and semantic icon names — or incremental `upsertElements` [shallow-merged by default into existing elements; pass `"$replace": true` inside an element object only for full replacement, or `"$unset": ["key"]` to delete keys] / `removeElements` / `patchRoot` / `removeRootKeys` / `scriptHunks` `[{ search, replace }]`; optional `logicJs`, `locales`, `widgetId`, `resizeToDefault`, and `confirmDataLoss`). By default it returns a `stageId` without changing the desktop. Only after the user confirms, call again with `commit: true` and the same `stageId` (`manifestJson` may be omitted on `stageId`-only commits) to write it to the desktop. Re-committing the same `stageId` is safe: it returns `idempotent: true` instead of an error and does not touch the desktop twice.
           - `deskbox_capture_widget_preview`: Capture a real native WinUI 3 PNG screenshot (`mode`: `"expanded"` by default so full UI is rendered even when the desktop is in Capsule Mode; `"capsule"` for compact strip; `"live"` for raw desktop window).
           - `deskbox_push_widget_data`: Push live state/collection updates (e.g., Ambient Agent HUD).
         - **CLI Subcommands**:
@@ -310,6 +311,20 @@ public static class CustomWidgetTemplates
             "icon": { "type": "string" },
             "minSize": { "$ref": "#/$defs/sizeSpec" },
             "defaultSize": { "$ref": "#/$defs/sizeSpec" },
+            "autoSize": {
+              "oneOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["none", "height"] },
+                {
+                  "type": "object",
+                  "properties": {
+                    "mode": { "type": "string", "enum": ["none", "height"] },
+                    "minHeight": { "type": "integer", "minimum": 25, "maximum": 1200 },
+                    "maxHeight": { "type": "integer", "minimum": 25, "maximum": 1600 }
+                  }
+                }
+              ]
+            },
             "settings": {
               "type": "array",
               "items": { "$ref": "#/$defs/settingDef" }
@@ -510,6 +525,8 @@ public static class CustomWidgetTemplates
                     "tip.open",
                     "tip.close",
                     "tip.toggle",
+                    "window.resize",
+                    "ui.resize",
                     "audio.cue",
                     "audio.play",
                     "audio.pause",
@@ -533,6 +550,9 @@ public static class CustomWidgetTemplates
                 "jobKey": { "type": "string" },
                 "guard": { "type": "string" },
                 "key": { "type": "string" },
+                "width": { "type": ["number", "string"] },
+                "height": { "type": ["number", "string"] },
+                "fit": { "type": "string" },
                 "op": { "type": "string", "enum": ["copy", "move", "rename", "recycle"] },
                 "fn": { "type": "string" },
                 "onProgress": { "type": "string" },
@@ -748,7 +768,8 @@ public static class CustomWidgetTemplates
                 "textColor": { "type": "string" },
                 "borderColor": { "type": "string" },
                 "borderWidth": { "type": ["string", "number"] },
-                "fontSize": { "type": "number" },
+                "fontSize": { "type": ["number", "string"] },
+                "lineHeight": { "type": ["number", "string"] },
                 "fontWeight": { "type": "string" },
                 "fontFamily": { "type": "string" },
                 "opacity": { "type": "number" },
@@ -1983,8 +2004,8 @@ public static class CustomWidgetTemplates
             {
                 promptBuilder.AppendLine("工具流（OpenAI Function Calling）：");
                 promptBuilder.AppendLine("- **先查后写（<=2 轮探测）**：先看前置的会话已加载能力域契约与下方 `Selected Capability Capsules`（勿重复查询）；缺组件契约或外部接口结构时，**不要在思考里盲写 JSON/JS**，立即一次性按 12 个域能力包 ID 调用 `inspect_capabilities(ids=[...])`、`read_workspace` 或 `probe_http`，拿到结果再合成。");
-                promptBuilder.AppendLine("- **扁平元素图（Schema v1）+ 增量修补优先**：始终使用标准 **Schema v1 扁平元素图**（`schemaVersion: 1`, `root: \"main\"`, `elements: { \"<id>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`, `popovers.<id>.root`，节点 `icon` 使用语义名如 `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`）。修改现有组件优先用 **`edit_manifest(upsertElements, removeElements, patchRoot, removeRootKeys)`**（按元素 ID 精准增改删，无需数数组下标）与 `patch_script`（`hunks` 局部替换或 `content` 新建）；仅新建或推翻重做用 `write_bundle(manifest, logicJs?, sampleData?)`（大型组件 >4KB 先调 `write_bundle(manifest, sampleData)`，下一轮再 `patch_script(content)` + `finish_turn` 防截断）。");
-                promptBuilder.AppendLine("- **收尾**：可同轮并发调用修改工具 + `finish_turn`；澄清、纯问答或能力边界说明直接只调 `finish_turn(kind=\"clarify\"|\"answer\"|\"unsupported\", reply, questions?, suggestions?)`（切勿修改组件）。");
+                promptBuilder.AppendLine("- **扁平元素图（Schema v1）+ 增量浅合并修补优先**：始终使用标准 **Schema v1 扁平元素图**（`schemaVersion: 1`, `root: \"main\"`, `elements: { \"<id>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`, `popovers.<id>.root`，节点 `icon` 使用语义名如 `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`）。修改现有组件优先按 `#elemId` 调用 **`edit_manifest(upsertElements, removeElements, patchRoot, removeRootKeys)`**：`upsertElements` 对已有元素**默认为浅合并（Shallow Merge）**——只需传入要改的属性（未传的 `children`/`columns`/`rows`/`row`/`column`/`columnSpan`/`bind` 自动保留）；删除属性用 `\"$unset\": [\"key\"]`；仅在已看到某元素完整 JSON 且确需整节点重写时才设 `\"$replace\": true`；`removeElements` 删除容器时须一并列出被删子孙 ID 或同批挂到新父容器。脚本修改用 `patch_script`（`hunks` 局部替换或 `content` 新建）；仅新建或推翻重做用 `write_bundle(manifest, logicJs?, sampleData?)`（大型多列组件先用 `write_bundle(manifest)` 提交显式 `rows`/`columns`/`row`/`column`/`columnSpan` 骨架，再用 `edit_manifest` 填子项与 `patch_script` 写脚本以防截断）。");
+                promptBuilder.AppendLine("- **收尾**：可同轮并发调用修改工具 + `finish_turn`；澄清、纯问答或能力边界说明直接只调 `finish_turn(kind=\"clarify\"|\"answer\"|\"unsupported\", reply, planChecklist?, questions?, suggestions?)`（切勿修改组件）。每次调用任何工具时请顺带填一句面向非技术用户的中文 `thoughtTitle`（12–28 字概括本步设计意图，禁露内部词）；在 `clarify` 或新建/大改 `edit` 的 `finish_turn` 中附上 3–5 条 `planChecklist` 需求清单。");
             }
             else
             {
@@ -2029,8 +2050,8 @@ public static class CustomWidgetTemplates
         {
             promptBuilder.AppendLine("Tool Workflow (OpenAI Function Calling):");
             promptBuilder.AppendLine("- **Inspect Before Writing (<=2 discovery rounds)**: Check session-loaded Domain Pack contracts above and `Selected Capability Capsules` below first (never re-query loaded packs). If contracts or live API fields are missing, **do NOT draft JSON/JS in thoughts first** — batch needed Domain Pack IDs into `inspect_capabilities(ids=[...])`, `read_workspace`, or `probe_http`, then synthesize.");
-            promptBuilder.AppendLine("- **Canonical Flat Element Graph & Surgical Edits First**: Always emit canonical **Schema v1 Flat Element Graph** (`schemaVersion: 1`, `root: \"main\"`, `elements: { \"<id>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`, `popovers.<id>.root`, and semantic node icon names like `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`). On existing widgets, prefer **`edit_manifest(upsertElements, removeElements, patchRoot, removeRootKeys)`** (edit by element ID with zero array-index counting) and `patch_script` (`hunks` or `content`); use `write_bundle(manifest, logicJs?, sampleData?)` for initial creation or full topic pivots (for >4KB complex widgets, call `write_bundle(manifest, sampleData)` first, then `patch_script(content)` + `finish_turn` next round).");
-            promptBuilder.AppendLine("- **Finalize**: Pair mutation tools with `finish_turn` for 1-round completion; for clarification, pure Q&A, or unsupported capability limits call only `finish_turn` with `\"kind\": \"clarify\" | \"answer\" | \"unsupported\"` (`reply`, `questions?`, `suggestions?`) without mutating the widget.");
+            promptBuilder.AppendLine("- **Canonical Flat Element Graph & Shallow-Merge Edits First**: Always emit canonical **Schema v1 Flat Element Graph** (`schemaVersion: 1`, `root: \"main\"`, `elements: { \"<id>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`, `popovers.<id>.root`, and semantic node icon names like `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`). On existing widgets, prefer **`edit_manifest(upsertElements, removeElements, patchRoot, removeRootKeys)`** addressed by element ID (`#elemId`): `upsertElements` **shallow-merges by default** into existing elements (send only changed keys — omitted `children`/`columns`/`rows`/`row`/`column`/`columnSpan`/`bind` stay intact); use `\"$unset\": [\"key\"]` to delete properties; set `\"$replace\": true` ONLY after seeing the element's full JSON when intentionally replacing the whole node; include removed descendants in `removeElements` (or re-parent in the same call). Use `patch_script` (`hunks` or `content`) for `logic.js`, and `write_bundle(manifest, logicJs?, sampleData?)` for initial creation or full topic pivots (for large multi-column boards, write the explicit `rows`/`columns`/`row`/`column`/`columnSpan` container skeleton via `write_bundle(manifest)` first, then populate via `edit_manifest` + `patch_script` to avoid truncation).");
+            promptBuilder.AppendLine("- **Finalize**: Pair mutation tools with `finish_turn` for 1-round completion; for clarification, pure Q&A, or unsupported capability limits call only `finish_turn` with `\"kind\": \"clarify\" | \"answer\" | \"unsupported\"` (`reply`, `planChecklist?`, `questions?`, `suggestions?`) without mutating the widget. Pass a concise user-facing `thoughtTitle` (<= 28 chars in the target language, zero internal jargon) on tool calls, and include 3–5 `planChecklist` items on `clarify` or initial/major `edit` `finish_turn` calls.");
         }
         else
         {
@@ -2162,7 +2183,8 @@ public static class CustomWidgetTemplates
         string? sampleDataJson = null,
         AiContextBudget? contextBudget = null,
         string? runtimeTraceSummary = null,
-        IReadOnlySet<string>? alreadyInjectedCapabilityIds = null)
+        IReadOnlySet<string>? alreadyInjectedCapabilityIds = null,
+        int referenceImageCount = 0)
     {
         int clampedWidth = Math.Clamp(defaultWidgetWidth, 180, 1200);
         int clampedHeight = Math.Clamp(defaultWidgetHeight, 80, 1200);
@@ -2171,9 +2193,13 @@ public static class CustomWidgetTemplates
         string targetLanguage = CustomWidgetRemotePromptService.DescribeTargetLanguage(uiLanguage);
         string normalizedMessage = !string.IsNullOrWhiteSpace(userMessage)
             ? userMessage.Trim()
-            : (isChinese
-                ? "帮我优化这个格子的布局与交互细节"
-                : $"[Target language: {targetLanguage}] Refine this widget's layout and interaction craft while keeping all UI copy and replies in {targetLanguage}");
+            : (referenceImageCount > 0
+                ? (isChinese
+                    ? "请参考附带的参考图，提取其空间网格拓扑、信息密度与分区层级，设计并实现原生 Fluent 2 风格的桌面小组件"
+                    : $"[Target language: {targetLanguage}] Design and build a native Fluent 2 desktop widget inspired by the attached reference image(s), matching their spatial grid topology, section hierarchy, and data density while keeping all UI copy in {targetLanguage}")
+                : (isChinese
+                    ? "帮我优化这个格子的布局与交互细节"
+                    : $"[Target language: {targetLanguage}] Refine this widget's layout and interaction craft while keeping all UI copy and replies in {targetLanguage}"));
 
         string baseLocaleBlock = StudioContextCompactor.FormatBoundedBaseLocaleBlock(
             currentLocales,
@@ -2245,7 +2271,9 @@ public static class CustomWidgetTemplates
             targetNodePath,
             userMessage,
             forceExpanded: false,
-            contextBudget);
+            contextBudget,
+            activeDiagnostics: null,
+            healthReport: healthReport);
         if (!string.IsNullOrWhiteSpace(manifestSection))
         {
             promptBuilder.AppendLine();
@@ -2413,7 +2441,8 @@ public static class CustomWidgetTemplates
             }
         }
 
-        if (StudioTurnStageRouter.ShouldPreferInitialClarification(userMessage, hasExistingManifest, recentMessages))
+        if (referenceImageCount == 0 &&
+            StudioTurnStageRouter.ShouldPreferInitialClarification(userMessage, hasExistingManifest, recentMessages))
         {
             promptBuilder.AppendLine();
             if (isChinese)
@@ -2471,7 +2500,11 @@ public static class CustomWidgetTemplates
         }
 
         IReadOnlyList<StudioChatMessage> clampedRecentMessages =
-            StudioContextCompactor.FilterAndClampRecentMessages(recentMessages, contextBudget?.MaxRecentChatMessages ?? 6);
+            StudioContextCompactor.FilterAndClampRecentMessages(
+                recentMessages,
+                contextBudget?.MaxRecentChatMessages ?? 6,
+                StudioContextCompactor.DefaultMaxCharsPerMessage,
+                uiLanguage);
         if (clampedRecentMessages.Count > 0)
         {
             promptBuilder.AppendLine();
@@ -2495,10 +2528,38 @@ public static class CustomWidgetTemplates
             }
         }
 
+        if (referenceImageCount > 0)
+        {
+            promptBuilder.AppendLine();
+            promptBuilder.AppendLine(BuildReferenceImageTranslationGuideBlock(referenceImageCount, isChinese));
+        }
+
         promptBuilder.AppendLine();
         promptBuilder.AppendLine(isChinese ? "## 本轮用户需求" : "## Current User Turn");
         promptBuilder.AppendLine(normalizedMessage);
         return promptBuilder.ToString().Trim();
+    }
+
+    public static string BuildReferenceImageTranslationGuideBlock(int referenceImageCount, bool isChinese)
+    {
+        int clampedCount = Math.Max(1, referenceImageCount);
+        var sb = new StringBuilder(1024);
+        if (isChinese)
+        {
+            sb.AppendLine($"## 参考图视觉转译指南（本轮已附带 {clampedCount} 张参考图）");
+            sb.AppendLine("- **提取网格拓扑与原生控件映射**：仔细识别参考图的空间网格拓扑（`Grid` 的 `rows`、`columns`、`row`、`column`、`columnSpan`）、分区主次层级与数据密度，精准映射为 DeskBox 原生组件（`StatCard`、`Ring`、`BarList`、`Sparkline`、`Tabs`、`Segmented`、`Card`、`Badge` 等），严禁把整张图退化成扁平纯文本堆叠。");
+            sb.AppendLine("- **禁止照搬截图硬编码底色 Hex**：严禁直接复制截图背景色值（如 `#1E1E2E`、`#0F172A` 等硬编码深浅底色）；必须将视觉强调色映射为 DeskBox Fluent 2 语义色令牌（`accent`、`subtle`、`cyan`、`success`、`warning`、`danger`）与宿主卡片层级（`Card` 的 `tone`，最多嵌套 2 层），确保桌面深浅色亚克力/云母毛玻璃主题原生自适应。");
+            sb.Append("- **沉淀布局要点至设计简报 (`brief.md`)**：在调用 `finish_turn` 时，务必通过 `briefUpdates`（`addConfirmed` 与 `addStylePreferences`）把从参考图中提炼出的核心网格分区结构、关键指标与视觉密度偏好记录下来，以便后续纯文本微调轮次（不再重传历史图片）依然完整保留该视觉架构。");
+        }
+        else
+        {
+            sb.AppendLine($"## Reference Image Translation Guide ({clampedCount} Reference Image(s) Attached)");
+            sb.AppendLine("- **Extract Spatial Grid Topology & Native Controls**: Translate the reference image's spatial grid topology (`Grid` `rows`, `columns`, `row`, `column`, `columnSpan`), section hierarchy, and data density into matching DeskBox native controls (`StatCard`, `Ring`, `BarList`, `Sparkline`, `Tabs`, `Segmented`, `Card`, `Badge`, etc.) rather than collapsing sections into plain vertical text.");
+            sb.AppendLine("- **Never Copy Raw Screenshot Background Hex Colors**: Explicitly avoid hardcoding raw screenshot background hex colors (such as `#1E1E2E` or `#0F172A`). Map visual accents onto DeskBox Fluent 2 semantic tokens (`accent`, `subtle`, `cyan`, `success`, `warning`, `danger`) and host card surfaces (`Card` `tone`, max 2 nested levels) so both Light and Dark glass themes render natively.");
+            sb.Append("- **Persist Visual Architecture in `brief.md`**: Record key layout structure and style takeaways extracted from the reference image(s) into `finish_turn.briefUpdates` (`addConfirmed` and `addStylePreferences`) so subsequent text-only refinement turns preserve the visual architecture after historical images are compacted.");
+        }
+
+        return sb.ToString();
     }
 
     public static string BuildLocalAgentPrompt(

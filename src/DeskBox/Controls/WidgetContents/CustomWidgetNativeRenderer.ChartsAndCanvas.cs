@@ -2769,9 +2769,31 @@ public sealed partial class CustomWidgetNativeRenderer
         }
 
         double span = Math.Max(1.0, maxV - minV);
-        for (int s = 0; s < emptySlotCount; s++)
+        if (visibleDataCount == 1)
         {
-            lineOut[s] = new Point(s * stepX, bottomY);
+            double v0 = pts![dataStartOffset];
+            double norm0 = Math.Clamp((v0 - minV) / span, 0.0, 1.0);
+            double y0 = bottomY - (norm0 * usableH);
+            double x0 = Math.Max(0.0, (slotCount - 2) * stepX);
+            lineOut[0] = new Point(x0, y0);
+            lineOut[1] = new Point(w, y0);
+            lineCount = 2;
+
+            if (areaOut.Length >= 4)
+            {
+                areaOut[0] = new Point(x0, bottomY);
+                areaOut[1] = new Point(x0, y0);
+                areaOut[2] = new Point(w, y0);
+                areaOut[3] = new Point(w, bottomY);
+                areaCount = 4;
+            }
+            else
+            {
+                areaCount = 0;
+            }
+
+            cursorPoint = new Point(w, y0);
+            return;
         }
 
         for (int k = 0; k < visibleDataCount; k++)
@@ -2781,20 +2803,19 @@ public sealed partial class CustomWidgetNativeRenderer
             double v = pts![dataStartOffset + k];
             double norm = Math.Clamp((v - minV) / span, 0.0, 1.0);
             double y = bottomY - (norm * usableH);
-            lineOut[slotIdx] = new Point(x, y);
+            lineOut[k] = new Point(x, y);
         }
 
-        lineCount = slotCount;
-        int areaStartSlot = Math.Max(0, emptySlotCount - 1);
-        int areaCurveCount = Math.Min(slotCount - areaStartSlot, Math.Max(0, areaOut.Length - 2));
+        lineCount = visibleDataCount;
+        int areaCurveCount = Math.Min(visibleDataCount, Math.Max(0, areaOut.Length - 2));
         areaCount = areaCurveCount + 2;
-        areaOut[0] = new Point(lineOut[areaStartSlot].X, bottomY);
+        areaOut[0] = new Point(lineOut[0].X, bottomY);
         for (int i = 0; i < areaCurveCount; i++)
         {
-            areaOut[i + 1] = lineOut[areaStartSlot + i];
+            areaOut[i + 1] = lineOut[i];
         }
-        areaOut[areaCount - 1] = new Point(w, bottomY);
-        cursorPoint = lineOut[slotCount - 1];
+        areaOut[areaCount - 1] = new Point(lineOut[areaCurveCount - 1].X, bottomY);
+        cursorPoint = lineOut[visibleDataCount - 1];
     }
 
     internal static (Point[] LinePoints, Point[] AreaPoints, Point CursorPoint) ComputeAdaptiveSparklinePoints(

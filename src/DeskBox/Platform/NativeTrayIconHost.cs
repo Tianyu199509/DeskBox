@@ -964,41 +964,48 @@ internal sealed class NativeTrayIconHost : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static IntPtr TrayWindowProc(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam)
     {
-        if (s_hostsByWindow.TryGetValue(hWnd, out NativeTrayIconHost? host))
+        try
         {
-            try
+            if (s_hostsByWindow.TryGetValue(hWnd, out NativeTrayIconHost? host))
             {
-                if (msg == TrayCallbackMessage)
+                try
                 {
-                    host.OnTrayCallbackMessage(lParam);
-                    return IntPtr.Zero;
-                }
+                    if (msg == TrayCallbackMessage)
+                    {
+                        host.OnTrayCallbackMessage(lParam);
+                        return IntPtr.Zero;
+                    }
 
-                if (s_taskbarCreatedMessage != 0 && msg == s_taskbarCreatedMessage)
-                {
-                    host.OnTaskbarCreated();
-                    return IntPtr.Zero;
-                }
+                    if (s_taskbarCreatedMessage != 0 && msg == s_taskbarCreatedMessage)
+                    {
+                        host.OnTaskbarCreated();
+                        return IntPtr.Zero;
+                    }
 
-                if (msg == WmDpiChanged)
-                {
-                    uint newDpi = (uint)((ulong)wParam & 0xFFFF);
-                    host.OnDpiChanged(newDpi);
-                    return IntPtr.Zero;
-                }
+                    if (msg == WmDpiChanged)
+                    {
+                        uint newDpi = (uint)((ulong)wParam & 0xFFFF);
+                        host.OnDpiChanged(newDpi);
+                        return IntPtr.Zero;
+                    }
 
-                if (msg == WmDestroy)
+                    if (msg == WmDestroy)
+                    {
+                        s_hostsByWindow.TryRemove(hWnd, out _);
+                    }
+                }
+                catch (Exception ex)
                 {
-                    s_hostsByWindow.TryRemove(hWnd, out _);
+                    try { global::DeskBox.App.Log($"[Tray] NativeTrayIconHost WndProc error: {ex.Message}"); } catch { }
                 }
             }
-            catch (Exception ex)
-            {
-                global::DeskBox.App.Log($"[Tray] NativeTrayIconHost WndProc error: {ex.Message}");
-            }
+
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
-
-        return DefWindowProcW(hWnd, msg, wParam, lParam);
+        catch
+        {
+            return IntPtr.Zero;
+        }
     }
 
     private void OnTrayCallbackMessage(IntPtr lParam)

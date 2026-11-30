@@ -2274,7 +2274,8 @@ public static partial class CustomWidgetI18nEngine
                     _fallbackCulture.StartsWith("de", StringComparison.OrdinalIgnoreCase) ||
                     _fallbackCulture.StartsWith("fr", StringComparison.OrdinalIgnoreCase) ||
                     _fallbackCulture.StartsWith("es", StringComparison.OrdinalIgnoreCase) ||
-                    _fallbackCulture.StartsWith("pt", StringComparison.OrdinalIgnoreCase))
+                    _fallbackCulture.StartsWith("pt", StringComparison.OrdinalIgnoreCase) ||
+                    _fallbackCulture.StartsWith("tr", StringComparison.OrdinalIgnoreCase))
                 {
                     return CustomWidgetLocaleCatalog.NormalizeLocaleFileCode(_fallbackCulture);
                 }

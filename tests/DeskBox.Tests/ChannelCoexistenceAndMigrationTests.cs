@@ -28,7 +28,7 @@ public sealed class ChannelCoexistenceAndMigrationTests : IDisposable
             userProfilePath: fakeUserProfile,
             deferStoreMigration: true);
 
-        string durableRoot = Path.Combine(fakeUserProfile, "DeskBox", DeskBoxDataPathService.StoreDurableSubdirectoryName);
+        string durableRoot = Path.Combine(fakeUserProfile, DeskBoxDataPathService.StoreDurableRootDirectoryName);
         Assert.Equal(durableRoot, deferredStorePaths.RootPath);
         Assert.False(File.Exists(Path.Combine(durableRoot, StoreUserAssetMigrationFileOps.MigrationSentinelFileName)));
         Assert.False(File.Exists(Path.Combine(durableRoot, "data", "settings.json")));
@@ -46,8 +46,8 @@ public sealed class ChannelCoexistenceAndMigrationTests : IDisposable
         string directData = Directory.CreateDirectory(Path.Combine(directRoot, "data")).FullName;
         string directAssets = Directory.CreateDirectory(Path.Combine(directData, "widget-assets")).FullName;
         string directTodoDir = Directory.CreateDirectory(Path.Combine(directData, "widgets", "todo-1", "attachments")).FullName;
-        string storeRoot = Path.Combine(_sandbox, "UserProfile", "DeskBox", ".appdata");
-        string storeRecovery = Path.Combine(_sandbox, "UserProfile", "DeskBox", ".appdata-recovery");
+        string storeRoot = Path.Combine(_sandbox, "UserProfile", ".deskbox");
+        string storeRecovery = Path.Combine(_sandbox, "UserProfile", ".deskbox-recovery");
 
         string assetFile = Path.Combine(directAssets, "bg.png");
         string todoAttachment = Path.Combine(directTodoDir, "spec.pdf");
@@ -108,14 +108,14 @@ public sealed class ChannelCoexistenceAndMigrationTests : IDisposable
     {
         string legacyRoot = Path.Combine(_sandbox, "LegacyLocalCache");
         string legacyData = Directory.CreateDirectory(Path.Combine(legacyRoot, "data")).FullName;
-        string storeRoot = Path.Combine(_sandbox, "StoreProfile", "DeskBox", ".appdata");
+        string storeRoot = Path.Combine(_sandbox, "StoreProfile", ".deskbox");
         File.WriteAllText(Path.Combine(legacyData, "settings.json"), "{\"schemaVersion\":18}", Encoding.UTF8);
 
         ChannelMigrationOutcome outcome = ChannelMigrationService.RunStoreStartupMigration(
             legacyRoot,
             storeRoot,
             Path.Combine(_sandbox, "LegacyRecovery"),
-            Path.Combine(_sandbox, "StoreProfile", "DeskBox", ".appdata-recovery"),
+            Path.Combine(_sandbox, "StoreProfile", ".deskbox-recovery"),
             isInteractiveLaunch: true,
             cultureName: "en-US",
             confirmPrompt: (_, _) => throw new InvalidOperationException("Legacy LocalCache migration must not prompt."),

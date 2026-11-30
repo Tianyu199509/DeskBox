@@ -72,8 +72,12 @@ public sealed class ShortcutNativeDifferentialTests : IDisposable
     public void LoaderReadsCurrentAbiAndAllStage3C2Capabilities()
     {
         Assert.Equal(2u, Native.ProbeAbiVersion());
-        Assert.Equal(511ul, Native.ProbeCapabilities());
-        Assert.Equal(511ul, Native.Capabilities);
+        Assert.Equal(1023ul, Native.ProbeCapabilities());
+        Assert.Equal(1023ul, Native.Capabilities);
+        Assert.True(Native.HasInputHookV1);
+        Assert.Equal(16, System.Runtime.CompilerServices.Unsafe.SizeOf<ShortcutNativeModule.NativeMouseDownSample>());
+        Assert.Equal(64, System.Runtime.CompilerServices.Unsafe.SizeOf<ShortcutNativeModule.NativeInputHookRequest>());
+        Assert.Equal(80, System.Runtime.CompilerServices.Unsafe.SizeOf<ShortcutNativeModule.NativeInputHookResult>());
         Assert.NotEqual(0, Native.ModuleHandle);
         Assert.Equal(
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ShortcutNativeModule.DllName)),

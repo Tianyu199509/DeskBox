@@ -6,7 +6,7 @@ namespace DeskBox.Tests;
 /// <summary>
 /// Task ③ (deskbox.countdown v3.0) acceptance tests: payday weekend rules, count-up
 /// milestones, work-hour progress phases, urgency tiers, and the shared built-in
-/// China statutory holiday schedule (2025/2026 official, 2027 provisional).
+/// China statutory holiday schedule (2025/2026/2027 official, 2028+ algorithmic).
 /// </summary>
 public sealed class CustomWidgetCountdownV3Tests
 {
@@ -46,11 +46,12 @@ public sealed class CustomWidgetCountdownV3Tests
     public void HolidaySchedule_TryGetNextHoliday_WalksBlocksAndCrossesYears()
     {
         // From "today" (2026-11-04, after National Day) the next block is the
-        // provisional 2027 New Year — 58 days ahead.
+        // official 2027 New Year — 58 days ahead.
         Assert.True(CustomWidgetHolidaySchedule.TryGetNextHoliday(new DateOnly(2026, 11, 4), out CustomWidgetHolidayEntry next));
         Assert.Equal(CustomWidgetHolidaySchedule.NameKeyNewYear, next.NameKey);
         Assert.Equal(new DateOnly(2027, 1, 1), next.Start);
-        Assert.True(next.IsProvisional);
+        Assert.Equal(new DateOnly(2027, 1, 3), next.End);
+        Assert.False(next.IsProvisional);
         Assert.Equal(58, next.Start.DayNumber - new DateOnly(2026, 11, 4).DayNumber);
 
         // Mid-Autumn 2026 (official, no swap days).
@@ -74,28 +75,46 @@ public sealed class CustomWidgetCountdownV3Tests
     }
 
     [Fact]
-    public void HolidaySchedule_2027ProvisionalLayer_MakesNoSwapClaims()
+    public void HolidaySchedule_2027OfficialLayer_MatchesStateCouncilNotice()
     {
-        Assert.True(CustomWidgetHolidaySchedule.IsYearProvisional(2027));
-        Assert.False(CustomWidgetHolidaySchedule.IsYearOfficial(2027));
+        Assert.False(CustomWidgetHolidaySchedule.IsYearProvisional(2027));
+        Assert.True(CustomWidgetHolidaySchedule.IsYearOfficial(2027));
         Assert.True(CustomWidgetHolidaySchedule.IsYearOfficial(2026));
-        Assert.Contains("provisional", CustomWidgetHolidaySchedule.GetProvenance(2027), StringComparison.Ordinal);
+        Assert.Equal(CustomWidgetHolidaySchedule.Provenance2027, CustomWidgetHolidaySchedule.GetProvenance(2027));
 
-        foreach (CustomWidgetHolidayEntry entry in CustomWidgetHolidaySchedule.GetEntries(2027))
+        IReadOnlyList<CustomWidgetHolidayEntry> entries2027 = CustomWidgetHolidaySchedule.GetEntries(2027);
+        Assert.Equal(7, entries2027.Count);
+        foreach (CustomWidgetHolidayEntry entry in entries2027)
         {
-            Assert.True(entry.IsProvisional);
-            Assert.Empty(entry.SwapWorkdays);
+            Assert.False(entry.IsProvisional);
+            Assert.Equal(CustomWidgetHolidaySchedule.Provenance2027, entry.Provenance);
         }
 
-        // Statutory-only spans: Spring Festival = 除夕 + 初一~初三 (02-05..02-08).
-        CustomWidgetHolidayEntry spring = CustomWidgetHolidaySchedule.GetEntries(2027)
+        // Spring Festival 2027: 2/5-2/13 (9 days) with swap workdays on 1/31 and 2/14.
+        CustomWidgetHolidayEntry spring = entries2027
             .Single(e => e.NameKey == CustomWidgetHolidaySchedule.NameKeySpringFestival);
         Assert.Equal(new DateOnly(2027, 2, 5), spring.Start);
-        Assert.Equal(new DateOnly(2027, 2, 8), spring.End);
+        Assert.Equal(new DateOnly(2027, 2, 13), spring.End);
+        Assert.Equal([new DateOnly(2027, 1, 31), new DateOnly(2027, 2, 14)], spring.SwapWorkdays);
 
-        // 2027 statutory days are still holidays (law-fixed), never swap workdays.
-        Assert.Equal(CustomWidgetHolidayDayType.StatutoryHoliday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 1, 1)));
-        Assert.Equal(CustomWidgetHolidayDayType.StatutoryHoliday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 10, 3)));
+        // National Day 2027: 10/1-10/7 with swap workdays on 9/26 and 10/9; Labour Day swaps 5/8.
+        Assert.Equal(CustomWidgetHolidayDayType.StatutoryHoliday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 1, 3)));
+        Assert.Equal(CustomWidgetHolidayDayType.StatutoryHoliday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 4, 3)));
+        Assert.Equal(CustomWidgetHolidayDayType.StatutoryHoliday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 5, 5)));
+        Assert.Equal(CustomWidgetHolidayDayType.StatutoryHoliday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 10, 7)));
+        Assert.Equal(CustomWidgetHolidayDayType.SwapWorkday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 1, 31)));
+        Assert.Equal(CustomWidgetHolidayDayType.SwapWorkday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 2, 14)));
+        Assert.Equal(CustomWidgetHolidayDayType.SwapWorkday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 5, 8)));
+        Assert.Equal(CustomWidgetHolidayDayType.SwapWorkday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 9, 26)));
+        Assert.Equal(CustomWidgetHolidayDayType.SwapWorkday, CustomWidgetHolidaySchedule.GetDayType(new DateOnly(2027, 10, 9)));
+
+        // Unofficial 2028+ algorithmic layer remains provisional without swap-day claims.
+        Assert.Equal(CustomWidgetHolidaySchedule.ProvenanceAlgorithmic, CustomWidgetHolidaySchedule.GetProvenance(2028));
+        Assert.All(CustomWidgetHolidaySchedule.GetEntries(2028), e =>
+        {
+            Assert.True(e.IsProvisional);
+            Assert.Empty(e.SwapWorkdays);
+        });
     }
 
     // ---------------------------------------------------------------- payday weekend rule
@@ -453,9 +472,17 @@ public sealed class CustomWidgetCountdownV3Tests
         Assert.Equal("元旦", snap.NextHoliday!.Title);
         Assert.Equal(new DateOnly(2027, 1, 1), snap.NextHoliday.StartDate);
         Assert.Equal(58, snap.NextHoliday.DaysRemaining);
-        Assert.True(snap.NextHoliday.IsProvisional);
+        Assert.False(snap.NextHoliday.IsProvisional);
         Assert.Equal(0, snap.NextHoliday.SwapWorkdayCount);
-        Assert.Contains("以官方发布为准", snap.NextHoliday.Subtitle, StringComparison.Ordinal);
+        Assert.Contains("共 3 天", snap.NextHoliday.Subtitle, StringComparison.Ordinal);
+
+        // Official 2027 Spring Festival block carries 2 swap workdays (1/31, 2/14).
+        CustomWidgetCountdownSnapshot spring2027 = CustomWidgetCountdownEngine.ComputeSnapshot(
+            state, settings, collections, At(2027, 1, 20), cultureName: ZhCn);
+        Assert.NotNull(spring2027.NextHoliday);
+        Assert.Equal("春节", spring2027.NextHoliday!.Title);
+        Assert.False(spring2027.NextHoliday.IsProvisional);
+        Assert.Equal(2, spring2027.NextHoliday.SwapWorkdayCount);
 
         // Official (2026) entries advertise their swap workdays in the subtitle.
         // From 09-10 the next block is Mid-Autumn (no swap days)...

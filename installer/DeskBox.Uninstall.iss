@@ -2,12 +2,13 @@
 const
   DeskBoxProcessName = 'DeskBox.exe';
   DeskBoxDataSettingsPath = '{localappdata}\DeskBox\data\settings.json';
+  DeskBoxDataRootBootstrapPath = '{localappdata}\DeskBox\data-root.json';
   DeskBoxDefaultManagedStorageRootPath = '{%USERPROFILE}\DeskBox';
   DeskBoxAppDataRootPath = '{localappdata}\DeskBox';
   DeskBoxRecoveryRootPath = '{localappdata}\DeskBox-Recovery';
   // Identity Name of the Microsoft Store (MSIX) package declared in
   // src\DeskBox\Package.appxmanifest. The Store edition keeps its data inside
-  // %USERPROFILE%\DeskBox\.appdata (and legacy MSIX LocalCache), separate from
+  // %USERPROFILE%\.deskbox (and legacy %USERPROFILE%\DeskBox\.appdata / MSIX LocalCache), separate from
   // the two data roots above, so this uninstaller never deletes Store data;
   // while the Store edition is present (or its state cannot be verified) those
   // roots are still kept as a conservative safety measure.
@@ -281,6 +282,52 @@ begin
   end;
 end;
 
+function TryGetCustomAppDataRootPath(var CustomRootPath: string): Boolean;
+var
+  BootstrapPath: string;
+  Json: string;
+  ConfiguredPath: string;
+  TrimmedRoot: string;
+begin
+  Result := False;
+  CustomRootPath := '';
+  BootstrapPath := ExpandConstant(DeskBoxDataRootBootstrapPath);
+  if not FileExists(BootstrapPath) then
+    Exit;
+
+  if not LoadUtf8StringFromFile(BootstrapPath, Json) then
+    Exit;
+
+  if not TryReadJsonStringValue(Json, 'customRootPath', ConfiguredPath) then
+    Exit;
+
+  TrimmedRoot := RemoveBackslashUnlessRoot(TrimString(ConfiguredPath));
+  if (Length(TrimmedRoot) <= 3) or
+     (Copy(TrimmedRoot, 2, 2) <> ':\') or
+     (Pos('\\', TrimmedRoot) = 1) or
+     SameInstallPath(TrimmedRoot, ExpandConstant(DeskBoxAppDataRootPath)) or
+     SameInstallPath(TrimmedRoot, ExpandConstant('{userdesktop}')) or
+     SameInstallPath(TrimmedRoot, ExpandConstant('{%USERPROFILE}')) then
+    Exit;
+
+  CustomRootPath := TrimmedRoot;
+  Result := True;
+end;
+
+function GetEffectiveDataSettingsPath: string;
+var
+  CustomRootPath: string;
+  CandidateSettingsPath: string;
+begin
+  Result := ExpandConstant(DeskBoxDataSettingsPath);
+  if TryGetCustomAppDataRootPath(CustomRootPath) then
+  begin
+    CandidateSettingsPath := AddBackslash(CustomRootPath) + 'data\settings.json';
+    if FileExists(CandidateSettingsPath) then
+      Result := CandidateSettingsPath;
+  end;
+end;
+
 function GetManagedStorageRootPath: string;
 var
   SettingsPath: string;
@@ -288,7 +335,7 @@ var
   ConfiguredPath: string;
 begin
   Result := ExpandConstant(DeskBoxDefaultManagedStorageRootPath);
-  SettingsPath := ExpandConstant(DeskBoxDataSettingsPath);
+  SettingsPath := GetEffectiveDataSettingsPath;
 
   if not FileExists(SettingsPath) then
     Exit;
@@ -311,7 +358,7 @@ var
   ConfiguredPath: string;
 begin
   ShortcutPath := '';
-  SettingsPath := ExpandConstant(DeskBoxDataSettingsPath);
+  SettingsPath := GetEffectiveDataSettingsPath;
 
   if not FileExists(SettingsPath) then
     Exit;
@@ -763,6 +810,7 @@ function ChooseAppDataRemoval: Boolean;
 var
   Choice: Integer;
   DataPaths: string;
+  CustomRootPath: string;
   ButtonLabels: TArrayOfString;
 begin
   Result := False;
@@ -815,6 +863,8 @@ begin
   DataPaths :=
     ExpandConstant(DeskBoxAppDataRootPath) + #13#10 +
     ExpandConstant(DeskBoxRecoveryRootPath);
+  if TryGetCustomAppDataRootPath(CustomRootPath) and DirExists(CustomRootPath) then
+    DataPaths := DataPaths + #13#10 + CustomRootPath;
   ButtonLabels := [
     ExpandConstant('{cm:KeepAppDataButton}'),
     ExpandConstant('{cm:RemoveAppDataButton}')];
@@ -1134,9 +1184,55 @@ begin
   FailedPaths := FailedPaths + Path;
 end;
 
+procedure RemoveCustomAppDataRootIfOwned(CustomRootPath: string; var FailedPaths: string);
+var
+  DataDir: string;
+  BackupsDir: string;
+  CacheDir: string;
+  FindRec: TFindRec;
+  LogFilePath: string;
+begin
+  if (CustomRootPath = '') or (not DirExists(CustomRootPath)) then
+    Exit;
+
+  DataDir := AddBackslash(CustomRootPath) + 'data';
+  if not FileExists(AddBackslash(DataDir) + 'settings.json') then
+    Exit;
+
+  if DirExists(DataDir) and (not DelTree(DataDir, True, True, True)) then
+    AppendFailedCleanupPath(FailedPaths, DataDir);
+
+  BackupsDir := AddBackslash(CustomRootPath) + 'backups';
+  if DirExists(BackupsDir) then
+    DelTree(BackupsDir, True, True, True);
+
+  CacheDir := AddBackslash(CustomRootPath) + 'cache';
+  if DirExists(CacheDir) then
+    DelTree(CacheDir, True, True, True);
+
+  if FindFirst(AddBackslash(CustomRootPath) + 'DeskBox*.log', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          LogFilePath := AddBackslash(CustomRootPath) + FindRec.Name;
+          DeleteFile(LogFilePath);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  RemoveDir(CustomRootPath);
+end;
+
 procedure RemoveDeskBoxDataDirectories;
 var
   AppDataPath: string;
+  CustomAppDataPath: string;
+  HasCustomAppData: Boolean;
   RecoveryPath: string;
   TemporaryPath: string;
   FeedbackTemporaryPath: string;
@@ -1164,6 +1260,7 @@ begin
 
   if PurgeDeskBoxAppData then
   begin
+    HasCustomAppData := TryGetCustomAppDataRootPath(CustomAppDataPath);
     AppDataPath := ExpandConstant(DeskBoxAppDataRootPath);
     RecoveryPath := ExpandConstant(DeskBoxRecoveryRootPath);
     if not DeleteExpectedDirectory(
@@ -1176,6 +1273,8 @@ begin
         ExpandConstant(DeskBoxRecoveryRootPath),
         'DeskBox-Recovery') then
       AppendFailedCleanupPath(FailedPaths, RecoveryPath);
+    if HasCustomAppData then
+      RemoveCustomAppDataRootIfOwned(CustomAppDataPath, FailedPaths);
 
     // Remove the JumpList custom-destinations file only when no other DeskBox
     // installation still owns the shared DeskBox.DeskBox AUMID registration.
@@ -1360,12 +1459,15 @@ end;
 function CurrentProfileHasDeskBoxData: Boolean;
 begin
   Result :=
+    FileExists(GetEffectiveDataSettingsPath) or
     FileExists(ExpandConstant(DeskBoxDataSettingsPath)) or
     DirExists(ExpandConstant(DeskBoxAppDataRootPath)) or
     DirExists(ExpandConstant(DeskBoxRecoveryRootPath));
 end;
 
 function InitializeUninstall: Boolean;
+var
+  HasProfileSettings: Boolean;
 begin
   if IsAdminInstallMode then
   begin
@@ -1381,7 +1483,10 @@ begin
     // user's default storage path.
     if CurrentProfileHasDeskBoxData then
     begin
+      HasProfileSettings := FileExists(GetEffectiveDataSettingsPath);
       if FileExists(ExpandConstant(DeskBoxDataSettingsPath)) then
+        HasProfileSettings := True;
+      if HasProfileSettings then
       begin
         Result := ConfirmManagedStoragePreserved;
         if not Result then

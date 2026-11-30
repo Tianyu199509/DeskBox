@@ -514,7 +514,14 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
 
     private async void Timer_Tick(DispatcherQueueTimer sender, object args)
     {
-        await CheckNowAsync(_clock());
+        try
+        {
+            await CheckNowAsync(_clock());
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[TodoReminder] Timer_Tick failed: {ex}");
+        }
     }
 
     private void OnTodoStoreChanged(string storePath, string widgetId)
@@ -556,13 +563,20 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
         if (!_dispatcherQueue.TryEnqueue(async () =>
         {
             Interlocked.Exchange(ref _wakeupSchedulePending, 0);
-            if (_disposed || !ShouldBeRunning())
+            try
             {
-                StopWakeupTimerOnUiThread();
-                return;
-            }
+                if (_disposed || !ShouldBeRunning())
+                {
+                    StopWakeupTimerOnUiThread();
+                    return;
+                }
 
-            await RefreshWakeupScheduleOnlyAsync(_clock());
+                await RefreshWakeupScheduleOnlyAsync(_clock());
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[TodoReminder] Wakeup reschedule failed: {ex}");
+            }
         }))
         {
             Interlocked.Exchange(ref _wakeupSchedulePending, 0);

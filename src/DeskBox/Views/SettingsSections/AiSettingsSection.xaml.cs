@@ -326,6 +326,12 @@ public sealed partial class AiSettingsSection : UserControl
         _form.PopulateContextWindowCombo(AiInlineContextWindowComboBox, DeskBoxAiService.ParseContextWindowMode(entry?.ContextWindowMode));
         AiInlineContextWindowCard.Description = _form.BuildContextWindowDescription(resolved);
 
+        string visionLabel = _form.GetVisionSupportLabel();
+        AiInlineVisionSupportCard.Header = visionLabel;
+        AiInlineVisionSupportCard.Description = _form.GetVisionSupportDescription();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(AiInlineVisionSupportComboBox, visionLabel);
+        _form.PopulateVisionSupportCombo(AiInlineVisionSupportComboBox, DeskBoxAiService.ParseVisionSupportMode(entry?.VisionSupportMode));
+
         AiInlineEndpointTextBox.FlowDirection = FlowDirection.LeftToRight;
         AiInlineEndpointTextBox.PlaceholderText = _form.ResolveEndpointPlaceholder(preset, entry);
         AiInlineEndpointTextBox.Text = entry?.CustomEndpoint ?? string.Empty;
@@ -423,7 +429,8 @@ public sealed partial class AiSettingsSection : UserControl
                 AiInlineEndpointTextBox.Text,
                 AiProviderConfigFormController.ReadModelComboText(AiInlineModelComboBox, preset, prev?.FetchedModels),
                 AiProviderConfigFormController.ReadThinkingWire(AiInlineThinkingComboBox),
-                AiProviderConfigFormController.ReadContextWindowWire(AiInlineContextWindowComboBox, prev?.ContextWindowMode));
+                AiProviderConfigFormController.ReadContextWindowWire(AiInlineContextWindowComboBox, prev?.ContextWindowMode),
+                rawVisionSupportWire: AiProviderConfigFormController.ReadVisionSupportWire(AiInlineVisionSupportComboBox, prev?.VisionSupportMode));
         }
         finally
         {
@@ -731,6 +738,28 @@ public sealed partial class AiSettingsSection : UserControl
         AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private void AiInlineVisionSupportComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isAiMethodUiSyncing ||
+            (AiInlineVisionSupportComboBox.SelectedItem as ComboBoxItem)?.Tag is not string visionWire)
+        {
+            return;
+        }
+
+        string providerId = ResolveSelectedAiProviderId();
+        _isSavingInlineCredentials = true;
+        try
+        {
+            CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(providerId, visionSupportMode: visionWire);
+        }
+        finally
+        {
+            _isSavingInlineCredentials = false;
+        }
+
+        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     private async void AiInlineFetchModelsButton_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -777,7 +806,11 @@ public sealed partial class AiSettingsSection : UserControl
                     _isSavingInlineCredentials = true;
                     try
                     {
-                        CustomWidgetAiCredentialStore.Shared.UpdateFetchedModels(preset.Id, res.Models);
+                        CustomWidgetAiCredentialStore.Shared.UpdateFetchedModels(
+                            preset.Id,
+                            res.Models,
+                            discoveredVisionModels: res.DiscoveredVisionModels,
+                            updateDiscoveredVisionModels: true);
                     }
                     finally
                     {

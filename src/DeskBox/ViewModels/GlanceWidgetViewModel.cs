@@ -47,6 +47,12 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
     private bool _isCompact;
     private bool _onlineRefreshCompletedForSession;
     private CancellationTokenSource? _onlineRefreshCts;
+    private CancellationTokenSource? _compactAnalysisCts;
+    private string? _compactAnalysisPath;
+    private string? _failedCompactAnalysisPath;
+    private int _compactAnalysisGeneration;
+    private int _appearanceRevision;
+    private int _compactForegroundRevision;
     private bool _isDisposed;
     private double _availableWidth = 360;
     private double _availableHeight = 260;
@@ -149,6 +155,7 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
         {
             if (SetProperty(ref _currentImage, value))
             {
+                CancelCompactAnalysis();
                 OnPropertyChanged(nameof(CurrentImagePath));
                 OnPropertyChanged(nameof(PhotoInfoText));
                 OnPropertyChanged(nameof(HasPhotoInfo));
@@ -281,6 +288,148 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
     public GlanceTransitionSpeed TransitionSpeed => _settings.TransitionSpeed;
     public GlanceImageFitMode ImageFit => _settings.ImageFit;
     public GlanceImageFocus ImageFocus => _settings.ImageFocus;
+    public GlanceTextColorMode TextColorMode => _settings.TextColorMode;
+    public int AppearanceRevision => _appearanceRevision;
+    public int CompactForegroundRevision => _compactForegroundRevision;
+    internal bool HasExplicitWidgetForeground =>
+        WidgetForegroundSettings.HasExplicitNonDefaultForeground(Config, _settingsService?.Settings);
+
+    internal bool? ResolveCompactUseLightForeground(
+        bool isHostDarkTheme,
+        bool hasShellCustomBackground,
+        bool hasCompactBackgroundImage = true,
+        double viewportWidth = 260,
+        double viewportHeight = 48)
+    {
+        bool hasExplicitWidgetForeground = HasExplicitWidgetForeground;
+        bool hasVisibleImage = HasVisibleCurrentImage && hasCompactBackgroundImage;
+        string? path = CurrentImagePath;
+        GlanceImageAnalysis? analysis = null;
+        if (TextColorMode == GlanceTextColorMode.Adaptive &&
+            !hasExplicitWidgetForeground &&
+            hasVisibleImage &&
+            !hasShellCustomBackground &&
+            !string.IsNullOrWhiteSpace(path))
+        {
+            if (!GlanceImagePaletteService.Shared.TryGetCachedAnalysis(path, out analysis) &&
+                _isCompact &&
+                _isWindowVisible &&
+                !_isDisposed &&
+                !string.Equals(_failedCompactAnalysisPath, path, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(_compactAnalysisPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _ = EnsureCompactImageAnalysisAsync(path);
+            }
+        }
+
+        return GlanceAdaptiveTextColorPolicy.ResolveCompactUseLightForeground(
+            TextColorMode,
+            WindowsCompatibilityService.IsHighContrast,
+            hasVisibleImage,
+            hasShellCustomBackground,
+            isHostDarkTheme,
+            analysis,
+            BackgroundImageOpacity,
+            viewportWidth,
+            viewportHeight,
+            hasExplicitWidgetForeground: hasExplicitWidgetForeground);
+    }
+
+    private async Task EnsureCompactImageAnalysisAsync(string path)
+    {
+        CancelCompactAnalysis();
+        int generation = ++_compactAnalysisGeneration;
+        _compactAnalysisPath = path;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _compactAnalysisCts = cts;
+        try
+        {
+            GlanceImageAnalysis? analysis = await GlanceImagePaletteService.Shared
+                .GetAnalysisAsync(path, cts.Token)
+                .ConfigureAwait(false);
+            if (analysis is null)
+            {
+                if (generation == _compactAnalysisGeneration && !_isDisposed)
+                {
+                    _failedCompactAnalysisPath = path;
+                }
+
+                return;
+            }
+
+            if (cts.IsCancellationRequested ||
+                _isDisposed ||
+                generation != _compactAnalysisGeneration ||
+                !string.Equals(CurrentImagePath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (string.Equals(_failedCompactAnalysisPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _failedCompactAnalysisPath = null;
+            }
+
+            void Notify()
+            {
+                if (_isDisposed ||
+                    generation != _compactAnalysisGeneration ||
+                    !string.Equals(CurrentImagePath, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                _compactForegroundRevision++;
+                OnPropertyChanged(nameof(CompactForegroundRevision));
+            }
+
+            if (_dispatcherQueue.HasThreadAccess)
+            {
+                Notify();
+            }
+            else
+            {
+                _dispatcherQueue.TryEnqueue(Notify);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_compactAnalysisCts, cts))
+            {
+                _compactAnalysisCts = null;
+            }
+
+            if (generation == _compactAnalysisGeneration)
+            {
+                _compactAnalysisPath = null;
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private void CancelCompactAnalysis()
+    {
+        _compactAnalysisGeneration++;
+        _compactAnalysisPath = null;
+        CancellationTokenSource? cts = _compactAnalysisCts;
+        _compactAnalysisCts = null;
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch
+        {
+        }
+    }
 
     public async Task InitializeAsync()
     {
@@ -299,11 +448,15 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
 
     public async Task RefreshAsync()
     {
+        _failedCompactAnalysisPath = null;
         await ReloadImagesAsync(refreshOnline: IsOnlineSource(_settings.BackgroundSource));
     }
 
     public void ApplyAppearance()
     {
+        _failedCompactAnalysisPath = null;
+        _appearanceRevision++;
+        OnPropertyChanged(nameof(AppearanceRevision));
         OnPropertyChanged(nameof(ReadabilityStrengthOpacity));
         OnPropertyChanged(nameof(ReadabilityOpacity));
         OnPropertyChanged(nameof(CalendarCornerRadius));
@@ -317,6 +470,8 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
 
     public void OnDeactivated()
     {
+        CancelOnlineRefresh();
+        CancelCompactAnalysis();
     }
 
     public void OnWindowVisibilityChanged(bool visible)
@@ -325,6 +480,7 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
         if (!visible)
         {
             CancelOnlineRefresh();
+            CancelCompactAnalysis();
         }
         UpdateTimers();
         if (visible)
@@ -349,6 +505,10 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
         if (collapsed)
         {
             CancelOnlineRefresh();
+        }
+        else
+        {
+            CancelCompactAnalysis();
         }
         UpdateTimers();
         if (!collapsed && _isWindowVisible)
@@ -571,6 +731,14 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
     {
         return _store.UpdateAsync(settings =>
             settings.BackgroundImageTransparency = Math.Clamp(transparency, 0.0, 1.0));
+    }
+
+    internal Task SetTextColorModeAsync(GlanceTextColorMode textColorMode)
+    {
+        GlanceTextColorMode normalized = Enum.IsDefined(textColorMode)
+            ? textColorMode
+            : GlanceTextColorMode.Adaptive;
+        return _store.UpdateAsync(settings => settings.TextColorMode = normalized);
     }
 
     public Task SetPhotoPlaybackAsync(
@@ -801,6 +969,7 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(TransitionSpeed));
         OnPropertyChanged(nameof(ImageFit));
         OnPropertyChanged(nameof(ImageFocus));
+        OnPropertyChanged(nameof(TextColorMode));
         OnPropertyChanged(nameof(CalendarMaterialMode));
         OnPropertyChanged(nameof(CalendarImageMaterialTransparency));
         OnPropertyChanged(nameof(TraditionalCalendarMode));
@@ -1302,6 +1471,7 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
         _rotationTimer.Stop();
         _rotationTimer.Tick -= RotationTimer_Tick;
         CancelOnlineRefresh();
+        CancelCompactAnalysis();
         _lifetimeCts.Cancel();
         _lifetimeCts.Dispose();
     }

@@ -138,6 +138,7 @@ public partial class SettingsViewModel
     private static bool ClearCapsuleOverrides(WidgetConfig widget)
     {
         bool changed = widget.Metadata?.Remove(WidgetCollapseBehaviorNames.MetadataKey) == true;
+        changed |= widget.Metadata?.Remove(WidgetCompactExpansionDirectionPolicy.OverrideMetadataKey) == true;
         if (widget.CompactWidth is not null)
         {
             widget.CompactWidth = null;
@@ -199,6 +200,12 @@ public partial class SettingsViewModel
         if (group.CompactPlacement is not null)
         {
             group.CompactPlacement = null;
+            changed = true;
+        }
+
+        if (group.CompactExpansionDirection is not null)
+        {
+            group.CompactExpansionDirection = null;
             changed = true;
         }
 

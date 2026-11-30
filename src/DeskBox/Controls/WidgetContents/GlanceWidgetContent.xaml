@@ -16,6 +16,8 @@
         <local:GlanceBoolToVisibilityConverter x:Key="BoolToVisibility" />
         <local:GlanceInverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
         <local:GlanceBoolToFontWeightConverter x:Key="BoolToFontWeight" />
+        <SolidColorBrush x:Key="GlancePhotoPrimaryTextBrush" Color="#FFF7F7F7" />
+        <SolidColorBrush x:Key="GlancePhotoSecondaryTextBrush" Color="#E6FFFFFF" />
         <AcrylicBrush
             x:Key="GlanceCalendarAcrylicBrush"
             FallbackColor="{ThemeResource SolidBackgroundFillColorBase}"
@@ -32,6 +34,13 @@
         x:Name="RootGrid"
         ActualThemeChanged="RootGrid_ActualThemeChanged"
         Background="Transparent">
+
+        <Border
+            x:Name="HostForegroundProbe"
+            Background="{ThemeResource TextFillColorPrimaryBrush}"
+            BorderBrush="{ThemeResource TextFillColorSecondaryBrush}"
+            IsHitTestVisible="False"
+            Visibility="Collapsed" />
 
         <Grid x:Name="BackgroundImageLayer" IsHitTestVisible="False">
             <Border x:Name="BackgroundA" Opacity="0" RenderTransformOrigin="0.5,0.5">
@@ -64,8 +73,8 @@
             Visibility="{Binding ShowNonCalendarImageReadability, Converter={StaticResource BoolToVisibility}}">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                    <GradientStop Color="#00000000" Offset="0.34" />
-                    <GradientStop Color="#78000000" Offset="1" />
+                    <GradientStop x:Name="NonCalendarBottomScrimStop0" Color="#00000000" Offset="0.34" />
+                    <GradientStop x:Name="NonCalendarBottomScrimStop1" Color="#78000000" Offset="1" />
                 </LinearGradientBrush>
             </Border.Background>
         </Border>
@@ -84,7 +93,7 @@
                     FontFamily="{Binding TimeFontFamily}"
                     FontSize="{Binding TimeFontSize}"
                     FontWeight="SemiBold"
-                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                    Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                     IsTextSelectionEnabled="False"
                     MaxLines="1"
                     Text="{Binding TimeText}"
@@ -94,19 +103,19 @@
                     <TextBlock
                         FontSize="14"
                         FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                         Text="{Binding DateText}"
                         Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
                     <TextBlock
                         FontSize="14"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                         Text="{Binding WeekdayText}"
                         Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
                 <TextBlock
                     Margin="0,4,0,0"
                     FontSize="12.5"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                     MaxLines="1"
                     Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}"
                     TextTrimming="CharacterEllipsis"
@@ -124,20 +133,20 @@
                     FontFamily="{Binding TimeFontFamily}"
                     FontSize="{Binding TimeFontSize}"
                     FontWeight="SemiBold"
-                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                    Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                     MaxLines="1"
                     Text="{Binding TimeText}"
                     Typography.NumeralAlignment="Tabular"
                     Visibility="{Binding ShowTime, Converter={StaticResource BoolToVisibility}}" />
                 <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                    <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Text="{Binding DateText}" Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding WeekdayText}" Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource GlancePhotoPrimaryTextBrush}" Text="{Binding DateText}" Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock FontSize="14" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" Text="{Binding WeekdayText}" Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
                 <TextBlock
                     Margin="0,4,0,0"
                     HorizontalAlignment="Center"
                     FontSize="12.5"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                     MaxLines="1"
                     Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}"
                     TextTrimming="CharacterEllipsis"
@@ -148,9 +157,9 @@
                 x:Name="EditorialLayoutRoot"
                 Visibility="{Binding IsEditorialLayout, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Spacing="2">
-                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Text="{Binding DateText}" Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding WeekdayText}" Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" MaxLines="1" Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}" TextTrimming="CharacterEllipsis" Visibility="{x:Bind ViewModel.DayInfoLineVisibility, Mode=OneWay}" />
+                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource GlancePhotoPrimaryTextBrush}" Text="{Binding DateText}" Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock FontSize="13" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" Text="{Binding WeekdayText}" Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock FontSize="12.5" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" MaxLines="1" Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}" TextTrimming="CharacterEllipsis" Visibility="{x:Bind ViewModel.DayInfoLineVisibility, Mode=OneWay}" />
                 </StackPanel>
                 <Grid VerticalAlignment="Bottom" ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
@@ -163,7 +172,7 @@
                         HorizontalAlignment="Left"
                         VerticalAlignment="Bottom"
                         FontSize="12.5"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                         MaxLines="2"
                         Text="{x:Bind ViewModel.AgendaLineText, Mode=OneWay}"
                         TextTrimming="CharacterEllipsis"
@@ -176,7 +185,7 @@
                         FontFamily="{Binding TimeFontFamily}"
                         FontSize="{Binding CompactTimeFontSize}"
                         FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                         MaxLines="1"
                         Text="{Binding TimeText}"
                         Typography.NumeralAlignment="Tabular"
@@ -201,8 +210,8 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="6">
-                        <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" MaxLines="1" Text="{x:Bind ViewModel.TodayMonthText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowDateVisibility, Mode=OneWay}" />
-                        <TextBlock FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" MaxLines="1" Text="{x:Bind ViewModel.WeekdayText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowWeekdayVisibility, Mode=OneWay}" />
+                        <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource GlancePhotoPrimaryTextBrush}" MaxLines="1" Text="{x:Bind ViewModel.TodayMonthText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowDateVisibility, Mode=OneWay}" />
+                        <TextBlock FontSize="13" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" MaxLines="1" Text="{x:Bind ViewModel.WeekdayText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowWeekdayVisibility, Mode=OneWay}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                         <TextBlock
@@ -210,7 +219,7 @@
                             FontFamily="{x:Bind ViewModel.TimeFontFamily, Mode=OneWay}"
                             FontSize="13"
                             FontWeight="SemiBold"
-                            Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                            Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                             MaxLines="1"
                             Text="{x:Bind ViewModel.TimeText, Mode=OneWay}"
                             Typography.NumeralAlignment="Tabular"
@@ -236,14 +245,14 @@
                     FontFamily="{x:Bind ViewModel.TimeFontFamily, Mode=OneWay}"
                     FontSize="{x:Bind ViewModel.TodayCardDayFontSize, Mode=OneWay}"
                     FontWeight="SemiBold"
-                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                    Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                     IsTextSelectionEnabled="False"
                     Text="{x:Bind ViewModel.TodayDayNumberText, Mode=OneWay}"
                     Typography.NumeralAlignment="Tabular" />
                 <TextBlock
                     Grid.Row="2"
                     FontSize="13"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                     MaxLines="1"
                     Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}"
                     TextTrimming="CharacterEllipsis"
@@ -277,20 +286,20 @@
                         FontFamily="{x:Bind ViewModel.TimeFontFamily, Mode=OneWay}"
                         FontSize="{x:Bind ViewModel.WeekStripTimeFontSize, Mode=OneWay}"
                         FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                         MaxLines="1"
                         Text="{x:Bind ViewModel.TimeText, Mode=OneWay}"
                         Typography.NumeralAlignment="Tabular"
                         Visibility="{x:Bind ViewModel.ShowTimeVisibility, Mode=OneWay}" />
                     <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="1">
                         <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                            <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" MaxLines="1" Text="{x:Bind ViewModel.DateText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowDateVisibility, Mode=OneWay}" />
-                            <TextBlock FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" MaxLines="1" Text="{x:Bind ViewModel.WeekdayText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowWeekdayVisibility, Mode=OneWay}" />
+                            <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource GlancePhotoPrimaryTextBrush}" MaxLines="1" Text="{x:Bind ViewModel.DateText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowDateVisibility, Mode=OneWay}" />
+                            <TextBlock FontSize="13" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" MaxLines="1" Text="{x:Bind ViewModel.WeekdayText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowWeekdayVisibility, Mode=OneWay}" />
                         </StackPanel>
                         <TextBlock
                             HorizontalAlignment="Right"
                             FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                             MaxLines="1"
                             Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}"
                             TextTrimming="CharacterEllipsis"
@@ -324,7 +333,7 @@
                     Grid.Row="2"
                     Margin="2,0,2,0"
                     FontSize="12.5"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Foreground="{StaticResource GlancePhotoSecondaryTextBrush}"
                     MaxLines="1"
                     Text="{x:Bind ViewModel.AgendaLineText, Mode=OneWay}"
                     TextTrimming="CharacterEllipsis"
@@ -341,8 +350,8 @@
                     Visibility="{Binding ShowExpandedCalendarImageReadability, Converter={StaticResource BoolToVisibility}}">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                            <GradientStop Color="#70000000" Offset="0" />
-                            <GradientStop Color="#00000000" Offset="0.38" />
+                            <GradientStop x:Name="ExpandedCalendarTopScrimStop0" Color="#70000000" Offset="0" />
+                            <GradientStop x:Name="ExpandedCalendarTopScrimStop1" Color="#00000000" Offset="0.38" />
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
@@ -356,16 +365,16 @@
                         FontFamily="{Binding TimeFontFamily}"
                         FontSize="{Binding CompactTimeFontSize}"
                         FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        Foreground="{StaticResource GlancePhotoPrimaryTextBrush}"
                         MaxLines="1"
                         Text="{Binding TimeText}"
                         Typography.NumeralAlignment="Tabular"
                         Visibility="{Binding ShowTime, Converter={StaticResource BoolToVisibility}}" />
                     <StackPanel Orientation="Horizontal" Spacing="7">
-                        <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Text="{Binding DateText}" Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding WeekdayText}" Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource GlancePhotoPrimaryTextBrush}" Text="{Binding DateText}" Visibility="{Binding ShowDate, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock FontSize="12" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" Text="{Binding WeekdayText}" Visibility="{Binding ShowWeekday, Converter={StaticResource BoolToVisibility}}" />
                     </StackPanel>
-                    <TextBlock FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" MaxLines="1" Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}" TextTrimming="CharacterEllipsis" Visibility="{x:Bind ViewModel.DayInfoLineVisibility, Mode=OneWay}" />
+                    <TextBlock FontSize="11.5" Foreground="{StaticResource GlancePhotoSecondaryTextBrush}" MaxLines="1" Text="{x:Bind ViewModel.DayInfoLine, Mode=OneWay}" TextTrimming="CharacterEllipsis" Visibility="{x:Bind ViewModel.DayInfoLineVisibility, Mode=OneWay}" />
                 </StackPanel>
 
                 <Border

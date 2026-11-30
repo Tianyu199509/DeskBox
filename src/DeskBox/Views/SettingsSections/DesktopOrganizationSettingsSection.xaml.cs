@@ -96,6 +96,7 @@ public sealed partial class DesktopOrganizationSettingsSection : UserControl
                 .Count();
             bool hasEffectiveRules = effectiveRuleCount > 0;
             bool autoEnabled = settings.DesktopOrganization.DesktopAutoOrganizationEnabled;
+            bool shortcutAutoUpdateEnabled = settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled;
 
             // Never lock or gray out the master switch: users can turn it on first
             // and configure rules directly in the 2nd-level page.
@@ -103,6 +104,8 @@ public sealed partial class DesktopOrganizationSettingsSection : UserControl
             AutoOrganizationEntryToggle.IsOn = autoEnabled;
             AutoOrganizationToggle.IsEnabled = true;
             AutoOrganizationToggle.IsOn = autoEnabled;
+            ShortcutAutoUpdateToggle.IsEnabled = true;
+            ShortcutAutoUpdateToggle.IsOn = shortcutAutoUpdateEnabled;
 
             AutoOrganizationEntryCard.Description = (autoEnabled, hasEffectiveRules) switch
             {
@@ -247,6 +250,22 @@ public sealed partial class DesktopOrganizationSettingsSection : UserControl
             ? DateTimeOffset.UtcNow
             : null;
         await service.SaveAsync();
+    }
+
+    private async void ShortcutAutoUpdateToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isRefreshing || TryGetSettingsService() is not { } service)
+        {
+            return;
+        }
+
+        bool enabled = ShortcutAutoUpdateToggle.IsOn;
+        service.Settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled = enabled;
+        service.Settings.DesktopOrganization.DesktopShortcutAutoUpdateBaselineUtc = enabled
+            ? DateTimeOffset.UtcNow
+            : null;
+        await service.SaveAsync();
+        Refresh();
     }
 
     private void RulesViewSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)

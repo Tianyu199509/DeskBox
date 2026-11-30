@@ -71,6 +71,10 @@
           "label": "${$i18n.curSAR}"
         },
         {
+          "value": "TRY",
+          "label": "${$i18n.curTRY}"
+        },
+        {
           "value": "BDT",
           "label": "${$i18n.curBDT}"
         }

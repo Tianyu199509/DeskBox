@@ -17,6 +17,11 @@ public partial class WidgetViewModel
         if (!string.IsNullOrWhiteSpace(Config.MappedFolderPath))
         {
             Config.MappedFolderPath = Path.GetFullPath(Config.MappedFolderPath);
+            if (DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(Config))
+            {
+                _settingsService.SaveDebounced(notifySubscribers: false);
+            }
+
             return;
         }
 
@@ -28,6 +33,7 @@ public partial class WidgetViewModel
             SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.DefaultManagedStorageRootPath),
             Config.ManagedFolderName);
         Directory.CreateDirectory(Config.MappedFolderPath);
+        _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(Config);
         Config.Items.Clear();
         ResetAddedAtTracking();
         _settingsService.SaveDebounced();

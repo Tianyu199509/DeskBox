@@ -647,7 +647,15 @@ public sealed class MemoryArchitectureLongTermTests
             @"D:\Work\Box", @"D:\Work\Box\", ShellChangeNotificationService.ShcneRenameFolder,
             @"D:\Work\Box".AsSpan(), @"D:\Work\BoxRenamed".AsSpan(),
             out ShellFolderNotification rootRenamedNotice, out _));
-        Assert.Equal(ShellFolderNotificationKind.DirectoryReload, rootRenamedNotice.Kind);
+        Assert.Equal(ShellFolderNotificationKind.WatchedRootRenamed, rootRenamedNotice.Kind);
+        Assert.Equal(@"D:\Work\Box", rootRenamedNotice.OldPath);
+        Assert.Equal(@"D:\Work\BoxRenamed", rootRenamedNotice.Path);
+
+        Assert.True(ShellChangeNotificationService.TryClassifyShellEvent(
+            @"D:\Work\Box", @"D:\Work\Box\", ShellChangeNotificationService.ShcneRenameFolder,
+            @"D:\Work\Staging".AsSpan(), @"D:\Work\Box".AsSpan(),
+            out ShellFolderNotification renamedIntoRootNotice, out _));
+        Assert.Equal(ShellFolderNotificationKind.DirectoryReload, renamedIntoRootNotice.Kind);
 
         // FileItemSurface filters irrelevant WidgetViewModel PropertyChanged broadcasts.
         Assert.False(DeskBox.Controls.FileItemSurface.ShouldNotifyPresentationForLayoutProperty("IsLoading"));

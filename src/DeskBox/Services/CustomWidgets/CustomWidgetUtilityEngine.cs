@@ -654,7 +654,7 @@ public static partial class CustomWidgetUtilityEngine
     /// <summary>Locale resolution order shared by <see cref="ResolveTimeZoneCityName"/> and tz label words.</summary>
     private static readonly string[] TzLocaleOrder =
     [
-        "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "de-DE", "es-ES", "fr-FR", "pt-BR", "ru-RU", "hi-IN", "ar-SA", "bn-BD"
+        "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "de-DE", "es-ES", "fr-FR", "pt-BR", "ru-RU", "hi-IN", "ar-SA", "bn-BD", "tr-TR"
     ];
 
     private sealed record TzLocaleWords(
@@ -679,7 +679,8 @@ public static partial class CustomWidgetUtilityEngine
         new("впереди", "позади", "как местное", "тот же день", "вчера", "завтра"),
         new("आगे", "पीछे", "स्थानीय जैसा", "एक ही दिन", "बीता कल", "आने वाला कल"),
         new("متقدم", "متأخر", "مطابق للمحلي", "نفس اليوم", "أمس", "غدًا"),
-        new("সামনে", "পিছনে", "স্থানীয়ের মতো", "একই দিন", "গতকাল", "আগামীকাল")
+        new("সামনে", "পিছনে", "স্থানীয়ের মতো", "একই দিন", "গতকাল", "আগামীকাল"),
+        new("ileri", "geri", "yerel saatle aynı", "aynı gün", "dün", "yarın")
     ];
 
     /// <summary>
@@ -689,30 +690,30 @@ public static partial class CustomWidgetUtilityEngine
     private static readonly IReadOnlyDictionary<string, string[]> TzCityDisplayNameTable =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
-            ["America/Los_Angeles"] = ["San Francisco", "旧金山", "舊金山", "サンフランシスコ", "샌프란시스코", "San Francisco", "San Francisco", "San Francisco", "São Francisco", "Сан-Франциско", "सैन फ़्रांसिस्को", "سان فرانسيسكو", "সান ফ্রান্সিস্কো"],
-            ["America/New_York"] = ["New York", "纽约", "紐約", "ニューヨーク", "뉴욕", "New York", "Nueva York", "New York", "Nova Iorque", "Нью-Йорк", "न्यूयॉर्क", "نيويورك", "নিউইয়র্ক"],
-            ["America/Chicago"] = ["Chicago", "芝加哥", "芝加哥", "シカゴ", "시카고", "Chicago", "Chicago", "Chicago", "Chicago", "Чикаго", "शिकागो", "شيكاغو", "শিকাগো"],
-            ["America/Toronto"] = ["Toronto", "多伦多", "多倫多", "トロント", "토론토", "Toronto", "Toronto", "Toronto", "Toronto", "Торонто", "टोरंटो", "تورونتو", "টরন্টো"],
-            ["America/Sao_Paulo"] = ["São Paulo", "圣保罗", "聖保羅", "サンパウロ", "상파울루", "São Paulo", "São Paulo", "São Paulo", "São Paulo", "Сан-Паулу", "साओ पाउलो", "ساو باولو", "সাও পাওলো"],
-            ["America/Mexico_City"] = ["Mexico City", "墨西哥城", "墨西哥城", "メキシコシティ", "멕시코시티", "Mexiko-Stadt", "Ciudad de México", "Mexico", "Cidade do México", "Мехико", "मेक्सिको सिटी", "مدينة المكسيك", "মেক্সিকো সিটি"],
-            ["Europe/London"] = ["London", "伦敦", "倫敦", "ロンドン", "런던", "London", "Londres", "Londres", "Londres", "Лондон", "लंदन", "لندن", "লন্ডন"],
-            ["Europe/Paris"] = ["Paris", "巴黎", "巴黎", "パリ", "파리", "Paris", "París", "Paris", "Paris", "Париж", "पैरिस", "باريس", "প্যারিস"],
-            ["Europe/Berlin"] = ["Berlin", "柏林", "柏林", "ベルリン", "베를린", "Berlin", "Berlín", "Berlin", "Berlim", "Берлин", "बर्लिन", "برلين", "বার্লিন"],
-            ["Europe/Moscow"] = ["Moscow", "莫斯科", "莫斯科", "モスクワ", "모스크바", "Moskau", "Moscú", "Moscou", "Moscou", "Москва", "मॉस्को", "موسكو", "মস্কো"],
-            ["Europe/Istanbul"] = ["Istanbul", "伊斯坦布尔", "伊斯坦堡", "イスタンブール", "이스탄불", "Istanbul", "Estambul", "Istanbul", "Istambul", "Стамбул", "इस्तांबुल", "إسطنبول", "ইস্তানবুল"],
-            ["Asia/Shanghai"] = ["Beijing", "北京", "北京", "北京", "베이징", "Peking", "Pekín", "Pékin", "Pequim", "Пекин", "बीजिंग", "بكين", "বেইজিং"],
-            ["Asia/Hong_Kong"] = ["Hong Kong", "香港", "香港", "香港", "홍콩", "Hongkong", "Hong Kong", "Hong Kong", "Hong Kong", "Гонконг", "हांग कांग", "هونغ كونغ", "হংকং"],
-            ["Asia/Taipei"] = ["Taipei", "台北", "台北", "台北", "타이베이", "Taipeh", "Taipéi", "Taipei", "Taipé", "Тайбэй", "ताइपे", "تايبيه", "তাইপেই"],
-            ["Asia/Singapore"] = ["Singapore", "新加坡", "新加坡", "シンガポール", "싱가포르", "Singapur", "Singapur", "Singapour", "Singapura", "Сингапур", "सिंगापुर", "سنغافورة", "সিঙ্গাপুর"],
-            ["Asia/Tokyo"] = ["Tokyo", "东京", "東京", "東京", "도쿄", "Tokio", "Tokio", "Tokyo", "Tóquio", "Токио", "टोक्यो", "طوكيو", "টোকিও"],
-            ["Asia/Seoul"] = ["Seoul", "首尔", "首爾", "ソウル", "서울", "Seoul", "Seúl", "Séoul", "Seul", "Сеул", "सियोल", "سول", "সিউল"],
-            ["Asia/Kolkata"] = ["New Delhi", "新德里", "新德里", "ニューデリー", "뉴델리", "Neu-Delhi", "Nueva Delhi", "New Delhi", "Nova Délhi", "Нью-Дели", "नई दिल्ली", "نيودلهي", "নয়াদিল্লি"],
-            ["Asia/Bangkok"] = ["Bangkok", "曼谷", "曼谷", "バンコク", "방콕", "Bangkok", "Bangkok", "Bangkok", "Bangcoc", "Бангкок", "बैंकॉक", "بانكوك", "ব্যাংকক"],
-            ["Asia/Dubai"] = ["Dubai", "迪拜", "杜拜", "ドバイ", "두바이", "Dubai", "Dubái", "Dubaï", "Dubai", "Дубай", "दुबई", "دبي", "দুবাই"],
-            ["Asia/Riyadh"] = ["Riyadh", "利雅得", "利雅德", "リヤド", "리야드", "Riad", "Riad", "Riyad", "Riade", "Рияд", "रियाद", "الرياض", "রিয়াদ"],
-            ["Australia/Sydney"] = ["Sydney", "悉尼", "雪梨", "シドニー", "시드니", "Sydney", "Sídney", "Sydney", "Sydney", "Сидней", "सिडनी", "سيدني", "সিডনি"],
-            ["Australia/Perth"] = ["Perth", "珀斯", "伯斯", "パース", "퍼스", "Perth", "Perth", "Perth", "Perth", "Перт", "पर्थ", "بيرث", "পার্থ"],
-            ["Pacific/Auckland"] = ["Auckland", "奥克兰", "奧克蘭", "オークランド", "오클랜드", "Auckland", "Auckland", "Auckland", "Auckland", "Окленд", "ऑकलैंड", "أوكلاند", "অকল্যান্ড"]
+            ["America/Los_Angeles"] = ["San Francisco", "旧金山", "舊金山", "サンフランシスコ", "샌프란시스코", "San Francisco", "San Francisco", "San Francisco", "São Francisco", "Сан-Франциско", "सैन फ़्रांसिस्को", "سان فرانسيسكو", "সান ফ্রান্সিস্কো", "San Francisco"],
+            ["America/New_York"] = ["New York", "纽约", "紐約", "ニューヨーク", "뉴욕", "New York", "Nueva York", "New York", "Nova Iorque", "Нью-Йорк", "न्यूयॉर्क", "نيويورك", "নিউইয়র্ক", "New York"],
+            ["America/Chicago"] = ["Chicago", "芝加哥", "芝加哥", "シカゴ", "시카고", "Chicago", "Chicago", "Chicago", "Chicago", "Чикаго", "शिकागो", "شيكاغو", "শিকাগো", "Chicago"],
+            ["America/Toronto"] = ["Toronto", "多伦多", "多倫多", "トロント", "토론토", "Toronto", "Toronto", "Toronto", "Toronto", "Торонто", "टोरंटो", "تورونتو", "টরন্টো", "Toronto"],
+            ["America/Sao_Paulo"] = ["São Paulo", "圣保罗", "聖保羅", "サンパウロ", "상파울루", "São Paulo", "São Paulo", "São Paulo", "São Paulo", "Сан-Паулу", "साओ पाउलो", "ساو باولو", "সাও পাওলো", "São Paulo"],
+            ["America/Mexico_City"] = ["Mexico City", "墨西哥城", "墨西哥城", "メキシコシティ", "멕시코시티", "Mexiko-Stadt", "Ciudad de México", "Mexico", "Cidade do México", "Мехико", "मेक्सिको सिटी", "مدينة المكسيك", "মেক্সিকো সিটি", "Meksiko"],
+            ["Europe/London"] = ["London", "伦敦", "倫敦", "ロンドン", "런던", "London", "Londres", "Londres", "Londres", "Лондон", "लंदन", "لندن", "লন্ডন", "Londra"],
+            ["Europe/Paris"] = ["Paris", "巴黎", "巴黎", "パリ", "파리", "Paris", "París", "Paris", "Paris", "Париж", "पैरिस", "باريس", "প্যারিস", "Paris"],
+            ["Europe/Berlin"] = ["Berlin", "柏林", "柏林", "ベルリン", "베를린", "Berlin", "Berlín", "Berlin", "Berlim", "Берлин", "बर्लिन", "برلين", "বার্লিন", "Berlin"],
+            ["Europe/Moscow"] = ["Moscow", "莫斯科", "莫斯科", "モスクワ", "모스크바", "Moskau", "Moscú", "Moscou", "Moscou", "Москва", "मॉस्को", "موسكو", "মস্কো", "Moskova"],
+            ["Europe/Istanbul"] = ["Istanbul", "伊斯坦布尔", "伊斯坦堡", "イスタンブール", "이스탄불", "Istanbul", "Estambul", "Istanbul", "Istambul", "Стамбул", "इस्तांबुल", "إسطنبول", "ইস্তানবুল", "İstanbul"],
+            ["Asia/Shanghai"] = ["Beijing", "北京", "北京", "北京", "베이징", "Peking", "Pekín", "Pékin", "Pequim", "Пекин", "बीजिंग", "بكين", "বেইজিং", "Pekin"],
+            ["Asia/Hong_Kong"] = ["Hong Kong", "香港", "香港", "香港", "홍콩", "Hongkong", "Hong Kong", "Hong Kong", "Hong Kong", "Гонконг", "हांग कांग", "هونغ كونغ", "হংকং", "Hong Kong"],
+            ["Asia/Taipei"] = ["Taipei", "台北", "台北", "台北", "타이베이", "Taipeh", "Taipéi", "Taipei", "Taipé", "Тайбэй", "ताइपे", "تايبيه", "তাইপেই", "Taipei"],
+            ["Asia/Singapore"] = ["Singapore", "新加坡", "新加坡", "シンガポール", "싱가포르", "Singapur", "Singapur", "Singapour", "Singapura", "Сингапур", "सिंगापुर", "سنغافورة", "সিঙ্গাপুর", "Singapur"],
+            ["Asia/Tokyo"] = ["Tokyo", "东京", "東京", "東京", "도쿄", "Tokio", "Tokio", "Tokyo", "Tóquio", "Токио", "टोक्यो", "طوكيو", "টোকিও", "Tokyo"],
+            ["Asia/Seoul"] = ["Seoul", "首尔", "首爾", "ソウル", "서울", "Seoul", "Seúl", "Séoul", "Seul", "Сеул", "सियोल", "سول", "সিউল", "Seul"],
+            ["Asia/Kolkata"] = ["New Delhi", "新德里", "新德里", "ニューデリー", "뉴델리", "Neu-Delhi", "Nueva Delhi", "New Delhi", "Nova Délhi", "Нью-Дели", "नई दिल्ली", "نيودلهي", "নয়াদিল্লি", "Yeni Delhi"],
+            ["Asia/Bangkok"] = ["Bangkok", "曼谷", "曼谷", "バンコク", "방콕", "Bangkok", "Bangkok", "Bangkok", "Bangcoc", "Бангкок", "बैंकॉक", "بانكوك", "ব্যাংকক", "Bangkok"],
+            ["Asia/Dubai"] = ["Dubai", "迪拜", "杜拜", "ドバイ", "두바이", "Dubai", "Dubái", "Dubaï", "Dubai", "Дубай", "दुबई", "دبي", "দুবাই", "Dubai"],
+            ["Asia/Riyadh"] = ["Riyadh", "利雅得", "利雅德", "リヤド", "리야드", "Riad", "Riad", "Riyad", "Riade", "Рияд", "रियाद", "الرياض", "রিয়াদ", "Riyad"],
+            ["Australia/Sydney"] = ["Sydney", "悉尼", "雪梨", "シドニー", "시드니", "Sydney", "Sídney", "Sydney", "Sydney", "Сидней", "सिडनी", "سيدني", "সিডনি", "Sidney"],
+            ["Australia/Perth"] = ["Perth", "珀斯", "伯斯", "パース", "퍼스", "Perth", "Perth", "Perth", "Perth", "Перт", "पर्थ", "بيرث", "পার্থ", "Perth"],
+            ["Pacific/Auckland"] = ["Auckland", "奥克兰", "奧克蘭", "オークランド", "오클랜드", "Auckland", "Auckland", "Auckland", "Auckland", "Окленд", "ऑकलैंड", "أوكلاند", "অকল্যান্ড", "Auckland"]
         };
 
     [GeneratedRegex(
@@ -950,7 +951,9 @@ public static partial class CustomWidgetUtilityEngine
         // ar-SA
         new("[ℹ️ فك ترميز فقط · التوقيع غير متحقق منه]", " | ⏳ nbf غير مفعل بعد (خلال {0})", "[⚠️ منتهي منذ {0} | exp: {1}]{2}", "[✅ صالح · متبقي {0} | exp: {1}]{2}", "[ℹ️ لا يحتوي Payload على حقل exp]{0}", "{0}ي {1}س", "{0}ي", "{0}س {1}د", "{0}س", "{0}د"),
         // bn-BD
-        new("[ℹ️ শুধুমাত্র ডিকোড · স্বাক্ষর যাচাইকৃত নয়]", " | ⏳ nbf এখনো কার্যকর নয় ({0} পরে)", "[⚠️ {0} আগে মেয়াদোত্তীর্ণ | exp: {1}]{2}", "[✅ বৈধ · {0} বাকি | exp: {1}]{2}", "[ℹ️ Payload-এ exp দাবি নেই]{0}", "{0}দি {1}ঘ", "{0}দি", "{0}ঘ {1}মি", "{0}ঘ", "{0}মি")
+        new("[ℹ️ শুধুমাত্র ডিকোড · স্বাক্ষর যাচাইকৃত নয়]", " | ⏳ nbf এখনো কার্যকর নয় ({0} পরে)", "[⚠️ {0} আগে মেয়াদোত্তীর্ণ | exp: {1}]{2}", "[✅ বৈধ · {0} বাকি | exp: {1}]{2}", "[ℹ️ Payload-এ exp দাবি নেই]{0}", "{0}দি {1}ঘ", "{0}দি", "{0}ঘ {1}মি", "{0}ঘ", "{0}মি"),
+        // tr-TR
+        new("[ℹ️ Yalnızca çözümleme · imza DOĞRULANMADI]", " | ⏳ nbf henüz etkin değil ({0} içinde)", "[⚠️ {0} önce süresi doldu | exp: {1}]{2}", "[✅ Geçerli · {0} kaldı | exp: {1}]{2}", "[ℹ️ Payload içinde exp alanı yok; süre bilinmiyor]{0}", "{0}g {1}sa", "{0}g", "{0}sa {1}dk", "{0}sa", "{0}dk")
     ];
 
     /// <summary>
@@ -1602,12 +1605,12 @@ public static partial class CustomWidgetUtilityEngine
 
     private static readonly string[] TzLocalDisplayNames =
     [
-        "Local", "本地", "本地", "ローカル", "현지", "Lokal", "Local", "Local", "Local", "Местное", "स्थानीय", "محلي", "স্থানীয়"
+        "Local", "本地", "本地", "ローカル", "현지", "Lokal", "Local", "Local", "Local", "Местное", "स्थानीय", "محلي", "স্থানীয়", "Yerel"
     ];
 
     /// <summary>
     /// Returns the localized display name for a built-in world-clock city (24 business hubs across
-    /// 13 locales); unknown zone IDs fall back to the trimmed input, and <c>"UTC"</c> stays verbatim.
+    /// 14 locales); unknown zone IDs fall back to the trimmed input, and <c>"UTC"</c> stays verbatim.
     /// </summary>
     public static string ResolveTimeZoneCityName(string? zoneId, string? cultureName = null)
     {

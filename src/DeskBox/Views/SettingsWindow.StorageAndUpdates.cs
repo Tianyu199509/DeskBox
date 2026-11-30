@@ -66,6 +66,14 @@ public sealed partial class SettingsWindow
                     continue;
                 }
 
+                var (isSlotValid, _) = await ValidateNonAppDataSlotAndShowErrorAsync(
+                    StoragePathSlot.FileWidgetStorage,
+                    normalizedPath);
+                if (!isSlotValid)
+                {
+                    continue;
+                }
+
                 if (!_widgetActions.IsHostAvailable) return;
 
                 // Fast path: 0 files and no kept orphan folders → instant switch + concise notice.
@@ -77,6 +85,7 @@ public sealed partial class SettingsWindow
                     {
                         ViewModel.UpdateManagedStorageRootPath(emptySwitch.NewRootPath);
                         RefreshManagedStoragePathWarning();
+                        RefreshStorageOverviewCards();
                         _ = RefreshQuickAccessAndOrphansAfterMigrationAsync();
                         if (SettingsRoot.XamlRoot is not null)
                         {
@@ -131,6 +140,7 @@ public sealed partial class SettingsWindow
                 }
 
                 RefreshManagedStoragePathWarning();
+                RefreshStorageOverviewCards();
                 _ = RefreshQuickAccessAndOrphansAfterMigrationAsync();
                 return;
             }
@@ -328,10 +338,25 @@ public sealed partial class SettingsWindow
             if (!DispatcherQueue.HasThreadAccess)
             {
                 DispatcherQueue.TryEnqueue(SyncManagedStorageQuickAccessToggleState);
-                return;
             }
+            else
+            {
+                SyncManagedStorageQuickAccessToggleState();
+            }
+        }
 
-            SyncManagedStorageQuickAccessToggleState();
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName == nameof(DeskBox.Features.ManagedStorage.ManagedStorageSettingsViewModel.SyncMappedWidgetShortcuts) ||
+            e.PropertyName == nameof(DeskBox.Features.ManagedStorage.ManagedStorageSettingsViewModel.RootPath))
+        {
+            if (!DispatcherQueue.HasThreadAccess)
+            {
+                DispatcherQueue.TryEnqueue(RefreshStorageOverviewCards);
+            }
+            else
+            {
+                RefreshStorageOverviewCards();
+            }
         }
     }
 
@@ -594,7 +619,17 @@ public sealed partial class SettingsWindow
                 DefaultButton = ContentDialogButton.Close
             };
 
-            if (ViewModel.CanOpenManualUpdateDownload)
+            bool canRetryDownload = ViewModel.CanRetryMissingUpdateDownload;
+            if (canRetryDownload)
+            {
+                dialog.PrimaryButtonText = _localizationService.T("Settings.Update.OneClick.Retry");
+                dialog.DefaultButton = ContentDialogButton.Primary;
+                if (ViewModel.CanOpenManualUpdateDownload)
+                {
+                    dialog.SecondaryButtonText = ViewModel.UpdateFallbackActionText;
+                }
+            }
+            else if (ViewModel.CanOpenManualUpdateDownload)
             {
                 dialog.PrimaryButtonText = ViewModel.UpdateFallbackActionText;
                 dialog.DefaultButton = ContentDialogButton.Primary;
@@ -603,7 +638,23 @@ public sealed partial class SettingsWindow
             return dialog;
         });
 
-        if (choice == ContentDialogResult.Primary && ViewModel.CanOpenManualUpdateDownload)
+        if (choice == ContentDialogResult.Primary && ViewModel.CanRetryMissingUpdateDownload)
+        {
+            AppUpdateDownloadResult? retryResult = await ViewModel.DownloadAvailableUpdateAsync();
+            if (retryResult is { Success: true } && ViewModel.IsUpdateDownloaded)
+            {
+                await PromptAndInstallDownloadedUpdateAsync();
+            }
+            else if (retryResult is { Success: false, FailureKind: not AppUpdateDownloadFailureKind.Cancelled })
+            {
+                await ShowDownloadFailureDialogAsync(retryResult);
+            }
+
+            return;
+        }
+
+        if ((choice == ContentDialogResult.Primary || choice == ContentDialogResult.Secondary) &&
+            ViewModel.CanOpenManualUpdateDownload)
         {
             OpenManualUpdateDownload();
         }

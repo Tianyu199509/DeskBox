@@ -31,6 +31,22 @@ public sealed partial class AppUpdateService : IAppUpdateService
     // surfaces like the release-notes window), so they share one client
     // instead of allocating per call.
     private static readonly HttpClient s_contentHttpClient = CreateContentHttpClient();
+    private static readonly Lazy<HttpClient> s_defaultHttpClient = new(CreateDefaultHttpClient);
+
+    private static HttpClient CreateDefaultHttpClient()
+    {
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+            AutomaticDecompression = System.Net.DecompressionMethods.All
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeskBox", GetCurrentAppVersion()));
+        return client;
+    }
 
     private static HttpClient CreateContentHttpClient()
     {
@@ -55,16 +71,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
     {
         if (httpClient is null)
         {
-            _httpClient = new HttpClient(new SocketsHttpHandler
-            {
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            })
-            {
-                Timeout = TimeSpan.FromSeconds(20)
-            };
-            _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeskBox", GetCurrentAppVersion()));
+            _httpClient = s_defaultHttpClient.Value;
         }
         else
         {
@@ -105,7 +112,21 @@ public sealed partial class AppUpdateService : IAppUpdateService
     private int _downloadInProgress;
     private volatile bool _installerHelperArmed;
 
-    public string? LastDownloadedInstallerPath => _lastDownloadedInstallerPath;
+    public string? LastDownloadedInstallerPath
+    {
+        get
+        {
+            string? path = _lastDownloadedInstallerPath;
+            if (!string.IsNullOrWhiteSpace(path) && !File.Exists(path))
+            {
+                _lastDownloadedInstallerPath = null;
+                _lastDownloadedSha256 = null;
+                return null;
+            }
+
+            return path;
+        }
+    }
     public bool IsDownloadInProgress => Volatile.Read(ref _downloadInProgress) != 0;
 
     public void ClearLastDownloadedInstaller()
@@ -433,19 +454,18 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 DownloadProgressChanged?.Invoke(p);
             });
             result = await DownloadUpdateCoreAsync(manifest, reportingProgress, cancellationToken);
+            if (result.Success && !string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                _lastDownloadedInstallerPath = result.FilePath;
+                _lastDownloadedVersion = manifest.Version;
+                _lastDownloadedSha256 = string.IsNullOrWhiteSpace(manifest.Sha256)
+                    ? null
+                    : NormalizeSha256(manifest.Sha256);
+            }
         }
         finally
         {
             Volatile.Write(ref _downloadInProgress, 0);
-        }
-
-        if (result.Success && !string.IsNullOrWhiteSpace(result.FilePath))
-        {
-            _lastDownloadedInstallerPath = result.FilePath;
-            _lastDownloadedVersion = manifest.Version;
-            _lastDownloadedSha256 = string.IsNullOrWhiteSpace(manifest.Sha256)
-                ? null
-                : NormalizeSha256(manifest.Sha256);
         }
 
         DownloadCompleted?.Invoke(result);
@@ -788,6 +808,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
             LocalizationService.LanguageBengali => "bengali",
             LocalizationService.LanguageRussian => "russian",
             LocalizationService.LanguageKorean => "korean",
+            LocalizationService.LanguageTurkish => "turkish",
             _ => null,
         };
     }

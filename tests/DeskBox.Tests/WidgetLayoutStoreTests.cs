@@ -596,14 +596,14 @@ public sealed class WidgetLayoutStoreTests : IDisposable
         // Schema v13: both legacy profiles carry the same monitor identity
         // set (stable-1), so they merge onto ONE v4 profile — surfaces union
         // (3), newest-usage base, active key rewritten to the v4 form.
-        Assert.Equal(1, topologies.Count);
+        Assert.Single(topologies);
         string mergedKey = topologies.Select(pair => pair.Key).Single();
         Assert.StartsWith("v4-", mergedKey, StringComparison.Ordinal);
         Assert.Equal(3, topologies[mergedKey]!["surfaces"]!.AsObject().Count);
         Assert.Equal(mergedKey, layout["activeWidgetTopologyKey"]!.GetValue<string>());
         Assert.Equal(
             "tomb-removed",
-            layout["deletedWidgetIds"]!.AsArray().Single().GetValue<string>());
+            layout["deletedWidgetIds"]!.AsArray().Single()!.GetValue<string>());
 
         // Restart: the file loads back as the authority with the identical
         // device-domain state, and settings.json stays stripped.

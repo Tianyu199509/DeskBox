@@ -2135,6 +2135,21 @@
                                         controls:SettingsComboBox.Value="{x:Bind SpectrumStyle, Mode=TwoWay}" />
                                 </toolkit:SettingsCard>
 
+                                <toolkit:SettingsCard
+                                    IsEnabled="{x:Bind IsSpectrumEnabled, Mode=OneWay}"
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.Music.SpectrumLiveAudioCapture.Description"
+                                    svc:Localized.HeaderKey="Settings.Music.SpectrumLiveAudioCapture.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE7F5;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Music.SpectrumLiveAudioCapture.Title"
+                                        OnContent=""
+                                        OffContent=""
+                                        MinWidth="0"
+                                        IsOn="{x:Bind SpectrumLiveAudioCapture, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
                                 <toolkit:SettingsExpander
                                     HorizontalContentAlignment="Stretch"
                                     IsExpanded="False"
@@ -2166,14 +2181,22 @@
                                             ContentAlignment="Vertical"
                                             HorizontalContentAlignment="Stretch"
                                             svc:Localized.DescriptionKey="Settings.Music.LocalLyricsFolder.Description"
-                                            svc:Localized.HeaderKey="Settings.Music.LocalLyricsFolder.Title">
+                                            svc:Localized.HeaderKey="Settings.Music.LocalLyricsFolder.Title"
+                                            svc:InfoTip.TitleKey="Settings.Music.LocalLyricsFolder.InfoTip.Title"
+                                            svc:InfoTip.BodyKey="Settings.Music.LocalLyricsFolder.InfoTip.Description">
                                             <StackPanel Spacing="8">
                                                 <TextBox
                                                     svc:Localized.AutomationNameKey="Settings.Music.LocalLyricsFolder.Title"
-                                                    IsReadOnly="True"
-                                                    Text="{x:Bind LocalLyricsFolderDisplayText, Mode=OneWay}"
+                                                    svc:Localized.PlaceholderKey="Settings.Music.LocalLyricsFolder.Unset"
+                                                    Text="{x:Bind LocalLyricsFolder, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                     ToolTipService.ToolTip="{x:Bind LocalLyricsFolderDisplayText, Mode=OneWay}" />
                                                 <controls:WrapFlowPanel HorizontalSpacing="8" VerticalSpacing="8">
+                                                    <Button
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        Click="MusicLocalLyricsAutoDetectButton_Click"
+                                                        svc:Localized.AutomationNameKey="Settings.Music.LocalLyricsFolder.AutoDetect">
+                                                        <TextBlock svc:Localized.Key="Settings.Music.LocalLyricsFolder.AutoDetect" />
+                                                    </Button>
                                                     <Button
                                                         Style="{StaticResource ActionButtonStyle}"
                                                         Click="MusicLocalLyricsBrowseButton_Click"
@@ -2195,6 +2218,12 @@
                                                         <TextBlock svc:Localized.Key="Settings.Music.LocalLyricsFolder.Clear" />
                                                     </Button>
                                                 </controls:WrapFlowPanel>
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    TextWrapping="Wrap"
+                                                    Text="{x:Bind AutoDetectStatusText, Mode=OneWay}"
+                                                    Visibility="{x:Bind HasAutoDetectStatusText, Mode=OneWay}" />
                                             </StackPanel>
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
@@ -2497,6 +2526,173 @@
                                         Visibility="{Binding ShowStoreUninstallNotice, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                         svc:Localized.DescriptionKey="Settings.Backup.StoreUninstallDataNotice.Description"
                                         svc:Localized.HeaderKey="Settings.Backup.StoreUninstallDataNotice.Title" />
+
+                                    <toolkit:SettingsExpander
+                                        x:Name="StorageOverviewExpander"
+                                        HorizontalContentAlignment="Stretch"
+                                        IsExpanded="False"
+                                        svc:Localized.HeaderKey="Settings.StorageOverview.GroupHeader">
+                                        <toolkit:SettingsExpander.HeaderIcon>
+                                            <FontIcon Glyph="&#xE8B7;" />
+                                        </toolkit:SettingsExpander.HeaderIcon>
+                                        <toolkit:SettingsExpander.Items>
+                                            <toolkit:SettingsCard
+                                                x:Name="StorageOverviewLegacyCopyCard"
+                                                ContentAlignment="Vertical"
+                                                HorizontalContentAlignment="Stretch"
+                                                Visibility="Collapsed">
+                                                <InfoBar
+                                                    x:Name="StorageOverviewLegacyCopyInfoBar"
+                                                    HorizontalAlignment="Stretch"
+                                                    IsClosable="False"
+                                                    IsOpen="False"
+                                                    Severity="Informational"
+                                                    Visibility="Collapsed">
+                                                    <InfoBar.ActionButton>
+                                                        <Button
+                                                            x:Name="StorageOverviewCleanupLegacyCopyButton"
+                                                            Click="StorageOverviewCleanupLegacyCopyButton_Click"
+                                                            Style="{StaticResource ActionButtonStyle}"
+                                                            svc:Localized.AutomationNameKey="Settings.StorageOverview.AppData.CleanupLegacyButton">
+                                                            <TextBlock svc:Localized.Key="Settings.StorageOverview.AppData.CleanupLegacyButton" />
+                                                        </Button>
+                                                    </InfoBar.ActionButton>
+                                                </InfoBar>
+                                            </toolkit:SettingsCard>
+
+                                            <!-- 1. 文件格子收纳位置 -->
+                                            <toolkit:SettingsCard
+                                                x:Name="StorageOverviewFileWidgetCard"
+                                                HorizontalContentAlignment="Right"
+                                                svc:Localized.HeaderKey="Settings.StorageOverview.FileWidget.CompactHeader"
+                                                svc:InfoTip.TitleKey="Settings.StorageOverview.FileWidget.Title"
+                                                svc:InfoTip.BodyKey="Settings.StorageOverview.FileWidget.Description">
+                                                <toolkit:SettingsCard.HeaderIcon>
+                                                    <FontIcon Glyph="&#xE8B7;" />
+                                                </toolkit:SettingsCard.HeaderIcon>
+                                                <controls:WrapFlowPanel HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="6" VerticalAlignment="Center">
+                                                    <Button
+                                                        Click="StorageOverviewOpenFileWidgetFolderButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Settings.StorageOverview.Action.OpenFolder"
+                                                        svc:Localized.ToolTipKey="Settings.ManagedPath.OpenTooltip">
+                                                        <TextBlock svc:Localized.Key="Settings.StorageOverview.Action.OpenFolder" />
+                                                    </Button>
+                                                    <Button
+                                                        Click="ChangeManagedStoragePathButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Common.Change"
+                                                        svc:Localized.ToolTipKey="Settings.ManagedPath.ChangeTooltip">
+                                                        <TextBlock svc:Localized.Key="Common.Change" />
+                                                    </Button>
+                                                </controls:WrapFlowPanel>
+                                            </toolkit:SettingsCard>
+
+                                            <!-- 2. 软件与功能格子数据位置 -->
+                                            <toolkit:SettingsCard
+                                                x:Name="StorageOverviewAppDataCard"
+                                                HorizontalContentAlignment="Right"
+                                                svc:Localized.HeaderKey="Settings.StorageOverview.AppData.CompactHeader"
+                                                svc:InfoTip.TitleKey="Settings.StorageOverview.AppData.Title"
+                                                svc:InfoTip.BodyKey="Settings.StorageOverview.AppData.Description">
+                                                <toolkit:SettingsCard.HeaderIcon>
+                                                    <FontIcon Glyph="&#xECAA;" />
+                                                </toolkit:SettingsCard.HeaderIcon>
+                                                <controls:WrapFlowPanel HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="6" VerticalAlignment="Center">
+                                                    <Button
+                                                        Click="StorageOverviewOpenAppDataFolderButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Settings.StorageOverview.Action.OpenFolder">
+                                                        <TextBlock svc:Localized.Key="Settings.StorageOverview.Action.OpenFolder" />
+                                                    </Button>
+                                                    <Button
+                                                        x:Name="StorageOverviewChangeAppDataButton"
+                                                        Click="StorageOverviewChangeAppDataButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Common.Change">
+                                                        <TextBlock svc:Localized.Key="Common.Change" />
+                                                    </Button>
+                                                    <Button
+                                                        x:Name="StorageOverviewResetAppDataButton"
+                                                        Click="StorageOverviewResetAppDataButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        Visibility="Collapsed"
+                                                        svc:Localized.AutomationNameKey="Settings.DataBackup.AutomaticBackupDirectory.Reset">
+                                                        <TextBlock svc:Localized.Key="Settings.DataBackup.AutomaticBackupDirectory.Reset" />
+                                                    </Button>
+                                                </controls:WrapFlowPanel>
+                                            </toolkit:SettingsCard>
+
+                                            <!-- 3. 自动备份存放位置 -->
+                                            <toolkit:SettingsCard
+                                                x:Name="StorageOverviewBackupCard"
+                                                Description="{Binding LocalDirectoryDisplayText, Mode=OneWay}"
+                                                HorizontalContentAlignment="Right"
+                                                svc:Localized.HeaderKey="Settings.StorageOverview.Backup.CompactHeader"
+                                                svc:InfoTip.TitleKey="Settings.StorageOverview.Backup.Title"
+                                                svc:InfoTip.BodyKey="Settings.StorageOverview.Backup.Description">
+                                                <toolkit:SettingsCard.HeaderIcon>
+                                                    <FontIcon Glyph="&#xE823;" />
+                                                </toolkit:SettingsCard.HeaderIcon>
+                                                <controls:WrapFlowPanel HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="6" VerticalAlignment="Center">
+                                                    <Button
+                                                        Click="OpenBackupFolderButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Settings.StorageOverview.Action.OpenFolder">
+                                                        <TextBlock svc:Localized.Key="Settings.StorageOverview.Action.OpenFolder" />
+                                                    </Button>
+                                                    <Button
+                                                        Click="ChangeAutomaticBackupDirectoryButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Common.Change">
+                                                        <TextBlock svc:Localized.Key="Common.Change" />
+                                                    </Button>
+                                                    <Button
+                                                        x:Name="StorageOverviewResetBackupButton"
+                                                        Click="ResetAutomaticBackupDirectoryButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        Visibility="Collapsed"
+                                                        svc:Localized.AutomationNameKey="Settings.DataBackup.AutomaticBackupDirectory.Reset">
+                                                        <TextBlock svc:Localized.Key="Settings.DataBackup.AutomaticBackupDirectory.Reset" />
+                                                    </Button>
+                                                </controls:WrapFlowPanel>
+                                            </toolkit:SettingsCard>
+
+                                            <!-- 4. 功能格子导出位置 -->
+                                            <toolkit:SettingsCard
+                                                x:Name="StorageOverviewExportCard"
+                                                HorizontalContentAlignment="Right"
+                                                svc:Localized.HeaderKey="Settings.StorageOverview.Export.CompactHeader"
+                                                svc:InfoTip.TitleKey="Settings.StorageOverview.Export.Title"
+                                                svc:InfoTip.BodyKey="Settings.StorageOverview.Export.Description">
+                                                <toolkit:SettingsCard.HeaderIcon>
+                                                    <FontIcon Glyph="&#xEDE1;" />
+                                                </toolkit:SettingsCard.HeaderIcon>
+                                                <controls:WrapFlowPanel HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="6" VerticalAlignment="Center">
+                                                    <Button
+                                                        Click="StorageOverviewOpenExportFolderButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Settings.StorageOverview.Action.OpenFolder">
+                                                        <TextBlock svc:Localized.Key="Settings.StorageOverview.Action.OpenFolder" />
+                                                    </Button>
+                                                    <Button
+                                                        Click="StorageOverviewChangeExportButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        svc:Localized.AutomationNameKey="Common.Change">
+                                                        <TextBlock svc:Localized.Key="Common.Change" />
+                                                    </Button>
+                                                    <Button
+                                                        x:Name="StorageOverviewResetExportButton"
+                                                        Click="StorageOverviewResetExportButton_Click"
+                                                        Style="{StaticResource ActionButtonStyle}"
+                                                        Visibility="Collapsed"
+                                                        svc:Localized.AutomationNameKey="Settings.DataBackup.AutomaticBackupDirectory.Reset">
+                                                        <TextBlock svc:Localized.Key="Settings.DataBackup.AutomaticBackupDirectory.Reset" />
+                                                    </Button>
+                                                </controls:WrapFlowPanel>
+                                            </toolkit:SettingsCard>
+                                        </toolkit:SettingsExpander.Items>
+                                    </toolkit:SettingsExpander>
 
                                     <toolkit:SettingsCard
                                         HorizontalContentAlignment="Right"

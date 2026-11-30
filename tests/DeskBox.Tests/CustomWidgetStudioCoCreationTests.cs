@@ -142,7 +142,7 @@ public sealed class CustomWidgetStudioCoCreationTests
 
         CustomWidgetNodeSpec checkBox = manifest.View.Children[1];
         Assert.Equal("CheckBox", checkBox.Type);
-        Assert.Equal(true, checkBox.Strikethrough);
+        Assert.True(checkBox.Strikethrough);
         Assert.NotEmpty(checkBox.OnChange);
 
         CustomWidgetNodeSpec slider = manifest.View.Children[2];
@@ -156,12 +156,12 @@ public sealed class CustomWidgetStudioCoCreationTests
         Assert.Equal(144, textArea.MaxHeight);
 
         CustomWidgetNodeSpec expander = manifest.View.Children[5];
-        Assert.Equal(true, expander.DefaultExpanded);
+        Assert.True(expander.DefaultExpanded);
         Assert.Equal("Sparkline", expander.Children[0].Type);
         Assert.Equal("logs", expander.Children[0].Collection);
         Assert.Equal("amount", expander.Children[0].ValueField);
-        Assert.Equal(true, expander.Children[0].ShowArea);
-        Assert.Equal(true, expander.Children[0].ShowLatest);
+        Assert.True(expander.Children[0].ShowArea);
+        Assert.True(expander.Children[0].ShowLatest);
 
         Assert.Equal("HeatmapGrid", expander.Children[1].Type);
         Assert.Equal(28, expander.Children[1].Days);

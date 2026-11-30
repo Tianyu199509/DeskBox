@@ -25,6 +25,7 @@ public sealed class LocalizationService
     public const string LanguageBengali = SettingsService.LanguageBengali;
     public const string LanguageRussian = SettingsService.LanguageRussian;
     public const string LanguageKorean = SettingsService.LanguageKorean;
+    public const string LanguageTurkish = SettingsService.LanguageTurkish;
 
     private readonly SettingsService _settingsService;
 
@@ -70,7 +71,7 @@ public sealed class LocalizationService
     public bool IsTraditionalChinese => CurrentCultureName == LanguageChineseTraditional;
 
     /// <summary>
-    /// Returns a 2-letter language code ("en", "zh", "ja", "de", "pt", "hi", "es", "fr", "ar", "bn", "ru", "ko")
+    /// Returns a 2-letter language code ("en", "zh", "ja", "de", "pt", "hi", "es", "fr", "ar", "bn", "ru", "ko", "tr")
     /// suitable for passing to weather and location APIs.
     /// </summary>
     public string ApiLanguageCode => ResolveApiLanguageCode(CurrentCultureName);
@@ -89,6 +90,7 @@ public sealed class LocalizationService
             LanguageBengali => "bn",
             LanguageRussian => "ru",
             LanguageKorean => "ko",
+            LanguageTurkish => "tr",
             _ => "en"
         };
 
@@ -125,7 +127,8 @@ public sealed class LocalizationService
         LanguageArabic,
         LanguageBengali,
         LanguageRussian,
-        LanguageKorean
+        LanguageKorean,
+        LanguageTurkish
     ];
 
     public IReadOnlyList<string> AvailableLanguageSettings { get; } =
@@ -143,7 +146,8 @@ public sealed class LocalizationService
         LanguageArabic,
         LanguageBengali,
         LanguageRussian,
-        LanguageKorean
+        LanguageKorean,
+        LanguageTurkish
     ];
 
     public string GetLanguageDisplayName(string language)
@@ -163,6 +167,7 @@ public sealed class LocalizationService
             LanguageBengali => "বাংলা",
             LanguageRussian => "Русский",
             LanguageKorean => "한국어",
+            LanguageTurkish => "Türkçe",
             _ => T("Language.System")
         };
     }
@@ -305,6 +310,7 @@ public sealed class LocalizationService
             LanguageBengali => BnBd,
             LanguageRussian => RuRu,
             LanguageKorean => KoKr,
+            LanguageTurkish => TrTr,
             _ => string.Equals(culture, LanguageEnglish, StringComparison.OrdinalIgnoreCase) ? EnUs : ZhCn
         };
 
@@ -366,6 +372,7 @@ public sealed class LocalizationService
         if (trimmed.StartsWith("bn", StringComparison.OrdinalIgnoreCase)) return LanguageBengali;
         if (trimmed.StartsWith("ru", StringComparison.OrdinalIgnoreCase)) return LanguageRussian;
         if (trimmed.StartsWith("ko", StringComparison.OrdinalIgnoreCase)) return LanguageKorean;
+        if (trimmed.StartsWith("tr", StringComparison.OrdinalIgnoreCase)) return LanguageTurkish;
         return LanguageEnglish;
     }
 
@@ -394,7 +401,7 @@ public sealed class LocalizationService
     public static string NormalizeLanguageSetting(string? language)
     {
         return language is LanguageChinese or LanguageChineseTraditional or LanguageEnglish or LanguageJapanese or LanguageGerman or LanguagePortuguese
-            or LanguageHindi or LanguageSpanish or LanguageFrench or LanguageArabic or LanguageBengali or LanguageRussian or LanguageKorean
+            or LanguageHindi or LanguageSpanish or LanguageFrench or LanguageArabic or LanguageBengali or LanguageRussian or LanguageKorean or LanguageTurkish
             ? language
             : LanguageSystem;
     }
@@ -428,6 +435,8 @@ public sealed class LocalizationService
             return LanguageRussian;
         if (name.StartsWith("ko", StringComparison.OrdinalIgnoreCase))
             return LanguageKorean;
+        if (name.StartsWith("tr", StringComparison.OrdinalIgnoreCase))
+            return LanguageTurkish;
         return LanguageEnglish;
     }
 
@@ -512,7 +521,8 @@ public sealed class LocalizationService
             || value == LanguageArabic
             || value == LanguageBengali
             || value == LanguageRussian
-            || value == LanguageKorean);
+            || value == LanguageKorean
+            || value == LanguageTurkish);
 
     private static Dictionary<string, string>? _zhCn;
     private static Dictionary<string, string>? _zhTw;
@@ -527,6 +537,7 @@ public sealed class LocalizationService
     private static Dictionary<string, string>? _bnBd;
     private static Dictionary<string, string>? _ruRu;
     private static Dictionary<string, string>? _koKr;
+    private static Dictionary<string, string>? _trTr;
     private static readonly object s_loadLock = new();
     private static volatile bool s_residentHostKeyFilterEnabled;
 
@@ -599,6 +610,7 @@ public sealed class LocalizationService
             FilterDictionaryInPlace(_bnBd);
             FilterDictionaryInPlace(_ruRu);
             FilterDictionaryInPlace(_koKr);
+            FilterDictionaryInPlace(_trTr);
         }
     }
 
@@ -626,6 +638,7 @@ public sealed class LocalizationService
             _bnBd = null;
             _ruRu = null;
             _koKr = null;
+            _trTr = null;
         }
     }
 
@@ -868,6 +881,19 @@ public sealed class LocalizationService
         }
     }
 
+    private static Dictionary<string, string> TrTr
+    {
+        get
+        {
+            if (_trTr is not null) return _trTr;
+            lock (s_loadLock)
+            {
+                _trTr ??= LoadLocaleStrings("tr-TR");
+            }
+            return _trTr;
+        }
+    }
+
     public void TrimInactiveLocaleDictionaries()
     {
         string active = CurrentCultureName;
@@ -886,6 +912,7 @@ public sealed class LocalizationService
             if (active != LanguageBengali) _bnBd = null;
             if (active != LanguageRussian) _ruRu = null;
             if (active != LanguageKorean) _koKr = null;
+            if (active != LanguageTurkish) _trTr = null;
             s_missingKeyFallbackCache = null;
         }
     }
@@ -1265,7 +1292,8 @@ public sealed class LocalizationService
             CaptureAotSmokeResource("ar-SA", ArSa),
             CaptureAotSmokeResource("bn-BD", BnBd),
             CaptureAotSmokeResource("ru-RU", RuRu),
-            CaptureAotSmokeResource("ko-KR", KoKr)
+            CaptureAotSmokeResource("ko-KR", KoKr),
+            CaptureAotSmokeResource("tr-TR", TrTr)
         ];
     }
 

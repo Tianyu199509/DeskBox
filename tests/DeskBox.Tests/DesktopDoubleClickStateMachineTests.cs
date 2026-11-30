@@ -75,6 +75,31 @@ public sealed class DesktopDoubleClickStateMachineTests
         Assert.True(state.Process(100, 100, 1400, true, out _));
     }
 
+    [Fact]
+    public void MouseSamplerGuard_SkipsWhileDesktopLayerToggleOrCooldownActive()
+    {
+        Assert.True(WidgetManager.ShouldSkipTrayMouseSamplerTick(
+            widgetsRaisedFromTray: false,
+            isContextMenuInFlight: false,
+            isTogglingDesktopLayer: false,
+            withinRestoreSuppressionWindow: false));
+        Assert.True(WidgetManager.ShouldSkipTrayMouseSamplerTick(
+            widgetsRaisedFromTray: true,
+            isContextMenuInFlight: false,
+            isTogglingDesktopLayer: true,
+            withinRestoreSuppressionWindow: false));
+        Assert.True(WidgetManager.ShouldSkipTrayMouseSamplerTick(
+            widgetsRaisedFromTray: true,
+            isContextMenuInFlight: false,
+            isTogglingDesktopLayer: false,
+            withinRestoreSuppressionWindow: true));
+        Assert.False(WidgetManager.ShouldSkipTrayMouseSamplerTick(
+            widgetsRaisedFromTray: true,
+            isContextMenuInFlight: false,
+            isTogglingDesktopLayer: false,
+            withinRestoreSuppressionWindow: false));
+    }
+
     private static string ExtractMethod(string source, string startToken, string endToken)
     {
         int start = source.IndexOf(startToken, StringComparison.Ordinal);

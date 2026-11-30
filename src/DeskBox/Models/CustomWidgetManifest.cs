@@ -48,6 +48,17 @@ public static class CustomWidgetSourceTypes
 
 public sealed record CustomWidgetSizeSpec(int Width = 360, int Height = 460);
 
+public sealed record CustomWidgetAutoSizeSpec(
+    string Mode = "none",
+    int? MinHeight = null,
+    int? MaxHeight = null)
+{
+    public static CustomWidgetAutoSizeSpec None { get; } = new("none");
+
+    public bool IsHeightAuto =>
+        string.Equals(Mode, "height", StringComparison.OrdinalIgnoreCase);
+}
+
 public sealed record CustomWidgetOptionSpec(
     string Value,
     string Label,
@@ -90,7 +101,8 @@ public sealed record CustomWidgetTextSpanSpec(
     bool Monospace = false,
     string? Href = null,
     bool Bold = false,
-    IReadOnlyList<CustomWidgetActionSpec>? OnClick = null);
+    IReadOnlyList<CustomWidgetActionSpec>? OnClick = null,
+    string? FontSizeExpression = null);
 
 public sealed record CustomWidgetMenuItemSpec(
     string Label,
@@ -228,7 +240,10 @@ public sealed record CustomWidgetActionSpec(
     IReadOnlyDictionary<string, JsonElement>? ItemFieldsJson = null,
     string? DueIso = null,
     string? Priority = null,
-    IReadOnlyDictionary<string, JsonElement>? ArgsJson = null);
+    IReadOnlyDictionary<string, JsonElement>? ArgsJson = null,
+    string? Width = null,
+    string? Height = null,
+    string? Fit = null);
 
 public sealed record CustomWidgetScriptSpec(
     string Entry = "logic.js",
@@ -305,6 +320,9 @@ public sealed record CustomWidgetNodeSpec
     public string? BorderColor { get; init; }
     public string? BorderWidth { get; init; }
     public double? FontSize { get; init; }
+    public string? FontSizeExpression { get; init; }
+    public double? LineHeight { get; init; }
+    public string? LineHeightExpression { get; init; }
     public string? FontWeight { get; init; }
     public string? FontFamily { get; init; }
     public double? Opacity { get; init; }
@@ -645,8 +663,11 @@ public sealed record CustomWidgetManifest
     public string? UpdatedAtUtc { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
     public IReadOnlyList<string> Capabilities { get; init; } = [];
-    public CustomWidgetSizeSpec MinSize { get; init; } = new(260, 220);
+    public CustomWidgetSizeSpec MinSize { get; init; } = new(
+        (int)DeskBox.Services.SettingsService.MinWidgetWidth,
+        (int)DeskBox.Services.SettingsService.MinWidgetHeight);
     public CustomWidgetSizeSpec DefaultSize { get; init; } = new(360, 460);
+    public CustomWidgetAutoSizeSpec AutoSize { get; init; } = CustomWidgetAutoSizeSpec.None;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> I18n { get; init; } = EmptyI18nCatalog;
     public string? I18nBaseLocale { get; init; }
     public IReadOnlyList<CustomWidgetSettingDefinition> Settings { get; init; } = [];

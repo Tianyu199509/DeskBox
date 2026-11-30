@@ -57,7 +57,15 @@ public sealed partial class WidgetManager
             .Select(widget => widget.Id)
             .ToHashSet(StringComparer.Ordinal);
 
-        RemoveStaleMappedWidgetShortcuts(rootPath, activeWidgetIds);
+        bool syncMappedShortcuts = _settingsService.Settings.FileWidget.SyncMappedWidgetShortcuts;
+        if (syncMappedShortcuts)
+        {
+            RemoveStaleMappedWidgetShortcuts(rootPath, activeWidgetIds);
+        }
+        else
+        {
+            RemoveAllMappedWidgetShortcuts(rootPath);
+        }
 
         var activeManagedNames = new List<string>();
         foreach (var config in _settingsService.Settings.Widgets
@@ -88,13 +96,17 @@ public sealed partial class WidgetManager
                 continue;
             }
 
-            SyncMappedWidgetShortcut(config);
+            if (syncMappedShortcuts)
+            {
+                SyncMappedWidgetShortcut(config);
+            }
         }
 
         ManagedStorageOwnershipFileOps.RegisterManagedFolders(
             rootPath,
             activeManagedNames,
             ManagedStorageMigrationService.TemporaryFolderName);
+        EnsureManagedStorageRootWatcherStarted();
 
         return true;
     }
@@ -228,6 +240,7 @@ public sealed partial class WidgetManager
             };
 
             ApplyNewWidgetPlacement(config);
+            _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
             _settingsService.Settings.Widgets.Add(config);
             ManagedStorageOwnershipFileOps.RegisterManagedFolders(
                 GetManagedStorageRootPath(),
@@ -364,25 +377,125 @@ public sealed partial class WidgetManager
             ? Path.GetFileName(currentFolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
             : config.ManagedFolderName;
 
-        if (!Directory.Exists(currentFolderPath))
-        {
-            throw new DirectoryNotFoundException(currentFolderPath);
-        }
-
         string desiredFolderName = FileService.SanitizeFileSystemName(newName);
         if (string.IsNullOrWhiteSpace(desiredFolderName))
         {
             desiredFolderName = _localizationService.T("Widget.ManagedFolderBaseName");
         }
 
+        string destinationFolderPath = Path.Combine(rootPath, desiredFolderName);
+
+        if (!Directory.Exists(currentFolderPath))
+        {
+            // Self-heal when the backing folder was already renamed externally
+            // before the debounced watcher caught up, or on filesystems without
+            // FileId when the user renames the widget title to match the new folder.
+            if (DeskBox.Services.Storage.WidgetFolderIdentityService.TryGetPersistedIdentity(
+                    config,
+                    out DeskBox.Services.Storage.WidgetFolderObjectIdentity expectedId))
+            {
+                DeskBox.Services.Storage.FolderIdentityResolution resolution =
+                    DeskBox.Services.Storage.WidgetFolderIdentityService.ResolveMissingFolderByIdentity(
+                        currentFolderPath,
+                        expectedId,
+                        BuildOtherWidgetsClaimedPaths(config.Id));
+                if (resolution.Kind == DeskBox.Services.Storage.FolderIdentityResolutionKind.Found &&
+                    !string.IsNullOrWhiteSpace(resolution.Path) &&
+                    Directory.Exists(resolution.Path))
+                {
+                    string recoveredPath = GetExactDiskDirectoryPath(resolution.Path);
+                    WidgetPathRebaseHelper.RebaseFolderTree(config, currentFolderPath, recoveredPath);
+                    if (_settingsService.OrganizationHistory.RebaseWidgetDirectory(
+                            config.Id,
+                            currentFolderPath,
+                            recoveredPath,
+                            refreshCopiedDestinationIdentities: false))
+                    {
+                        await _settingsService.OrganizationHistory.SaveCheckedAsync();
+                    }
+
+                    if (_organizerService?.DesktopIconPositions is not null)
+                    {
+                        await _organizerService.DesktopIconPositions.RelocateDirectoryPrefixAsync(
+                            currentFolderPath,
+                            recoveredPath);
+                    }
+
+                    currentFolderPath = recoveredPath;
+                    currentFolderName = Path.GetFileName(
+                        currentFolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    config.MappedFolderPath = currentFolderPath;
+                    if (ManagedStoragePathService.IsDirectChildOfRoot(currentFolderPath, rootPath))
+                    {
+                        config.ManagedFolderName = currentFolderName;
+                    }
+                }
+            }
+
+            if (!Directory.Exists(currentFolderPath))
+            {
+                if (!IsManagedWidgetNameInUse(newName, desiredFolderName, config.Id) &&
+                    Directory.Exists(destinationFolderPath) &&
+                    !StorageMigrationNativeMethods.IsFileSystemLinkOrMountPoint(destinationFolderPath))
+                {
+                    EnsureFileWidgetPathAvailable(
+                        destinationFolderPath,
+                        excludedWidgetId: config.Id,
+                        candidateFollowsDefaultStoragePath: true);
+                    ManagedStorageOwnershipSnapshot missingAdoptOwnership =
+                        ManagedStorageOwnershipFileOps.ReadSnapshot(rootPath);
+                    if (!missingAdoptOwnership.ForeignFolders.Contains(desiredFolderName))
+                    {
+                        WidgetPathRebaseHelper.RebaseFolderTree(
+                            config,
+                            currentFolderPath,
+                            destinationFolderPath);
+                        config.ManagedFolderName = desiredFolderName;
+                        config.MappedFolderPath = destinationFolderPath;
+                        _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
+                        if (_settingsService.OrganizationHistory.RebaseWidgetDirectory(
+                                config.Id,
+                                currentFolderPath,
+                                destinationFolderPath,
+                                refreshCopiedDestinationIdentities: false))
+                        {
+                            await _settingsService.OrganizationHistory.SaveCheckedAsync();
+                        }
+
+                        if (_organizerService?.DesktopIconPositions is not null)
+                        {
+                            await _organizerService.DesktopIconPositions.RelocateDirectoryPrefixAsync(
+                                currentFolderPath,
+                                destinationFolderPath);
+                        }
+
+                        ManagedStorageOwnershipFileOps.RecordManagedFolderRename(
+                            rootPath,
+                            currentFolderName,
+                            desiredFolderName,
+                            ManagedStorageMigrationService.TemporaryFolderName);
+                        await RefreshFileWidgetAsync(config.Id);
+                        return;
+                    }
+                }
+
+                throw new DirectoryNotFoundException(currentFolderPath);
+            }
+        }
+
         if (string.Equals(currentFolderName, desiredFolderName, StringComparison.OrdinalIgnoreCase))
         {
             config.ManagedFolderName = currentFolderName;
             config.MappedFolderPath = currentFolderPath;
+            _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
+            ManagedStorageOwnershipFileOps.RegisterManagedFolders(
+                rootPath,
+                [currentFolderName],
+                ManagedStorageMigrationService.TemporaryFolderName);
+            await RefreshFileWidgetAsync(config.Id);
             return;
         }
 
-        string destinationFolderPath = Path.Combine(rootPath, desiredFolderName);
         if (IsManagedWidgetNameInUse(newName, desiredFolderName, config.Id))
         {
             throw new InvalidOperationException(_localizationService.T("Widget.Error.ManagedFolderNameExists"));
@@ -426,6 +539,7 @@ public sealed partial class WidgetManager
             // Release ReadDirectoryChangesW on currentFolderPath before
             // deleting the adopted-out empty directory so the live watcher
             // does not surface a spurious ERROR_ACCESS_DENIED (5) fault.
+            using IDisposable adoptEchoGuard = SuppressExternalRenameEcho(currentFolderPath, destinationFolderPath);
             await SuspendFileWidgetWatchersAsync(config.Id);
             bool adoptionRefreshed = false;
             try
@@ -447,6 +561,7 @@ public sealed partial class WidgetManager
                     destinationFolderPath);
                 config.ManagedFolderName = desiredFolderName;
                 config.MappedFolderPath = destinationFolderPath;
+                _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
                 if (_settingsService.OrganizationHistory.RebaseWidgetDirectory(
                         config.Id,
                         currentFolderPath,
@@ -487,6 +602,7 @@ public sealed partial class WidgetManager
             throw new InvalidOperationException(_localizationService.T("Widget.Error.ManagedFolderNameUnavailable"));
         }
 
+        using IDisposable moveEchoGuard = SuppressExternalRenameEcho(currentFolderPath, destinationFolderPath);
         await SuspendFileWidgetWatchersAsync(config.Id);
         bool moveRefreshed = false;
         try
@@ -503,6 +619,7 @@ public sealed partial class WidgetManager
                 destinationFolderPath);
             config.ManagedFolderName = desiredFolderName;
             config.MappedFolderPath = destinationFolderPath;
+            _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
             if (_settingsService.OrganizationHistory.RebaseWidgetDirectory(
                     config.Id,
                     currentFolderPath,

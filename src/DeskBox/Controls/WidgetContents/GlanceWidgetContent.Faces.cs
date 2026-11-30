@@ -152,6 +152,10 @@ public sealed partial class GlanceWidgetContent
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         };
+        if (castShadow)
+        {
+            title.Foreground = _photoPrimaryTextBrush;
+        }
         WidgetTextShadow.SetCast(title, castShadow);
         Grid.SetColumn(title, 1);
         row.Children.Add(title);
@@ -170,6 +174,10 @@ public sealed partial class GlanceWidgetContent
             if (overdue)
             {
                 time.Foreground = HolidayWorkBrush;
+            }
+            else if (castShadow)
+            {
+                time.Foreground = _photoSecondaryTextBrush;
             }
 
             Typography.SetNumeralAlignment(time, FontNumeralAlignment.Tabular);
@@ -260,13 +268,14 @@ public sealed partial class GlanceWidgetContent
             : Visibility.Collapsed;
     }
 
-    private static TextBlock CreateSecondaryLine(string text)
+    private TextBlock CreateSecondaryLine(string text)
     {
         var line = new TextBlock
         {
             Text = text,
             FontSize = 12.5,
-            Opacity = 0.8,
+            Foreground = _photoSecondaryTextBrush,
+            Opacity = 0.85,
             MaxLines = 1,
             TextTrimming = TextTrimming.CharacterEllipsis
         };

@@ -8,7 +8,7 @@
 
 use std::{
     collections::HashMap,
-    io::{self, BufRead, Write},
+    io::{self, BufRead},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -1069,11 +1069,10 @@ fn process_message(
 }
 
 fn write_line(line: &str) -> Result<(), String> {
-    let mut stdout = io::stdout().lock();
-    stdout
-        .write_all(line.as_bytes())
-        .and_then(|_| stdout.write_all(b"\n"))
-        .and_then(|_| stdout.flush())
+    let mut payload = Vec::with_capacity(line.len() + 1);
+    payload.extend_from_slice(line.as_bytes());
+    payload.push(b'\n');
+    crate::windows_proxy::write_stdout(&payload)
         .map_err(|error| format!("stdout write failed: {error}"))
 }
 

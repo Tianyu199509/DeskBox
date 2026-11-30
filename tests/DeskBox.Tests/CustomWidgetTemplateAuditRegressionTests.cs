@@ -18,7 +18,7 @@ public sealed class CustomWidgetTemplateAuditRegressionTests
     private static readonly string[] AllSupportedCultures =
     [
         "ar-SA", "bn-BD", "de-DE", "en-US", "es-ES", "fr-FR",
-        "hi-IN", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "zh-CN", "zh-TW"
+        "hi-IN", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW"
     ];
 
     private static readonly Regex CjkHanRegex = new(@"[\u4e00-\u9fff]", RegexOptions.Compiled);

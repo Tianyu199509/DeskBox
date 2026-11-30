@@ -58,7 +58,8 @@ internal static class ShellContextMenuProxy
         string Path,
         int ScreenX,
         int ScreenY,
-        string? RenameLabel);
+        string? RenameLabel,
+        TaskCompletionSource<MenuResult>? Completion = null);
 
     internal const int InvokedExitCode = 0;
     internal const int CancelledExitCode = 2;
@@ -88,7 +89,7 @@ internal static class ShellContextMenuProxy
     private static int s_menuInFlight;
     private static long s_lastMenuCompletedTick;
     private static int s_serverGeneration;
-    private static ProxyServer? s_server;
+    private static volatile ProxyServer? s_server;
     private static readonly object s_idleTimerGate = new();
     private static Timer? s_idleTimer;
 
@@ -168,19 +169,29 @@ internal static class ShellContextMenuProxy
             // activation, so the open menu cannot notice this click through the
             // usual foreground change: close it explicitly and remember the
             // request, so the new menu opens as soon as the old one is gone.
+            // Each queued request carries its own TaskCompletionSource so its
+            // MenuResult (e.g. CustomRename) returns to the caller that clicked
+            // THAT item instead of leaking back into the earlier caller's loop.
+            var queuedCompletion = new TaskCompletionSource<MenuResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            PendingRequest? superseded;
             lock (s_pendingGate)
             {
+                superseded = s_pendingRequest;
                 s_pendingRequest = new PendingRequest(
                     normalizedPath,
                     screenX,
                     screenY,
-                    normalizedLabel);
+                    normalizedLabel,
+                    queuedCompletion);
             }
 
+            superseded?.Completion?.TrySetResult(MenuResult.Cancelled);
             CancelOpenMenu();
-            return MenuResult.Cancelled;
+            return await queuedCompletion.Task;
         }
 
+        MenuResult? initialResult = null;
         try
         {
             CancelIdleShutdownTimer();
@@ -188,6 +199,15 @@ internal static class ShellContextMenuProxy
             while (true)
             {
                 MenuResult result = await ShowOneRequestAsync(current);
+                if (current.Completion is { } completion)
+                {
+                    completion.TrySetResult(result);
+                }
+                else
+                {
+                    initialResult = result;
+                }
+
                 PendingRequest? next;
                 lock (s_pendingGate)
                 {
@@ -197,7 +217,7 @@ internal static class ShellContextMenuProxy
 
                 if (next is null)
                 {
-                    return result;
+                    return initialResult ?? result;
                 }
 
                 current = next.Value;
@@ -205,15 +225,19 @@ internal static class ShellContextMenuProxy
         }
         finally
         {
+            PendingRequest? abandoned;
+            lock (s_pendingGate)
+            {
+                abandoned = s_pendingRequest;
+                s_pendingRequest = null;
+            }
+
+            abandoned?.Completion?.TrySetResult(MenuResult.Cancelled);
             Volatile.Write(ref s_lastMenuCompletedTick, Environment.TickCount64);
             Interlocked.Exchange(ref s_menuInFlight, 0);
             if (s_server is { HasExited: false })
             {
                 ArmIdleShutdownTimer();
-            }
-            lock (s_pendingGate)
-            {
-                s_pendingRequest = null;
             }
         }
     }
@@ -275,6 +299,26 @@ internal static class ShellContextMenuProxy
             request.ScreenY,
             request.RenameLabel);
         return fallback.Result;
+    }
+
+    internal static void Shutdown()
+    {
+        CancelOpenMenu();
+        if (s_serverGate.Wait(TimeSpan.FromMilliseconds(250)))
+        {
+            try
+            {
+                DisposeServer();
+            }
+            finally
+            {
+                s_serverGate.Release();
+            }
+        }
+        else
+        {
+            DisposeServer();
+        }
     }
 
     internal static void ShutdownIdleServerIfInactive()
@@ -1053,11 +1097,35 @@ internal static class ShellContextMenuProxy
             {
                 if (!_process.HasExited)
                 {
-                    _process.Kill(entireProcessTree: true);
+                    // Close stdin first so a healthy server wakes its STA event
+                    // loop, flushes any safe local clipboard data, and exits
+                    // cleanly before the hard-kill fallback runs.
+                    try
+                    {
+                        _process.StandardInput.Close();
+                    }
+                    catch
+                    {
+                    }
+
+                    if (!_process.WaitForExit(200) && !_process.HasExited)
+                    {
+                        _process.Kill(entireProcessTree: true);
+                    }
                 }
             }
             catch
             {
+                try
+                {
+                    if (!_process.HasExited)
+                    {
+                        _process.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                }
             }
 
             try

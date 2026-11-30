@@ -158,6 +158,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
 
     private bool _windows10Compatibility = true;
     private bool _nativeCornersSupported = true;
+    private int _visibleIndependentWindowCount;
 
     // Selection state.
     private string _theme = "System";
@@ -424,6 +425,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(MaterialSummaryText));
             OnPropertyChanged(nameof(ShowOpacitySlider));
             OnPropertyChanged(nameof(ShowMaterialIntensitySlider));
+            OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
         }
     }
 
@@ -480,6 +482,21 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     /// blank instead of showing a state the OS may not actually have.
     /// </summary>
     public bool ShowSystemTransparencyWarning => _transparencyEffectsEnabled == false;
+
+    public bool ShowMultiWindowAcrylicAdvisory =>
+        CompositorPressurePolicy.ShouldShowMultiWindowAcrylicAdvisory(
+            MaterialType,
+            WidgetBackgroundMode,
+            _visibleIndependentWindowCount,
+            supportsMica: !_windows10Compatibility);
+
+    public string MultiWindowAcrylicAdvisoryTitle =>
+        _localize("Display.Material.MultiWindowAcrylic.Title");
+
+    public string MultiWindowAcrylicAdvisoryMessage =>
+        _localize(_windows10Compatibility
+            ? "Display.Material.MultiWindowAcrylic.Win10Body"
+            : "Display.Material.MultiWindowAcrylic.Win11Body");
 
     public void UpdateSystemEffectStates(bool? transparencyEffectsEnabled)
     {
@@ -655,6 +672,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(HasCurrentBackgroundImage));
             OnPropertyChanged(nameof(BackgroundImageDescriptionText));
             OnPropertyChanged(nameof(MaterialSummaryText));
+            OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
             if (_isSyncingPresentation)
             {
                 return;
@@ -2045,15 +2063,19 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     public void UpdateHostEnvironment(
         bool windows10Compatibility,
         bool supportsNativeCorners,
-        string[] supportedMaterialKinds)
+        string[] supportedMaterialKinds,
+        int visibleIndependentWindowCount = 0)
     {
         _windows10Compatibility = windows10Compatibility;
         _nativeCornersSupported = supportsNativeCorners;
+        _visibleIndependentWindowCount = Math.Max(0, visibleIndependentWindowCount);
         _supportedMaterialKinds = supportedMaterialKinds;
         _cachedMaterialTypeNames = null;
         OnPropertyChanged(nameof(Windows10Compatibility));
         OnPropertyChanged(nameof(NativeCornersSupported));
         OnPropertyChanged(nameof(AvailableMaterialTypeOptions));
+        OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
+        OnPropertyChanged(nameof(MultiWindowAcrylicAdvisoryMessage));
     }
 
     /// <summary>
@@ -2172,6 +2194,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(MaterialTypeText));
         OnPropertyChanged(nameof(Windows10CompatibilityTitle));
         OnPropertyChanged(nameof(Windows10CompatibilityMessage));
+        OnPropertyChanged(nameof(MultiWindowAcrylicAdvisoryTitle));
+        OnPropertyChanged(nameof(MultiWindowAcrylicAdvisoryMessage));
         OnPropertyChanged(nameof(SystemTransparencyStatusText));
         OnPropertyChanged(nameof(AccentColorDescription));
         OnPropertyChanged(nameof(LayoutDensityText));

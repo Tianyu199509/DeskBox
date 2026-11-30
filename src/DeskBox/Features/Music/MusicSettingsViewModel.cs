@@ -1,3 +1,4 @@
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DeskBox.Contracts;
 using DeskBox.Models;
@@ -64,18 +65,23 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
 
     private readonly IFeatureWidgetsSettings _settings;
     private readonly Func<string, string> _localize;
+    private readonly Func<IReadOnlyList<DetectedPlayerLyricsCache>>? _detectLocalLyricsCaches;
     private bool _isSyncingPresentation;
     private string[]? _cachedDisplayModeNames;
     private string[]? _cachedSpectrumStyleNames;
     private string _displayMode = MusicDisplayModes.Auto;
     private string _spectrumStyle = MusicSpectrumStyles.Auto;
+    private DetectedLyricsPlayerKind[]? _lastAutoDetectedPlayers;
+    private bool _lastAutoDetectFoundNone;
 
     public MusicSettingsViewModel(
         IFeatureWidgetsSettings settings,
-        Func<string, string> localize)
+        Func<string, string> localize,
+        Func<IReadOnlyList<DetectedPlayerLyricsCache>>? detectLocalLyricsCaches = null)
     {
         _settings = settings;
         _localize = localize;
+        _detectLocalLyricsCaches = detectLocalLyricsCaches;
         SyncPresentation();
     }
 
@@ -142,6 +148,10 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
         if (!_isSyncingPresentation)
         {
             _settings.SetMusicLocalLyricsFolder(value);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                ClearAutoDetectStatus();
+            }
         }
 
         OnPropertyChanged(nameof(HasLocalLyricsFolder));
@@ -153,6 +163,75 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
     public string LocalLyricsFolderDisplayText => HasLocalLyricsFolder
         ? LocalLyricsFolder
         : _localize("Settings.Music.LocalLyricsFolder.Unset");
+
+    [ObservableProperty]
+    public partial string AutoDetectStatusText { get; set; } = string.Empty;
+
+    partial void OnAutoDetectStatusTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasAutoDetectStatusText));
+    }
+
+    public bool HasAutoDetectStatusText => !string.IsNullOrWhiteSpace(AutoDetectStatusText);
+
+    public int AutoDetectLocalLyricsFolders(
+        Func<IReadOnlyList<DetectedPlayerLyricsCache>>? detector = null)
+    {
+        IReadOnlyList<DetectedPlayerLyricsCache> detected =
+            detector?.Invoke() ?? _detectLocalLyricsCaches?.Invoke() ?? [];
+        if (detected.Count == 0)
+        {
+            _lastAutoDetectedPlayers = null;
+            _lastAutoDetectFoundNone = true;
+            AutoDetectStatusText = _localize("Settings.Music.LocalLyricsFolder.AutoDetect.None");
+            return 0;
+        }
+
+        string merged = LocalLyricsFolder;
+        var distinctPlayers = new List<DetectedLyricsPlayerKind>(3);
+        for (int i = 0; i < detected.Count; i++)
+        {
+            merged = LocalLyricsFolderList.Append(merged, detected[i].FolderPath);
+            if (!distinctPlayers.Contains(detected[i].Player))
+            {
+                distinctPlayers.Add(detected[i].Player);
+            }
+        }
+
+        LocalLyricsFolder = merged;
+        _lastAutoDetectedPlayers = distinctPlayers.ToArray();
+        _lastAutoDetectFoundNone = false;
+        AutoDetectStatusText = FormatDetectedPlayersStatus(_lastAutoDetectedPlayers);
+        return detected.Count;
+    }
+
+    public void ClearAutoDetectStatus()
+    {
+        _lastAutoDetectedPlayers = null;
+        _lastAutoDetectFoundNone = false;
+        AutoDetectStatusText = string.Empty;
+    }
+
+    private string FormatDetectedPlayersStatus(DetectedLyricsPlayerKind[] players)
+    {
+        var names = new string[players.Length];
+        for (int i = 0; i < players.Length; i++)
+        {
+            string key = players[i] switch
+            {
+                DetectedLyricsPlayerKind.QqMusic => "Settings.Music.LocalLyricsFolder.Player.QqMusic",
+                DetectedLyricsPlayerKind.KuGouMusic => "Settings.Music.LocalLyricsFolder.Player.KuGou",
+                _ => "Settings.Music.LocalLyricsFolder.Player.NetEase"
+            };
+            names[i] = _localize(key);
+        }
+
+        string joined = string.Join(" / ", names);
+        string template = _localize("Settings.Music.LocalLyricsFolder.AutoDetect.Found");
+        return template.Contains("{0}", StringComparison.Ordinal)
+            ? string.Format(CultureInfo.CurrentCulture, template, joined)
+            : $"{template} {joined}";
+    }
 
     public string DisplayMode
     {
@@ -206,6 +285,22 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
             {
                 _settings.SetMusicSpectrumStyle(value);
             }
+
+            OnPropertyChanged(nameof(IsSpectrumEnabled));
+        }
+    }
+
+    public bool IsSpectrumEnabled =>
+        !string.Equals(SpectrumStyle, MusicSpectrumStyles.Off, StringComparison.Ordinal);
+
+    [ObservableProperty]
+    public partial bool SpectrumLiveAudioCapture { get; set; } = false;
+
+    partial void OnSpectrumLiveAudioCaptureChanged(bool value)
+    {
+        if (!_isSyncingPresentation)
+        {
+            _settings.SetMusicSpectrumLiveAudioCapture(value);
         }
     }
 
@@ -239,6 +334,7 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
             EnableCoverHoverMotion = snapshot.EnableCoverHoverMotion;
             DisplayMode = snapshot.DisplayMode;
             SpectrumStyle = snapshot.SpectrumStyle;
+            SpectrumLiveAudioCapture = snapshot.SpectrumLiveAudioCapture;
             HideTimelineWhenUnavailable = snapshot.HideTimelineWhenUnavailable;
             ShowLyrics = snapshot.ShowLyrics;
             ShowCapsuleLyrics = snapshot.ShowCapsuleLyrics;
@@ -251,6 +347,11 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
 
         OnPropertyChanged(nameof(HasLocalLyricsFolder));
         OnPropertyChanged(nameof(LocalLyricsFolderDisplayText));
+        OnPropertyChanged(nameof(IsSpectrumEnabled));
+        if (!HasLocalLyricsFolder && _lastAutoDetectedPlayers is not null)
+        {
+            ClearAutoDetectStatus();
+        }
     }
 
     /// <summary>
@@ -272,6 +373,7 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
             SpectrumStyle = prevSpectrumStyle;
             OnPropertyChanged(nameof(DisplayMode));
             OnPropertyChanged(nameof(SpectrumStyle));
+            OnPropertyChanged(nameof(IsSpectrumEnabled));
         }
         finally
         {
@@ -279,5 +381,13 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(LocalLyricsFolderDisplayText));
+        if (_lastAutoDetectedPlayers is { Length: > 0 })
+        {
+            AutoDetectStatusText = FormatDetectedPlayersStatus(_lastAutoDetectedPlayers);
+        }
+        else if (_lastAutoDetectFoundNone)
+        {
+            AutoDetectStatusText = _localize("Settings.Music.LocalLyricsFolder.AutoDetect.None");
+        }
     }
 }

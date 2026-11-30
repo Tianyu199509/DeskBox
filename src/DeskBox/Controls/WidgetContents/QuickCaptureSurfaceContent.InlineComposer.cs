@@ -35,15 +35,30 @@ public sealed partial class QuickCaptureSurfaceContent
         _relativeTimestampTimer.Interval = TimeSpan.FromMinutes(1);
         _relativeTimestampTimer.IsRepeating = true;
         _relativeTimestampTimer.Tick += RelativeTimestampTimer_Tick;
+        ViewModel.Items.CollectionChanged += OnQuickCaptureItemsCollectionChanged;
         _localizationService.LanguageChanged += OnOptimizationLanguageChanged;
 
         UpdateOptimizationLocalizedChrome();
         ApplyMaterialPaletteSwatches();
     }
 
+    private void OnQuickCaptureItemsCollectionChanged(
+        object? sender,
+        System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        UpdateRelativeTimestampTimerState();
+    }
+
+    private bool ShouldRunRelativeTimestampTimer() =>
+        !_isDisposed &&
+        IsLoaded &&
+        _isWindowVisible &&
+        !_isCompactCollapsed &&
+        ViewModel.Items.Count > 0;
+
     private void StartRelativeTimestampTimer()
     {
-        if (!_isDisposed && IsLoaded && _isWindowVisible && !_isCompactCollapsed)
+        if (ShouldRunRelativeTimestampTimer())
         {
             _relativeTimestampTimer?.Start();
         }
@@ -60,7 +75,7 @@ public sealed partial class QuickCaptureSurfaceContent
 
     internal void UpdateRelativeTimestampTimerState(bool refreshNowIfActive = false)
     {
-        if (!_isDisposed && IsLoaded && _isWindowVisible && !_isCompactCollapsed)
+        if (ShouldRunRelativeTimestampTimer())
         {
             if (_relativeTimestampTimer is { IsRunning: false })
             {
@@ -80,6 +95,7 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void DisposeOptimizationResources()
     {
+        ViewModel.Items.CollectionChanged -= OnQuickCaptureItemsCollectionChanged;
         _localizationService.LanguageChanged -= OnOptimizationLanguageChanged;
         if (_relativeTimestampTimer is not null)
         {

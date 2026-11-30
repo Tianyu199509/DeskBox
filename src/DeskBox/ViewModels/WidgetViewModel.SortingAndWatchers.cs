@@ -588,9 +588,83 @@ public partial class WidgetViewModel
             _folderWatcher = new FolderWatcherService(_dispatcherQueue!);
             _folderWatcher.FolderChanged += OnFolderChanged;
             _folderWatcher.FolderIconChanged += OnFolderIconChanged;
+            _folderWatcher.WatchedRootRenamed += OnWatchedRootRenamed;
+            _folderWatcher.WatchedRootUnavailable += OnWatchedRootUnavailable;
         }
 
         return _folderWatcher;
+    }
+
+    private void OnWatchedRootRenamed(string oldWatchedPath, string newWatchedPath)
+    {
+        _ = HandleWatchedRootRenamedAsync(oldWatchedPath, newWatchedPath);
+    }
+
+    private void OnWatchedRootUnavailable(string unavailablePath)
+    {
+        _ = HandleWatchedRootUnavailableAsync(unavailablePath);
+    }
+
+    private async Task HandleWatchedRootRenamedAsync(string oldWatchedPath, string newWatchedPath)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        try
+        {
+            // Subfolder rename while navigated inside the widget: keep root intact and
+            // smoothly follow the renamed subfolder when it stays inside MappedFolderPath.
+            if (!IsAtMappedRoot &&
+                !string.IsNullOrWhiteSpace(MappedFolderPath) &&
+                DeskBox.Services.Storage.WidgetFolderIdentityService.ProbeLogicalDirectoryEntry(MappedFolderPath) ==
+                    DeskBox.Services.Storage.LogicalDirectoryEntryState.Present &&
+                FileService.TryIsPathUnderDirectoryResolved(newWatchedPath, GetMappedFolderTraversalPath(), out bool stillUnderRoot) &&
+                stillUnderRoot)
+            {
+                if (WidgetFileStackSettings.RebaseManagedFolderPaths(Config, oldWatchedPath, newWatchedPath))
+                {
+                    ApplyStackSettings();
+                    _settingsService.UpdateWidget(Config, notifySubscribers: false);
+                }
+
+                await NavigateToFolderAsync(newWatchedPath, allowWhenEmbeddedNavigationDisabled: true);
+                return;
+            }
+
+            if (ExternalRootFolderSignalHandler is { } handler)
+            {
+                await handler(Config.MappedFolderPath ?? oldWatchedPath, newWatchedPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FolderWatcher] External root rename handling failed for '{Config.Id}': {ex.Message}");
+        }
+    }
+
+    private async Task HandleWatchedRootUnavailableAsync(string unavailablePath)
+    {
+        if (_isDisposed || ExternalRootFolderSignalHandler is not { } handler)
+        {
+            return;
+        }
+
+        try
+        {
+            string? configuredPath = Config.MappedFolderPath;
+            if (!string.IsNullOrWhiteSpace(configuredPath) &&
+                DeskBox.Services.Storage.WidgetFolderIdentityService.ProbeLogicalDirectoryEntry(configuredPath) ==
+                    DeskBox.Services.Storage.LogicalDirectoryEntryState.Missing)
+            {
+                await handler(configuredPath, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FolderWatcher] External root unavailability check failed for '{Config.Id}': {ex.Message}");
+        }
     }
 
     private FolderWatcherService EnsurePublicFolderWatcher()

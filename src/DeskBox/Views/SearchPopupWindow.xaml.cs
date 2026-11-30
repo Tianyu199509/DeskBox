@@ -166,6 +166,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             _themeService.AppearanceChanged += OnThemeServiceAppearanceChanged;
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
+        _ = WindowWheelAndFocusGuard.Attach(this, _hwnd);
         _popupCloseWatcherProc = CallbackDepth.WrapSubclassProc(PopupCloseWatcherSubclassProc);
         _isPopupCloseWatcherInstalled = Win32Helper.SetWindowSubclass(
             _hwnd,
@@ -1000,7 +1001,10 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _isPopupInputActive = isActive;
         if (_backdropConfiguration is not null)
         {
-            _backdropConfiguration.IsInputActive = isActive;
+            // Keep the backdrop active even when the popup is deactivated so
+            // Thin Acrylic / Mica does not flash to the opaque FallbackColor (#202226)
+            // during deactivation or focus transitions (GH#560).
+            _backdropConfiguration.IsInputActive = true;
         }
 
         if (isActive)
@@ -1605,6 +1609,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         OpenSettingsLabel.Text = _localizationService.T("Search.Action.OpenSettings");
 
         ToolTipService.SetToolTip(ClearQueryButton, _localizationService.T("Common.Close"));
+        ToolTipService.SetToolTip(ClosePopupButton, _localizationService.T("Common.Close"));
         SortNameLabel.Text = _localizationService.T("Search.Sort.Name");
         SortTypeLabel.Text = _localizationService.T("Search.Sort.Type");
         SortSizeLabel.Text = _localizationService.T("Search.Sort.Size");
@@ -2691,6 +2696,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         UpdatePanelVisibility();
         SearchTextBox.Focus(FocusState.Programmatic);
     }
+
+    private void ClosePopupButton_Click(object sender, RoutedEventArgs e) => HidePopup();
 
     private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {

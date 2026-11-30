@@ -54,6 +54,19 @@ internal static class MemoryReclaimer
 
     internal static event Action? ReclaimCompleted;
 
+    internal static TimeSpan GetRemainingCooldown()
+    {
+        long lastCompletedTimestamp = Volatile.Read(ref s_lastCompletedTimestamp);
+        if (lastCompletedTimestamp == 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        TimeSpan elapsed = Stopwatch.GetElapsedTime(lastCompletedTimestamp);
+        TimeSpan cooldown = TimeSpan.FromSeconds(MinimumCooldownSeconds);
+        return elapsed < cooldown ? cooldown - elapsed : TimeSpan.Zero;
+    }
+
     internal static void NotifyReclaimCompletedForTesting()
     {
         Interlocked.Increment(ref s_completedReclaimEpoch);
@@ -194,14 +207,15 @@ internal static class MemoryReclaimer
         string detail)
     {
         long heapSizeBytes = GetHeapSizeBytes();
+        int collections = GC.CollectionCount(GC.MaxGeneration);
         return new MemoryReclaimResult(
             status,
-            GC.CollectionCount(GC.MaxGeneration),
-            GC.CollectionCount(GC.MaxGeneration),
+            collections,
+            collections,
             heapSizeBytes,
             heapSizeBytes,
-            GetPrivateBytes(),
-            GetPrivateBytes(),
+            0,
+            0,
             GetElapsedMilliseconds(startedTimestamp),
             detail);
     }

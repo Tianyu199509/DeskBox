@@ -1,3 +1,5 @@
+using DeskBox.Models;
+
 namespace DeskBox.Services;
 
 /// <summary>
@@ -73,6 +75,38 @@ internal static class MaterialCapabilityAdvisor
         {
             Interlocked.Exchange(ref _isRunning, 0);
         }
+    }
+
+    public static void WarnIfMultiWindowAcrylicLoad(
+        string? materialType,
+        string? backgroundMode,
+        int visibleIndependentWindowCount,
+        Action<string, string> showWarning)
+    {
+        bool supportsMica = WindowsCompatibilityService.SupportsMica;
+        if (!CompositorPressurePolicy.ShouldShowMultiWindowAcrylicAdvisory(
+                materialType,
+                backgroundMode,
+                visibleIndependentWindowCount,
+                supportsMica))
+        {
+            return;
+        }
+
+        if (!WarnOnce("multi-window-acrylic"))
+        {
+            return;
+        }
+
+        string bodyKey = supportsMica
+            ? "Display.Material.MultiWindowAcrylic.Win11Body"
+            : "Display.Material.MultiWindowAcrylic.Win10Body";
+        App.Log(
+            $"[Material] Multi-window Acrylic advisory triggered " +
+            $"visibleWindows={visibleIndependentWindowCount} supportsMica={supportsMica}");
+        showWarning(
+            "Display.Material.MultiWindowAcrylic.Title",
+            bodyKey);
     }
 
     private static bool WarnOnce(string cause)

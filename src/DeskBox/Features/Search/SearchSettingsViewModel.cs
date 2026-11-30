@@ -88,7 +88,7 @@ public sealed partial class SearchSettingsViewModel : ObservableObject, IDisposa
         {
             _settings.UpdatePreferences(change);
             RefreshState();
-            if (change.EverythingEnabled.HasValue) _ = RefreshAsync();
+            if (change.EverythingEnabled.HasValue || change.FileIndexProvider is not null) _ = RefreshAsync();
         }
         catch (Exception ex) { _reportError(ex); }
     }

@@ -43,6 +43,7 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
     private UIElement? _detachLongPressSource;
     private Microsoft.UI.Input.PointerPoint? _detachLongPressPoint;
     private Windows.Foundation.Point _detachLongPressStartPosition;
+    private uint? _detachLongPressPointerId;
     private CancellationTokenSource? _detachLongPressCancellation;
     private Storyboard? _detachHoldStoryboard;
     private bool _isDetachLongPressArmed;
@@ -172,7 +173,9 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         CancelWheelFeedback();
         StopAndClearStoryboard(ref _identityStoryboard);
         StopAndClearStoryboard(ref _interactionChromeStoryboard);
+        StopAndClearStoryboard(ref _detachHoldStoryboard);
         ExitFileDragStripFreeze();
+        ResetDragMotion();
     }
 
     internal void ReleaseVisualHandlers()
@@ -226,13 +229,17 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         CancelWheelFeedback();
         StopAndClearStoryboard(ref _identityStoryboard);
         StopAndClearStoryboard(ref _interactionChromeStoryboard);
+        StopAndClearStoryboard(ref _detachHoldStoryboard);
         ExitFileDragStripFreeze();
-        ClearTabs();
+        ClearTabs(force: true);
+        DisposeDragProxy();
+        ClosePicker();
         MemberInvoked = null;
         RemoveMemberRequested = null;
         DetachMemberRequested = null;
         DetachDragStarted = null;
         DetachDragCompleted = null;
+        DetachPreviewUpdated = null;
         ReorderRequested = null;
         DissolveRequested = null;
         PickerOpened = null;
@@ -249,6 +256,8 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
     public event EventHandler<WidgetGroupMemberEventArgs>? DetachDragStarted;
 
     public event EventHandler<WidgetGroupMemberEventArgs>? DetachDragCompleted;
+
+    public event EventHandler<WidgetGroupDetachPreviewEventArgs>? DetachPreviewUpdated;
 
     public event EventHandler<WidgetGroupReorderEventArgs>? ReorderRequested;
 
@@ -887,8 +896,14 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
             return;
         }
 
+        if (_detachLongPressPointerId is { } activePointerId &&
+            e.Pointer.PointerId != activePointerId)
+        {
+            return;
+        }
+
         Microsoft.UI.Input.PointerPoint point = e.GetCurrentPoint(source);
-        if (!point.Properties.IsLeftButtonPressed)
+        if (!IsPrimaryPointerPressed(point))
         {
             CancelDetachLongPress();
             return;
@@ -906,9 +921,11 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
             point.Position.X - _detachLongPressStartPosition.X;
         double deltaY =
             point.Position.Y - _detachLongPressStartPosition.Y;
-        double toleranceSquared =
-            DetachLongPressMovementTolerance *
-            DetachLongPressMovementTolerance;
+        double effectiveTolerance =
+            point.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch
+                ? Math.Max(DetachLongPressMovementTolerance, 10.0)
+                : DetachLongPressMovementTolerance;
+        double toleranceSquared = effectiveTolerance * effectiveTolerance;
         if ((deltaX * deltaX) + (deltaY * deltaY) > toleranceSquared)
         {
             CancelDetachLongPress();
@@ -919,7 +936,9 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         object sender,
         PointerRoutedEventArgs e)
     {
-        if (!_isStartingDetachDrag)
+        if (!_isStartingDetachDrag &&
+            (_detachLongPressPointerId is null ||
+             e.Pointer.PointerId == _detachLongPressPointerId))
         {
             CancelDetachLongPress();
         }
@@ -929,7 +948,9 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         object sender,
         PointerRoutedEventArgs e)
     {
-        if (!_isStartingDetachDrag)
+        if (!_isStartingDetachDrag &&
+            (_detachLongPressPointerId is null ||
+             e.Pointer.PointerId == _detachLongPressPointerId))
         {
             CancelDetachLongPress();
         }
@@ -939,7 +960,9 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         object sender,
         PointerRoutedEventArgs e)
     {
-        if (!_isStartingDetachDrag)
+        if (!_isStartingDetachDrag &&
+            (_detachLongPressPointerId is null ||
+             e.Pointer.PointerId == _detachLongPressPointerId))
         {
             CancelDetachLongPress(releasePointerCapture: false);
         }
@@ -958,7 +981,7 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         string? memberId =
             (source as FrameworkElement)?.Tag as string ??
             _presentation?.ActiveMemberId;
-        if (UsesTabs || !point.Properties.IsLeftButtonPressed ||
+        if (UsesTabs || !IsPrimaryPointerPressed(point) ||
             _isStartingDetachDrag ||
             _presentation is null ||
             _presentation.Members.Count < 2 ||
@@ -975,6 +998,7 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         CancelWheelFeedback();
         _pendingDetachMemberId = memberId;
         _detachLongPressSource = source;
+        _detachLongPressPointerId = e.Pointer.PointerId;
         _detachLongPressPoint = point;
         _detachLongPressStartPosition = point.Position;
         _detachLongPressCancellation = new CancellationTokenSource();
@@ -1128,6 +1152,7 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
         _detachLongPressCancellation?.Dispose();
         _detachLongPressCancellation = null;
         _detachLongPressSource = null;
+        _detachLongPressPointerId = null;
         _detachLongPressPoint = null;
         _pendingDetachMemberId = null;
         _isDetachLongPressArmed = false;

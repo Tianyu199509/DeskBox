@@ -1675,22 +1675,22 @@ internal static partial class ClipboardPlatformInterop
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         private static IntPtr ListenerWindowProc(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam)
         {
-            if (msg == WM_CLIPBOARDUPDATE &&
-                s_sessionsByWindow.TryGetValue(hWnd, out ListenerSession? session) &&
-                !session._disposed)
+            try
             {
-                try
+                if (msg == WM_CLIPBOARDUPDATE &&
+                    s_sessionsByWindow.TryGetValue(hWnd, out ListenerSession? session) &&
+                    !session._disposed)
                 {
                     session.OnClipboardUpdateMessage();
-                }
-                catch
-                {
+                    return IntPtr.Zero;
                 }
 
+                return DefWindowProcW(hWnd, msg, wParam, lParam);
+            }
+            catch
+            {
                 return IntPtr.Zero;
             }
-
-            return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
 
         public IntPtr LastExternalForegroundWindow => _lastExternalHwnd;

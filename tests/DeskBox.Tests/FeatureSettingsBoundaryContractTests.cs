@@ -90,7 +90,7 @@ public sealed class FeatureSettingsBoundaryContractTests
         // file-item path tooltips) writes through
         // FileDisplaySettingsCoordinator.
         Regex fileDisplayWrite = new(
-            @"\b(?:_settingsService\s*\.\s*Settings|settings)\s*\.\s*(?:FileWidget\s*\.\s*)?(?:ShowFileExtensions|HideShortcutExtensionWhenShowingFileExtensions|HideShortcutArrowOverlay|ShowImageFilesAsIcons|ShowListItemDetails|ShowFileItemPathTooltips)\s*=(?!=)");
+            @"\b(?:_settingsService\s*\.\s*Settings|settings)\s*\.\s*(?:FileWidget\s*\.\s*)?(?:ShowFileExtensions|HideShortcutExtensionWhenShowingFileExtensions|HideShortcutArrowOverlay|ShowImageFilesAsIcons|ShowListItemDetails|ShowFileItemPathTooltips|ShowFileWidgetScrollBar)\s*=(?!=)");
         // Batch 36: the file-stack section (stack master switch, auto-stacking,
         // grouping mode plus the custom-rule collection, auto-stack threshold,
         // stack ordering, open mode, popover layout/style and the unmatched-file

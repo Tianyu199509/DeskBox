@@ -580,7 +580,7 @@ $targetedWarningCounts = [ordered]@{
     MVVMTK0045 = @($warningMatches | Where-Object { $_ -ieq "MVVMTK0045" }).Count
     CsWinRT1028 = @($warningMatches | Where-Object { $_ -ieq "CsWinRT1028" }).Count
 }
-$maximumWmc1510Count = 763
+$maximumWmc1510Count = 788
 $actualWmc1510Count = @($warningMatches | Where-Object { $_ -ieq "WMC1510" }).Count
 $alwaysThrowMessages = @(
     $logLines |

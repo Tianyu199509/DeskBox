@@ -885,7 +885,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
             var folderBounds = new Rect(0, 0, FolderOverlayCard.ActualWidth, FolderOverlayCard.ActualHeight);
             CancelOverlayDrag();
 
-            if (!folderBounds.Contains(pointInFolderCard) && popupBounds.Contains(pointInRoot))
+            if (!folderBounds.Contains(pointInFolderCard))
             {
                 bool removed = _viewModel.RemoveRecommendationFromFolder(
                     openFolderId,

@@ -364,16 +364,71 @@ internal static class ChannelCoexistenceService
     internal static string GetStoreDurableDataRoot(string userProfilePath) =>
         Path.GetFullPath(Path.Combine(
             userProfilePath,
+            DeskBoxDataPathService.StoreDurableRootDirectoryName));
+
+    internal static string GetLegacyStoreDurableDataRoot(string userProfilePath) =>
+        Path.GetFullPath(Path.Combine(
+            userProfilePath,
             "DeskBox",
-            DeskBoxDataPathService.StoreDurableSubdirectoryName));
+            DeskBoxDataPathService.LegacyStoreDurableSubdirectoryName));
 
     internal static string GetSiblingDataRoot(
         bool isCurrentMicrosoftStore,
         string localAppDataPath,
-        string userProfilePath) =>
-        isCurrentMicrosoftStore
+        string userProfilePath)
+    {
+        foreach (string candidate in GetCandidateSiblingDataRoots(isCurrentMicrosoftStore, localAppDataPath, userProfilePath))
+        {
+            if (File.Exists(Path.Combine(candidate, "data", "settings.json")))
+            {
+                return candidate;
+            }
+        }
+
+        return isCurrentMicrosoftStore
             ? GetDirectDataRoot(localAppDataPath)
             : GetStoreDurableDataRoot(userProfilePath);
+    }
+
+    internal static IReadOnlyList<string> GetCandidateSiblingDataRoots(
+        bool isCurrentMicrosoftStore,
+        string localAppDataPath,
+        string userProfilePath)
+    {
+        var roots = new List<string>(3);
+        void AddUnique(string? path)
+        {
+            if (!string.IsNullOrWhiteSpace(path) &&
+                !roots.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                roots.Add(path);
+            }
+        }
+
+        if (isCurrentMicrosoftStore)
+        {
+            string defaultDirect = GetDirectDataRoot(localAppDataPath);
+            AddUnique(AppDataRootBootstrapStore.TryPeekCustomRootFromAnchor(
+                defaultDirect,
+                isMicrosoftStore: false,
+                localAppDataPath,
+                userProfilePath));
+            AddUnique(defaultDirect);
+        }
+        else
+        {
+            string defaultStore = GetStoreDurableDataRoot(userProfilePath);
+            AddUnique(AppDataRootBootstrapStore.TryPeekCustomRootFromAnchor(
+                defaultStore,
+                isMicrosoftStore: true,
+                localAppDataPath,
+                userProfilePath));
+            AddUnique(defaultStore);
+            AddUnique(GetLegacyStoreDurableDataRoot(userProfilePath));
+        }
+
+        return roots;
+    }
 
     internal static ChannelCoexistenceState DetectOtherChannelInstalled(
         bool isCurrentMicrosoftStore,
@@ -507,11 +562,16 @@ internal static class ChannelCoexistenceService
             return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
-        string siblingRoot = GetSiblingDataRoot(
-            effectivePaths.IsMicrosoftStoreRoot,
-            localAppData,
-            userProfile);
-        return ReadActiveManagedFolderPathsFromDataRoot(siblingRoot);
+        var combined = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string siblingRoot in GetCandidateSiblingDataRoots(
+                     effectivePaths.IsMicrosoftStoreRoot,
+                     localAppData,
+                     userProfile))
+        {
+            combined.UnionWith(ReadActiveManagedFolderPathsFromDataRoot(siblingRoot));
+        }
+
+        return combined;
     }
 
     internal static HashSet<string> ReadActiveManagedFolderPathsFromDataRoot(string siblingRootPath)

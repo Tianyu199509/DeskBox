@@ -427,7 +427,8 @@ public sealed class CustomWidgetDevToolboxTests
     {
         CustomWidgetTemplateBundle bundle =
             CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.DevToolboxTemplateId);
-        Assert.False(bundle.Locales.IsEmpty);
+        Assert.NotNull(bundle.Locales);
+        Assert.False(bundle.Locales!.IsEmpty);
 
         CustomWidgetManifest rawParsed = CustomWidgetManifestParser.Parse(bundle.ManifestJson).Manifest!;
         Assert.Empty(rawParsed.I18n);
@@ -453,7 +454,7 @@ public sealed class CustomWidgetDevToolboxTests
         string[] expectedLocales =
         [
             "ar-SA", "bn-BD", "de-DE", "en-US", "es-ES", "fr-FR", "hi-IN",
-            "ja-JP", "ko-KR", "pt-BR", "ru-RU", "zh-CN", "zh-TW"
+            "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW"
         ];
         Assert.Equal(
             expectedLocales.OrderBy(l => l, StringComparer.Ordinal),
@@ -886,7 +887,7 @@ public sealed class CustomWidgetDevToolboxTests
         string[] locales =
         [
             "ar-SA", "bn-BD", "de-DE", "en-US", "es-ES", "fr-FR", "hi-IN",
-            "ja-JP", "ko-KR", "pt-BR", "ru-RU", "zh-CN", "zh-TW"
+            "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW"
         ];
         string[] requiredKeys =
         [

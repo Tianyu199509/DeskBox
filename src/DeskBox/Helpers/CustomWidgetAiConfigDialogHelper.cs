@@ -32,6 +32,8 @@ public static class CustomWidgetAiConfigDialogHelper
         using var pasteProbeCtsBox = new OpCancellationHolder();
         bool syncingProviderFields = false;
         IReadOnlyList<string>? stagedFetchedModels = null;
+        IReadOnlyList<string>? stagedDiscoveredVisionModels = null;
+        bool hasStagedDiscoveredVisionModels = false;
         int lastPasswordLength = 0;
         string lastPasswordValue = string.Empty;
         Brush ResolveThemeBrush(string key) => ResolveThemeBrushFor(key, requestedTheme);
@@ -209,6 +211,23 @@ public static class CustomWidgetAiConfigDialogHelper
         advancedStack.Children.Add(contextWindowCombo);
         advancedStack.Children.Add(contextWindowHintText);
 
+        var visionSupportCombo = new ComboBox
+        {
+            Header = form.GetVisionSupportLabel(),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        AutomationProperties.SetName(visionSupportCombo, form.GetVisionSupportLabel());
+        var visionSupportHintText = new TextBlock
+        {
+            Text = form.GetVisionSupportDescription(),
+            FontSize = 11.5,
+            Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, -4, 0, 0)
+        };
+        advancedStack.Children.Add(visionSupportCombo);
+        advancedStack.Children.Add(visionSupportHintText);
+
         var endpointBox = new TextBox
         {
             Header = T("CustomWidget.AiConfig.EndpointOptionalHeader"),
@@ -303,6 +322,8 @@ public static class CustomWidgetAiConfigDialogHelper
                 CustomWidgetAiProviderPreset preset = CustomWidgetAiGeneratorService.FindProviderPreset(providerId);
                 AiProviderCredentialEntry? existing = CustomWidgetAiCredentialStore.Shared.Get(preset.Id);
                 stagedFetchedModels = existing?.FetchedModels;
+                stagedDiscoveredVisionModels = existing?.DiscoveredVisionModels;
+                hasStagedDiscoveredVisionModels = false;
                 bool isCustomProvider = string.Equals(preset.Id, CustomWidgetAiGeneratorService.CustomProviderId, StringComparison.OrdinalIgnoreCase);
 
                 keyBox.Password = existing?.ApiKey ?? string.Empty;
@@ -333,6 +354,9 @@ public static class CustomWidgetAiConfigDialogHelper
                 form.PopulateContextWindowCombo(contextWindowCombo, contextMode);
                 contextWindowHintText.Text = form.BuildContextWindowDescription(resolved);
 
+                AiVisionSupportMode visionMode = DeskBoxAiService.ParseVisionSupportMode(existing?.VisionSupportMode);
+                form.PopulateVisionSupportCombo(visionSupportCombo, visionMode);
+
                 endpointBox.Header = T(isCustomProvider ? "CustomWidget.Studio.KeyDialog.EndpointHeader" : "CustomWidget.AiConfig.EndpointOptionalHeader");
                 endpointBox.PlaceholderText = form.ResolveEndpointPlaceholder(preset, existing);
                 endpointBox.Text = existing?.CustomEndpoint ?? string.Empty;
@@ -342,7 +366,8 @@ public static class CustomWidgetAiConfigDialogHelper
                                               isCustomProvider ||
                                               !string.IsNullOrWhiteSpace(existing?.CustomEndpoint) ||
                                               (!hideThinkingOption && resolved.ThinkingMode != AiThinkingMode.Auto) ||
-                                              contextMode != AiContextWindowMode.Auto;
+                                              contextMode != AiContextWindowMode.Auto ||
+                                              visionMode != AiVisionSupportMode.Auto;
 
                 bool isConfigured = DeskBoxAiService.IsProviderConfigured(preset, existing);
                 dialog.PrimaryButtonText = T(preset.RequiresApiKey || isConfigured ? "Common.Save" : "CustomWidget.AiConfig.EnableLocalButton");
@@ -434,6 +459,8 @@ public static class CustomWidgetAiConfigDialogHelper
             if (!syncingProviderFields)
             {
                 stagedFetchedModels = null;
+                stagedDiscoveredVisionModels = null;
+                hasStagedDiscoveredVisionModels = false;
             }
             UpdateEndpointPreview();
         };
@@ -607,6 +634,8 @@ public static class CustomWidgetAiConfigDialogHelper
                 if (listResult.Success && listResult.Models.Count > 0)
                 {
                     stagedFetchedModels = CustomWidgetAiCredentialStore.NormalizeModelCatalog(listResult.Models) ?? listResult.Models;
+                    stagedDiscoveredVisionModels = CustomWidgetAiCredentialStore.NormalizeModelCatalog(listResult.DiscoveredVisionModels);
+                    hasStagedDiscoveredVisionModels = true;
                     string currentModel = AiProviderConfigFormController.ReadModelComboText(modelCombo, preset, stagedFetchedModels);
                     string chosen = stagedFetchedModels.FirstOrDefault(
                         m => string.Equals(m, currentModel, StringComparison.OrdinalIgnoreCase)) ?? stagedFetchedModels[0];
@@ -681,7 +710,10 @@ public static class CustomWidgetAiConfigDialogHelper
                 AiProviderConfigFormController.ReadModelComboText(modelCombo, finalPreset, stagedFetchedModels),
                 rawThinkingWire,
                 AiProviderConfigFormController.ReadContextWindowWire(contextWindowCombo),
-                stagedFetchedModels);
+                stagedFetchedModels,
+                AiProviderConfigFormController.ReadVisionSupportWire(visionSupportCombo),
+                stagedDiscoveredVisionModels,
+                hasStagedDiscoveredVisionModels);
             return finalPreset.Id;
         }
 

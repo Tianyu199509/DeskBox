@@ -548,25 +548,25 @@ public sealed partial class QuickCaptureWidgetViewModel
 
     public async Task MovePinnedItemAsync(QuickCaptureItemViewModel item, int direction)
     {
-        if (SelectedView != QuickCaptureViewMode.Pinned || HasSearchText)
+        if (SelectedView != QuickCaptureViewMode.Pinned || HasSearchText || ShowArchived)
         {
             return;
         }
 
-        await _quickCaptureService.MovePinnedItemAsync(item.Id, direction);
+        await _quickCaptureService.MovePinnedItemAsync(item.Id, direction, ActiveTagFilter);
     }
 
     public Task<bool> MovePinnedItemToIndexAsync(QuickCaptureItemViewModel item, int targetIndex)
     {
-        return SelectedView == QuickCaptureViewMode.Pinned && !HasSearchText
-            ? _quickCaptureService.MovePinnedItemToIndexAsync(item.Id, targetIndex)
+        return SelectedView == QuickCaptureViewMode.Pinned && !HasSearchText && !ShowArchived
+            ? _quickCaptureService.MovePinnedItemToIndexAsync(item.Id, targetIndex, ActiveTagFilter)
             : Task.FromResult(false);
     }
 
     public Task<bool> MoveItemAsync(QuickCaptureItemViewModel item, int targetIndex)
     {
-        return SelectedView == QuickCaptureViewMode.Records && !HasSearchText
-            ? _quickCaptureService.MoveItemAsync(item.Id, targetIndex)
+        return SelectedView == QuickCaptureViewMode.Records && !HasSearchText && !ShowArchived
+            ? _quickCaptureService.MoveItemAsync(item.Id, targetIndex, ActiveTagFilter)
             : Task.FromResult(false);
     }
 

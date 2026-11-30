@@ -181,19 +181,52 @@ public sealed class DesktopBlankHitTestTests
     }
 
     [Fact]
-    public void HitTest_ValidatesListViewIdentityBeforeCrossProcessMemory()
+    public void HitTest_ValidatesListViewIdentityBeforeAccessibilityProbe()
     {
         string source = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Services/DesktopBlankHitTest.cs"));
         int seamCall = source.IndexOf(
             "IsShellDesktopListView(listView)",
             StringComparison.Ordinal);
-        int openProcess = source.IndexOf(
-            "RemoteProcessMemoryNativeMethods.OpenProcess",
+        int interopCall = source.IndexOf(
+            "DesktopListViewAccessibilityInterop.TryHitTestBlankListView",
             StringComparison.Ordinal);
 
         Assert.True(seamCall >= 0);
-        Assert.True(openProcess > seamCall);
+        Assert.True(interopCall > seamCall);
+        Assert.DoesNotContain("RemoteProcessMemoryNativeMethods", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("VirtualAllocEx", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("WriteProcessMemory", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("ReadProcessMemory", source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, 3, 0, true)]          // S_OK + VT_I4 + CHILDID_SELF -> blank list-view background
+    [InlineData(0, 3, 1, false)]         // S_OK + VT_I4 + child index 1 -> desktop icon
+    [InlineData(0, 9, 0, false)]         // S_OK + VT_DISPATCH -> child accessible object (icon/control)
+    [InlineData(1, 3, 0, false)]         // S_FALSE -> miss / off-window
+    [InlineData(-2147467259, 3, 0, false)] // E_FAIL -> fail closed
+    public void AccessibilityHitTestResult_OnlyTreatsChildIdSelfWithVtI4AsBlank(
+        int hresult,
+        ushort variantType,
+        int childId,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            DeskBox.Platform.DesktopListViewAccessibilityInterop.IsBlankHitTestResult(
+                hresult,
+                variantType,
+                childId));
+    }
+
+    [Fact]
+    public void AccessibilityHitTest_FailsClosedForZeroWindowHandle()
+    {
+        Assert.False(DeskBox.Platform.DesktopListViewAccessibilityInterop.TryHitTestBlankListView(
+            IntPtr.Zero,
+            0,
+            0));
     }
 
     private static IntPtr CreateTopLevelWindow(string className)

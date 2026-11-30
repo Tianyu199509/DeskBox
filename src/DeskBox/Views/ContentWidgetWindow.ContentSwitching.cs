@@ -71,6 +71,9 @@ public sealed partial class ContentWidgetWindow
             cancellationToken);
     }
 
+    internal void FastForwardContentSwitchAnimation() =>
+        ContentWidgetShell.FastForwardActiveContentTransition();
+
     private void ApplyMemberContext(
         WidgetConfig config,
         WidgetContentDescriptor descriptor,
@@ -87,8 +90,14 @@ public sealed partial class ContentWidgetWindow
 
         WidgetEditorPopoverWindow.ClosePopoversForOwner(HWnd);
         ContentWidgetShell.ClearFeedback();
+        _nativeFileDropItemTarget = null;
+        _nativeFileDropLaunchTarget = null;
+        _nativeCustomRecycleBinHovered = false;
+        _pendingNativeDragPointerFrame = null;
+        Interlocked.Increment(ref _nativeFileDropPointerGeneration);
         _config = config;
         _descriptor = descriptor;
+        SynchronizeCompactStateAfterMemberSwitch();
         Diagnostics.SetWidgetContext(config);
         _titleViewModel.SetConfig(config);
         ApplyTitleIdentity(config, descriptor, content);
@@ -344,7 +353,10 @@ public sealed partial class ContentWidgetWindow
             return 0;
         }
 
-        ContentWidgetShell.ClearCompactBitmaps();
+        if (!Visible)
+        {
+            ContentWidgetShell.ClearCompactBitmaps();
+        }
         return HibernateDetachedInactiveGroupContents(evictIdleAdapters);
     }
 
@@ -528,10 +540,10 @@ public sealed partial class ContentWidgetWindow
                     origin,
                     forward);
                 await _owner.AnimateContentSwitchAsync(
+                    !cancellationToken.IsCancellationRequested &&
                     origin is not WidgetGroupSwitchOrigin.Programmatic,
                     forward,
-                    cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
+                    CancellationToken.None);
                 _hostTransition.Complete();
                 // The persistent group HWND never changes, so a pointer that
                 // stayed over the capsule will not naturally enter the newly

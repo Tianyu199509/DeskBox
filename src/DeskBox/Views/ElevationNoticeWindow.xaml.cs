@@ -66,6 +66,7 @@ public sealed partial class ElevationNoticeWindow : Window
 
     private readonly AppWindow _appWindow;
     private readonly IntPtr _hWnd;
+    private readonly WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     private bool _exitStarted;
 
     /// <summary>
@@ -117,6 +118,7 @@ public sealed partial class ElevationNoticeWindow : Window
         InitializeComponent();
 
         _hWnd = WindowNative.GetWindowHandle(this);
+        _wheelAndFocusGuard = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => Content as FrameworkElement);
         if (themeService is not null)
         {
             themeService.TrackWindow(this);
@@ -180,7 +182,11 @@ public sealed partial class ElevationNoticeWindow : Window
         }
 
         ResizeAndCenterForDisplay(windowId);
-        Closed += (_, _) => SystemBackdrop = null;
+        Closed += (_, _) =>
+        {
+            _wheelAndFocusGuard?.Dispose();
+            SystemBackdrop = null;
+        };
     }
 
     private void ConfigureFullyElevated(
@@ -266,10 +272,14 @@ public sealed partial class ElevationNoticeWindow : Window
                 Environment.NewLine + Environment.NewLine,
                 localizationService.T("Startup.FullyElevatedNotice.StepSecpol"),
                 localizationService.T("Startup.FullyElevatedNotice.StepRegistry"),
-                localizationService.T("Startup.FullyElevatedNotice.StepAlternateAccount"));
+                localizationService.T("Startup.FullyElevatedNotice.StepAlternateAccount"),
+                localizationService.T("Settings.DragDropPermission.MouseWheelUipiHint"));
         }
 
-        return localizationService.T("Startup.FullyElevatedNotice.StepAlternateAccount");
+        return string.Join(
+            Environment.NewLine + Environment.NewLine,
+            localizationService.T("Startup.FullyElevatedNotice.StepAlternateAccount"),
+            localizationService.T("Settings.DragDropPermission.MouseWheelUipiHint"));
     }
 
     private async void ExitButton_Click(object sender, RoutedEventArgs e)

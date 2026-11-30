@@ -68,6 +68,25 @@
                     Toggled="AutoOrganizationEntryToggle_Toggled"
                     svc:Localized.AutomationNameKey="DesktopOrganization.Auto.Title" />
             </toolkit:SettingsCard>
+
+            <toolkit:SettingsCard
+                x:Name="ShortcutAutoUpdateCard"
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="DesktopOrganization.ShortcutAutoUpdate.Title"
+                svc:Localized.DescriptionKey="DesktopOrganization.ShortcutAutoUpdate.Description"
+                svc:InfoTip.TitleKey="DesktopOrganization.ShortcutAutoUpdate.InfoTip.Title"
+                svc:InfoTip.BodyKey="DesktopOrganization.ShortcutAutoUpdate.InfoTip.Description">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE71B;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    x:Name="ShortcutAutoUpdateToggle"
+                    MinWidth="0"
+                    OffContent=""
+                    OnContent=""
+                    Toggled="ShortcutAutoUpdateToggle_Toggled"
+                    svc:Localized.AutomationNameKey="DesktopOrganization.ShortcutAutoUpdate.Title" />
+            </toolkit:SettingsCard>
         </StackPanel>
 
         <!-- Level 2: Dedicated Auto-Organization & Rules Subpage (zero 3rd-level hops) -->

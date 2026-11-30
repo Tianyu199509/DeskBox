@@ -44,7 +44,7 @@ public sealed class CustomWidgetAgentStudioTests
                 bundle.Locales);
             Assert.NotNull(result.Manifest);
             Assert.Empty(result.Diagnostics);
-            Assert.Equal(13, result.Manifest!.I18n.Count);
+            Assert.Equal(14, result.Manifest!.I18n.Count);
             Assert.NotEmpty(result.Manifest.Settings);
         }
 
@@ -780,7 +780,7 @@ public sealed class CustomWidgetAgentStudioTests
 
             string resolvedOfficial = await officialStore.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
             CustomWidgetManifest upgradedManifest = CustomWidgetManifestParser.Parse(resolvedOfficial).Manifest!;
-            Assert.Equal("1.0.0", upgradedManifest.Version);
+            Assert.Equal("1.0.1", upgradedManifest.Version);
             Assert.Equal(CustomWidgetOriginKinds.Official, upgradedManifest.Origin);
             Assert.False(upgradedManifest.IsCustomized);
             Assert.Equal("running", (await officialStore.LoadAsync()).State["status"]);
@@ -1480,7 +1480,8 @@ public sealed class CustomWidgetAgentStudioTests
         {
             CustomWidgetTemplateBundle bundle = CustomWidgetTemplates.GetTemplateBundle(templateId);
             Assert.DoesNotContain("\"i18n\"", bundle.ManifestJson, StringComparison.Ordinal);
-            Assert.False(bundle.Locales.IsEmpty);
+            Assert.NotNull(bundle.Locales);
+            Assert.False(bundle.Locales!.IsEmpty);
 
             CustomWidgetManifest rawParsed = CustomWidgetManifestParser.Parse(bundle.ManifestJson).Manifest!;
             Assert.Empty(rawParsed.I18n);
@@ -1493,7 +1494,7 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.Empty(validated.Diagnostics);
 
             CustomWidgetManifest manifest = validated.Manifest!;
-            Assert.Equal(13, manifest.I18n.Count);
+            Assert.Equal(14, manifest.I18n.Count);
             Assert.Contains("en-US", manifest.I18n.Keys);
             Assert.Contains("zh-CN", manifest.I18n.Keys);
 
@@ -3004,7 +3005,8 @@ public sealed class CustomWidgetAgentStudioTests
     {
         CustomWidgetTemplateBundle bundle =
             CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.AgentHudTemplateId);
-        Assert.False(bundle.Locales.IsEmpty);
+        Assert.NotNull(bundle.Locales);
+        Assert.False(bundle.Locales!.IsEmpty);
         Assert.False(string.IsNullOrWhiteSpace(bundle.LogicJs));
 
         CustomWidgetWorkspaceValidationResult validation = CustomWidgetScriptValidator.ValidateWorkspaceBundle(

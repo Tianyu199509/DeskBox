@@ -113,7 +113,15 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 }
                 else if (_session.Page == StudioPage.Preview)
                 {
-                    _shell.StageViewport.ShowPreviewPage(justLoaded: false);
+                    if (_shell.StageViewport.CanMountOrUpdatePreviewInPlace)
+                    {
+                        _shell.ComposerBuilder.RefreshActiveComposerCapabilityChrome();
+                        _shell.ChatPanel.RefreshInPlaceGenerationChrome(refreshStream: false);
+                    }
+                    else
+                    {
+                        _shell.StageViewport.ShowPreviewPage(justLoaded: false);
+                    }
                 }
             }
         }
@@ -169,8 +177,33 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                     AiThinkingMode.Disabled => "CustomWidget.AiConfig.ThinkingDisabledShort",
                     _ => "CustomWidget.AiConfig.ThinkingAutoShort"
                 });
+                bool supportsVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(resolved.Preset.Id, resolved.Model).SupportsVision;
                 string fullTip = $"{resolved.Preset.DisplayName} · {resolved.Model} · {_loc.T("CustomWidget.AiConfig.ThinkingHeader")}: {thinkingTipShort}";
-                button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
+                if (supportsVision)
+                {
+                    fullTip = $"{fullTip} · {_loc.T("CustomWidget.AiConfig.VisionBadgeTooltip")}";
+                    var contentRow = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 5,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    contentRow.Children.Add(StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel));
+                    var visionBadge = new FontIcon
+                    {
+                        Glyph = "\uE8B9",
+                        FontSize = 11,
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    ToolTipService.SetToolTip(visionBadge, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
+                    contentRow.Children.Add(visionBadge);
+                    button.Content = contentRow;
+                }
+                else
+                {
+                    button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
+                }
                 ToolTipService.SetToolTip(button, fullTip);
                 AutomationProperties.SetName(button, fullTip);
             }
@@ -260,12 +293,17 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         CustomWidgetAiProviderPreset captured = provider;
                         bool isActive = string.Equals(captured.Id, activeDirectId, StringComparison.OrdinalIgnoreCase);
                         ResolvedAiInvocation provResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(captured.Id);
+                        bool provVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(captured.Id, provResolved.Model).SupportsVision;
                         var item = new ToggleMenuFlyoutItem
                         {
                             Text = $"{captured.DisplayName} ({provResolved.Model})",
                             IsChecked = isActive,
-                            Icon = new FontIcon { Glyph = "\uE945" }
+                            Icon = new FontIcon { Glyph = provVision ? "\uE8B9" : "\uE945" }
                         };
+                        if (provVision)
+                        {
+                            ToolTipService.SetToolTip(item, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
+                        }
                         item.Click += (_, _) =>
                         {
                             _prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
@@ -290,7 +328,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         {
                             if (seenModels.Add(m))
                             {
-                                AddModelChoiceItem(modelSub, activePreset, m, activeResolved.Model, NotifyChannelSelectorsRefresh);
+                                AddModelChoiceItem(modelSub, activePreset, m, activeResolved.Model, _loc, NotifyChannelSelectorsRefresh);
                             }
                         }
                         modelSub.Items.Add(new MenuFlyoutSeparator());
@@ -394,6 +432,49 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                             thinkingSub.Items.Add(thinkingRadio);
                         }
                         flyout.Items.Add(thinkingSub);
+
+                        AiVisionSupportMode currentVisionMode = CustomWidgetAiGeneratorService.ParseVisionSupportMode(thinkingCred?.VisionSupportMode);
+                        string currentVisionLabel = _loc.T(currentVisionMode switch
+                        {
+                            AiVisionSupportMode.Supported => "CustomWidget.AiConfig.VisionSupported",
+                            AiVisionSupportMode.Unsupported => "CustomWidget.AiConfig.VisionUnsupported",
+                            _ => "CustomWidget.AiConfig.VisionAuto"
+                        });
+                        var visionSub = new MenuFlyoutSubItem
+                        {
+                            Text = _loc.Format("CustomWidget.Workshop.Composer.VisionMenu", currentVisionLabel),
+                            Icon = new FontIcon { Glyph = "\uE8B9" }
+                        };
+                        ToolTipService.SetToolTip(visionSub, _loc.T("CustomWidget.AiConfig.VisionSupportDesc"));
+                        (AiVisionSupportMode Mode, string LabelKey)[] visionChoices =
+                        [
+                            (AiVisionSupportMode.Auto, "CustomWidget.AiConfig.VisionAuto"),
+                            (AiVisionSupportMode.Supported, "CustomWidget.AiConfig.VisionSupported"),
+                            (AiVisionSupportMode.Unsupported, "CustomWidget.AiConfig.VisionUnsupported")
+                        ];
+                        foreach ((AiVisionSupportMode vMode, string vLabelKey) in visionChoices)
+                        {
+                            AiVisionSupportMode capturedVisionMode = vMode;
+                            var visionRadio = new RadioMenuFlyoutItem
+                            {
+                                GroupName = "StudioVisionModeGroup",
+                                Text = _loc.T(vLabelKey),
+                                IsChecked = currentVisionMode == capturedVisionMode
+                            };
+                            visionRadio.Click += (_, _) =>
+                            {
+                                AiProviderCredentialEntry? latest = CustomWidgetAiCredentialStore.Shared.Get(activePreset.Id);
+                                AiProviderCredentialEntry updated = StudioReferenceImageStripBuilder.BuildVisionModeUpdatedEntry(
+                                    activePreset.Id,
+                                    latest,
+                                    capturedVisionMode,
+                                    _loc.CurrentCultureName);
+                                CustomWidgetAiCredentialStore.Shared.Upsert(updated);
+                                NotifyChannelSelectorsRefresh();
+                            };
+                            visionSub.Items.Add(visionRadio);
+                        }
+                        flyout.Items.Add(visionSub);
                     }
                 }
                 else
@@ -546,13 +627,20 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         CustomWidgetAiProviderPreset preset,
         string modelId,
         string activeModelId,
+        LocalizationService loc,
         Action refreshLabel)
     {
+        bool supportsVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(preset.Id, modelId).SupportsVision;
         var item = new ToggleMenuFlyoutItem
         {
             Text = modelId,
             IsChecked = string.Equals(modelId, activeModelId, StringComparison.OrdinalIgnoreCase)
         };
+        if (supportsVision)
+        {
+            item.Icon = new FontIcon { Glyph = "\uE8B9" };
+            ToolTipService.SetToolTip(item, loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
+        }
         item.Click += (_, _) =>
         {
             CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(preset.Id, customModel: modelId);

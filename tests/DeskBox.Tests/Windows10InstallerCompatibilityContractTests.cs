@@ -18,7 +18,8 @@ public sealed class Windows10InstallerCompatibilityContractTests
         "arabic",
         "bengali",
         "russian",
-        "korean"
+        "korean",
+        "turkish"
     ];
 
     [Theory]

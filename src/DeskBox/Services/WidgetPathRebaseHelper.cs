@@ -37,7 +37,7 @@ public static class WidgetPathRebaseHelper
             return false;
         }
 
-        if (string.Equals(oldRoot, newRoot, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(oldRoot, newRoot, StringComparison.Ordinal))
         {
             return false;
         }

@@ -63,7 +63,7 @@ DeskBox 基于 C#、WinUI 3、.NET 10 Native AOT 与 Rust 原生层构建，在�
 
 - **零 WebView 原生声明式引擎**：基于扁平元素图（`manifest.json`）渲染原生 WinUI 3 桌面组件，彻底摆脱 WebView 常驻内存开销。
 - **沙盒脚本与细粒度权限门禁**：交互式自定义组件支持内置隔离的 QuickJS 脚本沙箱（`logic.js`），受指令步数、运行耗时与内存配额硬上限保护，并提供按组件独立管控的能力权限开关（公网、局域网/本机、剪贴板与系统控制、本地文件读写、终端命令执行）。
-- **三通道创作与 Agent 生态**：支持**自有 API 直连**、**外部编程智能体接入**（`--mcp` 标准输入输出桥接与 CLI Skill，无缝联动 Claude Code、Cursor、Codex、Windsurf 等）及**零配置网页 AI 提示词协同**；内置 14 款 13 语种官方模板、ECDSA P-256 签名远程目录与提示词热更新、`.dbxwidget` 导入导出、`deskbox://` 协议深链，以及外部变更落盘前的**原生宿主授权与暂存预览确认（stage-and-preview）**。
+- **三通道创作与 Agent 生态**：支持**自有 API 直连**、**外部编程智能体接入**（`--mcp` 标准输入输出桥接与 CLI Skill，无缝联动 Claude Code、Cursor、Codex、Windsurf 等）及**零配置网页 AI 提示词协同**；内置 14 款 14 语种官方模板、ECDSA P-256 签名远程目录与提示词热更新、`.dbxwidget` 导入导出、`deskbox://` 协议深链，以及外部变更落盘前的**原生宿主授权与暂存预览确认（stage-and-preview）**。
 
 ### 4. 胶囊模式、原生材质与多屏记忆
 
@@ -121,7 +121,7 @@ DeskBox 采用贴近 Windows 11 原生设计语言的材质与圆角体系，在
 | **处理器架构** | `x64`（Intel / AMD）与原生 `ARM64`（Windows on ARM） |
 | **技术栈** | C#、WinUI 3、.NET 10 Full Native AOT、Windows App SDK 2.7、Rust 原生 Shell 层、QuickJS 沙盒 |
 | **数据存储** | 本地优先；不依赖账号与强制云端同步 |
-| **界面语言（13 种）** | 简体中文、繁體中文、English、日本語、Deutsch、Português do Brasil、हिन्दी、Español、Français、العربية、বাংলা、Русский、한국어 |
+| **界面语言（14 种）** | 简体中文、繁體中文、English、日本語、Deutsch、Português do Brasil、हिन्दी、Español、Français、العربية、বাংলা、Русский、한국어、Türkçe |
 | **授权协议** | [GPL-3.0-only](LICENSE) + [商业双授权](LICENSING.md) |
 
 ---

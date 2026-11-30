@@ -53,6 +53,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     internal static readonly TimeSpan VisibleBackgroundQuietDuration = TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan VisibleForegroundQuietDuration = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan MinimumTrimInterval = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan VisibleEpisodeRearmInterval = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan StaticBackgroundMinimumTrimInterval =
         TimeSpan.FromMinutes(5);
     internal const long MinimumWorkingSetGrowthBytes = 32L * 1024 * 1024;
@@ -71,6 +72,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     private DateTimeOffset? _lastTrimAt;
     private long? _settledWorkingSetBaseline;
     private bool _episodeTrimAvailable = true;
+    private bool _episodeRearmedSinceLastTrim;
     private bool _trimmedInCurrentHiddenSession;
     private bool _lastObservedBelowEpisodeFloor;
 
@@ -99,6 +101,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
         _quietTier = null;
         _settledWorkingSetBaseline = null;
         _episodeTrimAvailable = true;
+        _episodeRearmedSinceLastTrim = _lastTrimAt is not null;
         _lastObservedBelowEpisodeFloor = false;
         if (rearmHiddenTrim)
         {
@@ -145,6 +148,8 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 if (crossesHiddenBoundary)
                 {
                     _episodeTrimAvailable = true;
+                    _episodeRearmedSinceLastTrim =
+                        tier != QuiescenceTrimTier.Hidden && _lastTrimAt is not null;
                     _settledWorkingSetBaseline = null;
                     _lastObservedBelowEpisodeFloor = false;
                 }
@@ -186,8 +191,12 @@ internal sealed class QuiescenceWorkingSetTrimTracker
 
             if (_episodeTrimAvailable)
             {
+                TimeSpan requiredEpisodeCooldown =
+                    tier != QuiescenceTrimTier.Hidden && _episodeRearmedSinceLastTrim
+                        ? VisibleEpisodeRearmInterval
+                        : MinimumTrimInterval;
                 if (_lastTrimAt is DateTimeOffset lastEpisodeTrimAt &&
-                    now - lastEpisodeTrimAt < MinimumTrimInterval)
+                    now - lastEpisodeTrimAt < requiredEpisodeCooldown)
                 {
                     return QuiescenceTrimDecision.Skip(
                         tier,
@@ -294,8 +303,12 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 TimeSpan remainingQuiet = _quietSince is DateTimeOffset quietSince
                     ? requiredQuiet - (now - quietSince)
                     : requiredQuiet;
+                TimeSpan requiredEpisodeCooldown =
+                    tier != QuiescenceTrimTier.Hidden && _episodeRearmedSinceLastTrim
+                        ? VisibleEpisodeRearmInterval
+                        : MinimumTrimInterval;
                 TimeSpan remainingCooldown = _lastTrimAt is DateTimeOffset lastTrimAt
-                    ? MinimumTrimInterval - (now - lastTrimAt)
+                    ? requiredEpisodeCooldown - (now - lastTrimAt)
                     : TimeSpan.Zero;
 
                 TimeSpan delay = remainingQuiet > remainingCooldown
@@ -344,6 +357,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             _lastTrimAt = now;
             _settledWorkingSetBaseline = null;
             _episodeTrimAvailable = false;
+            _episodeRearmedSinceLastTrim = false;
             _lastObservedBelowEpisodeFloor = false;
             _quietSince = now;
             _trimmedInCurrentHiddenSession =

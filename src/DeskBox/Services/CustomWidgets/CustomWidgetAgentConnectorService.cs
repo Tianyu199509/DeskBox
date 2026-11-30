@@ -617,6 +617,110 @@ public static class CustomWidgetAgentConnectorService
             LastMcpConnectedAtUtc: lastConnectedAt);
     }
 
+    public static IReadOnlyList<DeskBox.Models.StudioReferenceImageAttachment> ReadPersistedDraftReferenceImages(
+        string? workspaceDirectoryOverride = null)
+    {
+        try
+        {
+            StudioDraftSnapshot? draft = null;
+            string? attachmentsDir = null;
+            if (!string.IsNullOrWhiteSpace(workspaceDirectoryOverride))
+            {
+                string wsDir = Path.GetFullPath(workspaceDirectoryOverride);
+                attachmentsDir = Path.Combine(wsDir, DeskBox.Models.StudioReferenceImageAttachment.SubdirectoryName);
+                string draftPath = Path.Combine(wsDir, CustomWidgetStudioSessionStore.DraftFileName);
+                if (File.Exists(draftPath))
+                {
+                    draft = CustomWidgetStudioSessionStore.ParseDraftJson(
+                        File.ReadAllText(draftPath, Encoding.UTF8),
+                        attachmentsDir);
+                }
+            }
+            else
+            {
+                draft = CustomWidgetStudioSessionStore.Shared.TryLoadCreateDraft();
+                attachmentsDir = CustomWidgetStudioSessionStore.Shared.GetCreateDraftAttachmentsDirectory();
+            }
+
+            var collected = new List<DeskBox.Models.StudioReferenceImageAttachment>();
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void TryAdd(DeskBox.Models.StudioReferenceImageAttachment? att)
+            {
+                if (att is null)
+                {
+                    return;
+                }
+
+                string? resolved = DeskBox.Platform.StudioImageAttachmentProcessor.ResolveExistingAttachmentPath(att, attachmentsDir);
+                if (string.IsNullOrWhiteSpace(resolved) || !seenPaths.Add(resolved))
+                {
+                    return;
+                }
+
+                collected.Add(string.Equals(att.FullFilePath, resolved, StringComparison.OrdinalIgnoreCase)
+                    ? att
+                    : att with { FullFilePath = resolved });
+            }
+
+            if (draft is not null)
+            {
+                foreach (DeskBox.Models.StudioReferenceImageAttachment img in draft.RefineDraftImages)
+                {
+                    TryAdd(img);
+                }
+                foreach (DeskBox.Models.StudioReferenceImageAttachment img in draft.StartDraftImages)
+                {
+                    TryAdd(img);
+                }
+                for (int i = draft.ChatMessages.Count - 1; i >= 0; i--)
+                {
+                    StudioChatMessage msg = draft.ChatMessages[i];
+                    if (!msg.IsSuperseded &&
+                        string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                        msg.ReferenceImages.Count > 0)
+                    {
+                        foreach (DeskBox.Models.StudioReferenceImageAttachment img in msg.ReferenceImages)
+                        {
+                            TryAdd(img);
+                        }
+                        break;
+                    }
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(workspaceDirectoryOverride))
+            {
+                string chatPath = Path.Combine(Path.GetFullPath(workspaceDirectoryOverride), CustomWidgetStudioSessionStore.ChatFileName);
+                if (File.Exists(chatPath))
+                {
+                    List<StudioChatMessage> chat = CustomWidgetStudioSessionStore.ParseChatMessagesJson(
+                        File.ReadAllText(chatPath, Encoding.UTF8),
+                        attachmentsDir);
+                    for (int i = chat.Count - 1; i >= 0; i--)
+                    {
+                        StudioChatMessage msg = chat[i];
+                        if (!msg.IsSuperseded &&
+                            string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                            msg.ReferenceImages.Count > 0)
+                        {
+                            foreach (DeskBox.Models.StudioReferenceImageAttachment img in msg.ReferenceImages)
+                            {
+                                TryAdd(img);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return collected;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
     public static string BuildStudioAgentMcpPrompt(
         string userIdea,
         string? uiLanguage = null,
@@ -629,7 +733,8 @@ public static class CustomWidgetAgentConnectorService
         IReadOnlyList<string>? pinnedCapabilityIds = null,
         bool isCapsuleViewport = false,
         string? currentLogicJs = null,
-        DeskBox.Models.CustomWidgetLocaleCatalog? currentLocales = null)
+        DeskBox.Models.CustomWidgetLocaleCatalog? currentLocales = null,
+        IReadOnlyList<DeskBox.Models.StudioReferenceImageAttachment>? referenceImages = null)
     {
         bool isChinese = CustomWidgetRemotePromptService.IsChineseCulture(uiLanguage);
         string goal = string.IsNullOrWhiteSpace(userIdea)
@@ -643,6 +748,12 @@ public static class CustomWidgetAgentConnectorService
         bool hasExisting = !string.IsNullOrWhiteSpace(targetWidgetId) || !string.IsNullOrWhiteSpace(currentManifestJson);
         string wid = string.IsNullOrWhiteSpace(targetWidgetId) ? string.Empty : targetWidgetId.Trim();
         string wName = string.IsNullOrWhiteSpace(targetWidgetName) ? wid : targetWidgetName.Trim();
+        IReadOnlyList<DeskBox.Models.StudioReferenceImageAttachment> effectiveRefImages =
+            referenceImages is { Count: > 0 }
+                ? referenceImages.Where(static r => r is not null && !string.IsNullOrWhiteSpace(r.FullFilePath) && File.Exists(r.FullFilePath)).ToList()
+                : (!string.IsNullOrWhiteSpace(manifestFilePath)
+                    ? ReadPersistedDraftReferenceImages(Path.GetDirectoryName(manifestFilePath))
+                    : []);
 
         var sb = new StringBuilder();
         if (isChinese)
@@ -685,10 +796,19 @@ public static class CustomWidgetAgentConnectorService
                 sb.AppendLine("设计纪要（请保持一致）：");
                 sb.AppendLine(briefMarkdown.Trim());
             }
+            if (effectiveRefImages.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("参考图附件（请直接读取以下本地图片文件提取空间网格布局与层级，禁止硬编码背景底色 Hex，改用 Fluent 2 语义色令牌）：");
+                foreach (DeskBox.Models.StudioReferenceImageAttachment img in effectiveRefImages)
+                {
+                    sb.AppendLine($"- `{img.FullFilePath}` ({img.Width}×{img.Height}, {img.MimeType})");
+                }
+            }
 
             sb.AppendLine();
             sb.AppendLine("执行步骤（优先使用 `deskbox` MCP 工具，工具名通常为 `deskbox_*` 或 `mcp__deskbox__deskbox_*`）：");
-            sb.AppendLine("1. 先调用 `deskbox_get_widget_spec`（可传 `detail: \"compact\"` 省上下文；若需能力详情可调用 `deskbox_get_capability_spec`；如需实时读取工坊当前选中节点与草稿状态也可调用 `deskbox_get_studio_context`）。");
+            sb.AppendLine("1. 先调用 `deskbox_get_widget_spec`（可传 `detail: \"compact\"` 省上下文；若需能力详情可调用 `deskbox_get_capability_spec`；如需实时读取工坊当前选中节点、参考图 `referenceImages` 与草稿状态也可调用 `deskbox_get_studio_context`）。");
             if (!string.IsNullOrEmpty(wid))
             {
                 sb.AppendLine($"2. 调用 `deskbox_list_widgets`（传入 `widgetId: \"{wid}\"`）查看当前格子配置，或直接基于下方当前 `manifest.json` 修改。");
@@ -776,10 +896,19 @@ public static class CustomWidgetAgentConnectorService
             sb.AppendLine("Design Brief:");
             sb.AppendLine(briefMarkdown.Trim());
         }
+        if (effectiveRefImages.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Reference Images (inspect these local image files for spatial grid topology & hierarchy; map accents to Fluent 2 semantic tokens instead of raw background hex colors):");
+            foreach (DeskBox.Models.StudioReferenceImageAttachment img in effectiveRefImages)
+            {
+                sb.AppendLine($"- `{img.FullFilePath}` ({img.Width}x{img.Height}, {img.MimeType})");
+            }
+        }
 
         sb.AppendLine();
         sb.AppendLine("Workflow (prefer `deskbox` MCP tools, typically named `deskbox_*` or `mcp__deskbox__deskbox_*`):");
-        sb.AppendLine("1. Call `deskbox_get_widget_spec` (pass `detail: \"compact\"` for token-lean context; use `deskbox_get_capability_spec` for individual capabilities, or `deskbox_get_studio_context` to inspect the live Workshop draft & selected node).");
+        sb.AppendLine("1. Call `deskbox_get_widget_spec` (pass `detail: \"compact\"` for token-lean context; use `deskbox_get_capability_spec` for individual capabilities, or `deskbox_get_studio_context` to inspect the live Workshop draft, `referenceImages`, & selected node).");
         if (!string.IsNullOrEmpty(wid))
         {
             sb.AppendLine($"2. Inspect via `deskbox_list_widgets` (`widgetId: \"{wid}\"`) or update the current `manifest.json` below.");

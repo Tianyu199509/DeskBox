@@ -183,6 +183,20 @@
                     </toolkit:SettingsCard>
 
                     <toolkit:SettingsCard
+                        ContentAlignment="Vertical"
+                        HorizontalContentAlignment="Stretch"
+                        Visibility="{Binding ShowMultiWindowAcrylicAdvisory, Converter={StaticResource SettingsBoolToVisibilityConverter}}">
+                        <InfoBar
+                            x:Name="MultiWindowAcrylicAdvisoryInfoBar"
+                            HorizontalAlignment="Stretch"
+                            IsClosable="False"
+                            IsOpen="{Binding ShowMultiWindowAcrylicAdvisory}"
+                            Message="{Binding MultiWindowAcrylicAdvisoryMessage}"
+                            Severity="Informational"
+                            Title="{Binding MultiWindowAcrylicAdvisoryTitle}" />
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
                         Visibility="{Binding ShowSystemTransparencyWarning, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                         svc:Localized.DescriptionKey="Settings.SystemTransparency.Description"

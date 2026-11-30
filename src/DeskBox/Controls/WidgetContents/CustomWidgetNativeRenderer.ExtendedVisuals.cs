@@ -414,14 +414,171 @@ public sealed partial class CustomWidgetNativeRenderer
     }
 
     internal double SnapLegacyFontSizeToHostTier(double rawFontSize) =>
-        rawFontSize switch
+        double.IsFinite(rawFontSize) && rawFontSize > 0
+            ? Math.Clamp(rawFontSize, 6.0, 96.0)
+            : BodyFontSize;
+
+    internal static bool IsDynamicScalarExpression(string? rawExpr)
+    {
+        if (string.IsNullOrWhiteSpace(rawExpr))
         {
-            <= 11.0 => CaptionFontSize,
-            <= 12.5 => BodyFontSize,
-            <= 15.0 => SubtitleFontSize,
-            <= 22.0 => MetricFontSize,
-            _ => HeroFontSize
-        };
+            return false;
+        }
+
+        ReadOnlySpan<char> trimmed = rawExpr.AsSpan().TrimStart();
+        return ContainsDynamicToken(rawExpr) ||
+               trimmed.StartsWith("state.", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("settings.", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("computed.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ResolveNumericScalarExpression(string rawExpr, CustomWidgetEvaluationContext ctx)
+    {
+        string trimmed = rawExpr.Trim();
+        if (trimmed.Contains("${", StringComparison.Ordinal))
+        {
+            return CustomWidgetExpressionEvaluator.Interpolate(trimmed, ctx);
+        }
+
+        if (trimmed.StartsWith('$') ||
+            trimmed.StartsWith("state.", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("settings.", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("computed.", StringComparison.OrdinalIgnoreCase))
+        {
+            return CustomWidgetExpressionEvaluator.EvaluateExpression(trimmed, ctx);
+        }
+
+        return trimmed;
+    }
+
+    internal bool TryResolveExplicitFontSize(
+        CustomWidgetNodeSpec spec,
+        CustomWidgetEvaluationContext ctx,
+        out double fontSize)
+    {
+        if (!string.IsNullOrWhiteSpace(spec.FontSizeExpression))
+        {
+            string evaluated = ResolveNumericScalarExpression(spec.FontSizeExpression, ctx);
+            ReadOnlySpan<char> trimmed = evaluated.AsSpan().Trim();
+            if (trimmed.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[..^2].Trim();
+            }
+
+            if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
+                double.IsFinite(parsed) &&
+                parsed > 0)
+            {
+                fontSize = Math.Clamp(parsed, 6.0, 96.0);
+                return true;
+            }
+        }
+
+        if (spec.FontSize is double staticSize && double.IsFinite(staticSize) && staticSize > 0)
+        {
+            fontSize = Math.Clamp(staticSize, 6.0, 96.0);
+            return true;
+        }
+
+        fontSize = 0;
+        return false;
+    }
+
+    internal static bool TryResolveExplicitSpanFontSize(
+        CustomWidgetTextSpanSpec span,
+        CustomWidgetEvaluationContext ctx,
+        out double fontSize)
+    {
+        if (!string.IsNullOrWhiteSpace(span.FontSizeExpression))
+        {
+            string evaluated = ResolveNumericScalarExpression(span.FontSizeExpression, ctx);
+            ReadOnlySpan<char> trimmed = evaluated.AsSpan().Trim();
+            if (trimmed.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[..^2].Trim();
+            }
+
+            if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
+                double.IsFinite(parsed) &&
+                parsed > 0)
+            {
+                fontSize = Math.Clamp(parsed, 6.0, 96.0);
+                return true;
+            }
+        }
+
+        if (span.FontSize is double staticSize && double.IsFinite(staticSize) && staticSize > 0)
+        {
+            fontSize = Math.Clamp(staticSize, 6.0, 96.0);
+            return true;
+        }
+
+        fontSize = 0;
+        return false;
+    }
+
+    internal static bool TryResolveExplicitLineHeightPx(
+        CustomWidgetNodeSpec spec,
+        double effectiveFontSize,
+        CustomWidgetEvaluationContext ctx,
+        out double lineHeightPx)
+    {
+        double rawVal = 0;
+        bool hasValue = false;
+        if (!string.IsNullOrWhiteSpace(spec.LineHeightExpression))
+        {
+            string evaluated = ResolveNumericScalarExpression(spec.LineHeightExpression, ctx);
+            ReadOnlySpan<char> trimmed = evaluated.AsSpan().Trim();
+            if (trimmed.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[..^2].Trim();
+            }
+
+            if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
+                double.IsFinite(parsed) &&
+                parsed > 0)
+            {
+                rawVal = parsed;
+                hasValue = true;
+            }
+        }
+        else if (spec.LineHeight is double staticLh && double.IsFinite(staticLh) && staticLh > 0)
+        {
+            rawVal = staticLh;
+            hasValue = true;
+        }
+
+        if (!hasValue)
+        {
+            lineHeightPx = 0;
+            return false;
+        }
+
+        double baseFs = double.IsFinite(effectiveFontSize) && effectiveFontSize > 0 ? effectiveFontSize : 12.0;
+        lineHeightPx = rawVal <= 4.0
+            ? Math.Clamp(baseFs * rawVal, 8.0, 180.0)
+            : Math.Clamp(rawVal, 8.0, 180.0);
+        return true;
+    }
+
+    internal static void ApplyTextBlockLineHeight(
+        TextBlock tb,
+        CustomWidgetNodeSpec spec,
+        CustomWidgetEvaluationContext ctx)
+    {
+        if (TryResolveExplicitLineHeightPx(spec, tb.FontSize, ctx, out double lhPx))
+        {
+            if (Math.Abs(tb.LineHeight - lhPx) > 0.05)
+            {
+                tb.LineHeight = lhPx;
+            }
+
+            if (tb.LineStackingStrategy != LineStackingStrategy.BlockLineHeight)
+            {
+                tb.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            }
+        }
+    }
 
     internal static bool IsMicroIndicatorSpec(CustomWidgetNodeSpec spec) =>
         spec.Children.Count == 0 &&
@@ -612,10 +769,12 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx)
     {
-        if (spec.FontSize.HasValue && spec.FontSize.Value > 0)
+        if (TryResolveExplicitFontSize(spec, ctx, out double explicitFontSize))
         {
-            tb.FontSize = SnapLegacyFontSizeToHostTier(spec.FontSize.Value);
+            tb.FontSize = explicitFontSize;
         }
+
+        ApplyTextBlockLineHeight(tb, spec, ctx);
 
         if (TryResolveFontWeight(spec.FontWeight) is { } fw)
         {
@@ -1357,13 +1516,14 @@ public sealed partial class CustomWidgetNativeRenderer
 
         bool useInternalScroll = spec.Height.HasValue || spec.MaxHeight.HasValue;
         bool interactiveTasks = !string.IsNullOrWhiteSpace(bindKey) && !_isNodeSelectionEnabled;
+        bool hasDynamicMdFontSize = IsDynamicScalarExpression(spec.FontSizeExpression);
 
         var mdView = new MarkdownDocumentView
         {
             UseInternalScrollViewer = useInternalScroll,
             AllowRemoteImages = _viewModel.IsPermissionAllowed(CustomWidgetPermissionKind.PublicNetwork),
             AreTaskListsInteractive = interactiveTasks,
-            FontSize = spec.FontSize is > 0 ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value) : BodyFontSize,
+            FontSize = TryResolveExplicitFontSize(spec, ctx, out double explicitMdFs) ? explicitMdFs : BodyFontSize,
             Foreground = TryResolveExplicitTextBrush(spec, ctx, out Brush? explicitFg) && explicitFg is not null
                 ? explicitFg
                 : ResolveForegroundBrush(spec.Color),
@@ -1397,11 +1557,15 @@ public sealed partial class CustomWidgetNativeRenderer
             });
         }
 
-        if (interactiveTasks || ContainsDynamicToken(rawTemplate) || !string.IsNullOrWhiteSpace(bindKey))
+        if (interactiveTasks || ContainsDynamicToken(rawTemplate) || !string.IsNullOrWhiteSpace(bindKey) || hasDynamicMdFontSize)
         {
             RegisterRetainedPatcher(liveCtx =>
             {
                 capturedCtx = liveCtx;
+                if (hasDynamicMdFontSize && TryResolveExplicitFontSize(spec, liveCtx, out double liveMdFs) && Math.Abs(mdView.FontSize - liveMdFs) > 0.05)
+                {
+                    mdView.FontSize = liveMdFs;
+                }
                 string nextMd = ResolveCurrentMarkdown(liveCtx);
                 if (!string.Equals(mdView.Markdown, nextMd, StringComparison.Ordinal))
                 {

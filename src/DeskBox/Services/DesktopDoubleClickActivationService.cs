@@ -29,6 +29,10 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
     private Thread? _thread;
     private uint _threadId;
     private IntPtr _hookHandle;
+    private ShortcutNativeModule? _nativeHookModule;
+    private AutoResetEvent? _nativeSignalEvent;
+    private RegisteredWaitHandle? _nativeWaitHandle;
+    private bool _nativeHookActive;
     private int _startupError;
     private long _lifecycleGeneration;
     private long _triggerCount;
@@ -67,10 +71,27 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
     {
         get
         {
+            ShortcutNativeModule? nativeModule;
+            bool nativeActive;
+            IntPtr hookHandle;
+            Thread? thread;
             lock (_sync)
             {
-                return _hookHandle != IntPtr.Zero && _thread?.IsAlive == true;
+                nativeActive = _nativeHookActive;
+                nativeModule = _nativeHookModule;
+                hookHandle = _hookHandle;
+                thread = _thread;
             }
+
+            if (nativeActive && nativeModule is not null)
+            {
+                InputHookNativeCallResult status =
+                    nativeModule.QueryAndDrainMouseLowLevelHook(Span<InputHookNativeMouseSample>.Empty);
+                UpdateNativeCallbackTicks(status.LastCallbackTicks);
+                return status.Success && status.IsActive;
+            }
+
+            return hookHandle != IntPtr.Zero && thread?.IsAlive == true;
         }
     }
 
@@ -86,12 +107,21 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
     /// low-level hooks after repeated delivery timeouts, so callback delivery
     /// is the only observable proof of liveness.
     /// </summary>
-    internal long LastCallbackTicks => Volatile.Read(ref _lastCallbackTicks);
+    internal long LastCallbackTicks
+    {
+        get
+        {
+            RefreshNativeCallbackTicksIfActive();
+            return Volatile.Read(ref _lastCallbackTicks);
+        }
+    }
 
     /// <summary>
     /// Injects a tagged zero-net-movement mouse nudge and waits briefly for
     /// the hook to echo it. False means the callback path is dead (silently
-    /// removed or starved) or input could not be injected.
+    /// removed or starved). When SendInput itself is rejected by Windows
+    /// (UIPI, fullscreen game, lock screen, or secure desktop), no canary was
+    /// delivered to the input stream, so the hook must not be falsely torn down.
     /// </summary>
     internal async Task<bool> ProbeAliveAsync(int echoWaitMilliseconds)
     {
@@ -101,16 +131,16 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         }
 
         Interlocked.Increment(ref _probeCount);
-        long before = Volatile.Read(ref _lastCallbackTicks);
+        long before = LastCallbackTicks;
         if (!Win32Helper.TrySendTaggedMouseMoveNudge(CanaryEventTag, out int injectError))
         {
             LastErrorCode = injectError;
             Interlocked.Increment(ref _probeFailureCount);
-            return false;
+            return true;
         }
 
         await Task.Delay(echoWaitMilliseconds).ConfigureAwait(false);
-        if (Volatile.Read(ref _lastCallbackTicks) != before)
+        if (LastCallbackTicks != before)
         {
             return true;
         }
@@ -126,7 +156,7 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
 
     bool IHookHealthProbeTarget.HookConfirmedDead => !IsActive;
 
-    long IHookHealthProbeTarget.LastHookCallbackTicks => Volatile.Read(ref _lastCallbackTicks);
+    long IHookHealthProbeTarget.LastHookCallbackTicks => LastCallbackTicks;
 
     Task<bool> IHookHealthProbeTarget.ProbeHookAliveAsync(int echoWaitMilliseconds) =>
         ProbeAliveAsync(echoWaitMilliseconds);
@@ -197,6 +227,12 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         errorCode = 0;
         Stop();
 
+        if (!IsNativeInputHookDisabledByEnvironment() &&
+            TryStartNativeHook(out int nativeError))
+        {
+            return true;
+        }
+
         var ready = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         Thread thread;
@@ -250,13 +286,43 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         Thread? thread;
         uint threadId;
         IntPtr hookHandle;
+        ShortcutNativeModule? nativeModule;
+        AutoResetEvent? nativeSignalEvent;
+        RegisteredWaitHandle? nativeWaitHandle;
+        bool hadNativeHook;
         lock (_sync)
         {
             _lifecycleGeneration++;
             thread = _thread;
             threadId = _threadId;
             hookHandle = _hookHandle;
+            nativeModule = _nativeHookModule;
+            nativeSignalEvent = _nativeSignalEvent;
+            nativeWaitHandle = _nativeWaitHandle;
+            hadNativeHook = _nativeHookActive;
+            _nativeHookModule = null;
+            _nativeSignalEvent = null;
+            _nativeWaitHandle = null;
+            _nativeHookActive = false;
         }
+
+        if (nativeWaitHandle is not null)
+        {
+            try
+            {
+                nativeWaitHandle.Unregister(null);
+            }
+            catch
+            {
+            }
+        }
+
+        if (hadNativeHook && nativeModule is not null)
+        {
+            _ = nativeModule.StopMouseLowLevelHook();
+        }
+
+        nativeSignalEvent?.Dispose();
 
         if (thread is null)
         {
@@ -551,8 +617,209 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         {
             return !_disposed &&
                 generation == _lifecycleGeneration &&
-                _hookHandle != IntPtr.Zero;
+                (_nativeHookActive || _hookHandle != IntPtr.Zero);
         }
+    }
+
+    private bool TryStartNativeHook(out int errorCode)
+    {
+        errorCode = 0;
+        if (!InputHookNativeBackend.TryGetModule(out ShortcutNativeModule? nativeModule) ||
+            nativeModule is null)
+        {
+            return false;
+        }
+
+        AutoResetEvent? signalEvent = null;
+        RegisteredWaitHandle? waitHandle = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    errorCode = 1400;
+                    return false;
+                }
+            }
+
+            signalEvent = new AutoResetEvent(initialState: false);
+            waitHandle = ThreadPool.RegisterWaitForSingleObject(
+                signalEvent,
+                static (state, _) => ((DesktopDoubleClickActivationService)state!).DrainNativeMouseDowns(),
+                this,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+
+            InputHookNativeCallResult startResult =
+                nativeModule.StartMouseLowLevelHook(signalEvent.SafeWaitHandle.DangerousGetHandle());
+            if (!startResult.Success || !startResult.IsActive)
+            {
+                errorCode = startResult.Win32Error != 0 ? (int)startResult.Win32Error : 1400;
+                LastErrorCode = errorCode;
+                try
+                {
+                    waitHandle.Unregister(null);
+                }
+                catch
+                {
+                }
+
+                signalEvent.Dispose();
+                App.Log($"[DesktopDoubleClick] Native hook start unavailable ({startResult.Failure}: {startResult.Detail}); falling back to managed hook.");
+                return false;
+            }
+
+            bool cancelled;
+            lock (_sync)
+            {
+                cancelled = _disposed;
+                if (!cancelled)
+                {
+                    _lifecycleGeneration++;
+                    _nativeHookModule = nativeModule;
+                    _nativeSignalEvent = signalEvent;
+                    _nativeWaitHandle = waitHandle;
+                    _nativeHookActive = true;
+                    _startupError = 0;
+                    LastErrorCode = 0;
+                }
+            }
+
+            if (cancelled)
+            {
+                _ = nativeModule.StopMouseLowLevelHook();
+                try
+                {
+                    waitHandle.Unregister(null);
+                }
+                catch
+                {
+                }
+
+                signalEvent.Dispose();
+                errorCode = 1400;
+                return false;
+            }
+
+            UpdateNativeCallbackTicks(startResult.LastCallbackTicks);
+            App.Log("[DesktopDoubleClick] Hook registered (native)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (waitHandle is not null)
+            {
+                try
+                {
+                    waitHandle.Unregister(null);
+                }
+                catch
+                {
+                }
+            }
+
+            signalEvent?.Dispose();
+            errorCode = Marshal.GetHRForException(ex);
+            App.Log($"[DesktopDoubleClick] Native hook startup threw ({ex.Message}); falling back to managed hook.");
+            return false;
+        }
+    }
+
+    private void DrainNativeMouseDowns()
+    {
+        ShortcutNativeModule? nativeModule;
+        long generation;
+        lock (_sync)
+        {
+            if (_disposed || !_nativeHookActive || _nativeHookModule is null)
+            {
+                return;
+            }
+
+            nativeModule = _nativeHookModule;
+            generation = _lifecycleGeneration;
+        }
+
+        Span<InputHookNativeMouseSample> samples = stackalloc InputHookNativeMouseSample[32];
+        while (true)
+        {
+            InputHookNativeCallResult drained = nativeModule.QueryAndDrainMouseLowLevelHook(samples);
+            UpdateNativeCallbackTicks(drained.LastCallbackTicks);
+            if (!drained.Success || drained.DrainedSampleCount == 0)
+            {
+                break;
+            }
+
+            int count = (int)drained.DrainedSampleCount;
+            for (int i = 0; i < count; i++)
+            {
+                InputHookNativeMouseSample nativeSample = samples[i];
+                var data = new Win32Helper.MSLLHOOKSTRUCT
+                {
+                    pt = new Win32Helper.POINT
+                    {
+                        X = nativeSample.PtX,
+                        Y = nativeSample.PtY
+                    },
+                    time = nativeSample.EventTime,
+                    flags = nativeSample.Flags
+                };
+                long receivedCount = Interlocked.Increment(ref _mouseDownCount);
+                bool isInjected = (data.flags & MouseInjectedFlag) != 0;
+                if (isInjected)
+                {
+                    Interlocked.Increment(ref _injectedMouseDownCount);
+                }
+
+                QueueMouseDownForValidation(new QueuedMouseDown(
+                    generation,
+                    receivedCount,
+                    data,
+                    isInjected));
+            }
+
+            if (count < samples.Length)
+            {
+                break;
+            }
+        }
+    }
+
+    private void RefreshNativeCallbackTicksIfActive()
+    {
+        ShortcutNativeModule? nativeModule;
+        lock (_sync)
+        {
+            if (!_nativeHookActive || _nativeHookModule is null)
+            {
+                return;
+            }
+
+            nativeModule = _nativeHookModule;
+        }
+
+        InputHookNativeCallResult status =
+            nativeModule.QueryAndDrainMouseLowLevelHook(Span<InputHookNativeMouseSample>.Empty);
+        if (status.Success)
+        {
+            UpdateNativeCallbackTicks(status.LastCallbackTicks);
+        }
+    }
+
+    private void UpdateNativeCallbackTicks(ulong nativeTicks)
+    {
+        if (nativeTicks != 0)
+        {
+            Volatile.Write(ref _lastCallbackTicks, unchecked((long)nativeTicks));
+        }
+    }
+
+    private static bool IsNativeInputHookDisabledByEnvironment()
+    {
+        string? value = Environment.GetEnvironmentVariable("DESKBOX_DISABLE_NATIVE_INPUT_HOOK");
+        return string.Equals(value, "1", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     private void ResetInputState(long? expectedGeneration = null)

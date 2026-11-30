@@ -645,4 +645,164 @@ public sealed partial class QuickCaptureService
         tail = TrimEndWs(tail[..^1]);
         return tail.EndsWith("\"recentItems\""u8);
     }
+
+    public Task<bool> MoveItemAsync(string itemId, int targetIndex, string? tagFilter) =>
+        MoveItemCoreAsync(itemId, targetIndex, tagFilter);
+
+    public Task<bool> MovePinnedItemToIndexAsync(string itemId, int targetIndex, string? tagFilter) =>
+        MovePinnedItemToIndexCoreAsync(itemId, targetIndex, tagFilter);
+
+    public Task<bool> MovePinnedItemAsync(string itemId, int direction, string? tagFilter) =>
+        MovePinnedItemCoreAsync(itemId, direction, tagFilter);
+
+    private async Task<bool> MoveItemCoreAsync(string itemId, int targetIndex, string? tagFilter)
+    {
+        if (string.IsNullOrWhiteSpace(itemId))
+        {
+            return false;
+        }
+
+        await _gate.WaitAsync();
+        try
+        {
+            await EnsureLoadedCoreAsync();
+            List<QuickCaptureItem> orderedAll = _data!.Items
+                .OrderBy(item => item.SortOrder)
+                .ThenByDescending(item => item.UpdatedAt)
+                .ToList();
+            for (int i = 0; i < orderedAll.Count; i++)
+            {
+                orderedAll[i].SortOrder = i;
+            }
+
+            List<QuickCaptureItem> scopeItems = orderedAll
+                .Where(item =>
+                    !item.IsDeleted &&
+                    !item.ArchivedAt.HasValue &&
+                    ViewModels.QuickCaptureWidgetViewModel.ItemMatchesTagFilter(item, tagFilter))
+                .ToList();
+            int currentIndex = scopeItems.FindIndex(item =>
+                string.Equals(item.Id, itemId, StringComparison.Ordinal));
+            if (currentIndex < 0)
+            {
+                return false;
+            }
+
+            int[] slots = scopeItems.Select(item => item.SortOrder).ToArray();
+            QuickCaptureItem movedItem = scopeItems[currentIndex];
+            scopeItems.RemoveAt(currentIndex);
+            scopeItems.Insert(Math.Clamp(targetIndex, 0, scopeItems.Count), movedItem);
+            for (int i = 0; i < scopeItems.Count; i++)
+            {
+                scopeItems[i].SortOrder = slots[i];
+            }
+
+            _data.Items.Sort(static (left, right) => left.SortOrder.CompareTo(right.SortOrder));
+            NormalizePinnedSortOrders(_data.Items);
+            await SaveCoreAsync();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<bool> MovePinnedItemToIndexCoreAsync(string itemId, int targetIndex, string? tagFilter)
+    {
+        if (string.IsNullOrWhiteSpace(itemId))
+        {
+            return false;
+        }
+
+        await _gate.WaitAsync();
+        try
+        {
+            await EnsureLoadedCoreAsync();
+            NormalizePinnedSortOrders(_data!.Items);
+
+            List<QuickCaptureItem> scopePinned = _data.Items
+                .Where(item =>
+                    !item.IsDeleted &&
+                    !item.ArchivedAt.HasValue &&
+                    item.IsPinned &&
+                    ViewModels.QuickCaptureWidgetViewModel.ItemMatchesTagFilter(item, tagFilter))
+                .OrderBy(item => item.PinnedSortOrder)
+                .ThenBy(item => item.SortOrder)
+                .ThenByDescending(item => item.UpdatedAt)
+                .ToList();
+            int currentIndex = scopePinned.FindIndex(item =>
+                string.Equals(item.Id, itemId, StringComparison.Ordinal));
+            if (currentIndex < 0)
+            {
+                return false;
+            }
+
+            int[] slots = scopePinned.Select(item => item.PinnedSortOrder).ToArray();
+            QuickCaptureItem movedItem = scopePinned[currentIndex];
+            scopePinned.RemoveAt(currentIndex);
+            scopePinned.Insert(Math.Clamp(targetIndex, 0, scopePinned.Count), movedItem);
+            for (int i = 0; i < scopePinned.Count; i++)
+            {
+                scopePinned[i].PinnedSortOrder = slots[i];
+            }
+
+            NormalizePinnedSortOrders(_data.Items);
+            await SaveCoreAsync();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<bool> MovePinnedItemCoreAsync(string itemId, int direction, string? tagFilter)
+    {
+        if (string.IsNullOrWhiteSpace(itemId) || direction == 0)
+        {
+            return false;
+        }
+
+        await _gate.WaitAsync();
+        try
+        {
+            await EnsureLoadedCoreAsync();
+            NormalizePinnedSortOrders(_data!.Items);
+
+            List<QuickCaptureItem> scopePinned = _data.Items
+                .Where(item =>
+                    !item.IsDeleted &&
+                    !item.ArchivedAt.HasValue &&
+                    item.IsPinned &&
+                    ViewModels.QuickCaptureWidgetViewModel.ItemMatchesTagFilter(item, tagFilter))
+                .OrderBy(item => item.PinnedSortOrder)
+                .ThenBy(item => item.SortOrder)
+                .ThenByDescending(item => item.UpdatedAt)
+                .ToList();
+            int currentIndex = scopePinned.FindIndex(item =>
+                string.Equals(item.Id, itemId, StringComparison.Ordinal));
+            if (currentIndex < 0)
+            {
+                return false;
+            }
+
+            int targetIndex = currentIndex + (direction < 0 ? -1 : 1);
+            if (targetIndex < 0 || targetIndex >= scopePinned.Count)
+            {
+                return false;
+            }
+
+            (scopePinned[currentIndex].PinnedSortOrder, scopePinned[targetIndex].PinnedSortOrder) =
+                (scopePinned[targetIndex].PinnedSortOrder, scopePinned[currentIndex].PinnedSortOrder);
+
+            NormalizePinnedSortOrders(_data.Items);
+            await SaveCoreAsync();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 }

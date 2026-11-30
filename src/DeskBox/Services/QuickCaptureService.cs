@@ -236,7 +236,7 @@ public sealed partial class QuickCaptureService
                 existing.SortOrder++;
                 if (pin && existing.IsPinned)
                 {
-                    existing.PinnedSortOrder++;
+                    existing.PinnedSortOrder = Math.Max(0, existing.PinnedSortOrder) + 1;
                 }
             }
 
@@ -341,7 +341,7 @@ public sealed partial class QuickCaptureService
                 existing.SortOrder++;
                 if (pin && existing.IsPinned)
                 {
-                    existing.PinnedSortOrder++;
+                    existing.PinnedSortOrder = Math.Max(0, existing.PinnedSortOrder) + 1;
                 }
             }
 
@@ -402,7 +402,7 @@ public sealed partial class QuickCaptureService
             {
                 foreach (var existing in _data.Items.Where(entry => entry.IsPinned && entry != item))
                 {
-                    existing.PinnedSortOrder++;
+                    existing.PinnedSortOrder = Math.Max(0, existing.PinnedSortOrder) + 1;
                 }
 
                 item.PinnedSortOrder = 0;
@@ -460,7 +460,7 @@ public sealed partial class QuickCaptureService
                 var pinnedOrder = targets
                     .Concat(_data.Items
                         .Where(item => item.IsPinned && !targetIdSet.Contains(item.Id))
-                        .OrderBy(item => item.PinnedSortOrder))
+                        .OrderBy(item => item.PinnedSortOrder < 0 ? int.MaxValue : item.PinnedSortOrder))
                     .ToList();
                 for (int index = 0; index < pinnedOrder.Count; index++)
                 {
@@ -541,7 +541,7 @@ public sealed partial class QuickCaptureService
                 existing.SortOrder++;
                 if (pin && existing.IsPinned)
                 {
-                    existing.PinnedSortOrder++;
+                    existing.PinnedSortOrder = Math.Max(0, existing.PinnedSortOrder) + 1;
                 }
             }
 
@@ -690,49 +690,9 @@ public sealed partial class QuickCaptureService
         }
     }
 
-    public async Task<bool> MovePinnedItemAsync(string itemId, int direction)
+    public Task<bool> MovePinnedItemAsync(string itemId, int direction)
     {
-        if (string.IsNullOrWhiteSpace(itemId) || direction == 0)
-        {
-            return false;
-        }
-
-        await _gate.WaitAsync();
-        try
-        {
-            await EnsureLoadedCoreAsync();
-            NormalizePinnedSortOrders(_data!.Items);
-
-            var pinnedItems = _data.Items
-                .Where(item => !item.IsDeleted && item.IsPinned)
-                .OrderBy(item => item.PinnedSortOrder)
-                .ThenBy(item => item.SortOrder)
-                .ThenByDescending(item => item.UpdatedAt)
-                .ToList();
-
-            int currentIndex = pinnedItems.FindIndex(item => string.Equals(item.Id, itemId, StringComparison.Ordinal));
-            if (currentIndex < 0)
-            {
-                return false;
-            }
-
-            int targetIndex = currentIndex + (direction < 0 ? -1 : 1);
-            if (targetIndex < 0 || targetIndex >= pinnedItems.Count)
-            {
-                return false;
-            }
-
-            (pinnedItems[currentIndex].PinnedSortOrder, pinnedItems[targetIndex].PinnedSortOrder) =
-                (pinnedItems[targetIndex].PinnedSortOrder, pinnedItems[currentIndex].PinnedSortOrder);
-
-            NormalizePinnedSortOrders(_data.Items);
-            await SaveCoreAsync();
-            return true;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        return MovePinnedItemCoreAsync(itemId, direction, tagFilter: null);
     }
 
     public async Task<QuickCaptureDeletedItemSnapshot?> DeleteItemAsync(string itemId)
@@ -1614,48 +1574,8 @@ public sealed partial class QuickCaptureService
         }
     }
 
-    public async Task<bool> MovePinnedItemToIndexAsync(string itemId, int targetIndex)
-    {
-        if (string.IsNullOrWhiteSpace(itemId))
-        {
-            return false;
-        }
-
-        await _gate.WaitAsync();
-        try
-        {
-            await EnsureLoadedCoreAsync();
-            NormalizePinnedSortOrders(_data!.Items);
-
-            var pinnedItems = _data.Items
-                .Where(item => !item.IsDeleted && item.IsPinned)
-                .OrderBy(item => item.PinnedSortOrder)
-                .ThenBy(item => item.SortOrder)
-                .ThenByDescending(item => item.UpdatedAt)
-                .ToList();
-            int currentIndex = pinnedItems.FindIndex(item =>
-                string.Equals(item.Id, itemId, StringComparison.Ordinal));
-            if (currentIndex < 0)
-            {
-                return false;
-            }
-
-            QuickCaptureItem movedItem = pinnedItems[currentIndex];
-            pinnedItems.RemoveAt(currentIndex);
-            pinnedItems.Insert(Math.Clamp(targetIndex, 0, pinnedItems.Count), movedItem);
-            for (int index = 0; index < pinnedItems.Count; index++)
-            {
-                pinnedItems[index].PinnedSortOrder = index;
-            }
-
-            await SaveCoreAsync();
-            return true;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+    public Task<bool> MovePinnedItemToIndexAsync(string itemId, int targetIndex) =>
+        MovePinnedItemToIndexCoreAsync(itemId, targetIndex, tagFilter: null);
 
     public async Task<QuickCaptureItem?> ReplaceItemImageAsync(string itemId, string imagePath)
     {
@@ -1710,41 +1630,8 @@ public sealed partial class QuickCaptureService
         }
     }
 
-    public async Task<bool> MoveItemAsync(string itemId, int targetIndex)
-    {
-        if (string.IsNullOrWhiteSpace(itemId))
-        {
-            return false;
-        }
-
-        await _gate.WaitAsync();
-        try
-        {
-            await EnsureLoadedCoreAsync();
-            var items = _data!.Items
-                .Where(item => !item.IsDeleted)
-                .OrderBy(item => item.SortOrder)
-                .ThenByDescending(item => item.UpdatedAt)
-                .ToList();
-            int currentIndex = items.FindIndex(item => string.Equals(item.Id, itemId, StringComparison.Ordinal));
-            if (currentIndex < 0)
-            {
-                return false;
-            }
-
-            QuickCaptureItem movedItem = items[currentIndex];
-            items.RemoveAt(currentIndex);
-            items.Insert(Math.Clamp(targetIndex, 0, items.Count), movedItem);
-            NormalizeSortOrders(items);
-            NormalizePinnedSortOrders(_data.Items);
-            await SaveCoreAsync();
-            return true;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+    public Task<bool> MoveItemAsync(string itemId, int targetIndex) =>
+        MoveItemCoreAsync(itemId, targetIndex, tagFilter: null);
 
     public async Task<bool> UpdateItemDetailsAsync(
         string itemId,
