@@ -135,17 +135,6 @@ public partial class App : Application
     private IntPtr _folderPickerHelperWindowHandle;
     private Window? _xamlLoopLifelineWindow;
 
-
-
-
-
-
-
-
-
-
-
-
     private OnboardingWindow? _onboardingWindow;
     private ElevationNoticeWindow? _elevationNoticeWindow;
     private RecoveryOfferWindow? _recoveryOfferWindow;
@@ -1862,6 +1851,12 @@ public partial class App : Application
                 });
             }
 
+            // Exit or a cross-channel handoff can begin while the optional steps
+            // above are awaiting, and again between widgets: the restore yields
+            // on the dispatcher. Startup must not keep creating surfaces or
+            // restarting services inside a teardown that already disposed them.
+            if (IsShuttingDown) return;
+
             try
             {
                 await widgetManager.RestoreWidgetsAsync();
@@ -1879,6 +1874,8 @@ public partial class App : Application
                     WidgetLayerService.EndStartupDesktopLayerAttachmentDeferral();
                 }
             }
+
+            if (IsShuttingDown) return;
 
             if (startupDesktopLayerReadinessTask is not null)
             {
@@ -5272,7 +5269,8 @@ public partial class App : Application
                 _recoveryOfferWindow.Activate();
                 Log($"[RecoveryOffer] Offer shown for snapshot '{candidate.Path}'.");
 
-                RecoveryOfferDecision decision = await _recoveryOfferWindow.Completion;
+                RecoveryOfferDecision decision =
+                    await AwaitKeepingStartupWatchdogAliveAsync(_recoveryOfferWindow.Completion);
                 outcome = decision switch
                 {
                     RecoveryOfferDecision.FreshStart => RecoveryOfferOutcome.FreshStart,
