@@ -173,11 +173,12 @@ internal sealed class AppDataRootMigrationService
             _isMicrosoftStore,
             _localAppDataPath,
             _userProfilePath);
-        string? legacyCopyRoot = doc?.LegacyCopyRootPath;
+        // A malformed pointer value must read as "no legacy copy", never fault the numbers.
+        string? legacyCopyRoot = TryNormalizeLegacyCopyRoot(doc?.LegacyCopyRootPath);
         long legacyCopyBytes = 0L;
         if (!string.IsNullOrWhiteSpace(legacyCopyRoot))
         {
-            string normalizedLegacy = Path.TrimEndingDirectorySeparator(Path.GetFullPath(legacyCopyRoot));
+            string normalizedLegacy = legacyCopyRoot;
             if (PathsEqual(normalizedLegacy, currentRoot) || !Directory.Exists(Path.Combine(normalizedLegacy, "data")))
             {
                 legacyCopyRoot = null;
@@ -428,13 +429,13 @@ internal sealed class AppDataRootMigrationService
         string defaultRoot = Path.TrimEndingDirectorySeparator(
             AppDataRootBootstrapStore.GetAnchorRootPath(_isMicrosoftStore, _localAppDataPath, _userProfilePath));
 
-        string? legacyRoot = doc?.LegacyCopyRootPath;
+        string? legacyRoot = TryNormalizeLegacyCopyRoot(doc?.LegacyCopyRootPath);
         if (string.IsNullOrWhiteSpace(legacyRoot))
         {
             return new AppDataLegacyCopyCleanupResult(true, 0L, 0);
         }
 
-        string normalizedLegacy = Path.TrimEndingDirectorySeparator(Path.GetFullPath(legacyRoot));
+        string normalizedLegacy = legacyRoot;
         if (PathsEqual(normalizedLegacy, currentRoot) ||
             AppDataRootBootstrapStore.HasReparsePointInExistingAncestors(normalizedLegacy))
         {
@@ -471,17 +472,8 @@ internal sealed class AppDataRootMigrationService
                 TryDeleteSingleFileCounting(Path.Combine(normalizedLegacy, logName), ref freedBytes, ref lockedCount);
             }
 
-            try
-            {
-                if (Directory.Exists(normalizedLegacy) &&
-                    !Directory.EnumerateFileSystemEntries(normalizedLegacy).Any())
-                {
-                    Directory.Delete(normalizedLegacy, recursive: false);
-                }
-            }
-            catch
-            {
-            }
+            // Non-recursive: only an already-empty legacy root disappears.
+            StorageMigrationNativeMethods.TryDeleteEmptyDirectory(normalizedLegacy);
         }
 
         if (lockedCount == 0)
@@ -496,6 +488,26 @@ internal sealed class AppDataRootMigrationService
         }
 
         return new AppDataLegacyCopyCleanupResult(lockedCount == 0, freedBytes, lockedCount);
+    }
+
+    // The retained old-location copy is read from data-root.json or the registry
+    // mirror, both user-writable: a malformed value must read as "no legacy copy"
+    // instead of faulting the overview or the cleanup out of Path.GetFullPath.
+    private static string? TryNormalizeLegacyCopyRoot(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawPath));
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static void TryRebaseConnectedProfileInPlace(string targetDataDir)
@@ -586,7 +598,7 @@ internal sealed class AppDataRootMigrationService
             }
 
             string destFile = Path.Combine(destinationDir, fi.Name);
-            File.Copy(filePath, destFile, overwrite: true);
+            StoreUserAssetMigrationFileOps.CopyFileOverwrite(filePath, destFile);
             FileInfo destInfo = new(destFile);
             if (!destInfo.Exists || destInfo.Length != fi.Length)
             {
@@ -729,7 +741,7 @@ internal sealed class AppDataRootMigrationService
 
             if (lockedCount == 0)
             {
-                Directory.Delete(dirPath, recursive: true);
+                StoreUserAssetMigrationFileOps.DeleteDirectoryTree(dirPath);
             }
         }
         catch
