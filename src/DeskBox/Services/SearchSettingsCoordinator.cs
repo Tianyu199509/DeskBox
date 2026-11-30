@@ -99,7 +99,8 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
             SearchSettingsSlice.NormalizeDesktopHandoffMode(search.SearchDesktopHandoffMode),
             search.SearchDesktopShowHistory,
             search.SearchDesktopShowRecentOpened,
-            search.SearchDesktopPrivacyMask);
+            search.SearchDesktopPrivacyMask,
+            SearchSettingsSlice.NormalizeFileIndexProvider(search.SearchFileIndexProvider));
     }
 
     private async Task DrainRequestsAsync(bool forShutdown = false)
@@ -204,6 +205,10 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
         if (change.DesktopShowHistory is { } showHistory) search.SearchDesktopShowHistory = showHistory;
         if (change.DesktopShowRecentOpened is { } showRecentOpened) search.SearchDesktopShowRecentOpened = showRecentOpened;
         if (change.DesktopPrivacyMask is { } privacyMask) search.SearchDesktopPrivacyMask = privacyMask;
+        if (change.FileIndexProvider is { } indexProvider)
+        {
+            search.SearchFileIndexProvider = SearchSettingsSlice.NormalizeFileIndexProvider(indexProvider);
+        }
         SearchPreferences after = ReadPreferences();
         if (before == after) return;
         _settings.SaveDebounced();
@@ -283,7 +288,9 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
 
     public Task<EverythingConnectionSnapshot> RefreshConnectionAsync(CancellationToken cancellationToken) =>
         RunConnectionAsync((connection, token) => connection.RefreshConnectionAsync(
-            _settings.Settings.Search.SearchEverythingEnabled, token),
+            _settings.Settings.Search.SearchEverythingEnabled,
+            SearchSettingsSlice.NormalizeFileIndexProvider(_settings.Settings.Search.SearchFileIndexProvider),
+            token),
             EverythingConnectionSnapshot.Unknown, cancellationToken);
 
     public Task<EverythingConnectionSnapshot> DetectAutomaticallyAsync(CancellationToken cancellationToken) =>

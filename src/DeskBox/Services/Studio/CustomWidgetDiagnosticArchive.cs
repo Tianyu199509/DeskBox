@@ -43,10 +43,19 @@ public sealed partial class CustomWidgetDiagnosticArchive
     [GeneratedRegex(@"Bearer\s+[A-Za-z0-9._\-+/=]{8,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex BearerSecretRegex { get; }
 
-    [GeneratedRegex(@"\b(?<prefix>sk-|AIza|ghp_|github_pat_|gsk_|xai-|xox[baprs]-)[A-Za-z0-9_\-]{10,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"Basic\s+[A-Za-z0-9._\-+/=]{8,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    private static partial Regex BasicAuthSecretRegex { get; }
+
+    [GeneratedRegex(@"\b(?<prefix>sk-|AIza|gh[pousr]_|github_pat_|gsk_|xai-|xox[baprs]-|AKIA)[A-Za-z0-9_\-]{10,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
     private static partial Regex KnownTokenPrefixSecretRegex { get; }
 
-    [GeneratedRegex(@"(?<hdr>\b(?:authorization|x-api-key|api-key)\s*:\s*)[^\r\n""']+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{12,}\.eyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,}\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    private static partial Regex BareJwtSecretRegex { get; }
+
+    [GeneratedRegex(@"\b(?<scheme>[a-z][a-z0-9+.\-]{1,15}://)([^/\s@'""\x60<>]+)@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    private static partial Regex UrlUserinfoSecretRegex { get; }
+
+    [GeneratedRegex(@"(?<hdr>\b(?:(?:proxy-)?authorization|x-api-key|api-key)\s*:\s*)[^\r\n""']+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex HeaderSecretRegex { get; }
 
     [GeneratedRegex(@"(?<qp>[?&](?:api_key|apikey|key|token|secret|password|auth)=)[^&\s""']+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
@@ -148,7 +157,10 @@ public sealed partial class CustomWidgetDiagnosticArchive
         }
 
         string scrubbed = BearerSecretRegex.Replace(text, "Bearer [REDACTED]");
+        scrubbed = BasicAuthSecretRegex.Replace(scrubbed, "Basic [REDACTED]");
         scrubbed = KnownTokenPrefixSecretRegex.Replace(scrubbed, "${prefix}[REDACTED]");
+        scrubbed = BareJwtSecretRegex.Replace(scrubbed, "[REDACTED]");
+        scrubbed = UrlUserinfoSecretRegex.Replace(scrubbed, "${scheme}[REDACTED]@");
         scrubbed = HeaderSecretRegex.Replace(scrubbed, "${hdr}[REDACTED]");
         scrubbed = QuerySecretRegex.Replace(scrubbed, "${qp}[REDACTED]");
         scrubbed = QuotedSecretPropRegex.Replace(scrubbed, "${q}${k}${q}:${vq}[REDACTED]${vq}");

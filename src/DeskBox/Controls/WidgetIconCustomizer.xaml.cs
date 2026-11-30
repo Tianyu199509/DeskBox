@@ -10,7 +10,10 @@ using Microsoft.UI.Xaml.Media;
 namespace DeskBox.Controls;
 
 /// <summary>Localized view item for the emoji category strip.</summary>
-public sealed record WidgetEmojiCategoryOption(string Id, string Label, string[] Emojis);
+#if DESKBOX_NATIVE_AOT
+[WinRT.GeneratedBindableCustomProperty]
+#endif
+public sealed partial record WidgetEmojiCategoryOption(string Id, string Label, string[] Emojis);
 
 /// <summary>
 /// Per-widget title-icon picker: emoji palette (categories + recent) and a

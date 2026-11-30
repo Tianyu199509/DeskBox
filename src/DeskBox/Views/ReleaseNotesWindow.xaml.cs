@@ -67,6 +67,7 @@ public sealed partial class ReleaseNotesWindow : Window
 
         _windowSubclassProc = CallbackDepth.WrapSubclassProc(WindowSubclassProc);
         _hWnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => RootGrid);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         AppBranding.ApplyWindowIcon(_appWindow);

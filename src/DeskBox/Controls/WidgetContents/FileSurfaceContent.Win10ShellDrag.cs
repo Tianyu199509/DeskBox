@@ -353,7 +353,7 @@ public sealed partial class FileSurfaceContent
                 activeView,
                 dropPosition,
                 _externalDropInsertionIndex);
-            bool removed = DetachStackItemsToSurfaceIndex(
+            bool removed = CommitDetachStackItemsTransaction(
                 sourceStack.StackKey,
                 detachItems,
                 detachIndex);
@@ -530,13 +530,15 @@ public sealed partial class FileSurfaceContent
             return false;
         }
 
-        bool reordered = ReorderStackPopoverMembers(sameStack, reorderItems, reorderTargetIndex);
+        bool reordered = CommitSameStackReorderTransaction(() =>
+            ReorderStackPopoverMembers(sameStack, reorderItems, reorderTargetIndex));
         if (!reordered)
         {
             QueueStackPopoverReconciliation();
         }
 
         PersistSurfaceReorder();
+        NotifyHostWidgetShellDropCompleted();
         return reordered;
     }
 
@@ -582,18 +584,12 @@ public sealed partial class FileSurfaceContent
         bool removed = false;
         ApplyStackProjectionChange(() =>
         {
-            removed = ViewModel.RemoveItemsFromStack(
-                sourceStackKey,
-                detachItems);
-            if (removed && detachInsertionIndex >= 0)
-            {
-                for (int i = 0; i < detachItems.Length; i++)
-                {
-                    ViewModel.MoveVisibleItemForReorder(
-                        detachItems[i],
-                        detachInsertionIndex + i);
-                }
-            }
+            removed = detachInsertionIndex < 0
+                ? ViewModel.RemoveItemsFromStack(sourceStackKey, detachItems)
+                : ViewModel.DetachStackItemsToVisibleIndex(
+                    sourceStackKey,
+                    detachItems,
+                    detachInsertionIndex);
         });
         return removed;
     }

@@ -121,7 +121,7 @@ DeskBox adopts Windows 11 native materials and rounded geometry so widgets blend
 | **Architectures** | `x64` (Intel / AMD) and native `ARM64` (Windows on ARM) |
 | **Stack** | C#, WinUI 3, .NET 10 Full Native AOT, Windows App SDK 2.7, Rust native Shell layer, QuickJS sandbox |
 | **Data model** | Local-first; no account or mandatory cloud sync |
-| **Languages (13)** | English, Simplified Chinese, Traditional Chinese, Japanese, German, Brazilian Portuguese, Hindi, Spanish, French, Arabic, Bengali, Russian, Korean |
+| **Languages (14)** | English, Simplified Chinese, Traditional Chinese, Japanese, German, Brazilian Portuguese, Hindi, Spanish, French, Arabic, Bengali, Russian, Korean, Turkish |
 | **Licensing** | [GPL-3.0-only](LICENSE) + [Commercial License](LICENSING.md) (dual-licensed) |
 
 ---

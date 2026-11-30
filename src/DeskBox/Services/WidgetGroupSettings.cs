@@ -284,6 +284,25 @@ public static class WidgetGroupSettings
                 changed = true;
             }
 
+            if (candidate.CompactWidth is { } groupCompactWidth)
+            {
+                if (!double.IsFinite(groupCompactWidth))
+                {
+                    candidate.CompactWidth = null;
+                    changed = true;
+                }
+                else
+                {
+                    double clampedGroupCompactWidth =
+                        WidgetCompactBoundsCalculator.ClampLogicalWidth(groupCompactWidth);
+                    if (Math.Abs(groupCompactWidth - clampedGroupCompactWidth) > 0.0001)
+                    {
+                        candidate.CompactWidth = clampedGroupCompactWidth;
+                        changed = true;
+                    }
+                }
+            }
+
             normalizedGroups.Add(candidate);
         }
 

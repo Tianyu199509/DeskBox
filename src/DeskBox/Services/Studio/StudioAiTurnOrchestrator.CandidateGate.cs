@@ -410,6 +410,9 @@ internal sealed partial class StudioAiTurnOrchestrator
         IReadOnlyList<string> suggestions = latestFinish?.Suggestions is { Count: > 0 }
             ? latestFinish.Suggestions
             : (firstFinish?.Suggestions ?? []);
+        IReadOnlyList<string>? planChecklist = latestFinish?.PlanChecklist is { Count: > 0 }
+            ? latestFinish.PlanChecklist
+            : firstFinish?.PlanChecklist;
 
         var resultTurn = new StudioTurnResult(
             Success: isOk,
@@ -429,7 +432,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             LogicJs: logicMode == StudioLogicJsPatchMode.Replace ? effectiveLogicJs : null,
             Locales: effectiveLocales,
             FineGrainedDiffPills: finePills,
-            LimitationNote: limitationNote);
+            LimitationNote: limitationNote,
+            PlanChecklist: planChecklist);
         return (resultTurn, compilerResult);
     }
 

@@ -329,6 +329,7 @@ $requiredFiles = @(
     "Strings/ko-KR.json",
     "Strings/pt-BR.json",
     "Strings/ru-RU.json",
+    "Strings/tr-TR.json",
     "Strings/zh-CN.json",
     "Strings/zh-TW.json",
     "Assets/CustomWidgets/Templates/agent-hud/manifest.json",
@@ -448,7 +449,8 @@ $nativeExports = @(
     "deskbox_music_volume_v1",
     "deskbox_explorer_shell_launch_v1",
     "deskbox_quick_access_v1",
-    "deskbox_recycle_bin_v1"
+    "deskbox_recycle_bin_v1",
+    "deskbox_input_hook_v1"
 )
 if (Test-Path -LiteralPath $nativeDllPath -PathType Leaf) {
     . (Join-Path $PSScriptRoot "native-pe-contract.ps1")

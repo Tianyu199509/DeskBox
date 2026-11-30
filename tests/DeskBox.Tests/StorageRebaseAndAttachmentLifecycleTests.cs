@@ -385,7 +385,7 @@ public sealed class StorageRebaseAndAttachmentLifecycleTests : IDisposable
         await File.WriteAllTextAsync(liveLogFile, "line-while-open", Encoding.UTF8);
 
         string junctionLink = Path.Combine(projectDir, "loop-back");
-        CreateDirectoryJunctionIfSupported(junctionLink, projectDir);
+        Assert.True(TestJunction.TryCreate(junctionLink, projectDir));
 
         string zipPath;
         using (var writerLock = new FileStream(
@@ -423,17 +423,4 @@ public sealed class StorageRebaseAndAttachmentLifecycleTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_tempRoot, "oversized")));
     }
 
-    private static void CreateDirectoryJunctionIfSupported(string junctionPath, string targetPath)
-    {
-        using var proc = Process.Start(new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            Arguments = $"/c mklink /J \"{junctionPath}\" \"{targetPath}\"",
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        });
-        proc?.WaitForExit(5000);
-    }
 }

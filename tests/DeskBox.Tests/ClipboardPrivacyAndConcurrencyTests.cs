@@ -98,10 +98,12 @@ public sealed class ClipboardPrivacyAndConcurrencyTests
             ClipboardHistoryItem image = Assert.Single(loaded.Items, i => i.Id == "legacy-image");
             Assert.StartsWith("img:h1:", image.ContentHash, StringComparison.Ordinal);
             Assert.Equal(ClipboardContentHashing.MediaFileNameFromContentHash(image.ContentHash), image.ImageFileName);
+            Assert.NotNull(image.ImageFileName);
+            Assert.NotNull(image.ThumbnailFileName);
             Assert.Equal(image.ImageFileName, image.ThumbnailFileName);
-            Assert.True(File.Exists(Path.Combine(store.ImageDirectory, image.ImageFileName)));
+            Assert.True(File.Exists(Path.Combine(store.ImageDirectory, image.ImageFileName!)));
             Assert.False(File.Exists(Path.Combine(store.ImageDirectory, legacyLeaf)));
-            Assert.True(File.Exists(Path.Combine(store.ThumbnailDirectory, image.ThumbnailFileName)));
+            Assert.True(File.Exists(Path.Combine(store.ThumbnailDirectory, image.ThumbnailFileName!)));
 
             // Second load is a no-op: keyed hashes are left untouched.
             ClipboardStoreDocument reloaded = await new ClipboardStore(tempRoot).LoadAsync();

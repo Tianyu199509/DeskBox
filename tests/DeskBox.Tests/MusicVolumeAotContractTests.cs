@@ -120,7 +120,7 @@ public sealed class MusicVolumeAotContractTests
         Assert.Contains("typedef struct DeskBoxMusicVolumeResultV1", header, StringComparison.Ordinal);
         Assert.Contains("deskbox_music_volume_v1(", header, StringComparison.Ordinal);
         Assert.Contains("deskbox_music_volume_v1", buildScript, StringComparison.Ordinal);
-        Assert.Contains("capability mismatch: expected 511", buildScript, StringComparison.Ordinal);
+        Assert.Contains("capability mismatch: expected 1023", buildScript, StringComparison.Ordinal);
     }
 
     [Fact]

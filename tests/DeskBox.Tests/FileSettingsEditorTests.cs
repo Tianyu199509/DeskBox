@@ -60,6 +60,7 @@ public sealed class FileSettingsEditorTests : IDisposable
                     fileWidget.ShowImageFilesAsIcons = true;
                     fileWidget.ShowListItemDetails = true;
                     fileWidget.ShowFileItemPathTooltips = false;
+                    fileWidget.ShowFileWidgetScrollBar = false;
                     fileWidget.ManagedDropAction = SettingsService.ManagedDropActionFollowWindows;
                 });
 
@@ -69,6 +70,7 @@ public sealed class FileSettingsEditorTests : IDisposable
         Assert.True(display.ShowImageFilesAsIcons);
         Assert.True(display.ShowListItemDetails);
         Assert.False(display.ShowFileItemPathTooltips);
+        Assert.False(display.ShowFileWidgetScrollBar);
         Assert.Equal(ManagedDropActions.FollowWindows, storage.DropAction);
         Assert.Equal(
             SettingsService.NormalizeManagedStorageRootPath(
@@ -109,6 +111,7 @@ public sealed class FileSettingsEditorTests : IDisposable
         display.ShowImageFilesAsIcons = true;
         display.ShowListItemDetails = true;
         display.ShowFileItemPathTooltips = false;
+        display.ShowFileWidgetScrollBar = false;
 
         FileWidgetSettingsSlice fileWidget = settings.Settings.FileWidget;
         Assert.True(fileWidget.ShowFileExtensions);
@@ -117,7 +120,8 @@ public sealed class FileSettingsEditorTests : IDisposable
         Assert.True(fileWidget.ShowImageFilesAsIcons);
         Assert.True(fileWidget.ShowListItemDetails);
         Assert.False(fileWidget.ShowFileItemPathTooltips);
-        Assert.Equal(6, notified);
+        Assert.False(fileWidget.ShowFileWidgetScrollBar);
+        Assert.Equal(7, notified);
     }
 
     [Fact]

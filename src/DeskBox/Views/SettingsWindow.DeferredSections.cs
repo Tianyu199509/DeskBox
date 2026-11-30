@@ -72,6 +72,7 @@ public sealed partial class SettingsWindow
         {
             _backupSettingsViewModel.RefreshLocalStatus();
             SyncMaintenanceEntryCards();
+            RefreshStorageOverviewCards();
             _ = RefreshBackupSnapshotInventoryAsync();
         }
         if (_currentSettingsSection == "About")
@@ -242,6 +243,7 @@ public sealed partial class SettingsWindow
         {
             section.DataContext = _backupSettingsViewModel;
             SyncMaintenanceEntryCards();
+            RefreshStorageOverviewCards();
         }
 
         if (sectionTag == "About" && AboutDiagnosticsSubPagePanel is { } aboutDiagSubPage)
@@ -402,6 +404,21 @@ public sealed partial class SettingsWindow
         return null;
     }
 
+    private void MusicLocalLyricsAutoDetectButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!_isClosed)
+            {
+                _ = _musicSettingsViewModel.AutoDetectLocalLyricsFolders();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[MusicSettings] Failed to auto-detect local lyrics folders: {ex}");
+        }
+    }
+
     private async void MusicLocalLyricsBrowseButton_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -409,7 +426,10 @@ public sealed partial class SettingsWindow
             string? folderPath = await FolderPickerService.PickFolderAsync(_hWnd);
             if (!_isClosed && !string.IsNullOrWhiteSpace(folderPath))
             {
-                _musicSettingsViewModel.LocalLyricsFolder = folderPath;
+                _musicSettingsViewModel.LocalLyricsFolder =
+                    Services.Lyrics.LocalFileLyricsProvider.AppendConfiguredFolder(
+                        _musicSettingsViewModel.LocalLyricsFolder,
+                        folderPath);
             }
         }
         catch (Exception ex)
@@ -420,16 +440,32 @@ public sealed partial class SettingsWindow
 
     private void MusicLocalLyricsOpenButton_Click(object sender, RoutedEventArgs e)
     {
-        string? folderPath = _musicSettingsViewModel.LocalLyricsFolder;
-        if (string.IsNullOrWhiteSpace(folderPath))
+        IReadOnlyList<string> folders = Services.Lyrics.LocalFileLyricsProvider.SplitConfiguredFolders(
+            _musicSettingsViewModel.LocalLyricsFolder);
+        if (folders.Count == 0)
         {
             return;
         }
 
         try
         {
-            Directory.CreateDirectory(folderPath);
-            Services.ShellLaunchService.FireAndForgetRevealInExplorer(folderPath);
+            string? targetFolder = null;
+            for (int i = 0; i < folders.Count; i++)
+            {
+                if (Directory.Exists(folders[i]))
+                {
+                    targetFolder = folders[i];
+                    break;
+                }
+            }
+
+            if (targetFolder is null)
+            {
+                targetFolder = folders[0];
+                Directory.CreateDirectory(targetFolder);
+            }
+
+            Services.ShellLaunchService.FireAndForgetRevealInExplorer(targetFolder);
         }
         catch (Exception ex)
         {
@@ -440,6 +476,7 @@ public sealed partial class SettingsWindow
     private void MusicLocalLyricsClearButton_Click(object sender, RoutedEventArgs e)
     {
         _musicSettingsViewModel.LocalLyricsFolder = string.Empty;
+        _musicSettingsViewModel.ClearAutoDetectStatus();
     }
 
     private void AiSettingsSection_AiConfigurationChanged(object? sender, EventArgs e)

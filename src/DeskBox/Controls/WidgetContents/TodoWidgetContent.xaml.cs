@@ -30,6 +30,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
     private const int CopyTapDelayMs = 210;
 
     private readonly DeskBox.Controls.Todo.TodoRowVisualController _rowVisuals = new();
+    private ElevatedListPointerReorderController<TodoItemViewModel>? _elevatedReorderController;
     private string? _draggedTodoItemId;
     private readonly List<string> _draggedTodoItemIds = [];
     private TodoItemViewModel? _editingItem;
@@ -93,9 +94,24 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         if (DragDropPermissionService.IsCurrentProcessElevatedCached())
         {
             // WinUI's StartDragAsync pipeline throws inside an elevated process;
-            // disable native ListView item dragging up front so row clicks and
-            // marquee selection stay healthy on elevated sessions.
+            // disable native ListView item dragging up front and install our
+            // pure pointer reorder fallback so task reordering, row clicks, and
+            // marquee selection all stay healthy on elevated sessions.
             TodoListView.CanDragItems = false;
+            _elevatedReorderController = new ElevatedListPointerReorderController<TodoItemViewModel>(
+                TodoListView,
+                DispatcherQueue,
+                "TodoItemRoot",
+                CanStartElevatedTodoReorder,
+                IsInteractiveTodoSource,
+                static item => item.Id,
+                CanReorderTodoItemsInElevatedSession,
+                ApplyTodoReorderDropState,
+                ClearTodoReorderDropState,
+                CommitElevatedTodoReorderAsync,
+                OnElevatedTodoDragStarted,
+                canReorderItem: static item => !item.IsRecurringHistoryChild,
+                getReorderGroupKey: static item => string.IsNullOrEmpty(item.ActiveRecurringHistoryGroupKey) ? null : item.ActiveRecurringHistoryGroupKey);
         }
 
         _notesAutosaveTimer.Tick += NotesAutosaveTimer_Tick;
@@ -221,6 +237,10 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         QueueTodoSegmentedRestore();
         EnsureMidnightRolloverTimerAndRefresh();
         ApplyHostFocusSelectionVisuals();
+        if (HasActiveOutboundDrag && !Win32Helper.IsAnyMouseButtonDown())
+        {
+            ClearStaleTodoOutboundDrag();
+        }
     }
 
     private void TodoWidgetContent_Unloaded(object sender, RoutedEventArgs e)
@@ -236,8 +256,21 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
         App.Current.LocalizationService.LanguageChanged -= OnLanguageChanged;
         App.Current.ThemeService.AppearanceChanged -= OnThemeAppearanceChanged;
-        _draggedTodoItemId = null;
-        _draggedTodoItemIds.Clear();
+        _elevatedReorderController?.CancelActiveDrag();
+        ResetDetailTitleHeightDragState();
+        if (_isDisposed ||
+            _isFlushingTeardown ||
+            !(HasActiveOutboundDrag && Win32Helper.IsAnyMouseButtonDown()))
+        {
+            ClearStaleTodoOutboundDrag(raiseCompleted: false);
+        }
+        else if (HasActiveOutboundDrag)
+        {
+            _ = DetachedOutboundDragWatchdog.Start(
+                DispatcherQueue,
+                () => !_isDisposed && HasActiveOutboundDrag,
+                () => ClearStaleTodoOutboundDrag(raiseCompleted: true));
+        }
         ResetTodoReorderVisualState();
         _copyTapGeneration++;
         _detailTransitionGeneration++;
@@ -1477,7 +1510,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         FlushPendingEditsBeforeTeardown();
         CancelAllCompletionDwells();
         _isDisposed = true;
+        ClearStaleTodoOutboundDrag(raiseCompleted: false);
+        ResetDetailTitleHeightDragState();
         ReleaseTransientRenderingSubscriptions();
+        _elevatedReorderController?.Dispose();
+        _elevatedReorderController = null;
         ClearSubscribedTodoRows();
         UnregisterColorFilterHandledEvents();
         RootGrid.RemoveHandler(

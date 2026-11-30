@@ -60,8 +60,8 @@ public sealed class SystemDefaultsAndSettingsPolishTests : IDisposable
             Assert.Equal(SettingsService.WidgetAnimationSlideDirectionRight, anim.SlideDirection);
             Assert.Equal(SettingsService.WidgetAnimationSpeedRelaxed, anim.Speed);
 
-            // 7. 格子层级 - 点击格子时：默认整组一起浮出
-            Assert.Equal(SettingsService.DynamicClickRaiseScopeGroup, candidate.DynamicClickRaiseScope);
+            // 7. 格子层级 - 点击格子时：默认抬升当前屏幕格子
+            Assert.Equal(SettingsService.DynamicClickRaiseScopeCurrentDisplay, candidate.DynamicClickRaiseScope);
 
             // 8. 文件叠放 - 展开方式：默认弹出式展开
             Assert.Equal(SettingsService.FileStackOpenModePopover, candidate.FileStackOpenMode);
@@ -228,7 +228,7 @@ public sealed class SystemDefaultsAndSettingsPolishTests : IDisposable
             new FileStackSettingsCoordinator(settings),
             static key => key,
             static (key, _) => key);
-        Assert.Equal(DynamicClickRaiseScopes.Group, interactionVm.ClickRaiseScope);
+        Assert.Equal(DynamicClickRaiseScopes.CurrentDisplay, interactionVm.ClickRaiseScope);
         Assert.Equal(FileStackOptionKinds.OpenModePopover, fileStackVm.OpenMode);
     }
 

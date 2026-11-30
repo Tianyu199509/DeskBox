@@ -75,7 +75,7 @@ public sealed class RuntimeActivityPolicyTests
     }
 
     [Fact]
-    public void BackgroundMemorySchedule_AddsDeepFinalizerAfterBoundedCacheStage()
+    public void BackgroundMemorySchedule_DefersDeepFinalizerUntilDeepDelay()
     {
         TimeSpan hiddenDuration = TimeSpan.FromSeconds(30);
         BackgroundMemoryCleanupStage due =
@@ -86,8 +86,7 @@ public sealed class RuntimeActivityPolicyTests
                 completedStages: BackgroundMemoryCleanupStage.None);
 
         Assert.Equal(
-            BackgroundMemoryCleanupStage.SoftCache |
-            BackgroundMemoryCleanupStage.DeepFinalizerCollection,
+            BackgroundMemoryCleanupStage.SoftCache,
             due);
 
         BackgroundMemoryCleanupStage noStageStillDue =
@@ -95,10 +94,21 @@ public sealed class RuntimeActivityPolicyTests
                 hiddenDuration,
                 softDelaySeconds: 30,
                 deepDelaySeconds: 300,
-            completedStages: BackgroundMemoryCleanupStage.SoftCache);
+                completedStages: BackgroundMemoryCleanupStage.SoftCache);
         Assert.Equal(
-            BackgroundMemoryCleanupStage.DeepFinalizerCollection,
+            BackgroundMemoryCleanupStage.None,
             noStageStillDue);
+
+        BackgroundMemoryCleanupStage deepStagesDue =
+            MemoryCleanupPolicy.GetDueBackgroundStages(
+                TimeSpan.FromSeconds(300),
+                softDelaySeconds: 30,
+                deepDelaySeconds: 300,
+                completedStages: BackgroundMemoryCleanupStage.SoftCache);
+        Assert.Equal(
+            BackgroundMemoryCleanupStage.DeepFinalizerCollection |
+            BackgroundMemoryCleanupStage.LongHiddenMaintenance,
+            deepStagesDue);
     }
 
     [Fact]
@@ -118,16 +128,16 @@ public sealed class RuntimeActivityPolicyTests
                 softDelaySeconds: 30,
                 deepDelaySeconds: 300,
                 completedStages: BackgroundMemoryCleanupStage.SoftCache);
-        Assert.Equal(TimeSpan.Zero, finalizerDelay);
+        Assert.Equal(TimeSpan.FromSeconds(270), finalizerDelay);
 
         TimeSpan? deepDelay =
             MemoryCleanupPolicy.GetDelayUntilNextBackgroundStage(
-                hiddenDuration: TimeSpan.FromSeconds(30),
+                hiddenDuration: TimeSpan.FromSeconds(300),
                 softDelaySeconds: 30,
                 deepDelaySeconds: 300,
                 completedStages: BackgroundMemoryCleanupStage.SoftCache |
                     BackgroundMemoryCleanupStage.DeepFinalizerCollection);
-        Assert.Equal(TimeSpan.FromSeconds(270), deepDelay);
+        Assert.Equal(TimeSpan.Zero, deepDelay);
     }
 
     [Theory]

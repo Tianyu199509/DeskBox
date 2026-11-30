@@ -61,6 +61,10 @@
                  mutable semantic brushes above, so mode changes update all
                  realized and future containers without walking the visual tree. -->
             <StaticResource x:Key="DefaultTextForegroundThemeBrush" ResourceKey="TextFillColorPrimaryBrush" />
+            <StaticResource x:Key="TextControlBackground" ResourceKey="WidgetOverlayInputSurfaceBrush" />
+            <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="WidgetOverlayInputSurfaceBrush" />
+            <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="WidgetOverlayInputSurfaceBrush" />
+            <StaticResource x:Key="TextControlBackgroundDisabled" ResourceKey="WidgetOverlayInputSurfaceBrush" />
             <StaticResource x:Key="TextControlForeground" ResourceKey="TextFillColorPrimaryBrush" />
             <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
             <StaticResource x:Key="TextControlForegroundFocused" ResourceKey="TextFillColorPrimaryBrush" />

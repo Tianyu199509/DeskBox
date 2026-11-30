@@ -30,6 +30,7 @@ public sealed partial class WidgetGroupTitleSwitcher
     private bool _tabDragCanceled;
     private bool _isTabDragLongPressArmed;
     private bool _allowWindowDragPassthrough;
+    private uint? _activeTabPointerId;
     private string? _pressedTabId;
     private string? _pointerOverTabId;
     private string? _selectedTabId;
@@ -65,8 +66,11 @@ public sealed partial class WidgetGroupTitleSwitcher
     private const double TabClickSlipToleranceDips = 6.0;
     private const double TabWindowDragDistanceThreshold = 8.0;
     private const double TabHoldHorizontalCreepToleranceDips = 10.0;
-    private const int NeighborSlideDurationMilliseconds = 160;
-    private const int DropSettleDurationMilliseconds = 140;
+    // Neighbor slides and the drop settle share one duration and the Fluent
+    // decelerate curve, so a released tab and the tabs it displaced land on
+    // the same frame and the column commit never has to catch anything up.
+    private const int NeighborSlideDurationMilliseconds = 200;
+    private const int DropSettleDurationMilliseconds = 200;
     internal const double ConnectedTabFootRadius = 6.0;
     internal const byte DefaultConnectedTabContourAlpha = 0x1A;
     internal const byte DefaultInactiveSeparatorAlpha = 0x14;
@@ -82,6 +86,7 @@ public sealed partial class WidgetGroupTitleSwitcher
     private bool IsTabInteractionBusy =>
         _tabPointerDown ||
         _liveReorderState is not null ||
+        _pendingTearOutMemberId is not null ||
         _isSavingTabOrder ||
         _ctrlWheelOrder is not null;
 
@@ -195,7 +200,6 @@ public sealed partial class WidgetGroupTitleSwitcher
             bool isPressed = _tabPointerDown && string.Equals(_pressedTabId, memberId, StringComparison.Ordinal);
             bool isLiveDragged = _liveReorderState is { } live &&
                 string.Equals(live.DraggedMemberId, memberId, StringComparison.Ordinal);
-            bool isLongPressArmed = isPressed && _isTabDragLongPressArmed;
 
             double topRadius = equalTabs ? 0 : ComputeTabsConcentricCornerRadius();
             row.Tab.BorderThickness = new Thickness(0);
@@ -277,16 +281,9 @@ public sealed partial class WidgetGroupTitleSwitcher
                 row.Header.Opacity = 1.0;
             }
 
-            if (!isLiveDragged && row.ActiveScaleStoryboard is null)
-            {
-                double scale = isLongPressArmed
-                    ? 1.02
-                    : isPressed
-                        ? 0.97
-                        : 1.0;
-                row.ScaleTransform.ScaleX = scale;
-                row.ScaleTransform.ScaleY = scale;
-            }
+            // Press and lift never scale the tab: scaled text re-rasterizes and
+            // shimmers. Pressing is a fill change; lifting hands the tab to the
+            // opaque drag proxy (see WidgetGroupTitleSwitcher.DragMotion.cs).
         }
 
         UpdateOverflowScrollButtons();
@@ -470,6 +467,7 @@ public sealed partial class WidgetGroupTitleSwitcher
                 }
                 Grid.SetColumn(row.Tab, index);
                 Canvas.SetZIndex(row.Tab, 1);
+                row.Slide.Active = false;
                 row.DragTranslateTransform.X = 0;
                 row.DragTranslateTransform.Y = 0;
                 row.Tab.Opacity = 1;
@@ -637,16 +635,25 @@ public sealed partial class WidgetGroupTitleSwitcher
         CancelTabHoverSwitch(memberId);
     }
 
-    private void ClearTabs()
+    private void ClearTabs(bool force = false)
     {
-        if (_liveReorderState is not null || _isSavingTabOrder)
+        if (!force && (_liveReorderState is not null || _isSavingTabOrder))
         {
             _tabDragCanceled = true;
             return;
         }
+        if (force)
+        {
+            _tabDragCanceled = true;
+            _liveReorderState = null;
+            _isSavingTabOrder = false;
+            _draggingMemberId = null;
+        }
         CancelTabPress(releasePointerCapture: true);
         StopDragEdgeScrollTimer();
         StopCtrlWheelCommitTimer();
+        _pendingTearOutMemberId = null;
+        ResetDragMotion();
         foreach (GroupTab row in _tabs.Values)
         {
             StopTabAnimations(row);
@@ -1075,11 +1082,12 @@ public sealed partial class WidgetGroupTitleSwitcher
             }
         }
 
-        bool selectedDetachingOutside = _liveReorderState is { IsDetachingOutside: true } detach &&
-            string.Equals(detach.DraggedMemberId, _selectedTabId, StringComparison.Ordinal);
+        // A lifted selected tab has left the panel: the arch is withdrawn while
+        // it floats and re-forms (fill fades in) once it lands in its slot.
+        bool selectedLifted = IsSelectedTabLifted();
 
         bool drewConnectedArch = false;
-        if (!selectedDetachingOutside &&
+        if (!selectedLifted &&
             _selectedTabId is not null &&
             _tabs.TryGetValue(_selectedTabId, out GroupTab? selectedRow) &&
             selectedRow.Tab.ActualWidth > 0)
@@ -1243,6 +1251,7 @@ public sealed partial class WidgetGroupTitleSwitcher
             }
         }
 
+        NoteConnectedArchDrawn(drewConnectedArch, selectedLifted);
         if (!drewConnectedArch)
         {
             ConnectedTabFillPath.Data = null;
@@ -1282,7 +1291,9 @@ public sealed partial class WidgetGroupTitleSwitcher
                 string.Equals(leftId, _pointerOverTabId, StringComparison.Ordinal) ||
                 string.Equals(rightId, _pointerOverTabId, StringComparison.Ordinal) ||
                 string.Equals(leftId, _liveReorderState?.DraggedMemberId, StringComparison.Ordinal) ||
-                string.Equals(rightId, _liveReorderState?.DraggedMemberId, StringComparison.Ordinal))
+                string.Equals(rightId, _liveReorderState?.DraggedMemberId, StringComparison.Ordinal) ||
+                string.Equals(leftId, _pendingTearOutMemberId, StringComparison.Ordinal) ||
+                string.Equals(rightId, _pendingTearOutMemberId, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -1341,7 +1352,7 @@ public sealed partial class WidgetGroupTitleSwitcher
     private void TabsView_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         ExitFileDragStripFreeze();
-        if (_liveReorderState is not null || _isSavingTabOrder)
+        if (_liveReorderState is not null || _isSavingTabOrder || _pendingTearOutMemberId is not null)
         {
             return;
         }
@@ -1355,6 +1366,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         _ = FlushPendingCtrlWheelReorderNowAsync();
         CancelTabPress(releasePointerCapture: false);
         _tabPointerDown = true;
+        _activeTabPointerId = e.Pointer.PointerId;
         _pressedTabId = memberId;
         _tabPressStartPoint = e.GetCurrentPoint(TabsView).Position;
         _lastTabPointerInRoot = e.GetCurrentPoint(TabsRoot).Position;
@@ -1363,10 +1375,6 @@ public sealed partial class WidgetGroupTitleSwitcher
         CancelAllHoverSwitches();
         CancelWheelFeedback();
         TabsView.CapturePointer(e.Pointer);
-        if (_tabs.TryGetValue(memberId, out GroupTab? row))
-        {
-            AnimateTabScale(row, 0.965, 90);
-        }
         StartTabDragLongPressTimer(memberId);
         UpdateTabVisuals();
     }
@@ -1390,16 +1398,7 @@ public sealed partial class WidgetGroupTitleSwitcher
     {
         try
         {
-            await Task.Delay(TabHoldPreLiftMilliseconds, cancellationToken);
-            if (!cancellationToken.IsCancellationRequested &&
-                _tabPointerDown &&
-                string.Equals(_pressedTabId, memberId, StringComparison.Ordinal) &&
-                _tabs.TryGetValue(memberId, out GroupTab? preLiftRow))
-            {
-                AnimateTabScale(preLiftRow, 0.985, TabHoldReorderArmMilliseconds - TabHoldPreLiftMilliseconds);
-            }
-
-            await Task.Delay(TabHoldReorderArmMilliseconds - TabHoldPreLiftMilliseconds, cancellationToken);
+            await Task.Delay(TabHoldReorderArmMilliseconds, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -1461,7 +1460,28 @@ public sealed partial class WidgetGroupTitleSwitcher
         }
 
         double draggedWidth = slots[originalIndex].Width;
+        double draggedHeight = Math.Max(24.0, draggedRow.Tab.ActualHeight);
         double draggedStep = draggedWidth + spacing;
+
+        double tabTopInStrip;
+        try
+        {
+            tabTopInStrip = draggedRow.Tab
+                .TransformToVisual(TabsView)
+                .TransformPoint(new Windows.Foundation.Point(0, 0)).Y -
+                draggedRow.DragTranslateTransform.Y;
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        Windows.Foundation.Point pointerInWindow = TransformToWindow(TabsRoot, pointerInRoot);
+        if (!TryLiftTab(draggedRow, out Windows.Foundation.Point tabOriginInWindow))
+        {
+            _isTabDragLongPressArmed = false;
+            return;
+        }
 
         _liveReorderState = new LiveTabReorderState(
             presentation.GroupId,
@@ -1472,10 +1492,16 @@ public sealed partial class WidgetGroupTitleSwitcher
             originalIndex,
             slots,
             draggedWidth,
+            draggedHeight,
             draggedStep,
             pointerInRoot.X,
             pointerInRoot.Y,
-            TabsScrollViewer?.HorizontalOffset ?? 0);
+            TabsScrollViewer?.HorizontalOffset ?? 0)
+        {
+            GrabOffsetX = pointerInWindow.X - tabOriginInWindow.X,
+            GrabOffsetY = pointerInWindow.Y - tabOriginInWindow.Y,
+            TabTopInStrip = tabTopInStrip
+        };
 
         _draggingMemberId = memberId;
         _reorderTargetMemberId = memberId;
@@ -1491,16 +1517,28 @@ public sealed partial class WidgetGroupTitleSwitcher
             Canvas.SetZIndex(row.Tab, string.Equals(id, memberId, StringComparison.Ordinal) ? 20 : 1);
         }
 
-        AnimateTabScale(draggedRow, 1.03, 110);
         UpdateTabVisuals();
     }
 
     private void TabsView_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_activeTabPointerId is { } activePointerId &&
+            e.Pointer.PointerId != activePointerId)
+        {
+            return;
+        }
+
         _lastTabPointerInRoot = e.GetCurrentPoint(TabsRoot).Position;
 
         if (_liveReorderState is { } liveState)
         {
+            if (Win32Helper.IsKeyDown((int)VirtualKey.Escape))
+            {
+                _tabDragCanceled = true;
+                _ = CompleteLiveTabReorderAsync(canceled: true);
+                return;
+            }
+
             Microsoft.UI.Input.PointerPoint pointInRoot = e.GetCurrentPoint(TabsRoot);
             if (!IsPrimaryPointerPressed(pointInRoot))
             {
@@ -1574,7 +1612,6 @@ public sealed partial class WidgetGroupTitleSwitcher
         {
             // Immediate drag before long-press threshold moves the widget window.
             CancelTabPress(releasePointerCapture: true);
-            AnimateTabScale(row, 1.0, 90);
             UpdateTabVisuals();
             _allowWindowDragPassthrough = true;
             try
@@ -1591,43 +1628,15 @@ public sealed partial class WidgetGroupTitleSwitcher
     private void UpdateLiveTabReorder(LiveTabReorderState state, Windows.Foundation.Point pointInRoot)
     {
         state.LastPointerInRoot = pointInRoot;
-        double rootHeight = Math.Max(32, TabsRoot.ActualHeight);
-        double exitMarginY = state.IsDetachingOutside ? 18.0 : 30.0;
-        bool outsideVertically = pointInRoot.Y < -exitMarginY || pointInRoot.Y > rootHeight + exitMarginY;
-        bool outsideHorizontally = pointInRoot.X < -160 || pointInRoot.X > Math.Max(TabsRoot.ActualWidth, 120) + 160;
-        bool shouldDetachOutside = state.OriginalOrder.Length > 1 &&
-            (outsideVertically || outsideHorizontally);
-
-        if (shouldDetachOutside)
+        if (state.IsSettling)
         {
-            StopDragEdgeScrollTimer();
-            if (!state.DetachDragStartedRaised)
-            {
-                state.DetachDragStartedRaised = true;
-                DetachDragStarted?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId));
-            }
-
-            if (!state.IsDetachingOutside)
-            {
-                state.IsDetachingOutside = true;
-                state.DraggedRow.Tab.Opacity = 0.28;
-                AnimateNeighborsForTearOut(state);
-                UpdateTabVisuals();
-            }
             return;
         }
 
-        if (state.IsDetachingOutside)
-        {
-            state.IsDetachingOutside = false;
-            state.DraggedRow.Tab.Opacity = 1.0;
-            if (state.DetachDragStartedRaised)
-            {
-                state.DetachDragStartedRaised = false;
-                DetachDragCompleted?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId));
-            }
-            AnimateNeighborsToCurrentOrder(state, animate: true);
-        }
+        Windows.Foundation.Point pointerInWindow = TransformToWindow(TabsRoot, pointInRoot);
+        bool shouldDetachOutside = state.OriginalOrder.Length > 1 &&
+            ResolvePointerBeyondWindow(pointerInWindow, state.IsDetachingOutside);
+        double capsuleCornerRadius = UsesEqualTabs ? 4.0 : ComputeTabsConcentricCornerRadius();
 
         double currentScrollOffset = TabsScrollViewer?.HorizontalOffset ?? 0;
         double scrollDelta = currentScrollOffset - state.StartScrollOffset;
@@ -1639,13 +1648,161 @@ public sealed partial class WidgetGroupTitleSwitcher
         double maxDeltaX = totalStripWidth - (state.OriginalSlots[state.OriginalIndex].Left + state.DraggedWidth);
         double clampedDeltaX = Math.Clamp(rawDeltaX, minDeltaX, Math.Max(minDeltaX, maxDeltaX));
 
-        StopTabTranslateAnimation(state.DraggedRow);
-        state.DraggedRow.DragTranslateTransform.X = clampedDeltaX;
-        state.DraggedRow.DragTranslateTransform.Y = 0;
+        Windows.Foundation.Point proxyTarget = TransformToWindow(
+            TabsView,
+            new Windows.Foundation.Point(
+                state.OriginalSlots[state.OriginalIndex].Left + clampedDeltaX,
+                state.TabTopInStrip));
+
+        if (shouldDetachOutside)
+        {
+            StopDragEdgeScrollTimer();
+            if (!state.DetachDragStartedRaised)
+            {
+                state.DetachDragStartedRaised = true;
+                DetachDragStarted?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId)
+                {
+                    IsTabsLiveDrag = true
+                });
+            }
+
+            bool justExitedWindow = !state.IsDetachingOutside;
+            if (justExitedWindow)
+            {
+                state.IsDetachingOutside = true;
+                state.IsBeyondWindow = true;
+                state.IsReturningFromDetach = false;
+                state.ReturnEpoch++;
+                AnimateNeighborsForTearOut(state);
+                UpdateTabVisuals();
+            }
+
+            Windows.Foundation.Rect capsuleRectInWindow = justExitedWindow
+                ? new Windows.Foundation.Rect(
+                    _dragProxyMotion.X,
+                    _dragProxyMotion.Y,
+                    state.DraggedWidth,
+                    state.DraggedHeight)
+                : new Windows.Foundation.Rect(
+                    pointerInWindow.X - state.GrabOffsetX,
+                    pointerInWindow.Y - state.GrabOffsetY,
+                    state.DraggedWidth,
+                    state.DraggedHeight);
+
+            SetDragProxyMorphHidden(true);
+            SetDragProxyTarget(
+                capsuleRectInWindow.X,
+                capsuleRectInWindow.Y,
+                0,
+                0);
+            DetachPreviewUpdated?.Invoke(
+                this,
+                new WidgetGroupDetachPreviewEventArgs(
+                    state.DraggedMemberId,
+                    capsuleRectInWindow,
+                    capsuleCornerRadius,
+                    isOutsideWindow: true));
+            return;
+        }
+
+        if (state.IsDetachingOutside)
+        {
+            state.IsDetachingOutside = false;
+            state.IsBeyondWindow = false;
+            state.IsReturningFromDetach = true;
+            int returnEpoch = ++state.ReturnEpoch;
+            AnimateNeighborsToCurrentOrder(state, animate: true);
+            UpdateTabVisuals();
+
+            Windows.Foundation.Rect targetCapsuleRect = new(
+                proxyTarget.X,
+                proxyTarget.Y,
+                state.DraggedWidth,
+                state.DraggedHeight);
+
+            SetDragProxyTarget(proxyTarget.X, proxyTarget.Y, 0, 0);
+            UpdateDragEdgeAutoScroll(pointInRoot);
+            EvaluateLiveReorderTargetSlot(state, clampedDeltaX);
+
+            // Re-evaluate landing X after slot update in case returning changed target slot.
+            Windows.Foundation.Point updatedProxyTarget = TransformToWindow(
+                TabsView,
+                new Windows.Foundation.Point(
+                    state.OriginalSlots[state.OriginalIndex].Left + clampedDeltaX,
+                    state.TabTopInStrip));
+            targetCapsuleRect = new Windows.Foundation.Rect(
+                updatedProxyTarget.X,
+                updatedProxyTarget.Y,
+                state.DraggedWidth,
+                state.DraggedHeight);
+
+            DetachPreviewUpdated?.Invoke(
+                this,
+                new WidgetGroupDetachPreviewEventArgs(
+                    state.DraggedMemberId,
+                    targetCapsuleRect,
+                    capsuleCornerRadius,
+                    isOutsideWindow: false,
+                    onCollapsedToCapsule: () =>
+                    {
+                        if (!ReferenceEquals(_liveReorderState, state) ||
+                            state.ReturnEpoch != returnEpoch ||
+                            state.IsDetachingOutside ||
+                            state.IsSettling)
+                        {
+                            return;
+                        }
+
+                        state.IsReturningFromDetach = false;
+                        SetDragProxyMorphHidden(false);
+                    }));
+            return;
+        }
+
+        // The hidden real tab keeps its slot; only the proxy moves. Inside the
+        // strip it tracks the pointer 1:1 horizontally.
+        SetDragProxyTarget(
+            proxyTarget.X,
+            proxyTarget.Y,
+            state.IsDockingProxy ? DockFollowTimeConstantMs : 0,
+            DockFollowTimeConstantMs);
+        if (state.IsDockingProxy && Math.Abs(_dragProxyMotion.X - proxyTarget.X) < 0.5)
+        {
+            state.IsDockingProxy = false;
+        }
 
         UpdateDragEdgeAutoScroll(pointInRoot);
         EvaluateLiveReorderTargetSlot(state, clampedDeltaX);
-        UpdateConnectedTabContour();
+
+        if (state.IsReturningFromDetach)
+        {
+            int returnEpoch = state.ReturnEpoch;
+            var targetCapsuleRect = new Windows.Foundation.Rect(
+                proxyTarget.X,
+                proxyTarget.Y,
+                state.DraggedWidth,
+                state.DraggedHeight);
+            DetachPreviewUpdated?.Invoke(
+                this,
+                new WidgetGroupDetachPreviewEventArgs(
+                    state.DraggedMemberId,
+                    targetCapsuleRect,
+                    capsuleCornerRadius,
+                    isOutsideWindow: false,
+                    onCollapsedToCapsule: () =>
+                    {
+                        if (!ReferenceEquals(_liveReorderState, state) ||
+                            state.ReturnEpoch != returnEpoch ||
+                            state.IsDetachingOutside ||
+                            state.IsSettling)
+                        {
+                            return;
+                        }
+
+                        state.IsReturningFromDetach = false;
+                        SetDragProxyMorphHidden(false);
+                    }));
+        }
     }
 
     private void EvaluateLiveReorderTargetSlot(LiveTabReorderState state, double draggedDeltaX)
@@ -1742,7 +1899,7 @@ public sealed partial class WidgetGroupTitleSwitcher
                 targetOffset = -state.DraggedSlotStep;
             }
 
-            AnimateTabTranslateX(row, targetOffset, animate ? NeighborSlideDurationMilliseconds : 0);
+            SlideTabTo(row, targetOffset, animate ? NeighborSlideDurationMilliseconds : 0);
         }
     }
 
@@ -1758,7 +1915,7 @@ public sealed partial class WidgetGroupTitleSwitcher
             }
 
             double targetOffset = origIdx > state.OriginalIndex ? -state.DraggedSlotStep : 0;
-            AnimateTabTranslateX(row, targetOffset, NeighborSlideDurationMilliseconds);
+            SlideTabTo(row, targetOffset, NeighborSlideDurationMilliseconds);
         }
     }
 
@@ -1853,6 +2010,12 @@ public sealed partial class WidgetGroupTitleSwitcher
 
     private void TabsView_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_activeTabPointerId is { } activePointerId &&
+            e.Pointer.PointerId != activePointerId)
+        {
+            return;
+        }
+
         if (_liveReorderState is not null)
         {
             e.Handled = true;
@@ -1867,10 +2030,6 @@ public sealed partial class WidgetGroupTitleSwitcher
 
         string? pressedId = _pressedTabId;
         CancelTabPress(releasePointerCapture: true);
-        if (pressedId is not null && _tabs.TryGetValue(pressedId, out GroupTab? bounceRow))
-        {
-            AnimateTabScale(bounceRow, 1.0, 120);
-        }
         UpdateTabVisuals();
         if (_isSavingTabOrder)
         {
@@ -1899,6 +2058,12 @@ public sealed partial class WidgetGroupTitleSwitcher
 
     private void TabsView_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {
+        if (_activeTabPointerId is { } activePointerId &&
+            e.Pointer.PointerId != activePointerId)
+        {
+            return;
+        }
+
         if (_liveReorderState is not null)
         {
             _ = CompleteLiveTabReorderAsync(canceled: true);
@@ -1912,9 +2077,15 @@ public sealed partial class WidgetGroupTitleSwitcher
 
     private void TabsView_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
+        if (_activeTabPointerId is { } activePointerId &&
+            e.Pointer.PointerId != activePointerId)
+        {
+            return;
+        }
+
         if (_liveReorderState is not null)
         {
-            _ = CompleteLiveTabReorderAsync(canceled: _tabDragCanceled);
+            _ = CompleteLiveTabReorderAsync(canceled: true);
             return;
         }
 
@@ -1924,45 +2095,39 @@ public sealed partial class WidgetGroupTitleSwitcher
 
     private async Task CompleteLiveTabReorderAsync(bool canceled)
     {
-        if (_liveReorderState is not { } state)
+        if (_liveReorderState is not { } state || state.IsSettling)
         {
             return;
         }
 
+        // Releasing capture below can re-enter through PointerCaptureLost.
+        state.IsSettling = true;
         StopDragEdgeScrollTimer();
         CancelTabPress(releasePointerCapture: true);
 
         bool escapePressed = Win32Helper.IsKeyDown((int)VirtualKey.Escape);
         bool effectiveCanceled = canceled || _tabDragCanceled || escapePressed;
 
-        if (!effectiveCanceled && state.IsDetachingOutside)
+        if (!effectiveCanceled && state.IsDetachingOutside && state.IsBeyondWindow)
         {
-            _liveReorderState = null;
-            _reorderTargetMemberId = null;
-            try
-            {
-                ResetAllTabTransforms();
-                DetachMemberRequested?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId));
-            }
-            finally
-            {
-                _draggingMemberId = null;
-                if (state.DetachDragStartedRaised)
-                {
-                    DetachDragCompleted?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId));
-                }
-                SynchronizeTabs();
-            }
+            await CommitTearOutDetachAsync(state);
             return;
         }
 
-        // If detach preview was shown earlier during the drag but the user brought
-        // the tab back into the rail before releasing, close the detach preview first.
+        // Released inside the window (or canceled): the tab docks back.
+        state.IsReturningFromDetach = false;
+        state.ReturnEpoch++;
         if (state.DetachDragStartedRaised)
         {
             state.DetachDragStartedRaised = false;
-            DetachDragCompleted?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId));
+            DetachDragCompleted?.Invoke(this, new WidgetGroupMemberEventArgs(state.DraggedMemberId)
+            {
+                IsTabsLiveDrag = true
+            });
         }
+        state.IsDetachingOutside = false;
+        state.IsBeyondWindow = false;
+        SetDragProxyMorphHidden(false);
 
         int finalIndex = effectiveCanceled ? state.OriginalIndex : state.CurrentTargetIndex;
         if (effectiveCanceled)
@@ -1970,10 +2135,10 @@ public sealed partial class WidgetGroupTitleSwitcher
             state.CurrentOrder.Clear();
             state.CurrentOrder.AddRange(state.OriginalOrder);
             state.CurrentTargetIndex = state.OriginalIndex;
-            AnimateNeighborsToCurrentOrder(state, animate: true);
         }
+        AnimateNeighborsToCurrentOrder(state, animate: true);
 
-        // Calculate exact landing X for the dragged tab so it settles smoothly into the target slot.
+        // Exact landing slot for the lifted tab.
         double landingLeft = state.OriginalSlots[0].Left;
         double spacing = TabsView.ColumnSpacing;
         for (int i = 0; i < finalIndex; i++)
@@ -1984,15 +2149,19 @@ public sealed partial class WidgetGroupTitleSwitcher
                 : state.DraggedWidth;
             landingLeft += w + spacing;
         }
-        double landingTranslateX = landingLeft - state.OriginalSlots[state.OriginalIndex].Left;
 
-        state.DraggedRow.Tab.Opacity = 1.0;
-        AnimateTabScale(state.DraggedRow, 1.0, DropSettleDurationMilliseconds);
-        AnimateTabTranslateX(state.DraggedRow, landingTranslateX, DropSettleDurationMilliseconds);
-
-        if (AreSystemAnimationsEnabled() && XamlRoot is not null)
+        Windows.Foundation.Point landing = TransformToWindow(
+            TabsView,
+            new Windows.Foundation.Point(landingLeft, state.TabTopInStrip));
+        DropDragProxyShadow();
+        bool settled = await SettleDragProxyAsync(
+            landing.X,
+            landing.Y,
+            DropSettleDurationMilliseconds);
+        if (!settled || !ReferenceEquals(_liveReorderState, state))
         {
-            await Task.Delay(DropSettleDurationMilliseconds);
+            // Interrupted (presentation reset, unload, style change).
+            return;
         }
 
         _liveReorderState = null;
@@ -2000,7 +2169,8 @@ public sealed partial class WidgetGroupTitleSwitcher
         _isSavingTabOrder = true;
         try
         {
-            // Commit visual column positions and clear transforms in the same frame so there is zero jump.
+            // Commit visual column positions and clear transforms in the same
+            // frame, then re-show the real tab under the fading proxy.
             for (int idx = 0; idx < state.CurrentOrder.Count; idx++)
             {
                 string id = state.CurrentOrder[idx];
@@ -2016,7 +2186,9 @@ public sealed partial class WidgetGroupTitleSwitcher
                     Grid.SetColumn(r.Tab, idx);
                 }
             }
-            UpdateConnectedTabContour();
+            TabsView.UpdateLayout();
+            UpdateTabVisuals();
+            FadeOutAndCloseDragProxy();
 
             bool stillSameGroup = UsesTabs &&
                 _presentation?.GroupId == state.GroupId &&
@@ -2034,7 +2206,7 @@ public sealed partial class WidgetGroupTitleSwitcher
                 if (ReorderRequested is { } handler)
                 {
                     handler(this, request);
-                    await request.Completion;
+                    await request.Completion.WaitAsync(TimeSpan.FromSeconds(15));
                 }
             }
         }
@@ -2259,84 +2431,9 @@ public sealed partial class WidgetGroupTitleSwitcher
 
     private void AnimateTabTranslateX(GroupTab row, double targetX, int durationMs)
     {
-        StopTabTranslateAnimation(row);
-        if (durationMs <= 0 || !AreSystemAnimationsEnabled() || XamlRoot is null ||
-            Math.Abs(row.DragTranslateTransform.X - targetX) < 0.25)
-        {
-            row.DragTranslateTransform.X = targetX;
-            UpdateConnectedTabContour();
-            return;
-        }
-
-        var animation = new DoubleAnimation
-        {
-            From = row.DragTranslateTransform.X,
-            To = targetX,
-            Duration = TimeSpan.FromMilliseconds(durationMs),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        var storyboard = new Storyboard();
-        Storyboard.SetTarget(animation, row.DragTranslateTransform);
-        Storyboard.SetTargetProperty(animation, nameof(TranslateTransform.X));
-        storyboard.Children.Add(animation);
-        storyboard.Completed += (_, _) =>
-        {
-            if (ReferenceEquals(row.ActiveTranslateStoryboard, storyboard))
-            {
-                row.ActiveTranslateStoryboard = null;
-                row.DragTranslateTransform.X = targetX;
-                UpdateConnectedTabContour();
-            }
-        };
-        row.ActiveTranslateStoryboard = storyboard;
-        storyboard.Begin();
-    }
-
-    private void AnimateTabScale(GroupTab row, double targetScale, int durationMs)
-    {
-        StopTabScaleAnimation(row);
-        if (durationMs <= 0 || !AreSystemAnimationsEnabled() || XamlRoot is null ||
-            (Math.Abs(row.ScaleTransform.ScaleX - targetScale) < 0.002 &&
-             Math.Abs(row.ScaleTransform.ScaleY - targetScale) < 0.002))
-        {
-            row.ScaleTransform.ScaleX = targetScale;
-            row.ScaleTransform.ScaleY = targetScale;
-            return;
-        }
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var animX = new DoubleAnimation
-        {
-            From = row.ScaleTransform.ScaleX,
-            To = targetScale,
-            Duration = TimeSpan.FromMilliseconds(durationMs),
-            EasingFunction = ease
-        };
-        var animY = new DoubleAnimation
-        {
-            From = row.ScaleTransform.ScaleY,
-            To = targetScale,
-            Duration = TimeSpan.FromMilliseconds(durationMs),
-            EasingFunction = ease
-        };
-        var storyboard = new Storyboard();
-        Storyboard.SetTarget(animX, row.ScaleTransform);
-        Storyboard.SetTargetProperty(animX, nameof(ScaleTransform.ScaleX));
-        Storyboard.SetTarget(animY, row.ScaleTransform);
-        Storyboard.SetTargetProperty(animY, nameof(ScaleTransform.ScaleY));
-        storyboard.Children.Add(animX);
-        storyboard.Children.Add(animY);
-        storyboard.Completed += (_, _) =>
-        {
-            if (ReferenceEquals(row.ActiveScaleStoryboard, storyboard))
-            {
-                row.ActiveScaleStoryboard = null;
-                row.ScaleTransform.ScaleX = targetScale;
-                row.ScaleTransform.ScaleY = targetScale;
-            }
-        };
-        row.ActiveScaleStoryboard = storyboard;
-        storyboard.Begin();
+        // Routed through the shared frame loop so the connected arch follows a
+        // moving selected tab in the same frame (Ctrl+wheel reorder included).
+        SlideTabTo(row, targetX, durationMs);
     }
 
     private void AnimateBoundaryTabNudge(GroupTab row, int direction)
@@ -2378,7 +2475,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         storyboard.Begin();
     }
 
-    private static void StopTabTranslateAnimation(GroupTab row)
+    private static void StopTabTranslateStoryboard(GroupTab row)
     {
         if (row.ActiveTranslateStoryboard is { } sb)
         {
@@ -2388,20 +2485,15 @@ public sealed partial class WidgetGroupTitleSwitcher
         }
     }
 
-    private static void StopTabScaleAnimation(GroupTab row)
+    private static void StopTabTranslateAnimation(GroupTab row)
     {
-        if (row.ActiveScaleStoryboard is { } sb)
-        {
-            row.ActiveScaleStoryboard = null;
-            sb.Stop();
-            sb.Children.Clear();
-        }
+        StopTabTranslateStoryboard(row);
+        row.Slide.Active = false;
     }
 
     private static void StopTabAnimations(GroupTab row)
     {
         StopTabTranslateAnimation(row);
-        StopTabScaleAnimation(row);
     }
 
     private void CancelTabPress(bool releasePointerCapture)
@@ -2411,6 +2503,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         _tabLongPressCancellation = null;
         _isTabDragLongPressArmed = false;
         _tabPointerDown = false;
+        _activeTabPointerId = null;
         _pressedTabId = null;
         if (releasePointerCapture)
         {
@@ -2447,6 +2540,7 @@ public sealed partial class WidgetGroupTitleSwitcher
             }
         }
         ResetAllTabTransforms();
+        ResetDragMotion();
         UpdateTabVisuals();
     }
 
@@ -2981,7 +3075,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         public TextBlock Title { get; }
         public ProgressRing Loading { get; }
         public Storyboard? ActiveTranslateStoryboard { get; set; }
-        public Storyboard? ActiveScaleStoryboard { get; set; }
+        public TabSlideMotion Slide { get; } = new();
     }
 
     private sealed class LiveTabReorderState
@@ -2995,6 +3089,7 @@ public sealed partial class WidgetGroupTitleSwitcher
             int originalIndex,
             SlotMetric[] originalSlots,
             double draggedWidth,
+            double draggedHeight,
             double draggedSlotStep,
             double startPointerInRootX,
             double startPointerInRootY,
@@ -3009,6 +3104,7 @@ public sealed partial class WidgetGroupTitleSwitcher
             CurrentTargetIndex = originalIndex;
             OriginalSlots = originalSlots;
             DraggedWidth = draggedWidth;
+            DraggedHeight = draggedHeight;
             DraggedSlotStep = draggedSlotStep;
             StartPointerInRootX = startPointerInRootX;
             StartPointerInRootY = startPointerInRootY;
@@ -3025,6 +3121,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         public int CurrentTargetIndex { get; set; }
         public SlotMetric[] OriginalSlots { get; }
         public double DraggedWidth { get; }
+        public double DraggedHeight { get; }
         public double DraggedSlotStep { get; }
         public double StartPointerInRootX { get; }
         public double StartPointerInRootY { get; }
@@ -3032,5 +3129,23 @@ public sealed partial class WidgetGroupTitleSwitcher
         public Windows.Foundation.Point LastPointerInRoot { get; set; }
         public bool IsDetachingOutside { get; set; }
         public bool DetachDragStartedRaised { get; set; }
+        public bool IsReturningFromDetach { get; set; }
+        public int ReturnEpoch { get; set; }
+
+        /// <summary>Pointer offset inside the lifted tab, in window DIPs.</summary>
+        public double GrabOffsetX { get; init; }
+        public double GrabOffsetY { get; init; }
+
+        /// <summary>Top of the tab inside the strip (TabsView) coordinates.</summary>
+        public double TabTopInStrip { get; init; }
+
+        /// <summary>The pointer is outside the window; the host preview owns visuals.</summary>
+        public bool IsBeyondWindow { get; set; }
+
+        /// <summary>The proxy is easing back into the strip after a pull-out.</summary>
+        public bool IsDockingProxy { get; set; }
+
+        /// <summary>Release handling has begun; further pointer input is ignored.</summary>
+        public bool IsSettling { get; set; }
     }
 }

@@ -87,7 +87,7 @@ internal static partial class StudioEditRegressionAnalyzer
     [GeneratedRegex(@"\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)|\bexport\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)")]
     private static partial Regex ExportRegex();
 
-    [GeneratedRegex(@"\b(remove|delete|drop|get\s+rid\s+of|strip|simplify|clean\s*up|redesign|rebuild|rewrite|replace)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(remove|delete|drop|get\s+rid\s+of|strip|simplify|clean\s*up|redesign|rebuild|rewrite|replace)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RemovalIntentEnRegex();
 
     private static readonly string[] RemovalIntentKeywordsZh =

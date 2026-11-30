@@ -43,6 +43,7 @@
     <Resource Language="bn-BD" />
     <Resource Language="ru-RU" />
     <Resource Language="ko-KR" />
+    <Resource Language="tr-TR" />
   </Resources>
 
   <Applications>

@@ -354,12 +354,9 @@ public static class WidgetPlacementPreviewResolver
         {
             double safeX = double.IsFinite(rawX) ? rawX : workArea.X;
             double safeY = double.IsFinite(rawY) ? rawY : workArea.Y;
-            x = boundsCoordVersion >= WidgetConfig.CurrentBoundsCoordinateVersion
-                ? (int)Math.Round(safeX)
-                : (int)Math.Round(safeX * scale);
-            y = boundsCoordVersion >= WidgetConfig.CurrentBoundsCoordinateVersion
-                ? (int)Math.Round(safeY)
-                : (int)Math.Round(safeY * scale);
+            // Both legacy v0 and current v1 un-anchored X/Y are stored in physical screen pixels.
+            x = (int)Math.Round(safeX);
+            y = (int)Math.Round(safeY);
         }
 
         return ClampToWorkArea(new RectInt32(x, y, physW, physH), workArea);

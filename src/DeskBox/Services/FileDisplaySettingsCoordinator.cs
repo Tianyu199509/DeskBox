@@ -38,7 +38,8 @@ public sealed class FileDisplaySettingsCoordinator : IFileDisplaySettings
             fileWidget.HideShortcutArrowOverlay,
             fileWidget.ShowImageFilesAsIcons,
             fileWidget.ShowListItemDetails,
-            fileWidget.ShowFileItemPathTooltips);
+            fileWidget.ShowFileItemPathTooltips,
+            fileWidget.ShowFileWidgetScrollBar);
     }
 
     public void SetShowFileExtensions(bool value)
@@ -92,6 +93,15 @@ public sealed class FileDisplaySettingsCoordinator : IFileDisplaySettings
         FileWidgetSettingsSlice fileWidget = _settings.Settings.FileWidget;
         if (fileWidget.ShowFileItemPathTooltips == value) return;
         fileWidget.ShowFileItemPathTooltips = value;
+        _settings.SaveDebounced();
+    }
+
+    public void SetShowFileWidgetScrollBar(bool value)
+    {
+        ThrowIfStopped();
+        FileWidgetSettingsSlice fileWidget = _settings.Settings.FileWidget;
+        if (fileWidget.ShowFileWidgetScrollBar == value) return;
+        fileWidget.ShowFileWidgetScrollBar = value;
         _settings.SaveDebounced();
     }
 

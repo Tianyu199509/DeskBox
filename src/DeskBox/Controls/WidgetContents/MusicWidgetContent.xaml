@@ -1138,7 +1138,9 @@
                     PointerExited="ProgressHost_PointerExited"
                     PointerMoved="ProgressHost_PointerMoved"
                     PointerPressed="ProgressHost_PointerPressed"
-                    PointerReleased="ProgressHost_PointerReleased">
+                    PointerReleased="ProgressHost_PointerReleased"
+                    PointerCanceled="ProgressHost_PointerCaptureLost"
+                    PointerCaptureLost="ProgressHost_PointerCaptureLost">
                     <Border
                         x:Name="ProgressTrack"
                         Height="2.5"
@@ -1711,7 +1713,9 @@
                     PointerExited="ProgressHost_PointerExited"
                     PointerMoved="ProgressHost_PointerMoved"
                     PointerPressed="ProgressHost_PointerPressed"
-                    PointerReleased="ProgressHost_PointerReleased">
+                    PointerReleased="ProgressHost_PointerReleased"
+                    PointerCanceled="ProgressHost_PointerCaptureLost"
+                    PointerCaptureLost="ProgressHost_PointerCaptureLost">
                     <Border
                         x:Name="RecordProgressTrack"
                         Height="4"
@@ -2153,7 +2157,9 @@
                         PointerExited="ProgressHost_PointerExited"
                         PointerMoved="ProgressHost_PointerMoved"
                         PointerPressed="ProgressHost_PointerPressed"
-                        PointerReleased="ProgressHost_PointerReleased">
+                        PointerReleased="ProgressHost_PointerReleased"
+                        PointerCanceled="ProgressHost_PointerCaptureLost"
+                        PointerCaptureLost="ProgressHost_PointerCaptureLost">
                         <Border
                             x:Name="RecordHorizontalProgressTrack"
                             Height="4"

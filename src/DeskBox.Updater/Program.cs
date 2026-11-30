@@ -44,6 +44,7 @@ internal static class Program
         "bengali",
         "russian",
         "korean",
+        "turkish",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
     private const string InstallStateRegistryPath = @"Software\DeskBox\DirectInstall";
     private const string UninstallRegistryPath =
@@ -614,12 +615,13 @@ internal static class Program
         {
             for (int attempt = 1; attempt <= 3; attempt++)
             {
-                if (DeskBox.UpdaterPlatform.ShellUnelevatedLaunch.TryStartAtShellIntegrity(
+                if (DeskBox.UpdaterPlatform.PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
                         appPath,
                         BuildRestartArguments(updateInstallOutcome, liveParentPid),
+                        Path.GetDirectoryName(appPath),
                         Log))
                 {
-                    Log($"Restarting app at shell integrity: {appPath} (attempt {attempt})");
+                    Log($"Restarting app at shell integrity via Explorer COM: {appPath} (attempt {attempt})");
                     return true;
                 }
 
@@ -629,7 +631,7 @@ internal static class Program
                 }
             }
 
-            Log("Shell-integrity restart attempts failed; falling back to inherited restart.");
+            Log("Explorer-COM shell-integrity restart attempts failed; falling back to inherited restart.");
             // If the fallback lands elevated under a Medium shell, the
             // app-side launch gate surfaces its one-click fix notice.
         }
@@ -756,7 +758,7 @@ internal static class Program
         }
     }
 
-    private static bool VerifyInstallerIntegrityBeforeLaunch(string installerPath, string expectedSha256)
+    internal static bool VerifyInstallerIntegrityBeforeLaunch(string installerPath, string expectedSha256)
     {
         try
         {
@@ -809,7 +811,7 @@ internal static class Program
         }
     }
 
-    private sealed class UpdateOptions
+    internal sealed class UpdateOptions
     {
         public int ParentProcessId { get; private init; }
         public string InstallerPath { get; private init; } = string.Empty;

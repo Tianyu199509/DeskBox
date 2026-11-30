@@ -254,12 +254,6 @@ public sealed partial class WidgetGroupDropOverlay : UserControl
         bool isDark = NeutralInteractionBrush.IsDarkTheme(this);
         bool highContrast = WindowsCompatibilityService.IsHighContrast;
 
-        Color frameColor = highContrast
-            ? Color.FromArgb(0xFF, line.R, line.G, line.B)
-            : WithAlpha(line, state.Ready ? (byte)0xD8 : state.Blocked ? (byte)0x58 : (byte)0x78);
-        MaskBorder.BorderBrush = SharedBrushCache.GetOrCreate(frameColor);
-        MaskBorder.BorderThickness = new Thickness(highContrast ? 2 : state.Ready ? 1.5 : 1);
-
         Color fallbackPrimary = highContrast
             ? Color.FromArgb(0xFF, line.R, line.G, line.B)
             : isDark
@@ -276,18 +270,51 @@ public sealed partial class WidgetGroupDropOverlay : UserControl
         Brush secondaryBrush = NeutralInteractionBrush.ResolveThemedResource("TextFillColorSecondaryBrush", this)
             ?? SharedBrushCache.GetOrCreate(fallbackSecondary);
 
-        StateLabel.Foreground = state.Ready || state.Blocked
-            ? primaryBrush
-            : secondaryBrush;
-
         if (state.Blocked && !highContrast)
         {
-            StateIcon.Foreground = NeutralInteractionBrush.ResolveThemedResource("SystemFillColorCautionBrush", this)
-                ?? SharedBrushCache.GetOrCreate(Color.FromArgb(0xFF, 157, 93, 0));
+            Color fallbackCaution = isDark
+                ? Color.FromArgb(0xFF, 0xFC, 0xE1, 0x00)
+                : Color.FromArgb(0xFF, 0x9D, 0x5D, 0x00);
+            Brush cautionBrush = NeutralInteractionBrush.ResolveThemedResource("SystemFillColorCautionBrush", this)
+                ?? SharedBrushCache.GetOrCreate(fallbackCaution);
+            Color cautionAccent = (cautionBrush as SolidColorBrush)?.Color ?? fallbackCaution;
+
+            MaskBorder.BorderBrush = SharedBrushCache.GetOrCreate(
+                WithAlpha(cautionAccent, isDark ? (byte)0xB8 : (byte)0xA8));
+            MaskBorder.BorderThickness = new Thickness(1.5);
+
+            BadgeBorder.Background = NeutralInteractionBrush.ResolveThemedResource(
+                "SystemFillColorCautionBackgroundBrush",
+                this) ?? SharedBrushCache.GetOrCreate(
+                isDark
+                    ? Color.FromArgb(0xF0, 0x43, 0x35, 0x19)
+                    : Color.FromArgb(0xF5, 0xFF, 0xF4, 0xCE));
+            BadgeBorder.BorderBrush = SharedBrushCache.GetOrCreate(
+                WithAlpha(cautionAccent, isDark ? (byte)0x58 : (byte)0x50));
+            StateIcon.Foreground = cautionBrush;
+            StateLabel.Foreground = primaryBrush;
         }
         else
         {
+            Color frameColor = highContrast
+                ? Color.FromArgb(0xFF, line.R, line.G, line.B)
+                : WithAlpha(line, state.Ready ? (byte)0xD8 : (byte)0x78);
+            MaskBorder.BorderBrush = SharedBrushCache.GetOrCreate(frameColor);
+            MaskBorder.BorderThickness = new Thickness(highContrast ? 2 : state.Ready ? 1.5 : 1);
+
+            BadgeBorder.Background = NeutralInteractionBrush.ResolveThemedResource(
+                "SystemControlAcrylicElementBrush",
+                this) ?? SharedBrushCache.GetOrCreate(
+                isDark
+                    ? Color.FromArgb(0xE8, 0x2C, 0x2C, 0x2C)
+                    : Color.FromArgb(0xEE, 0xFC, 0xFC, 0xFC));
+            BadgeBorder.BorderBrush = NeutralInteractionBrush.ResolveThemedResource(
+                "CardStrokeColorDefaultBrush",
+                this) ?? SharedBrushCache.GetOrCreate(WithAlpha(line, 0x24));
             StateIcon.Foreground = primaryBrush;
+            StateLabel.Foreground = state.Ready || state.Blocked
+                ? primaryBrush
+                : secondaryBrush;
         }
 
         Color ringColor = (primaryBrush as SolidColorBrush)?.Color ?? fallbackPrimary;

@@ -205,13 +205,13 @@ public sealed class DesktopOrganizationHistoryStoreTests : IDisposable
     }
 
     [Fact]
-    public void SaveChecked_ReportsFailureInsteadOfThrowing()
+    public async Task SaveChecked_ReportsFailureInsteadOfThrowing()
     {
         Directory.CreateDirectory(StorePath); // blocks the file write
         var store = new DesktopOrganizationHistoryStore(StorePath);
         store.Entries.Add(CreateEntry("x"));
 
-        Assert.False(store.SaveCheckedAsync().GetAwaiter().GetResult());
+        Assert.False(await store.SaveCheckedAsync());
     }
 
     [Fact]

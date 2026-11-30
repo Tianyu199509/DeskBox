@@ -60,6 +60,7 @@ public sealed class QuickCaptureStore
 
     public async Task<QuickCaptureStoreData> LoadAsync()
     {
+        string? inferredDataDir = TryInferDataDirectoryFromStorePath(_storePath);
         bool unparseableFuture = false;
         QuickCaptureStoreData loaded = await ResilientJsonStore.LoadAsync(
             _storePath,
@@ -69,7 +70,7 @@ public sealed class QuickCaptureStore
                 CurrentVersion,
                 raw => JsonSerializer.Deserialize(raw, QuickCaptureJsonContext.Default.StoreData),
                 static d => d.Version,
-                Normalize,
+                d => Normalize(d, inferredDataDir),
                 static ver => new QuickCaptureStoreData { Version = ver },
                 out unparseableFuture),
             () => new QuickCaptureStoreData(),
@@ -86,7 +87,7 @@ public sealed class QuickCaptureStore
             return Task.CompletedTask;
         }
 
-        data = Normalize(data);
+        data = Normalize(data, TryInferDataDirectoryFromStorePath(_storePath));
         data.Version = CurrentVersion;
         // Stream the UTF-8 directly into the temp file: materializing the
         // whole document as a string first doubles the transient footprint
@@ -108,7 +109,7 @@ public sealed class QuickCaptureStore
             });
     }
 
-    private static QuickCaptureStoreData Normalize(QuickCaptureStoreData? data)
+    private static QuickCaptureStoreData Normalize(QuickCaptureStoreData? data, string? currentDataDirectory = null)
     {
         data ??= new QuickCaptureStoreData();
         data.Version = CurrentVersion;
@@ -118,8 +119,8 @@ public sealed class QuickCaptureStore
         data.Items ??= [];
         data.RecentItems ??= [];
 
-        NormalizeItems(data.Items, isRecent: false);
-        NormalizeItems(data.RecentItems, isRecent: true);
+        NormalizeItems(data.Items, isRecent: false, currentDataDirectory);
+        NormalizeItems(data.RecentItems, isRecent: true, currentDataDirectory);
 
         data.Items = PruneTombstones(data.Items
             .Where(IsValidItem)
@@ -156,7 +157,7 @@ public sealed class QuickCaptureStore
         return data;
     }
 
-    private static void NormalizeItems(List<QuickCaptureItem> items, bool isRecent)
+    private static void NormalizeItems(List<QuickCaptureItem> items, bool isRecent, string? currentDataDirectory = null)
     {
         int sortOrder = 0;
         foreach (var item in items.Where(item => item is not null))
@@ -178,6 +179,14 @@ public sealed class QuickCaptureStore
             item.Title = string.IsNullOrWhiteSpace(item.Title) ? null : item.Title.Trim();
             item.Url = string.IsNullOrWhiteSpace(item.Url) ? null : item.Url.Trim();
             item.ImagePath = string.IsNullOrWhiteSpace(item.ImagePath) ? null : item.ImagePath.Trim();
+            if (!string.IsNullOrWhiteSpace(item.ImagePath))
+            {
+                item.ImagePath = AttachmentStorageService.TryHealManagedDataPath(
+                    item.ImagePath,
+                    managedRelativePath: null,
+                    currentDataDirectory,
+                    out _);
+            }
             item.ContentHash = string.IsNullOrWhiteSpace(item.ContentHash) ? null : item.ContentHash.Trim();
             item.Attachments ??= [];
             if (!string.IsNullOrWhiteSpace(item.ImagePath) &&
@@ -187,13 +196,14 @@ public sealed class QuickCaptureStore
                 item.Attachments.Insert(0, new TodoAttachment
                 {
                     FilePath = item.ImagePath,
+                    ManagedRelativePath = AttachmentStorageService.TryComputeDataRelativePath(item.ImagePath, currentDataDirectory),
                     DisplayName = Path.GetFileName(item.ImagePath),
                     Type = "image",
                     StorageMode = TodoAttachment.ManagedStorageMode,
                     AddedAt = item.CreatedAt == default ? DateTimeOffset.UtcNow : item.CreatedAt
                 });
             }
-            NormalizeAttachments(item.Attachments);
+            NormalizeAttachments(item.Attachments, currentDataDirectory);
             item.ImagePath ??= item.Attachments
                 .FirstOrDefault(attachment => string.Equals(attachment.Type, "image", StringComparison.OrdinalIgnoreCase))
                 ?.FilePath;
@@ -269,7 +279,25 @@ public sealed class QuickCaptureStore
             .ToList();
     }
 
-    private static void NormalizeAttachments(List<TodoAttachment> attachments)
+    private static string? TryInferDataDirectoryFromStorePath(string storePath)
+    {
+        try
+        {
+            string? qcDir = Path.GetDirectoryName(Path.GetFullPath(storePath));
+            if (!string.IsNullOrWhiteSpace(qcDir) &&
+                string.Equals(Path.GetFileName(qcDir), "quick-capture", StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.GetDirectoryName(qcDir);
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private static void NormalizeAttachments(List<TodoAttachment> attachments, string? currentDataDirectory = null)
     {
         foreach (TodoAttachment attachment in attachments.Where(attachment => attachment is not null))
         {
@@ -283,6 +311,7 @@ public sealed class QuickCaptureStore
             attachment.Type = string.IsNullOrWhiteSpace(attachment.Type) ? "file" : attachment.Type.Trim();
             attachment.StorageMode = TodoAttachment.NormalizeStorageMode(attachment.StorageMode);
             attachment.AddedAt = attachment.AddedAt == default ? DateTimeOffset.UtcNow : attachment.AddedAt;
+            AttachmentStorageService.HealManagedAttachment(attachment, currentDataDirectory);
         }
 
         attachments.RemoveAll(attachment => attachment is null || string.IsNullOrWhiteSpace(attachment.FilePath));

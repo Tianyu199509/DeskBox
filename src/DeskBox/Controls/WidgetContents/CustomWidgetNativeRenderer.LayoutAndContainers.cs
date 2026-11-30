@@ -1991,6 +1991,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 Foreground = ResolveForegroundBrush(spec.Color)
             };
             ApplyTypography(labelBlock, string.IsNullOrWhiteSpace(spec.Style) ? "body" : spec.Style);
+            ApplyIconFallbackFontIfNeeded(labelBlock, labelBlock.Text);
         }
 
         RegisterRetainedPatcher(liveCtx =>

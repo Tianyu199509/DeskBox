@@ -56,4 +56,14 @@ public sealed class QuickRevealDesktopDismissTrackerTests
                 100,
                 50)));
     }
+
+    [Fact]
+    public void DismissalNearSecondClick_StillMatchesSameSequence()
+    {
+        var tracker = new QuickRevealDesktopDismissTracker(500, 8, 8);
+        tracker.Record(105, 104, 1180);
+
+        Assert.True(tracker.ConsumeIfSameSequence(
+            new DesktopDoubleClickSequence(100, 100, 1000, 106, 105, 1200)));
+    }
 }

@@ -26,6 +26,10 @@ public sealed partial class ContentWidgetWindow
 {
     private bool _isCloseWidgetPending;
     private CustomWidgetContentAdapter? _customChromeSource;
+    private bool _isInMultiMemberWidgetGroup;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _customResizeDebounceTimer;
+    private CustomWidgetWindowResizeRequest? _pendingCustomResizeRequest;
+    private long _lastCustomImperativeResizeTick;
 
     private void OpenHostSettings(string sectionTag) => App.Current.ShowSettings(sectionTag);
 
@@ -40,10 +44,20 @@ public sealed partial class ContentWidgetWindow
         _customChromeSource = customAdapter;
         _customChromeSource.ChromePreferenceChanged += CustomChromeSource_ChromePreferenceChanged;
         _customChromeSource.SettingsNavigationRequested += CustomChromeSource_SettingsNavigationRequested;
+        _customChromeSource.WindowResizeRequested += CustomChromeSource_WindowResizeRequested;
+        if (customAdapter.ViewModel.Manifest.AutoSize.IsHeightAuto &&
+            !customAdapter.ViewModel.IsAutoSizeHeightPaused)
+        {
+            ScheduleCustomWidgetWindowResize(new CustomWidgetWindowResizeRequest(
+                FitHeightToContent: true,
+                IsDeclarativeAutoSizePass: true));
+        }
     }
 
     private void DetachCustomSurfaceChromeBridge()
     {
+        _customResizeDebounceTimer?.Stop();
+        _pendingCustomResizeRequest = null;
         if (_customChromeSource is null)
         {
             return;
@@ -51,7 +65,164 @@ public sealed partial class ContentWidgetWindow
 
         _customChromeSource.ChromePreferenceChanged -= CustomChromeSource_ChromePreferenceChanged;
         _customChromeSource.SettingsNavigationRequested -= CustomChromeSource_SettingsNavigationRequested;
+        _customChromeSource.WindowResizeRequested -= CustomChromeSource_WindowResizeRequested;
         _customChromeSource = null;
+    }
+
+    private void CustomChromeSource_WindowResizeRequested(CustomWidgetWindowResizeRequest request) =>
+        ScheduleCustomWidgetWindowResize(request);
+
+    internal void ScheduleCustomWidgetWindowResize(CustomWidgetWindowResizeRequest request)
+    {
+        if (IsClosing)
+        {
+            return;
+        }
+
+        if (_pendingCustomResizeRequest is { } prev)
+        {
+            request = new CustomWidgetWindowResizeRequest(
+                WidthDip: request.WidthDip ?? prev.WidthDip,
+                HeightDip: request.FitHeightToContent ? null : (request.HeightDip ?? prev.HeightDip),
+                FitHeightToContent: request.FitHeightToContent || prev.FitHeightToContent,
+                ClearAutoSizePause: request.ClearAutoSizePause || prev.ClearAutoSizePause,
+                IsDeclarativeAutoSizePass: request.IsDeclarativeAutoSizePass && prev.IsDeclarativeAutoSizePass);
+        }
+
+        _pendingCustomResizeRequest = request;
+
+        long nowTicks = Environment.TickCount64;
+        long delayMs = 30;
+        if (!request.IsDeclarativeAutoSizePass)
+        {
+            long elapsed = nowTicks - _lastCustomImperativeResizeTick;
+            delayMs = elapsed >= 90 ? 12 : Math.Clamp(90 - elapsed, 16, 90);
+        }
+
+        if (_customResizeDebounceTimer is null)
+        {
+            _customResizeDebounceTimer = DispatcherQueue.CreateTimer();
+            _customResizeDebounceTimer.IsRepeating = false;
+            _customResizeDebounceTimer.Tick += (_, _) =>
+            {
+                CustomWidgetWindowResizeRequest? pending = _pendingCustomResizeRequest;
+                _pendingCustomResizeRequest = null;
+                if (pending is not null)
+                {
+                    ApplyCustomWidgetWindowResizeCore(pending);
+                }
+            };
+        }
+
+        _customResizeDebounceTimer.Stop();
+        _customResizeDebounceTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _customResizeDebounceTimer.Start();
+    }
+
+    private void ApplyCustomWidgetWindowResizeCore(CustomWidgetWindowResizeRequest request)
+    {
+        if (IsClosing ||
+            !Visible ||
+            IsResizing ||
+            IsDragging ||
+            IsApplyingBounds ||
+            !CanPersistBoundsChange(true) ||
+            IsCompactBoundsStateActive ||
+            IsCompactTransitionActive ||
+            _isInMultiMemberWidgetGroup ||
+            CurrentContent is not CustomWidgetContentAdapter customAdapter)
+        {
+            return;
+        }
+
+        if (request.ClearAutoSizePause)
+        {
+            customAdapter.ViewModel.SetAutoSizeHeightPaused(false, persist: true);
+        }
+        else if (request.IsDeclarativeAutoSizePass && customAdapter.ViewModel.IsAutoSizeHeightPaused)
+        {
+            return;
+        }
+
+        if (!request.IsDeclarativeAutoSizePass)
+        {
+            _lastCustomImperativeResizeTick = Environment.TickCount64;
+        }
+
+        RectInt32 hostBounds = GetActualWindowBounds();
+        RectInt32 contentBounds = CollapseHostBoundsToContent(hostBounds);
+        double scale = Win32Helper.GetDpiScaleForWindow(HWnd, RootGrid.XamlRoot);
+        if (!double.IsFinite(scale) || scale <= 0)
+        {
+            scale = 1.0;
+        }
+
+        var center = new PointInt32(
+            contentBounds.X + Math.Max(1, contentBounds.Width) / 2,
+            contentBounds.Y + Math.Max(1, contentBounds.Height) / 2);
+        RectInt32 workArea = DisplayArea.GetFromPoint(center, DisplayAreaFallback.Nearest).WorkArea;
+
+        double maxWorkWidthDip = Math.Max(SettingsService.MinWidgetWidth, (workArea.Width / scale) - 16.0);
+        double maxWorkHeightDip = Math.Max(SettingsService.MinWidgetHeight, (workArea.Height / scale) - 16.0);
+
+        double currentWidthDip = contentBounds.Width / scale;
+        double currentHeightDip = contentBounds.Height / scale;
+        double targetWidthDip = currentWidthDip;
+        double targetHeightDip = currentHeightDip;
+
+        if (request.WidthDip is double reqW && double.IsFinite(reqW) && reqW > 0)
+        {
+            targetWidthDip = Math.Clamp(reqW, SettingsService.MinWidgetWidth, maxWorkWidthDip);
+        }
+
+        if (request.FitHeightToContent)
+        {
+            (_, double naturalBodyHeightDip) = customAdapter.MeasureNaturalContentSize(targetWidthDip);
+            if (naturalBodyHeightDip <= 1.0)
+            {
+                return;
+            }
+
+            double titleBarDip = Math.Max(0, ContentWidgetShell.ActualTitleBarHeight);
+            double rawTotalDip = Math.Ceiling(titleBarDip + naturalBodyHeightDip + 2.0);
+            CustomWidgetAutoSizeSpec autoSpec = customAdapter.ViewModel.Manifest.AutoSize;
+            double minDip = Math.Max(SettingsService.MinWidgetHeight, autoSpec.MinHeight ?? 0);
+            double maxDip = autoSpec.MaxHeight is int specMax && specMax > 0
+                ? Math.Min(maxWorkHeightDip, Math.Max(minDip, specMax))
+                : maxWorkHeightDip;
+            targetHeightDip = Math.Clamp(rawTotalDip, minDip, maxDip);
+        }
+        else if (request.HeightDip is double reqH && double.IsFinite(reqH) && reqH > 0)
+        {
+            targetHeightDip = Math.Clamp(reqH, SettingsService.MinWidgetHeight, maxWorkHeightDip);
+        }
+
+        int nextPhysWidth = request.WidthDip.HasValue
+            ? Math.Max(1, (int)Math.Round(targetWidthDip * scale))
+            : contentBounds.Width;
+        int nextPhysHeight = (request.FitHeightToContent || request.HeightDip.HasValue)
+            ? Math.Max(1, (int)Math.Round(targetHeightDip * scale))
+            : contentBounds.Height;
+
+        if (Math.Abs(nextPhysWidth - contentBounds.Width) < 2 &&
+            Math.Abs(nextPhysHeight - contentBounds.Height) < 2)
+        {
+            return;
+        }
+
+        int nextX = contentBounds.X;
+        int nextY = contentBounds.Y;
+        if (nextX + nextPhysWidth > workArea.X + workArea.Width - 4)
+        {
+            nextX = Math.Max(workArea.X + 4, workArea.X + workArea.Width - nextPhysWidth - 4);
+        }
+        if (nextY + nextPhysHeight > workArea.Y + workArea.Height - 4)
+        {
+            nextY = Math.Max(workArea.Y + 4, workArea.Y + workArea.Height - nextPhysHeight - 4);
+        }
+
+        RectInt32 nextHost = ExpandContentBoundsToHost(new RectInt32(nextX, nextY, nextPhysWidth, nextPhysHeight));
+        ApplyWindowBounds(nextHost.X, nextHost.Y, nextHost.Width, nextHost.Height, persist: true, updateConfig: true);
     }
 
     private void CustomChromeSource_SettingsNavigationRequested(string sectionTag)
@@ -81,6 +252,7 @@ public sealed partial class ContentWidgetWindow
 
     protected override void OnWidgetGroupPresentationChanged(WidgetGroupPresentation? presentation)
     {
+        _isInMultiMemberWidgetGroup = presentation is { Members.Count: > 1 };
         if (!IsClosing && ContentWidgetShell.ChromeMode != ResolveTitleBarChromeMode())
         {
             ApplyTitleBarLayout();
@@ -227,7 +399,7 @@ public sealed partial class ContentWidgetWindow
                 CommitSettingAsync = (key, value) => vm.SetSettingValueAsync(key, value),
                 ReadSecret = key => vm.Secrets.TryGetValue(key, out string? secret) ? secret : string.Empty,
                 CommitSecretAsync = (key, secret) => vm.SetSecretValueAsync(key, secret),
-                SetModalPickerActive = active => popover.SuppressDeactivationDismiss = active
+                SetModalPickerActive = active => popover.SetModalPickerActive(active)
             };
 
             foreach (CustomWidgetSettingDefinition def in localizedSettings)
@@ -731,9 +903,31 @@ public sealed partial class ContentWidgetWindow
             App.Current.WidgetManager,
             SetChromeModeOverride));
 
+        LocalizationService foregroundLocalization = App.Current.LocalizationService;
+        string? foregroundOverrideNotice = null;
+        string? resetForegroundOverrideText = null;
+        Action? resetForegroundOverrideAction = null;
+        if (_config.WidgetKind == WidgetKind.Glance &&
+            CurrentContent is GlanceWidgetContentAdapter glanceAdapter)
+        {
+            bool glanceOverridesWidgetForeground =
+                (glanceAdapter.ViewModel.TextColorMode == GlanceTextColorMode.Adaptive &&
+                 !glanceAdapter.ViewModel.HasExplicitWidgetForeground &&
+                 glanceAdapter.ViewModel.HasVisibleCurrentImage &&
+                 !WidgetBackgroundCustomization.HasCustomBackground(_config)) ||
+                glanceAdapter.ViewModel.TextColorMode is GlanceTextColorMode.Light or GlanceTextColorMode.Dark;
+            if (glanceOverridesWidgetForeground)
+            {
+                foregroundOverrideNotice = foregroundLocalization.T("Widget.Foreground.GlanceAdaptiveActive");
+                resetForegroundOverrideText = foregroundLocalization.T("Widget.Foreground.SwitchGlanceToFollowWidget");
+                resetForegroundOverrideAction = () =>
+                    _ = glanceAdapter.ViewModel.SetTextColorModeAsync(GlanceTextColorMode.FollowWidget);
+            }
+        }
+
         styleMenu.Items.Add(WidgetForegroundMenuBuilder.Create(
             _config,
-            App.Current.LocalizationService,
+            foregroundLocalization,
             SetWidgetForegroundModeOverride,
             () =>
             {
@@ -743,7 +937,10 @@ public sealed partial class ContentWidgetWindow
                 // capsule collapses between the menu closing and the color
                 // picker opening.
                 pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();
-            }));
+            },
+            foregroundOverrideNotice,
+            resetForegroundOverrideText,
+            resetForegroundOverrideAction));
         flyout.Items.Add(styleMenu);
 
         flyout.Items.Add(WidgetCollapseMenuBuilder.Create(
@@ -1874,7 +2071,7 @@ public sealed partial class ContentWidgetWindow
             IDisposable pickerLease = AcquireCloseWidgetFlyoutHandoff();
             try
             {
-                exportPopover.ClosePopover(restoreOwnerForeground: false);
+                exportPopover.HandoffToExternalDialogAndClose();
                 string? savedPath = await DeskBox.Controls.Todo.TodoExportWorkflow.PickAndExportAsync(
                     HWnd,
                     itemsToExport,
@@ -1905,6 +2102,7 @@ public sealed partial class ContentWidgetWindow
             }
             finally
             {
+                exportPopover.ClosePopover(restoreOwnerForeground: false);
                 pickerLease.Dispose();
             }
         };

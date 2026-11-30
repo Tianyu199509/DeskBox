@@ -107,7 +107,7 @@ public sealed partial class StudioWorkspaceEngine
     [GeneratedRegex(@"^\s*L?\d+:\s?")]
     private static partial Regex LineNumberPrefixRegex();
 
-    [GeneratedRegex(@"\bline\s+(\d+)\b|\bL(\d+)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bline\s+(\d+)\b|\bL(\d+)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiagnosticScriptLineRegex();
 
     private readonly List<StudioMutationRecord> _mutations = [];
@@ -1932,6 +1932,30 @@ public sealed partial class StudioWorkspaceEngine
         changed |= ExtractInlineCollectionSeedDataInPlace();
         changed |= NormalizeSettingsInPlace(_manifestRoot);
         changed |= NormalizeUnicodeGlyphPropertyInPlace(_manifestRoot, "icon");
+
+        foreach (string aliasKey in (string[])["fitToContent", "sizeToContent"])
+        {
+            if (_manifestRoot.TryGetPropertyValue(aliasKey, out JsonNode? aliasNode))
+            {
+                if (!_manifestRoot.ContainsKey("autoSize") && aliasNode is not null)
+                {
+                    if (aliasNode is JsonValue av && av.TryGetValue(out bool bVal))
+                    {
+                        if (bVal)
+                        {
+                            _manifestRoot["autoSize"] = JsonValue.Create("height");
+                        }
+                    }
+                    else
+                    {
+                        _manifestRoot["autoSize"] = aliasNode.DeepClone();
+                    }
+                }
+
+                _manifestRoot.Remove(aliasKey);
+                changed = true;
+            }
+        }
 
         if (_manifestRoot["capsule"] is JsonObject capObj)
         {

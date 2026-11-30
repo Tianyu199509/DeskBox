@@ -52,6 +52,17 @@ internal static class WidgetElasticLayout
         double referenceLength,
         double targetLength,
         IEnumerable<(double Start, double End)> intervals,
+        bool allowGrow = true) =>
+        PlanAxis(
+            referenceLength,
+            targetLength,
+            intervals.Select(interval => (interval.Start, interval.End, double.PositiveInfinity)),
+            allowGrow);
+
+    internal static ElasticAxisPlan PlanAxis(
+        double referenceLength,
+        double targetLength,
+        IEnumerable<(double Start, double End, double MaxGrowScale)> intervals,
         bool allowGrow = true)
     {
         double reference = Math.Max(1, double.IsFinite(referenceLength) ? referenceLength : 1);
@@ -74,31 +85,39 @@ internal static class WidgetElasticLayout
 
     private static List<ElasticSegment> BuildSegments(
         double length,
-        IEnumerable<(double Start, double End)> intervals)
+        IEnumerable<(double Start, double End, double MaxGrowScale)> intervals)
     {
-        List<(double Start, double End)> merged = [];
-        foreach ((double start, double end) in intervals
+        List<(double Start, double End, double MaxGrowScale)> merged = [];
+        foreach ((double start, double end, double cap) in intervals
                      .Where(interval => double.IsFinite(interval.Start) && double.IsFinite(interval.End))
-                     .Select(interval => (Math.Clamp(interval.Start, 0, length), Math.Clamp(interval.End, 0, length)))
+                     .Select(interval => (
+                         Math.Clamp(interval.Start, 0, length),
+                         Math.Clamp(interval.End, 0, length),
+                         double.IsFinite(interval.MaxGrowScale) && interval.MaxGrowScale > 0
+                             ? interval.MaxGrowScale
+                             : double.PositiveInfinity))
                      .Where(interval => interval.Item2 - interval.Item1 > 0)
                      .OrderBy(interval => interval.Item1))
         {
             if (merged.Count > 0 && start <= merged[^1].End)
             {
-                merged[^1] = (merged[^1].Start, Math.Max(merged[^1].End, end));
+                merged[^1] = (
+                    merged[^1].Start,
+                    Math.Max(merged[^1].End, end),
+                    Math.Max(merged[^1].MaxGrowScale, cap));
             }
             else
             {
-                merged.Add((start, end));
+                merged.Add((start, end, cap));
             }
         }
 
         List<ElasticSegment> segments = [];
         double position = 0;
-        foreach ((double start, double end) in merged)
+        foreach ((double start, double end, double maxGrowScale) in merged)
         {
             AddBlank(segments, position, start);
-            segments.Add(new ElasticSegment(start, end - start, ElasticSegmentKind.Covered));
+            segments.Add(new ElasticSegment(start, end - start, ElasticSegmentKind.Covered, maxGrowScale));
             position = end;
         }
 
@@ -134,15 +153,72 @@ internal static class WidgetElasticLayout
             return uniform;
         }
 
-        double scale = Math.Max(0, (target - spacing) / (covered + open));
-        foreach (ElasticSegment segment in segments)
+        bool[] locked = new bool[segments.Count];
+        double fixedTarget = 0;
+        for (int i = 0; i < segments.Count; i++)
         {
-            segment.TargetLength = segment.Kind == ElasticSegmentKind.Spacing
-                ? segment.ReferenceLength
-                : segment.ReferenceLength * scale;
+            if (segments[i].Kind == ElasticSegmentKind.Spacing)
+            {
+                locked[i] = true;
+                segments[i].TargetLength = segments[i].ReferenceLength;
+                fixedTarget += segments[i].TargetLength;
+            }
         }
 
-        return scale;
+        while (true)
+        {
+            double freeRef = 0;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                if (!locked[i])
+                {
+                    freeRef += segments[i].ReferenceLength;
+                }
+            }
+
+            if (freeRef <= 0)
+            {
+                double fallbackScale = Math.Max(0, (target - spacing) / (covered + open));
+                foreach (ElasticSegment segment in segments)
+                {
+                    segment.TargetLength = segment.Kind == ElasticSegmentKind.Spacing
+                        ? segment.ReferenceLength
+                        : segment.ReferenceLength * fallbackScale;
+                }
+
+                return fallbackScale;
+            }
+
+            double scale = Math.Max(0, (target - fixedTarget) / freeRef);
+            bool cappedAny = false;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                ElasticSegment segment = segments[i];
+                if (!locked[i] &&
+                    segment.Kind == ElasticSegmentKind.Covered &&
+                    double.IsFinite(segment.MaxGrowScale) &&
+                    scale > segment.MaxGrowScale)
+                {
+                    locked[i] = true;
+                    segment.TargetLength = segment.ReferenceLength * segment.MaxGrowScale;
+                    fixedTarget += segment.TargetLength;
+                    cappedAny = true;
+                }
+            }
+
+            if (!cappedAny)
+            {
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    if (!locked[i])
+                    {
+                        segments[i].TargetLength = segments[i].ReferenceLength * scale;
+                    }
+                }
+
+                return scale;
+            }
+        }
     }
 
     private static double Shrink(
@@ -223,13 +299,19 @@ internal enum ElasticSegmentKind
     Open
 }
 
-internal sealed class ElasticSegment(double referenceStart, double referenceLength, ElasticSegmentKind kind)
+internal sealed class ElasticSegment(
+    double referenceStart,
+    double referenceLength,
+    ElasticSegmentKind kind,
+    double maxGrowScale = double.PositiveInfinity)
 {
     public double ReferenceStart { get; } = referenceStart;
 
     public double ReferenceLength { get; } = referenceLength;
 
     public ElasticSegmentKind Kind { get; } = kind;
+
+    public double MaxGrowScale { get; } = maxGrowScale;
 
     public double TargetStart { get; set; }
 
@@ -357,7 +439,12 @@ internal sealed class ElasticAxisPlan
     }
 }
 
-internal readonly record struct ElasticRect(double Left, double Top, double Right, double Bottom);
+internal readonly record struct ElasticRect(
+    double Left,
+    double Top,
+    double Right,
+    double Bottom,
+    double MaxGrowScale = double.PositiveInfinity);
 
 internal sealed class ElasticDisplayPlan
 {
@@ -401,9 +488,9 @@ internal sealed class ElasticDisplayPlan
         bool allowGrow = true)
     {
         ElasticAxisPlan x = WidgetElasticLayout.PlanAxis(
-            frameWidth, targetWidth, items.Select(item => (item.Left, item.Right)), allowGrow);
+            frameWidth, targetWidth, items.Select(item => (item.Left, item.Right, item.MaxGrowScale)), allowGrow);
         ElasticAxisPlan y = WidgetElasticLayout.PlanAxis(
-            frameHeight, targetHeight, items.Select(item => (item.Top, item.Bottom)), allowGrow);
+            frameHeight, targetHeight, items.Select(item => (item.Top, item.Bottom, item.MaxGrowScale)), allowGrow);
         double minAuthoredWidth = items.Count == 0
             ? double.PositiveInfinity
             : items.Min(item => item.Right - item.Left);

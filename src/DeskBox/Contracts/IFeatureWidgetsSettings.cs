@@ -61,7 +61,8 @@ public sealed record MusicPresentationSettings(
     bool ShowLyrics = true,
     bool ShowCapsuleLyrics = true,
     string LocalLyricsFolder = "",
-    string SpectrumStyle = MusicSpectrumStyles.Auto);
+    string SpectrumStyle = MusicSpectrumStyles.Auto,
+    bool SpectrumLiveAudioCapture = false);
 
 /// <summary>
 /// Immutable read snapshot of the weather presentation preferences, mirroring
@@ -127,6 +128,8 @@ public interface IFeatureWidgetsSettings
     bool SetMusicLocalLyricsFolder(string? folderPath);
 
     bool SetMusicSpectrumStyle(string? style);
+
+    bool SetMusicSpectrumLiveAudioCapture(bool value);
 
     /// <summary>
     /// Writes the fresh-install music presentation defaults. Used by the

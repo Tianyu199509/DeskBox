@@ -78,7 +78,7 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
     }
 
     [Fact]
-    public void PresetSelection_AppliesThePresetFieldsAndPersists()
+    public async Task PresetSelection_AppliesThePresetFieldsAndPersists()
     {
         (SettingsService settings, _, _, PerformanceSettingsViewModel editor) = CreateEditor(
             _root,
@@ -98,9 +98,9 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
             editor.SelectedVisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(PerformanceOptionKinds.CacheBudgetBalanced, editor.SelectedPerformanceCacheBudget);
         Assert.Equal(1, notified);
-        settings.SaveAsync().GetAwaiter().GetResult();
+        await settings.SaveAsync();
         var reloaded = new SettingsService(_root);
-        reloaded.LoadAsync().GetAwaiter().GetResult();
+        await reloaded.LoadAsync();
         Assert.Equal(
             PerformanceOptionKinds.ModeBalanced,
             reloaded.Settings.Performance.PerformanceMode);

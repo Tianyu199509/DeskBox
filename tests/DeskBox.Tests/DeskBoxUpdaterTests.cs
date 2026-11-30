@@ -93,6 +93,8 @@ public sealed class DeskBoxUpdaterTests
     [InlineData("arabic", "arabic")]
     [InlineData("bengali", "bengali")]
     [InlineData("russian", "russian")]
+    [InlineData("korean", "korean")]
+    [InlineData("turkish", "turkish")]
     [InlineData("", "")]
     [InlineData(null, "")]
     [InlineData("zh-CN", "")]
@@ -290,5 +292,66 @@ public sealed class DeskBoxUpdaterTests
         Assert.False(decoded.Success);
         Assert.True(decoded.BlockedByPolicy);
         Assert.Equal("Blocked by Smart App Control", decoded.ErrorMessage);
+    }
+
+    [Fact]
+    public void VerifyInstallerIntegrityBeforeLaunch_EnforcesSha256AndMissingFileGuards()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"DeskBox_UpdaterIntegrity_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string installerPath = Path.Combine(tempDir, "DeskBoxSetup.exe");
+            byte[] payload = "DeskBox-Test-Installer-Payload-v1"u8.ToArray();
+            File.WriteAllBytes(installerPath, payload);
+            string expectedHex = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
+
+            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex));
+            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
+                installerPath,
+                $"sha256:{expectedHex.ToLowerInvariant()}"));
+            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, string.Empty));
+
+            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
+                installerPath,
+                new string('0', 64)));
+            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
+                Path.Combine(tempDir, "missing.exe"),
+                expectedHex));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void UpdateOptionsParse_ParsesFlagsValuesAndHandlesMalformedTail()
+    {
+        DeskBox.Updater.Program.UpdateOptions parsed = DeskBox.Updater.Program.UpdateOptions.Parse(
+        [
+            "--pid", "4242",
+            "--installer", @"C:\Temp\DeskBoxSetup.exe",
+            "--sha256", "ABCDEF",
+            "--app", @"C:\Apps\DeskBox\DeskBox.exe",
+            "--install-dir", @"C:\Apps\DeskBox",
+            "--installer-lang", "chinesesimplified",
+            "--silent",
+            "--restart-only",
+            "--installer" // dangling value-less flag at tail must not throw
+        ]);
+
+        Assert.Equal(4242, parsed.ParentProcessId);
+        Assert.Equal(@"C:\Temp\DeskBoxSetup.exe", parsed.InstallerPath);
+        Assert.Equal("ABCDEF", parsed.ExpectedSha256);
+        Assert.Equal(@"C:\Apps\DeskBox\DeskBox.exe", parsed.AppPath);
+        Assert.Equal(@"C:\Apps\DeskBox", parsed.InstallDirectory);
+        Assert.Equal("chinesesimplified", parsed.InstallerLanguage);
+        Assert.True(parsed.Silent);
+        Assert.True(parsed.RestartOnly);
+
+        DeskBox.Updater.Program.UpdateOptions badPid = DeskBox.Updater.Program.UpdateOptions.Parse(
+            ["--pid", "not-a-number"]);
+        Assert.Equal(0, badPid.ParentProcessId);
     }
 }

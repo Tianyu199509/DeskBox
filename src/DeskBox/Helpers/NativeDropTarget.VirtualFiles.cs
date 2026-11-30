@@ -9,6 +9,253 @@ public sealed partial class NativeDropTarget
 {
     private const int GlobalMemoryCopyBufferSize = 81920;
 
+    private static bool TryIsAllInternetShortcutVirtualDescriptors(IntPtr pDataObj)
+    {
+        if (pDataObj == IntPtr.Zero || s_fileGroupDescriptorFormat == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var dataObject = new NativeOleDataObject(pDataObj);
+            var descriptorFormat = new NativeFormatEtc
+            {
+                ClipboardFormat = s_fileGroupDescriptorFormat,
+                TargetDevice = IntPtr.Zero,
+                Aspect = DVASPECT_CONTENT,
+                Index = -1,
+                MediumType = TYMED_HGLOBAL,
+            };
+            int hr = dataObject.GetData(ref descriptorFormat, out NativeStorageMedium medium);
+            if (hr != S_OK || medium.Content == IntPtr.Zero)
+            {
+                if (hr >= 0)
+                {
+                    OleDropTargetNativeMethods.ReleaseStgMedium(ref medium);
+                }
+
+                return false;
+            }
+
+            List<FILEDESCRIPTORW> descriptors;
+            try
+            {
+                descriptors = ReadVirtualFileDescriptors(medium.Content);
+            }
+            finally
+            {
+                OleDropTargetNativeMethods.ReleaseStgMedium(ref medium);
+            }
+
+            return descriptors.Count > 0 &&
+                descriptors.All(static d =>
+                    d.GetFileName().EndsWith(".url", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static string? TryExtractDroppedTextOrUrl(
+        IntPtr pDataObj,
+        bool preferUrl,
+        out bool isUrl)
+    {
+        isUrl = false;
+        if (pDataObj == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        if (preferUrl)
+        {
+            if (TryReadGlobalUnicodeString(pDataObj, s_uniformResourceLocatorWFormat) is { Length: > 0 } urlW &&
+                !string.IsNullOrWhiteSpace(urlW))
+            {
+                isUrl = true;
+                return urlW.Trim();
+            }
+
+            if (TryReadGlobalAnsiString(pDataObj, s_uniformResourceLocatorFormat) is { Length: > 0 } urlA &&
+                !string.IsNullOrWhiteSpace(urlA))
+            {
+                isUrl = true;
+                return urlA.Trim();
+            }
+        }
+
+        if (TryReadGlobalUnicodeString(pDataObj, CF_UNICODETEXT) is { Length: > 0 } unicodeText &&
+            !string.IsNullOrWhiteSpace(unicodeText))
+        {
+            string trimmed = unicodeText.Trim();
+            isUrl = Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsedUri) &&
+                (parsedUri.Scheme == Uri.UriSchemeHttp || parsedUri.Scheme == Uri.UriSchemeHttps);
+            return unicodeText;
+        }
+
+        if (!preferUrl &&
+            TryReadGlobalUnicodeString(pDataObj, s_uniformResourceLocatorWFormat) is { Length: > 0 } fallbackUrlW &&
+            !string.IsNullOrWhiteSpace(fallbackUrlW))
+        {
+            isUrl = true;
+            return fallbackUrlW.Trim();
+        }
+
+        if (TryReadGlobalAnsiString(pDataObj, CF_TEXT) is { Length: > 0 } ansiText &&
+            !string.IsNullOrWhiteSpace(ansiText))
+        {
+            string trimmed = ansiText.Trim();
+            isUrl = Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsedUri) &&
+                (parsedUri.Scheme == Uri.UriSchemeHttp || parsedUri.Scheme == Uri.UriSchemeHttps);
+            return ansiText;
+        }
+
+        if (!preferUrl &&
+            TryReadGlobalAnsiString(pDataObj, s_uniformResourceLocatorFormat) is { Length: > 0 } fallbackUrlA &&
+            !string.IsNullOrWhiteSpace(fallbackUrlA))
+        {
+            isUrl = true;
+            return fallbackUrlA.Trim();
+        }
+
+        return null;
+    }
+
+    private static unsafe string? TryReadGlobalUnicodeString(IntPtr pDataObj, ushort formatId)
+    {
+        if (pDataObj == IntPtr.Zero || formatId == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var dataObject = new NativeOleDataObject(pDataObj);
+            var format = new NativeFormatEtc
+            {
+                ClipboardFormat = formatId,
+                TargetDevice = IntPtr.Zero,
+                Aspect = DVASPECT_CONTENT,
+                Index = -1,
+                MediumType = TYMED_HGLOBAL,
+            };
+            int hr = dataObject.GetData(ref format, out NativeStorageMedium medium);
+            if (hr != S_OK || medium.Content == IntPtr.Zero)
+            {
+                if (hr >= 0)
+                {
+                    OleDropTargetNativeMethods.ReleaseStgMedium(ref medium);
+                }
+
+                return null;
+            }
+
+            try
+            {
+                nuint byteSize = OleDropTargetNativeMethods.GlobalSize(medium.Content);
+                int maxChars = (int)Math.Min(byteSize / sizeof(char), (nuint)MaxDroppedTextChars);
+                if (maxChars <= 0)
+                {
+                    return null;
+                }
+
+                IntPtr ptr = OleDropTargetNativeMethods.GlobalLock(medium.Content);
+                if (ptr == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                try
+                {
+                    var span = new ReadOnlySpan<char>((void*)ptr, maxChars);
+                    int nul = span.IndexOf('\0');
+                    return new string(nul >= 0 ? span[..nul] : span);
+                }
+                finally
+                {
+                    _ = OleDropTargetNativeMethods.GlobalUnlock(medium.Content);
+                }
+            }
+            finally
+            {
+                OleDropTargetNativeMethods.ReleaseStgMedium(ref medium);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static unsafe string? TryReadGlobalAnsiString(IntPtr pDataObj, ushort formatId)
+    {
+        if (pDataObj == IntPtr.Zero || formatId == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var dataObject = new NativeOleDataObject(pDataObj);
+            var format = new NativeFormatEtc
+            {
+                ClipboardFormat = formatId,
+                TargetDevice = IntPtr.Zero,
+                Aspect = DVASPECT_CONTENT,
+                Index = -1,
+                MediumType = TYMED_HGLOBAL,
+            };
+            int hr = dataObject.GetData(ref format, out NativeStorageMedium medium);
+            if (hr != S_OK || medium.Content == IntPtr.Zero)
+            {
+                if (hr >= 0)
+                {
+                    OleDropTargetNativeMethods.ReleaseStgMedium(ref medium);
+                }
+
+                return null;
+            }
+
+            try
+            {
+                nuint byteSize = OleDropTargetNativeMethods.GlobalSize(medium.Content);
+                int maxBytes = (int)Math.Min(byteSize, (nuint)MaxDroppedTextChars);
+                if (maxBytes <= 0)
+                {
+                    return null;
+                }
+
+                IntPtr ptr = OleDropTargetNativeMethods.GlobalLock(medium.Content);
+                if (ptr == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                try
+                {
+                    var span = new ReadOnlySpan<byte>((void*)ptr, maxBytes);
+                    int nul = span.IndexOf((byte)0);
+                    ReadOnlySpan<byte> slice = nul >= 0 ? span[..nul] : span;
+                    return System.Text.Encoding.UTF8.GetString(slice);
+                }
+                finally
+                {
+                    _ = OleDropTargetNativeMethods.GlobalUnlock(medium.Content);
+                }
+            }
+            finally
+            {
+                OleDropTargetNativeMethods.ReleaseStgMedium(ref medium);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     // Internal for the materialization worker, which runs the whole stream
     // read on its own apartment after the drop callback returned.
     internal static IReadOnlyList<string> ExtractVirtualFiles(NativeOleDataObject dataObject) =>

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DeskBox.Models;
 using DeskBox.Platform;
+using DeskBox.Services.Studio;
 
 namespace DeskBox.Services;
 
@@ -302,7 +303,9 @@ internal sealed partial class StudioAiTurnOrchestrator
         AiThinkingMode? thinkingOverride = null,
         string? runtimeTraceSummary = null,
         IReadOnlyList<string>? sessionCapabilityPackIds = null,
-        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null)
+        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
+        bool requirePlanConfirmation = false,
+        IReadOnlyList<StudioStreamStepItem>? seedSteps = null)
     {
         ResolvedAiInvocation resolved = ResolveEffectiveStudioInvocation(providerId, thinkingOverride: thinkingOverride);
         if (thinkingOverride is null)
@@ -362,15 +365,30 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         var sw = Stopwatch.StartNew();
-        var stepTrace = new List<StudioStreamStepItem>(8)
+        var stepTrace = new List<StudioStreamStepItem>(12);
+        if (seedSteps is { Count: > 0 })
         {
-            new("connect", StudioStreamStepState.Running, TranslateStep("CustomWidget.Workshop.Stream.StepConnect"))
-        };
+            foreach (StudioStreamStepItem seeded in seedSteps)
+            {
+                stepTrace.Add(seeded.State == StudioStreamStepState.Running
+                    ? seeded with { State = StudioStreamStepState.Completed }
+                    : seeded);
+            }
+        }
+        else
+        {
+            stepTrace.Add(new StudioStreamStepItem(
+                "connect",
+                StudioStreamStepState.Running,
+                TranslateStep("CustomWidget.Workshop.Stream.StepConnect"),
+                Phase: StudioProcessPhase.Understand));
+        }
         int completedReasoningChars = 0;
         int completedContentChars = 0;
         int completedThinkingTokens = 0;
         int completedContentTokens = 0;
         int completedOutputTokens = 0;
+        string? latestLiveThoughtTitle = null;
         string? lastWarnStepId = null;
         string? lastWarnToolName = null;
         string? lastWarnBaseLabel = null;
@@ -384,7 +402,15 @@ internal sealed partial class StudioAiTurnOrchestrator
             lastWarnBaseLabel = null;
         }
 
-        void UpsertStep(string id, StudioStreamStepState state, string label)
+        void UpsertStep(
+            string id,
+            StudioStreamStepState state,
+            string label,
+            StudioProcessPhase? phase = null,
+            StudioProcessStepKind kind = StudioProcessStepKind.ToolCall,
+            string? detail = null,
+            IReadOnlyList<string>? targetNodes = null,
+            long durationMs = 0)
         {
             if ((state == StudioStreamStepState.Completed && !string.Equals(id, "connect", StringComparison.Ordinal)) ||
                 id.StartsWith("repair-", StringComparison.Ordinal) ||
@@ -397,12 +423,95 @@ internal sealed partial class StudioAiTurnOrchestrator
             {
                 if (string.Equals(stepTrace[s].Id, id, StringComparison.Ordinal))
                 {
-                    stepTrace[s] = new StudioStreamStepItem(id, state, label);
+                    StudioStreamStepItem prev = stepTrace[s];
+                    stepTrace[s] = new StudioStreamStepItem(
+                        id,
+                        state,
+                        label,
+                        Phase: phase ?? prev.Phase,
+                        Kind: kind != StudioProcessStepKind.ToolCall ? kind : prev.Kind,
+                        Detail: detail ?? prev.Detail,
+                        TargetNodes: targetNodes ?? prev.TargetNodes,
+                        DurationMs: durationMs > 0 ? durationMs : prev.DurationMs);
                     return;
                 }
             }
 
-            stepTrace.Add(new StudioStreamStepItem(id, state, label));
+            stepTrace.Add(new StudioStreamStepItem(
+                id,
+                state,
+                label,
+                Phase: phase,
+                Kind: kind,
+                Detail: detail,
+                TargetNodes: targetNodes,
+                DurationMs: durationMs));
+        }
+
+        void InsertStepBeforePrefix(string prefix, StudioStreamStepItem item)
+        {
+            for (int s = 0; s < stepTrace.Count; s++)
+            {
+                if (string.Equals(stepTrace[s].Id, item.Id, StringComparison.Ordinal))
+                {
+                    stepTrace[s] = item;
+                    return;
+                }
+            }
+
+            for (int s = 0; s < stepTrace.Count; s++)
+            {
+                if (stepTrace[s].Id.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    stepTrace.Insert(s, item);
+                    return;
+                }
+            }
+
+            stepTrace.Add(item);
+        }
+
+        static IReadOnlyList<string>? NormalizeStepTargetNodes(IEnumerable<string>? rawPaths)
+        {
+            if (rawPaths is null)
+            {
+                return null;
+            }
+
+            var list = new List<string>(5);
+            foreach (string raw in rawPaths)
+            {
+                if (list.Count >= 5)
+                {
+                    break;
+                }
+
+                string p = (raw ?? string.Empty).Trim();
+                if (p.Length == 0)
+                {
+                    continue;
+                }
+
+                if (p.StartsWith("$.elements.", StringComparison.Ordinal))
+                {
+                    string rest = p["$.elements.".Length..];
+                    int dot = rest.IndexOf('.');
+                    p = "#" + (dot > 0 ? rest[..dot] : rest);
+                }
+                else if (p.StartsWith("elements.", StringComparison.Ordinal))
+                {
+                    string rest = p["elements.".Length..];
+                    int dot = rest.IndexOf('.');
+                    p = "#" + (dot > 0 ? rest[..dot] : rest);
+                }
+
+                if (!list.Contains(p, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(p);
+                }
+            }
+
+            return list.Count > 0 ? list : null;
         }
 
         void EmitTrace(
@@ -417,8 +526,10 @@ internal sealed partial class StudioAiTurnOrchestrator
             string? progressiveManifestJson = null,
             int roundThinkingTokens = 0,
             int roundContentTokens = 0,
-            int roundOutputTokens = 0)
+            int roundOutputTokens = 0,
+            string? liveThoughtTitle = null)
         {
+            bool isLiveThinkingStage = stage == AiGenerationStage.Thinking;
             int effectiveRoundOut = roundOutputTokens > 0
                 ? roundOutputTokens
                 : roundThinkingTokens + roundContentTokens;
@@ -426,7 +537,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 stage,
                 resolved.Preset.DisplayName,
                 resolved.Model,
-                thinkingText,
+                isLiveThinkingStage ? thinkingText : string.Empty,
                 contentText,
                 completedReasoningChars + roundReasoningChars,
                 completedContentChars + roundContentChars,
@@ -438,7 +549,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 ProgressiveManifestJson: progressiveManifestJson,
                 ThinkingTokens: completedThinkingTokens + roundThinkingTokens,
                 ContentTokens: completedContentTokens + roundContentTokens,
-                TotalOutputTokens: completedOutputTokens + effectiveRoundOut));
+                TotalOutputTokens: completedOutputTokens + effectiveRoundOut,
+                LiveThoughtTitle: isLiveThinkingStage ? (liveThoughtTitle ?? latestLiveThoughtTitle) : null));
         }
 
         EmitTrace(
@@ -530,8 +642,9 @@ internal sealed partial class StudioAiTurnOrchestrator
             resolved,
             _aiService.GetKnownContextTokens(resolved),
             estimatedPromptChars: estimatedWorkspacePromptChars);
-        string BuildCoCreationUserPromptForBudget(AiContextBudget budget) =>
-            BuildStudioUserPromptForTurn(
+        string BuildCoCreationUserPromptForBudget(AiContextBudget budget)
+        {
+            string basePrompt = BuildStudioUserPromptForTurn(
                 userMessage,
                 currentManifestJson,
                 briefMarkdown,
@@ -553,6 +666,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                 runtimeTraceSummary: runtimeTraceSummary,
                 alreadyInjectedCapabilityIds: tier2CoveredAtomicIds,
                 referenceImageCount: imageParts.Count);
+            if (!requirePlanConfirmation)
+            {
+                return basePrompt;
+            }
+
+            string targetLanguageDesc = CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage);
+            return $"{basePrompt}\n\n{StudioProcessTracePlanner.BuildPhaseConfirmationPromptDirective(isChinese, targetLanguageDesc)}";
+        }
         string userPrompt = BuildCoCreationUserPromptForBudget(activeBudget);
         if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
             StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
@@ -786,7 +907,11 @@ internal sealed partial class StudioAiTurnOrchestrator
                         string sealedLabel = stepTrace[s].Label.Contains(" · ", StringComparison.Ordinal)
                             ? stepTrace[s].Label
                             : $"{stepTrace[s].Label} · {interruptedReason}";
-                        stepTrace[s] = new StudioStreamStepItem(stepTrace[s].Id, StudioStreamStepState.Warning, sealedLabel);
+                        stepTrace[s] = stepTrace[s] with
+                        {
+                            State = StudioStreamStepState.Warning,
+                            Label = sealedLabel
+                        };
                     }
                 }
             }
@@ -886,7 +1011,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             isChinese: isChinese,
             onStep: (id, state, label) =>
             {
-                UpsertStep(id, state, label);
+                UpsertStep(id, state, label, phase: StudioProcessPhase.Validate, kind: StudioProcessStepKind.Repair);
                 EmitTrace(AiGenerationStage.Validating, thinkingReply, assistantReply, 0, 0, null);
             },
             translate: TranslateStep);
@@ -933,7 +1058,12 @@ internal sealed partial class StudioAiTurnOrchestrator
             bool isNoOp,
             string? widgetNameOverride = null)
         {
-            UpsertStep("validate", StudioStreamStepState.Completed, TranslateStep("CustomWidget.Workshop.Stream.StepValidatePass"));
+            UpsertStep(
+                "validate",
+                StudioStreamStepState.Completed,
+                TranslateStep("CustomWidget.Workshop.Stream.StepValidatePass"),
+                phase: StudioProcessPhase.Validate,
+                kind: StudioProcessStepKind.Validation);
             if (isNoOp)
             {
                 EmitTrace(AiGenerationStage.Validating, thinkingReply, assistantReply, 0, 0, null);
@@ -954,7 +1084,12 @@ internal sealed partial class StudioAiTurnOrchestrator
             }
 
             retriedNoOpEdit = true;
-            UpsertStep($"noop-{llmCallsUsed}", StudioStreamStepState.Warning, TranslateStep("CustomWidget.Workshop.Stream.StepRepairing"));
+            UpsertStep(
+                $"noop-{llmCallsUsed}",
+                StudioStreamStepState.Warning,
+                TranslateStep("CustomWidget.Workshop.Stream.StepRepairing"),
+                phase: StudioProcessPhase.Validate,
+                kind: StudioProcessStepKind.Repair);
             EmitTrace(AiGenerationStage.AutoRepairing, thinkingReply, assistantReply, 0, 0, null);
             structuredTurns.Add(new AiChatTurnMessage("assistant", assistantReply, thinkingReply));
             structuredTurns.Add(new AiChatTurnMessage("user", noOpPrompt));
@@ -963,7 +1098,12 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         void EmitRepairStepTrace(string candidateManifestJson)
         {
-            UpsertStep($"repair-{repairRoundsUsed}", StudioStreamStepState.Warning, TranslateStep("CustomWidget.Workshop.Stream.StepRepairing"));
+            UpsertStep(
+                $"repair-{repairRoundsUsed}",
+                StudioStreamStepState.Warning,
+                TranslateStep("CustomWidget.Workshop.Stream.StepRepairing"),
+                phase: StudioProcessPhase.Validate,
+                kind: StudioProcessStepKind.Repair);
             EmitTrace(
                 AiGenerationStage.AutoRepairing,
                 thinkingReply,
@@ -1004,6 +1144,78 @@ internal sealed partial class StudioAiTurnOrchestrator
                                        llmCallsUsed < MaxTotalLlmRounds - 1;
             int roundIdxForStreaming = llmCallsUsed;
             activeRoundIndex = roundIdxForStreaming;
+            latestLiveThoughtTitle = null;
+            long roundStartElapsedMs = sw.ElapsedMilliseconds;
+            long? roundThinkingElapsedMs = null;
+
+            StudioProcessPhase ResolveRoundThinkPhase(string? activeToolName, IReadOnlyList<AiToolCallSpec>? completedCalls = null)
+            {
+                if (requirePlanConfirmation)
+                {
+                    return StudioProcessPhase.Understand;
+                }
+
+                if (completedCalls is { Count: > 0 })
+                {
+                    if (completedCalls.Any(static c => c.Name is StudioToolTransport.ToolWriteBundle or StudioToolTransport.ToolEditManifest))
+                    {
+                        return StudioProcessPhase.Assemble;
+                    }
+
+                    if (completedCalls.Any(static c => c.Name == StudioToolTransport.ToolPatchScript))
+                    {
+                        return StudioProcessPhase.Script;
+                    }
+
+                    return repairRoundsUsed > 0 ? StudioProcessPhase.Validate : StudioProcessPhase.Understand;
+                }
+
+                if (activeToolName is StudioToolTransport.ToolWriteBundle or StudioToolTransport.ToolEditManifest)
+                {
+                    return StudioProcessPhase.Assemble;
+                }
+
+                if (activeToolName == StudioToolTransport.ToolPatchScript)
+                {
+                    return StudioProcessPhase.Script;
+                }
+
+                return repairRoundsUsed > 0 ? StudioProcessPhase.Validate : StudioProcessPhase.Understand;
+            }
+
+            void CommitRoundThinkingStep(
+                int roundIdx,
+                string? explicitTitle,
+                string? rawThinking,
+                StudioProcessPhase thinkPhase,
+                long durationMs)
+            {
+                if (string.IsNullOrWhiteSpace(explicitTitle) && string.IsNullOrWhiteSpace(rawThinking))
+                {
+                    return;
+                }
+
+                string resolvedThoughtTitle = StudioProcessTracePlanner.ResolveThoughtTitle(
+                    explicitTitle,
+                    rawThinking,
+                    thinkPhase,
+                    isChinese,
+                    k => TranslateStep(k));
+                string? boundedThinkDetail = string.IsNullOrWhiteSpace(rawThinking)
+                    ? null
+                    : (rawThinking.Length > 4000 ? "…\n" + rawThinking[^4000..] : rawThinking);
+                InsertStepBeforePrefix(
+                    $"r{roundIdx}-",
+                    new StudioStreamStepItem(
+                        $"r{roundIdx}-think",
+                        StudioStreamStepState.Completed,
+                        resolvedThoughtTitle,
+                        Phase: thinkPhase,
+                        Kind: StudioProcessStepKind.Thinking,
+                        Detail: boundedThinkDetail,
+                        DurationMs: durationMs));
+            }
+
             Action<AiGenerationStreamProgress>? roundProgress = onProgress is null
                 ? null
                 : raw =>
@@ -1013,47 +1225,81 @@ internal sealed partial class StudioAiTurnOrchestrator
                         UpsertStep("connect", StudioStreamStepState.Completed, TranslateStep("CustomWidget.Workshop.Stream.StepConnect"));
                     }
 
+                    if (!string.IsNullOrWhiteSpace(raw.LiveThoughtTitle))
+                    {
+                        latestLiveThoughtTitle = raw.LiveThoughtTitle;
+                    }
+
+                    if (raw.Stage != AiGenerationStage.Thinking &&
+                        (!string.IsNullOrWhiteSpace(raw.ThinkingText) || !string.IsNullOrWhiteSpace(latestLiveThoughtTitle)))
+                    {
+                        roundThinkingElapsedMs ??= Math.Max(0, sw.ElapsedMilliseconds - roundStartElapsedMs);
+                        CommitRoundThinkingStep(
+                            roundIdxForStreaming,
+                            latestLiveThoughtTitle,
+                            raw.ThinkingText,
+                            ResolveRoundThinkPhase(raw.ActiveToolName),
+                            roundThinkingElapsedMs.Value);
+                    }
+
                     if (!string.IsNullOrWhiteSpace(raw.ActiveToolName))
                     {
                         string? streamingStepId = null;
                         string? streamingStepLabel = null;
+                        StudioProcessPhase streamingPhase = StudioProcessPhase.Understand;
                         switch (raw.ActiveToolName)
                         {
                             case StudioToolTransport.ToolReadWorkspace:
                                 streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolReadWorkspace}";
                                 streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepReadWorkspace");
+                                streamingPhase = StudioProcessPhase.Understand;
                                 break;
                             case StudioToolTransport.ToolInspectCapabilities:
                                 streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolInspectCapabilities}";
                                 streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepInspectCapsFormat", "…");
+                                streamingPhase = StudioProcessPhase.Understand;
                                 break;
                             case StudioToolTransport.ToolProbeHttp:
                                 streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolProbeHttp}";
                                 streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepProbeApi");
+                                streamingPhase = StudioProcessPhase.Understand;
                                 break;
                             case StudioToolTransport.ToolWriteBundle:
-                                streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolWriteBundle}";
-                                streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepWriteBundle");
+                                if (!requirePlanConfirmation)
+                                {
+                                    streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolWriteBundle}";
+                                    streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepWriteBundle");
+                                    streamingPhase = StudioProcessPhase.Assemble;
+                                }
                                 break;
                             case StudioToolTransport.ToolEditManifest:
-                                streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolEditManifest}";
-                                streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepPatchManifestStreaming");
+                                if (!requirePlanConfirmation)
+                                {
+                                    streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolEditManifest}";
+                                    streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepPatchManifestStreaming");
+                                    streamingPhase = StudioProcessPhase.Assemble;
+                                }
                                 break;
                             case StudioToolTransport.ToolPatchScript:
-                                streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolPatchScript}";
-                                streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepPatchScript");
+                                if (!requirePlanConfirmation)
+                                {
+                                    streamingStepId = $"r{roundIdxForStreaming}-{StudioToolTransport.ToolPatchScript}";
+                                    streamingStepLabel = TranslateStep("CustomWidget.Workshop.Stream.StepPatchScript");
+                                    streamingPhase = StudioProcessPhase.Script;
+                                }
                                 break;
                         }
 
                         if (streamingStepId is not null && streamingStepLabel is not null)
                         {
-                            UpsertStep(streamingStepId, StudioStreamStepState.Running, streamingStepLabel);
+                            UpsertStep(streamingStepId, StudioStreamStepState.Running, streamingStepLabel, phase: streamingPhase);
                         }
                     }
 
+                    bool isStreamingThinking = raw.Stage == AiGenerationStage.Thinking;
                     EmitTrace(
                         raw.Stage,
-                        raw.ThinkingText,
+                        isStreamingThinking ? raw.ThinkingText : string.Empty,
                         raw.ContentText,
                         raw.ReasoningChars,
                         raw.ContentChars,
@@ -1062,7 +1308,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                         raw.StreamingHint,
                         roundThinkingTokens: raw.ThinkingTokens,
                         roundContentTokens: raw.ContentTokens,
-                        roundOutputTokens: raw.TotalOutputTokens);
+                        roundOutputTokens: raw.TotalOutputTokens,
+                        liveThoughtTitle: isStreamingThinking ? raw.LiveThoughtTitle : null);
                 };
 
             ResolvedAiInvocation roundResolved = StudioTurnStageRouter.ResolveRoundInvocation(
@@ -1102,6 +1349,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 _aiService.GetKnownContextTokens(roundResolved),
                 estimatedPromptChars: roundEstimatedPromptChars);
 
+            roundStartElapsedMs = sw.ElapsedMilliseconds;
             StudioStreamRoundOutcome round = await AiChatTransportClient.SendStudioStreamingRoundAsync(_aiService, 
                 roundResolved,
                 activeSystemPrompt,
@@ -1169,13 +1417,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                 {
                     if (stepTrace[s].State == StudioStreamStepState.Running)
                     {
-                        stepTrace[s] = new StudioStreamStepItem(stepTrace[s].Id, StudioStreamStepState.Warning, stepTrace[s].Label);
+                        stepTrace[s] = stepTrace[s] with { State = StudioStreamStepState.Warning };
                         sealedOnAbort = true;
                     }
                 }
                 if (sealedOnAbort)
                 {
-                    EmitTrace(AiGenerationStage.Validating, round.ThinkingText, round.VisibleContent, 0, 0, null);
+                    EmitTrace(AiGenerationStage.Validating, string.Empty, round.VisibleContent, 0, 0, null);
                 }
 
                 if (candidateTracker.SelectDeliverable(null) is not null ||
@@ -1223,6 +1471,25 @@ internal sealed partial class StudioAiTurnOrchestrator
                 }
             }
 
+            long roundElapsedMs = Math.Max(0, sw.ElapsedMilliseconds - roundStartElapsedMs);
+            string? explicitRoundThoughtTitle = null;
+            for (int t = 0; t < activeCalls.Count; t++)
+            {
+                explicitRoundThoughtTitle = StudioToolTransport.TryExtractThoughtTitleFromToolArgs(activeCalls[t].ArgumentsJson);
+                if (!string.IsNullOrWhiteSpace(explicitRoundThoughtTitle))
+                {
+                    break;
+                }
+            }
+
+            CommitRoundThinkingStep(
+                activeRoundIndex,
+                explicitRoundThoughtTitle ?? latestLiveThoughtTitle,
+                round.ThinkingText,
+                ResolveRoundThinkPhase(activeToolName: null, activeCalls),
+                roundThinkingElapsedMs ?? roundElapsedMs);
+            latestLiveThoughtTitle = null;
+
             if (activeCalls.Count == 0)
             {
                 string roundPrefix = $"r{activeRoundIndex}-";
@@ -1238,7 +1505,11 @@ internal sealed partial class StudioAiTurnOrchestrator
                         string label = stepTrace[s].Label.Contains(" · ", StringComparison.Ordinal)
                             ? stepTrace[s].Label
                             : $"{stepTrace[s].Label} · {nonCallReason}";
-                        stepTrace[s] = new StudioStreamStepItem(stepTrace[s].Id, StudioStreamStepState.Warning, label);
+                        stepTrace[s] = stepTrace[s] with
+                        {
+                            State = StudioStreamStepState.Warning,
+                            Label = label
+                        };
                         closedStreamingStep = true;
                     }
                 }
@@ -1350,7 +1621,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 string readLabel = !string.IsNullOrWhiteSpace(readTarget)
                                     ? TranslateStep("CustomWidget.Workshop.Stream.StepReadNodeFormat", readTarget)
                                     : TranslateStep("CustomWidget.Workshop.Stream.StepReadWorkspace");
-                                UpsertStep(stepId, StudioStreamStepState.Completed, readLabel);
+                                UpsertStep(
+                                    stepId,
+                                    StudioStreamStepState.Completed,
+                                    readLabel,
+                                    phase: StudioProcessPhase.Understand,
+                                    detail: readTarget,
+                                    targetNodes: !string.IsNullOrWhiteSpace(readReq.NodePath) ? [readReq.NodePath.Trim()] : null);
                                 EmitTrace(AiGenerationStage.ReadingWorkspace, thinkingReply, assistantReply, 0, 0, null, tc.Name);
                             }
                             else
@@ -1473,6 +1750,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                         case StudioToolTransport.ToolEditManifest:
                         {
                             hadNonFinishMutationOrRead = true;
+                            if (requirePlanConfirmation)
+                            {
+                                toolResults.Add((
+                                    tc.Id,
+                                    tc.Name,
+                                    "Plan confirmation gate is active: DO NOT mutate manifest.json yet. Call finish_turn(kind='clarify', reply='...', planChecklist=[...], questions=[...]) so the user can confirm the plan first.",
+                                    false));
+                                break;
+                            }
+                            long editStartMs = sw.ElapsedMilliseconds;
                             if (StudioToolTransport.TryParseEditManifestArgs(tc.ArgumentsJson, out StudioFlatManifestEditRequest? flatEdit, out string? flatErr) &&
                                 flatEdit is not null)
                             {
@@ -1483,7 +1770,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                                     workspaceMutated = true;
                                     roundMutatedWorkspace = true;
                                     lastMutationResultIdx = toolResults.Count;
-                                    UpsertStep(stepId, StudioStreamStepState.Completed, TranslateStep("CustomWidget.Workshop.Stream.StepPatchManifestFormat", editCount));
+                                    UpsertStep(
+                                        stepId,
+                                        StudioStreamStepState.Completed,
+                                        TranslateStep("CustomWidget.Workshop.Stream.StepPatchManifestFormat", editCount),
+                                        phase: StudioProcessPhase.Assemble,
+                                        detail: opRes.Summary,
+                                        targetNodes: NormalizeStepTargetNodes(opRes.TouchedPaths),
+                                        durationMs: Math.Max(1, sw.ElapsedMilliseconds - editStartMs));
                                     EmitTrace(AiGenerationStage.PatchingWorkspace, thinkingReply, assistantReply, 0, 0, AiChatTransportClient.TryExtractStreamingWidgetName(assistantReply), tc.Name);
                                 }
                                 else
@@ -1521,6 +1815,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                         case StudioToolTransport.ToolPatchScript:
                         {
                             hadNonFinishMutationOrRead = true;
+                            if (requirePlanConfirmation)
+                            {
+                                toolResults.Add((
+                                    tc.Id,
+                                    tc.Name,
+                                    "Plan confirmation gate is active: DO NOT mutate logic.js yet. Call finish_turn(kind='clarify', reply='...', planChecklist=[...], questions=[...]) so the user can confirm the plan first.",
+                                    false));
+                                break;
+                            }
+                            long scriptStartMs = sw.ElapsedMilliseconds;
                             string scriptBaseLabel = TranslateStep("CustomWidget.Workshop.Stream.StepPatchScript");
                             if (StudioToolTransport.TryParsePatchScriptArgs(tc.ArgumentsJson, out List<StudioScriptPatchHunk> hunks, out string? fullScriptContent, out string? hunkErr))
                             {
@@ -1535,7 +1839,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                                         roundMutatedWorkspace = true;
                                         roundAppliedPatchScript = true;
                                         lastMutationResultIdx = toolResults.Count;
-                                        UpsertStep(stepId, StudioStreamStepState.Completed, scriptBaseLabel);
+                                        UpsertStep(
+                                            stepId,
+                                            StudioStreamStepState.Completed,
+                                            scriptBaseLabel,
+                                            phase: StudioProcessPhase.Script,
+                                            detail: "Updated logic.js",
+                                            targetNodes: ["logic.js"],
+                                            durationMs: Math.Max(1, sw.ElapsedMilliseconds - scriptStartMs));
                                         EmitTrace(AiGenerationStage.PatchingWorkspace, thinkingReply, assistantReply, 0, 0, AiChatTransportClient.TryExtractStreamingWidgetName(assistantReply), tc.Name);
                                         toolResults.Add((tc.Id, tc.Name, "Updated logic.js.", false));
                                     }
@@ -1562,7 +1873,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                                         roundMutatedWorkspace = true;
                                         roundAppliedPatchScript = true;
                                         lastMutationResultIdx = toolResults.Count;
-                                        UpsertStep(stepId, StudioStreamStepState.Completed, scriptBaseLabel);
+                                        UpsertStep(
+                                            stepId,
+                                            StudioStreamStepState.Completed,
+                                            scriptBaseLabel,
+                                            phase: StudioProcessPhase.Script,
+                                            detail: opRes.Summary,
+                                            targetNodes: ["logic.js"],
+                                            durationMs: Math.Max(1, sw.ElapsedMilliseconds - scriptStartMs));
                                         EmitTrace(AiGenerationStage.PatchingWorkspace, thinkingReply, assistantReply, 0, 0, AiChatTransportClient.TryExtractStreamingWidgetName(assistantReply), tc.Name);
                                         toolResults.Add((tc.Id, tc.Name, opRes.Summary, false));
                                     }
@@ -1599,6 +1917,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                         case StudioToolTransport.ToolWriteBundle:
                         {
                             hadNonFinishMutationOrRead = true;
+                            if (requirePlanConfirmation)
+                            {
+                                toolResults.Add((
+                                    tc.Id,
+                                    tc.Name,
+                                    "Plan confirmation gate is active: DO NOT call write_bundle yet. Call finish_turn(kind='clarify', reply='...', planChecklist=[...], questions=[...]) so the user can confirm the plan first.",
+                                    false));
+                                break;
+                            }
+                            long bundleStartMs = sw.ElapsedMilliseconds;
                             string bundleBaseLabel = TranslateStep("CustomWidget.Workshop.Stream.StepWriteBundle");
                             if (StudioToolTransport.TryParseWriteBundleArgs(
                                     tc.ArgumentsJson,
@@ -1661,7 +1989,25 @@ internal sealed partial class StudioAiTurnOrchestrator
                                     {
                                         capturedSampleDataJson = wbSampleData;
                                     }
-                                    UpsertStep(stepId, StudioStreamStepState.Completed, bundleBaseLabel);
+                                    long bundleElapsedMs = Math.Max(1, sw.ElapsedMilliseconds - bundleStartMs);
+                                    UpsertStep(
+                                        stepId,
+                                        StudioStreamStepState.Completed,
+                                        bundleBaseLabel,
+                                        phase: StudioProcessPhase.Assemble,
+                                        detail: opRes.Summary,
+                                        targetNodes: NormalizeStepTargetNodes(opRes.TouchedPaths),
+                                        durationMs: bundleElapsedMs);
+                                    if (!string.IsNullOrWhiteSpace(wbLogicJs) && !wbDelScript)
+                                    {
+                                        UpsertStep(
+                                            $"r{roundIdxForStreaming}-bundle_script",
+                                            StudioStreamStepState.Completed,
+                                            TranslateStep("CustomWidget.Workshop.Stream.StepPatchScript"),
+                                            phase: StudioProcessPhase.Script,
+                                            detail: "logic.js",
+                                            targetNodes: ["logic.js"]);
+                                    }
                                     EmitTrace(
                                         AiGenerationStage.PatchingWorkspace,
                                         thinkingReply,
@@ -1800,10 +2146,11 @@ internal sealed partial class StudioAiTurnOrchestrator
                     if (stepTrace[s].Id.StartsWith(roundToolPrefix, StringComparison.Ordinal) &&
                         stepTrace[s].State == StudioStreamStepState.Running)
                     {
-                        stepTrace[s] = new StudioStreamStepItem(
-                            stepTrace[s].Id,
-                            StudioStreamStepState.Warning,
-                            $"{stepTrace[s].Label} · {TranslateStep(isTruncated ? "CustomWidget.Workshop.Stream.ReasonTruncatedRetry" : "CustomWidget.Workshop.Stream.ReasonInvalidArgs")}");
+                        stepTrace[s] = stepTrace[s] with
+                        {
+                            State = StudioStreamStepState.Warning,
+                            Label = $"{stepTrace[s].Label} · {TranslateStep(isTruncated ? "CustomWidget.Workshop.Stream.ReasonTruncatedRetry" : "CustomWidget.Workshop.Stream.ReasonInvalidArgs")}"
+                        };
                         sealedLingeringStep = true;
                     }
                 }
@@ -1872,6 +2219,21 @@ internal sealed partial class StudioAiTurnOrchestrator
                         continue;
                     }
 
+                    if (requirePlanConfirmation &&
+                        !workspaceMutated &&
+                        string.Equals(turnFinish.Kind, "edit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Coerce an over-eager finish_turn(kind='edit') during the Phase 1 confirmation gate into a clean clarify card.
+                        turnFinish = turnFinish with
+                        {
+                            Kind = "clarify",
+                            PlanChecklist = StudioProcessTracePlanner.NormalizeChecklistItems(
+                                turnFinish.PlanChecklist,
+                                turnFinish.BriefUpdates,
+                                fallbackPrompt: userMessage)
+                        };
+                    }
+
                     bool effectiveClarifyOrAnswerNoOp = false;
                     if (!string.Equals(turnFinish.Kind, "edit", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1904,6 +2266,12 @@ internal sealed partial class StudioAiTurnOrchestrator
                     // Pure clarify / answer 1-RTT fast exit when workspace was not mutated (or net diff from baseline is zero)
                     if (effectiveClarifyOrAnswerNoOp)
                     {
+                        List<string>? effectivePlanChecklist = string.Equals(turnFinish.Kind, "clarify", StringComparison.OrdinalIgnoreCase)
+                            ? StudioProcessTracePlanner.NormalizeChecklistItems(
+                                turnFinish.PlanChecklist,
+                                turnFinish.BriefUpdates,
+                                fallbackPrompt: requirePlanConfirmation ? userMessage : null)
+                            : (turnFinish.PlanChecklist is { Count: > 0 } pcl ? [.. pcl] : null);
                         var clarifyOrAnswer = new StudioTurnResult(
                             Success: true,
                             Kind: turnFinish.Kind,
@@ -1918,7 +2286,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                             ProviderId: providerId,
                             WasAutoRepaired: wasAutoRepaired,
                             EffectiveModel: resolved.Model,
-                            ClarifyQuestions: turnFinish.ClarifyQuestions);
+                            ClarifyQuestions: turnFinish.ClarifyQuestions,
+                            PlanChecklist: effectivePlanChecklist is { Count: > 0 } ? effectivePlanChecklist : null);
                         return CompleteStudioTurn(clarifyOrAnswer);
                     }
 
@@ -2197,6 +2566,16 @@ internal sealed partial class StudioAiTurnOrchestrator
             {
                 if (repairRoundsUsed == 0)
                 {
+                    if (requirePlanConfirmation &&
+                        string.Equals(parsedTurn.Kind, "clarify", StringComparison.OrdinalIgnoreCase) &&
+                        parsedTurn.PlanChecklist is not { Count: > 0 })
+                    {
+                        List<string> fallbackList = StudioProcessTracePlanner.NormalizeChecklistItems(
+                            null,
+                            parsedTurn.BriefUpdates,
+                            fallbackPrompt: userMessage);
+                        parsedTurn = parsedTurn with { PlanChecklist = fallbackList.Count > 0 ? fallbackList : null };
+                    }
                     return CompleteStudioTurn(parsedTurn);
                 }
 
@@ -2213,9 +2592,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                 structuredTurns.Add(new AiChatTurnMessage("assistant", assistantReply, thinkingReply));
                 structuredTurns.Add(new AiChatTurnMessage(
                     "user",
-                    isChinese
-                        ? "未检测到有效的工具调用或结构化代码块。若需新建或修改组件，请调用 `edit_manifest` / `write_bundle` / `patch_script` + `finish_turn(kind=\"edit\")`；若仅解答问题或说明能力边界，请直接调用 `finish_turn(kind=\"answer\"|\"unsupported\", reply, suggestions?)`。"
-                        : "No valid tool call or structured block was detected. Call `edit_manifest` / `write_bundle` / `patch_script` + `finish_turn(kind=\"edit\")` to create or modify the widget, or call `finish_turn(kind=\"answer\"|\"unsupported\", reply, suggestions?)` if no edit is needed."));
+                    requirePlanConfirmation
+                        ? (isChinese
+                            ? "当前处于阶段 1 方案确认门禁，请先调用只读发现工具或调用 `finish_turn(kind=\"clarify\", reply, planChecklist, questions?)`；也可在纯问答/超出范围时调用 `finish_turn(kind=\"answer\"|\"unsupported\", reply)`，不要修改工作区。"
+                            : "Phase 1 plan confirmation gate is active. Call read-only discovery tools or `finish_turn(kind=\"clarify\", reply, planChecklist, questions?)` (or `finish_turn(kind=\"answer\"|\"unsupported\", reply)`), without mutating the workspace.")
+                        : (isChinese
+                            ? "未检测到有效的工具调用或结构化代码块。若需新建或修改组件，请调用 `edit_manifest` / `write_bundle` / `patch_script` + `finish_turn(kind=\"edit\")`；若仅解答问题或说明能力边界，请直接调用 `finish_turn(kind=\"answer\"|\"unsupported\", reply, suggestions?)`。"
+                            : "No valid tool call or structured block was detected. Call `edit_manifest` / `write_bundle` / `patch_script` + `finish_turn(kind=\"edit\")` to create or modify the widget, or call `finish_turn(kind=\"answer\"|\"unsupported\", reply, suggestions?)` if no edit is needed.")));
                 EmitRepairStepTrace(parsedTurn.ManifestJson);
                 continue;
             }

@@ -272,7 +272,9 @@ public sealed class SettingsSliceOwnershipContractTests
         ["src/DeskBox/Services/DesktopOrganizationTransaction.Restore.cs"] = 3,
         ["src/DeskBox/Services/DesktopOrganizationTransaction.cs"] = 9,
         ["src/DeskBox/Services/DirectStartupService.cs"] = 2,
-        ["src/DeskBox/Services/DragDropPermissionService.cs"] = 3,
+        // Five hits are the Settings.AutoStart.* localization key literals in
+        // FormatStartupStatus (matching the Settings.AutoStart facade name), not slice property reads.
+        ["src/DeskBox/Services/DragDropPermissionService.cs"] = 5,
         ["src/DeskBox/Services/EverythingSearchService.cs"] = 12,
         // +2: the missing-dictionary-key fallback reads the widgets list and
         // deleted ids to decide whether a feature widget is live (the list

@@ -233,9 +233,16 @@ public static partial class CustomWidgetHealthAnalyzer
                 "caption" => 15,
                 _ => 17
             };
-            if (node.FontSize is >= 10 and <= 72)
+            if (node.FontSize is >= 6 and <= 96)
             {
                 lineH = Math.Round(node.FontSize.Value * 1.24);
+            }
+            if (node.LineHeight is double explicitLh && explicitLh > 0)
+            {
+                double baseFs = node.FontSize is >= 6 and <= 96 ? node.FontSize.Value : (lineH / 1.24);
+                lineH = explicitLh <= 4.0
+                    ? Math.Clamp(Math.Round(baseFs * explicitLh), 8, 180)
+                    : Math.Clamp(Math.Round(explicitLh), 8, 180);
             }
 
             if (!node.WrapText || node.MaxLines == 1)

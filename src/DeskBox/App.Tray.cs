@@ -1070,9 +1070,14 @@ public partial class App
 
         Log($"[WidgetMapping] outcome=conflict kind={kindToken} relation={relationToken}");
 
+        bool canRestoreManagedWidget =
+            conflict.Kind == FileWidgetPathConflictKind.ManagedStorageRoot &&
+            relation == FileWidgetPathRelation.CandidateInsideOther &&
+            widgetManager.CanAdoptUnclaimedManagedSubfolder(folderPath);
+
         FolderMappingConflictWindow window = ShowFolderMappingConflictWindow(
             body,
-            FolderMappingConflictWindow.PlanButtons(conflict.Kind, relation));
+            FolderMappingConflictWindow.PlanButtons(conflict.Kind, relation, canRestoreManagedWidget));
         switch (await window.Completion)
         {
             case FolderMappingConflictResult.OpenWidget when conflictingWidgetId is not null:
@@ -1083,6 +1088,18 @@ public partial class App
                 catch (Exception ex)
                 {
                     Log($"[WidgetMapping] Could not reveal the conflicting widget: {ex.Message}");
+                }
+
+                return false;
+
+            case FolderMappingConflictResult.RestoreManagedWidget:
+                try
+                {
+                    await widgetManager.AdoptUnclaimedManagedSubfolderAsync(folderPath);
+                }
+                catch (Exception ex)
+                {
+                    ShowFolderMappingFailure(ex.Message);
                 }
 
                 return false;

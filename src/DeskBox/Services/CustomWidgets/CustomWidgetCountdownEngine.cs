@@ -1665,6 +1665,7 @@ public static class CustomWidgetCountdownEngine
         "hi" => "मध्य वर्ष",
         "ar" => "منتصف العام",
         "bn" => "বছরের মাঝামাঝি",
+        "tr" => "Yıl Ortası",
         _ => "Mid-Year Day"
     };
 
@@ -1687,6 +1688,7 @@ public static class CustomWidgetCountdownEngine
                 "hi" => "🎉 अवकाश · आराम करें",
                 "ar" => "🎉 عطلة رسمية · استرح",
                 "bn" => "🎉 সরকারি ছুটি · বিশ্রাম",
+                "tr" => "🎉 Resmî tatil · dinlenme günü",
                 _ => "🎉 Statutory holiday · rest day"
             };
         }
@@ -1705,6 +1707,7 @@ public static class CustomWidgetCountdownEngine
             "hi" => "🌿 सप्ताहांत · आराम का दिन",
             "ar" => "🌿 عطلة نهاية الأسبوع · استمتع بوقتك",
             "bn" => "🌿 সাপ্তাহিক ছুটি · বিশ্রাম নিন",
+            "tr" => "🌿 Hafta sonu · iyi dinlenmeler",
             _ => "🌿 Weekend · enjoy your day off"
         };
     }
@@ -1728,6 +1731,7 @@ public static class CustomWidgetCountdownEngine
                 "hi" => "आज",
                 "ar" => "اليوم",
                 "bn" => "আজ",
+                "tr" => "Bugün",
                 _ => "Today"
             };
         }
@@ -1748,6 +1752,7 @@ public static class CustomWidgetCountdownEngine
                 "hi" => $"{displayDays} दिन बाकी",
                 "ar" => $"بعد {displayDays} يوم",
                 "bn" => $"{displayDays} দিন বাকি",
+                "tr" => $"{displayDays} gün kaldı",
                 _ => displayDays == 1 ? "in 1 day" : $"in {displayDays} days"
             };
         }
@@ -1766,6 +1771,7 @@ public static class CustomWidgetCountdownEngine
             "hi" => $"{displayDays} दिन पहले",
             "ar" => $"منذ {displayDays} يوم",
             "bn" => $"{displayDays} দিন আগে",
+            "tr" => $"{displayDays} gün önce",
             _ => displayDays == 1 ? "1 day ago" : $"{displayDays} days ago"
         };
     }

@@ -34,13 +34,13 @@ internal static partial class StudioSizeIntentGuard
     [GeneratedRegex(@"(?:不要|不许|禁止|别|不可|勿|无需|不用)(?:调整|修改|更改|改变|改|放大|缩小|变大|变小|调大|调小|加高|拉高|加宽|拉宽|增加|扩大)?(?:组件|格子|卡片|当前|原有|原)?(?:的)?(?:尺寸|大小|高度|宽度|宽高)|(?:不要|不许|禁止|别|不可|勿)(?:放大|变大|调大|加高|拉高|加宽|拉宽)|(?:保持|维持|固定)(?:组件|格子|卡片|当前|原有|原)?(?:的)?(?:尺寸|大小|高度|宽度|宽高)(?:不变)?|(?:尺寸|大小|高度|宽度|宽高)(?:保持)?不变")]
     private static partial Regex SizeLockZhRegex();
 
-    [GeneratedRegex(@"\b(do\s+not|don't|dont|never|no|without)\s+(resize|resizing|enlarge|enlarging|grow|growing|change\s+(?:the\s+)?size|increase\s+(?:the\s+)?(?:size|height|width)|make\s+(?:it\s+)?(?:bigger|larger|taller|wider))(?:\s+(?:the\s+)?(?:widget(?:'s)?\s+|card(?:'s)?\s+|current\s+|existing\s+)?(?:size|dimensions?|height|width))?\b|\b(keep|maintain|preserve|same|fixed)\s+(?:the\s+)?(?:current\s+|existing\s+|original\s+)?(size|dimensions?|height|width)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(do\s+not|don't|dont|never|no|without)\s+(resize|resizing|enlarge|enlarging|grow|growing|change\s+(?:the\s+)?size|increase\s+(?:the\s+)?(?:size|height|width)|make\s+(?:it\s+)?(?:bigger|larger|taller|wider))(?:\s+(?:the\s+)?(?:widget(?:'s)?\s+|card(?:'s)?\s+|current\s+|existing\s+)?(?:size|dimensions?|height|width))?\b|\b(keep|maintain|preserve|same|fixed)\s+(?:the\s+)?(?:current\s+|existing\s+|original\s+)?(size|dimensions?|height|width)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SizeLockEnRegex();
 
-    [GeneratedRegex(@"\b(size|resize|resizing|height|width|bigger|larger|taller|wider|smaller|shrink|enlarge|dimensions?|fullscreen|full-screen)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(size|resize|resizing|height|width|bigger|larger|taller|wider|smaller|shrink|enlarge|dimensions?|fullscreen|full-screen)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SizeKeywordEnRegex();
 
-    [GeneratedRegex(@"\d{2,4}\s*[x×*]\s*\d{2,4}|\d{2,4}\s*px\b|(宽|高)(度)?\s*[:：为是到改]?\s*\d{2,4}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\d{2,4}\s*[x×*]\s*\d{2,4}|\d{2,4}\s*px\b|(宽|高)(度)?\s*[:：为是到改]?\s*\d{2,4}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DimensionRegex();
 
     public static bool HasSizeLockConstraint(string? text) =>

@@ -571,6 +571,8 @@ public sealed class MusicWidgetContentLayoutTests
             "src/DeskBox/Controls/WidgetContents/MusicWidgetContent.xaml"));
         string musicCode = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Controls/WidgetContents/MusicWidgetContent.xaml.cs"));
+        string lyricsGuardCode = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/MusicWidgetContent.LyricsAndPointerGuards.cs"));
 
         int minimalLyricStart = musicXaml.IndexOf("x:Name=\"MinimalLyricRow\"", StringComparison.Ordinal);
         int minimalSpectrumStart = musicXaml.IndexOf("x:Name=\"MinimalSpectrumBar\"", minimalLyricStart, StringComparison.Ordinal);
@@ -591,9 +593,11 @@ public sealed class MusicWidgetContentLayoutTests
         Assert.DoesNotContain("HasActiveSyncedLyricVisibility", horizLyricXaml, StringComparison.Ordinal);
         Assert.Equal(4, CountOccurrences(horizLyricXaml, "FontWeight=\"Normal\""));
 
-        int overlayStyleStart = musicCode.IndexOf("private void ApplyLyricContainerStyle(", StringComparison.Ordinal);
-        int overlayStyleEnd = musicCode.IndexOf("private static Grid? FindDescendantGrid(", overlayStyleStart, StringComparison.Ordinal);
-        string overlayStyleBody = musicCode[overlayStyleStart..overlayStyleEnd];
+        int overlayStyleStart = lyricsGuardCode.IndexOf("private void ApplyLyricContainerStyle(", StringComparison.Ordinal);
+        Assert.True(overlayStyleStart >= 0);
+        int overlayStyleEnd = lyricsGuardCode.IndexOf("private static Grid? FindDescendantGrid(", overlayStyleStart, StringComparison.Ordinal);
+        Assert.True(overlayStyleEnd > overlayStyleStart);
+        string overlayStyleBody = lyricsGuardCode[overlayStyleStart..overlayStyleEnd];
         Assert.DoesNotContain("FontWeights.Bold", overlayStyleBody, StringComparison.Ordinal);
         Assert.Contains("FontWeights.SemiBold", overlayStyleBody, StringComparison.Ordinal);
     }

@@ -148,6 +148,21 @@ public partial class WidgetViewModel
         }
 
         string destinationFolderPath = CurrentFolderPath!;
+        string? previousMappedPath = Config.MappedFolderPath ?? MappedFolderPath;
+        if (!Directory.Exists(destinationFolderPath) &&
+            !string.IsNullOrWhiteSpace(previousMappedPath) &&
+            ExternalRootFolderSignalHandler is { } healHandler &&
+            await healHandler(previousMappedPath, null))
+        {
+            if (!string.IsNullOrWhiteSpace(Config.MappedFolderPath) &&
+                !string.Equals(MappedFolderPath, Config.MappedFolderPath, StringComparison.Ordinal))
+            {
+                await ApplyExternalRootRebaseAsync(previousMappedPath, Config.MappedFolderPath);
+            }
+
+            destinationFolderPath = CurrentFolderPath ?? Config.MappedFolderPath ?? destinationFolderPath;
+        }
+
         bool shouldMove = moveWhenMapped ?? ShouldMoveManagedItems(
             displayablePaths,
             destinationFolderPath);
@@ -694,6 +709,7 @@ public partial class WidgetViewModel
         Config.IsDisabled = false;
         EnsureFolderBackedConfig();
 
+        Name = Config.Name;
         MappedFolderPath = Config.MappedFolderPath;
         SetCurrentFolderPath(ResolveCurrentFolderForMappedRoot());
         OnPropertyChanged(nameof(FollowsDefaultStoragePath));
@@ -713,6 +729,85 @@ public partial class WidgetViewModel
         await ReloadFolderContentsAsync(
             CurrentFolderPath!,
             clearIconCacheBeforeHydration);
+        UpdateDependentProperties();
+    }
+
+    /// <summary>
+    /// Atomically transitions a live file widget after its root directory was
+    /// renamed or moved externally, preserving subfolder navigation without
+    /// flickering the navigation header or losing cached icons unnecessarily.
+    /// </summary>
+    internal async Task ApplyExternalRootRebaseAsync(string oldRootPath, string newRootPath)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        Name = Config.Name;
+        string normalizedOld = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldRootPath));
+        string normalizedNew = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newRootPath));
+
+        string oldTraversalRoot = _mappedFolderTraversalPath ?? normalizedOld;
+        string newTraversalRoot = FileService.TryResolveExistingPathForTraversal(normalizedNew, out string resolvedNew)
+            ? resolvedNew
+            : normalizedNew;
+
+        string nextCurrentFolder = newTraversalRoot;
+        if (!string.IsNullOrWhiteSpace(_currentFolderPath) &&
+            !PathsEqual(_currentFolderPath, oldTraversalRoot) &&
+            !PathsEqual(_currentFolderPath, normalizedOld))
+        {
+            string rebasedSubfolder = WidgetPathRebaseHelper.RebasePath(
+                _currentFolderPath,
+                oldTraversalRoot,
+                newTraversalRoot);
+            if (string.Equals(rebasedSubfolder, _currentFolderPath, StringComparison.Ordinal))
+            {
+                rebasedSubfolder = WidgetPathRebaseHelper.RebasePath(
+                    _currentFolderPath,
+                    normalizedOld,
+                    normalizedNew);
+            }
+
+            if (Directory.Exists(rebasedSubfolder))
+            {
+                nextCurrentFolder = Path.GetFullPath(rebasedSubfolder);
+            }
+        }
+
+        // Update backing fields together before firing dependent notifications so
+        // IsAtMappedRoot and FolderNavigationVisibility never observe a torn state.
+        _mappedFolderPath = Config.MappedFolderPath;
+        _mappedFolderTraversalPath = newTraversalRoot;
+        _currentFolderPath = nextCurrentFolder;
+
+        // Rebase existing item paths in-place first so icons survive the reload merge.
+        foreach (WidgetItem existingItem in Items)
+        {
+            if (!string.IsNullOrWhiteSpace(existingItem.Path))
+            {
+                existingItem.Path = WidgetPathRebaseHelper.RebasePath(
+                    existingItem.Path,
+                    oldTraversalRoot,
+                    newTraversalRoot);
+            }
+        }
+
+        ApplyStackSettings();
+        OnPropertyChanged(nameof(MappedFolderPath));
+        OnPropertyChanged(nameof(FollowsDefaultStoragePath));
+        UpdateFolderNavigationPresentation();
+        UpdateDependentProperties();
+
+        await ConfigureFolderWatchersAsync(CurrentFolderPath);
+        if (!string.IsNullOrWhiteSpace(CurrentFolderPath))
+        {
+            await ReloadFolderContentsAsync(
+                CurrentFolderPath,
+                clearIconCacheBeforeHydration: false);
+        }
+
         UpdateDependentProperties();
     }
 

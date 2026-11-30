@@ -71,6 +71,7 @@ public sealed partial class ClipboardQuickPasteWindow : Window
         WindowsCompatibilityService.ApplySafeBackdrop(this);
 
         _hwnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hwnd, () => RootGrid);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         WindowShellState.TryHideFromSwitchers(_appWindow);
@@ -122,6 +123,7 @@ public sealed partial class ClipboardQuickPasteWindow : Window
         };
         _content.OnWindowVisibilityChanged(false);
         _content.DismissRequested += OnContentDismissRequested;
+        _content.OutboundDragCompleted += OnContentOutboundDragCompleted;
         ContentHost.Content = _content;
 
         _localizationService.LanguageChanged += OnLanguageChanged;
@@ -310,6 +312,7 @@ public sealed partial class ClipboardQuickPasteWindow : Window
 
         if (_content.IsModalDialogOpen ||
             _content.IsPeekPopoverOpen ||
+            _content.HasActiveOutboundDrag ||
             WidgetEditorPopoverWindow.HasOpenPopoverForOwner(_hwnd))
         {
             ArmColdHiddenCleanupTimer();
@@ -599,6 +602,7 @@ public sealed partial class ClipboardQuickPasteWindow : Window
 
         if (_content.IsModalDialogOpen ||
             _content.IsPeekPopoverOpen ||
+            _content.HasActiveOutboundDrag ||
             WidgetEditorPopoverWindow.HasOpenPopoverForOwner(_hwnd) ||
             (RootGrid.XamlRoot is { } xamlRoot &&
              VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).Count > 0))
@@ -616,6 +620,7 @@ public sealed partial class ClipboardQuickPasteWindow : Window
 
             if (_content.IsModalDialogOpen ||
                 _content.IsPeekPopoverOpen ||
+                _content.HasActiveOutboundDrag ||
                 WidgetEditorPopoverWindow.HasOpenPopoverForOwner(_hwnd) ||
                 (RootGrid.XamlRoot is { } currentRoot &&
                  VisualTreeHelper.GetOpenPopupsForXamlRoot(currentRoot).Count > 0))
@@ -691,6 +696,23 @@ public sealed partial class ClipboardQuickPasteWindow : Window
         ApplyLocalizedChrome();
     }
 
+    private void OnContentOutboundDragCompleted(object? sender, EventArgs e)
+    {
+        if (_isClosed || !_isVisible)
+        {
+            return;
+        }
+
+        IntPtr fg = Win32Helper.GetForegroundWindow();
+        if (fg != _hwnd &&
+            !_content.IsModalDialogOpen &&
+            !_content.IsPeekPopoverOpen &&
+            !WidgetEditorPopoverWindow.HasOpenPopoverForOwner(_hwnd))
+        {
+            HidePopup();
+        }
+    }
+
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         if (_isClosed)
@@ -708,6 +730,7 @@ public sealed partial class ClipboardQuickPasteWindow : Window
         Activated -= OnWindowActivated;
         Closed -= OnWindowClosed;
         _content.DismissRequested -= OnContentDismissRequested;
+        _content.OutboundDragCompleted -= OnContentOutboundDragCompleted;
         ContentHost.Content = null;
         RootGrid.Children.Clear();
         Content = null;

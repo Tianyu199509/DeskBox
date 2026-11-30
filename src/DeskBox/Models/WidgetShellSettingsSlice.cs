@@ -92,10 +92,11 @@ public sealed class WidgetShellSettingsSlice
 
     /// <summary>
     /// Click-raise scope in Dynamic layer mode: <c>"Single"</c> raises only the
-    /// clicked widget; <c>"Group"</c> raises all visible widgets together when
-    /// any area of a widget is clicked.
+    /// clicked widget; <c>"CurrentDisplay"</c> raises visible widgets on the
+    /// active display; <c>"AllDisplays"</c> raises visible widgets across all
+    /// displays together.
     /// </summary>
-    public string DynamicClickRaiseScope { get; set; } = "Group";
+    public string DynamicClickRaiseScope { get; set; } = "CurrentDisplay";
 
     /// <summary>
     /// Whether dynamically layered widgets stay visible when Windows shows the desktop.

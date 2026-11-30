@@ -31,7 +31,9 @@ public sealed record StudioFinishTurnSpec(
     IReadOnlyList<string> Suggestions,
     StudioBriefUpdateSpec? BriefUpdates,
     IReadOnlyList<StudioClarifyQuestionSpec>? ClarifyQuestions = null,
-    string? LimitationNote = null);
+    string? LimitationNote = null,
+    IReadOnlyList<string>? PlanChecklist = null,
+    string? ThoughtTitle = null);
 
 public sealed record StudioAgenticActionRequest(
     string Action,
@@ -73,6 +75,9 @@ public sealed partial class StreamingTurnAccumulator
     [GeneratedRegex("export\\s+function\\s+(?<fn>[A-Za-z_][A-Za-z0-9_]{1,36})", RegexOptions.CultureInvariant)]
     private static partial Regex StreamingExportFunctionRegex();
 
+    [GeneratedRegex("\"(?:thoughtTitle|thought_title|intentSummary)\"\\s*:\\s*\"(?<title>(?:\\\\.|[^\"\\\\]){2,96})\"", RegexOptions.CultureInvariant)]
+    private static partial Regex StreamingThoughtTitleRegex();
+
     private sealed class ToolCallDraft
     {
         public string Id { get; set; } = string.Empty;
@@ -91,6 +96,7 @@ public sealed partial class StreamingTurnAccumulator
     private string _activeCloseTag = "</think>";
 
     private string? _latchedWidgetName;
+    private string? _latestThoughtTitle;
     private bool _visibleNameLatchDone;
     private bool _toolArgNameLatchDone;
     private long _thinkingTokenMilliUnits;
@@ -100,6 +106,8 @@ public sealed partial class StreamingTurnAccumulator
     public bool IsInsideInlineThink => _insideInlineThink;
 
     public string? LatchedWidgetName => _latchedWidgetName;
+
+    public string? LatestThoughtTitle => _latestThoughtTitle;
 
     public bool HasToolCalls => _toolCalls.Count > 0;
 
@@ -396,6 +404,7 @@ public sealed partial class StreamingTurnAccumulator
             draft.Arguments.Append(argumentsDelta);
             _toolArgTokenMilliUnits += ComputeTokenMilliUnits(argumentsDelta.AsSpan());
             TryLatchWidgetNameFromToolArgs(draft.Arguments);
+            TryLatchThoughtTitleFromBuilder(draft.Arguments);
         }
     }
 
@@ -698,6 +707,29 @@ public sealed partial class StreamingTurnAccumulator
         }
     }
 
+    private void TryLatchThoughtTitleFromBuilder(StringBuilder argsBuilder)
+    {
+        if (argsBuilder.Length < 16)
+        {
+            return;
+        }
+
+        int scanLen = Math.Min(argsBuilder.Length, 1024);
+        string prefix = argsBuilder.ToString(0, scanLen);
+        Match match = StreamingThoughtTitleRegex().Match(prefix);
+        if (match.Success)
+        {
+            string raw = match.Groups["title"].Value
+                .Replace("\\n", " ", StringComparison.Ordinal)
+                .Replace("\\\"", "\"", StringComparison.Ordinal)
+                .Trim();
+            if (DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(raw) is { } normalized)
+            {
+                _latestThoughtTitle = normalized;
+            }
+        }
+    }
+
     private static string GetBuilderTail(StringBuilder sb, int maxChars)
     {
         int len = sb.Length;
@@ -729,6 +761,12 @@ public static partial class StudioToolTransport
     public const string ToolPatchScript = "patch_script";
     public const string ToolWriteBundle = "write_bundle";
     public const string ToolFinishTurn = "finish_turn";
+
+    [GeneratedRegex(
+        "\"(?:thoughtTitle|thought_title|intentSummary)\"\\s*:\\s*\"(?<title>(?:\\\\.|[^\"\\\\]){2,96})\"",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 200)]
+    private static partial Regex EncodedThoughtTitleRegex();
 
     public static string NormalizeToolName(string? rawName)
     {
@@ -793,12 +831,15 @@ public static partial class StudioToolTransport
     {
         writer.WriteStartArray();
 
+        const string thoughtTitleDesc = "Optional concise 1-line decision reason in the user's language (<= 28 chars, zero internal jargon) shown as the step's thought headline.";
+
         // 1. read_workspace
         WriteToolFunctionHeader(
             writer,
             ToolReadWorkspace,
             "Read a folded section, subtree node, symbol body, or line slice of an existing widget workspace without echoing the whole file.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteEnumStringProperty(writer, "section", "Which slice to inspect.", ["overview", "node", "manifest_section", "script", "locales"]);
         WriteStringProperty(writer, "nodePath", "Element ID (#elemId) or JSONPath selector for section='node' or 'manifest_section', e.g. '#inp_keyword' or '$.elements.header_row'.");
         WriteIntegerProperty(writer, "maxDepth", "Maximum subtree nesting depth for 'node' inspection (1-8, default 4).");
@@ -815,6 +856,7 @@ public static partial class StudioToolTransport
             ToolInspectCapabilities,
             "Retrieve exact schema contracts and golden JSON examples for DeskBox Domain Capability Packs (or legacy atomic IDs) by ID or search query. Batch ALL needed pack IDs into a single call rather than splitting across rounds.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));
         WriteStringArrayProperty(
             writer,
@@ -831,6 +873,7 @@ public static partial class StudioToolTransport
             ToolProbeHttp,
             "Execute a read-only GET or HEAD HTTP request to inspect a public API endpoint's status and JSON response skeleton.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteStringProperty(writer, "url", "Target http:// or https:// URL.");
         WriteEnumStringProperty(writer, "method", "HTTP method (GET or HEAD).", ["GET", "HEAD"]);
         WriteObjectProperty(writer, "headers", "Optional key-value HTTP headers.");
@@ -844,6 +887,7 @@ public static partial class StudioToolTransport
             ToolEditManifest,
             "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root') by element ID (#elemId) or top-level key without rewriting untouched elements. Existing elements in upsertElements are SHALLOW-MERGED by default so omitted keys (children, columns, rows, row, column, columnSpan, bind, etc.) stay intact.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteObjectProperty(
             writer,
             "upsertElements",
@@ -855,7 +899,7 @@ public static partial class StudioToolTransport
         WriteObjectProperty(
             writer,
             "patchRoot",
-            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize').");
+            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize', 'autoSize').");
         WriteStringArrayProperty(
             writer,
             "removeRootKeys",
@@ -888,6 +932,7 @@ public static partial class StudioToolTransport
             ToolPatchScript,
             "Create, replace, or patch logic.js. Pass 'hunks' for targeted SEARCH/REPLACE edits on existing logic.js, or 'content' when creating a brand-new logic.js.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         writer.WriteStartObject("hunks");
         writer.WriteString("type", "array");
         writer.WriteString("description", "Ordered SEARCH/REPLACE hunks applied atomically to logic.js.");
@@ -915,6 +960,7 @@ public static partial class StudioToolTransport
             ToolWriteBundle,
             "Write a widget bundle (use for initial creation or full topic pivot; for widgets with >80 lines of logic.js, you may write 'manifest' + 'sampleData' first and then supply 'logicJs' via patch_script or a second write_bundle call to avoid output truncation).");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteObjectProperty(
             writer,
             "manifest",
@@ -936,6 +982,7 @@ public static partial class StudioToolTransport
             ToolFinishTurn,
             "Complete the Studio turn and commit your reply/edits to the user. May be called in the same assistant response alongside edit_manifest/patch_script/write_bundle for 1-round completion.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteEnumStringProperty(
             writer,
             "kind",
@@ -944,6 +991,7 @@ public static partial class StudioToolTransport
         WriteStringProperty(writer, "reply", "Friendly 1-2 sentence explanation in the user's language.");
         WriteStringProperty(writer, "changeSummary", "Concise revision summary <= 24 chars.");
         WriteStringProperty(writer, "limitationNote", "Optional concise 1-sentence note ONLY when kind='edit' implements the feasible core of a partially supported request while omitting an out-of-scope sub-feature (omit when fully fulfilled).");
+        WriteStringArrayProperty(writer, "planChecklist", "For kind='clarify' (and initial/major kind='edit'): 2-5 concise, user-readable requirement checklist items covering layout, core interaction, data/metrics, and settings.");
         writer.WriteStartObject("deleteScript");
         writer.WriteString("type", "boolean");
         writer.WriteString("description", "Set true when deleting existing logic.js.");
@@ -1932,8 +1980,16 @@ public static partial class StudioToolTransport
             string? sampleDataJson = ExtractObjectOrJsonStringProperty(root, "sampleData", "sampleDataJson");
 
             var suggestions = ReadStringList(root, "suggestions", 3);
+            var rawPlanChecklist = ReadStringList(root, "planChecklist", 5);
+            if (rawPlanChecklist.Count == 0)
+            {
+                rawPlanChecklist = ReadStringList(root, "checklist", 5);
+            }
+            string? thoughtTitle = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(
+                GetOptionalString(root, "thoughtTitle") ?? GetOptionalString(root, "thought_title"));
             List<StudioClarifyQuestionSpec> clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(root, maxQuestions: 3);
             StudioBriefUpdateSpec? brief = ParseBriefUpdatesFromObject(root);
+            List<string> normalizedChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(rawPlanChecklist, brief);
             spec = new StudioFinishTurnSpec(
                 kind,
                 reply,
@@ -1943,9 +1999,67 @@ public static partial class StudioToolTransport
                 suggestions,
                 brief,
                 clarifyQuestions.Count > 0 ? clarifyQuestions : null,
-                limitationNote);
+                limitationNote,
+                normalizedChecklist.Count > 0 ? normalizedChecklist : null,
+                thoughtTitle);
             return true;
         }
+    }
+
+    public static string? TryExtractThoughtTitleFromToolArgs(string? argsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argsJson))
+        {
+            return null;
+        }
+
+        if (TryParseRootObject(argsJson, out JsonDocument? doc, out _) && doc is not null)
+        {
+            using (doc)
+            {
+                string? raw = GetOptionalString(doc.RootElement, "thoughtTitle")
+                    ?? GetOptionalString(doc.RootElement, "thought_title")
+                    ?? GetOptionalString(doc.RootElement, "intentSummary");
+                return DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(raw);
+            }
+        }
+
+        int headLen = Math.Min(argsJson.Length, 1024);
+        string? title = TryMatchEncodedThoughtTitle(argsJson.AsSpan(0, headLen));
+        if (title is null && argsJson.Length > 1024)
+        {
+            int tailStart = Math.Max(0, argsJson.Length - 1024);
+            title = TryMatchEncodedThoughtTitle(argsJson.AsSpan(tailStart));
+        }
+
+        return title;
+    }
+
+    private static string? TryMatchEncodedThoughtTitle(ReadOnlySpan<char> slice)
+    {
+        string text = slice.ToString();
+        Match regexMatch = EncodedThoughtTitleRegex().Match(text);
+        if (!regexMatch.Success)
+        {
+            return null;
+        }
+
+        string rawLiteral = regexMatch.Groups["title"].Value;
+        string decoded = rawLiteral;
+        try
+        {
+            using var parsed = JsonDocument.Parse($"\"{rawLiteral}\"");
+            if (parsed.RootElement.ValueKind == JsonValueKind.String)
+            {
+                decoded = parsed.RootElement.GetString() ?? rawLiteral;
+            }
+        }
+        catch
+        {
+            decoded = rawLiteral.Replace("\\\"", "\"", StringComparison.Ordinal);
+        }
+
+        return DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(decoded);
     }
 
     internal static string? NormalizeOptionalLimitationNote(string? raw)

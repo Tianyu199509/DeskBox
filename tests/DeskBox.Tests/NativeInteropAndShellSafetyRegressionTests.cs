@@ -41,59 +41,18 @@ public sealed class NativeInteropAndShellSafetyRegressionTests : IDisposable
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AttributeListSizeCanaryFrame
-    {
-        public ulong LowerCanary;
-        public nuint AttributeListSize;
-        public ulong UpperCanary;
-    }
-
     [Fact]
-    public void InitializeProcThreadAttributeList_QueryAndAllocate_PreservesAdjacentCanaries()
+    public void UnelevatedLaunch_AvoidsPpidSpoofingAndRejectsEmptyShellExecuteTargets()
     {
-        var frame = new AttributeListSizeCanaryFrame
-        {
-            LowerCanary = 0xDEAD_BEEF_CAFE_BABEu,
-            AttributeListSize = 0,
-            UpperCanary = 0xA5A5_5A5A_F00D_1234u
-        };
+        string shellProbeSource = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Platform/ShellUnelevatedLaunch.cs"));
+        Assert.DoesNotContain("UpdateProcThreadAttribute", shellProbeSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("InitializeProcThreadAttributeList", shellProbeSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("SetKernelObjectSecurity", shellProbeSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("CreateProcessW", shellProbeSource, StringComparison.Ordinal);
 
-        bool firstResult = ShellUnelevatedLaunch.InitializeProcThreadAttributeList(
-            IntPtr.Zero,
-            1,
-            0,
-            ref frame.AttributeListSize);
-
-        Assert.False(firstResult);
-        Assert.Equal(122, Marshal.GetLastWin32Error()); // ERROR_INSUFFICIENT_BUFFER
-        Assert.True(frame.AttributeListSize > 0 && frame.AttributeListSize <= 4096);
-        Assert.Equal(0xDEAD_BEEF_CAFE_BABEu, frame.LowerCanary);
-        Assert.Equal(0xA5A5_5A5A_F00D_1234u, frame.UpperCanary);
-
-        IntPtr attributeList = Marshal.AllocHGlobal((nint)frame.AttributeListSize);
-        try
-        {
-            bool initialized = ShellUnelevatedLaunch.InitializeProcThreadAttributeList(
-                attributeList,
-                1,
-                0,
-                ref frame.AttributeListSize);
-            Assert.True(initialized);
-            try
-            {
-                Assert.Equal(0xDEAD_BEEF_CAFE_BABEu, frame.LowerCanary);
-                Assert.Equal(0xA5A5_5A5A_F00D_1234u, frame.UpperCanary);
-            }
-            finally
-            {
-                ShellUnelevatedLaunch.DeleteProcThreadAttributeList(attributeList);
-            }
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(attributeList);
-        }
+        Assert.False(PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(string.Empty, null));
+        Assert.False(PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer("   ", "--startup"));
     }
 
     [Fact]

@@ -51,8 +51,7 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public bool ResetResult = true;
         public bool RefreshCalled;
         public bool? SetEnabledArg;
-        public bool GestureOwnedResult;
-        public bool GestureOwnedArg;
+        public bool GestureOwnedResult = false;
         public bool DoubleClickArg;
         public bool SuspendCalled;
         public bool ResumeCalled;
@@ -648,8 +647,8 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public Func<string, CancellationToken, Task<ManagedStorageMigrationPreview>>? PreviewHandler;
         public Func<string, ManagedStorageMigrationOptions?, Task<ManagedStorageMigrationResult>>? MigrateHandler;
         public Func<string, CancellationToken, Task<ManagedStorageMigrationResult?>>? EmptySwitchHandler;
-        public Func<string, CancellationToken, Task<ManagedStorageMigrationCleanupResult>>? RetrySourceCleanupHandler;
-        public Func<string, CancellationToken, Task<ManagedStorageMigrationCleanupResult>>? CleanupCopiesHandler;
+        public Func<string, CancellationToken, Task<ManagedStorageMigrationCleanupResult>>? RetrySourceCleanupHandler = null;
+        public Func<string, CancellationToken, Task<ManagedStorageMigrationCleanupResult>>? CleanupCopiesHandler = null;
         public ManagedStorageMigrationOptions? LastMigrationOptions;
 
         public Task<ManagedStorageMigrationPreview> PreviewManagedStorageMigrationAsync(
@@ -848,7 +847,7 @@ public sealed class SettingsIpcFacadeTests : IDisposable
 
         public event Action? DisplayTopologyChanged;
 
-        public event Action? ScreenHomeChanged;
+        public event Action? ScreenHomeChanged { add { } remove { } }
 
         public event Action? AutoStartStateChanged;
 
@@ -927,8 +926,18 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             return Task.CompletedTask;
         }
 
+        public bool? LastExportIncludeStudioRecentContext { get; private set; }
+
         public Task<string> ExportDiagnosticBundleAsync(string destinationDirectory) =>
-            Task.FromResult(ExportResult);
+            ExportDiagnosticBundleAsync(destinationDirectory, includeStudioRecentContext: true);
+
+        public Task<string> ExportDiagnosticBundleAsync(
+            string destinationDirectory,
+            bool includeStudioRecentContext)
+        {
+            LastExportIncludeStudioRecentContext = includeStudioRecentContext;
+            return Task.FromResult(ExportResult);
+        }
 
         public Task<bool> UploadDiagnosticsForFeedbackAsync(long feedbackId, string tempDirectory) =>
             Task.FromResult(UploadResult);
@@ -1297,6 +1306,9 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             Assert.Equal("C:\\old", loop.AppActions.SyncedShortcutRoot);
 
             Assert.Equal("C:\\diag.zip", await remote.ExportDiagnosticBundleAsync("C:\\out"));
+            Assert.True(loop.AppActions.LastExportIncludeStudioRecentContext);
+            Assert.Equal("C:\\diag.zip", await remote.ExportDiagnosticBundleAsync("C:\\out", includeStudioRecentContext: false));
+            Assert.False(loop.AppActions.LastExportIncludeStudioRecentContext);
             Assert.True(await remote.UploadDiagnosticsForFeedbackAsync(55, "ignored"));
 
             Assert.Null(remote.GetRuntimeHealthSnapshot());
@@ -1336,7 +1348,7 @@ public sealed class SettingsIpcFacadeTests : IDisposable
 
     private sealed class FakeBackupCommands : IBackupCommands
     {
-        public bool Stopping;
+        public bool Stopping = false;
         public string? ExportDir;
         public bool ExportIncludeClipboard;
 
@@ -1435,7 +1447,7 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public BackupEndpoint? ProbedEndpoint;
         public BackupEndpoint? ListedEndpoint;
 
-        public event Action<BackupUploadNotification>? UploadCompleted;
+        public event Action<BackupUploadNotification>? UploadCompleted { add { } remove { } }
 
         public BackupSettingsSnapshot Read() => Snapshot;
 
@@ -1489,11 +1501,11 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public string? InstallerPathArg;
         public string InstallerUrlResult = "https://update/next";
 
-        public event Action<DeskBox.Models.AppUpdateCheckResult>? CheckCompleted;
+        public event Action<DeskBox.Models.AppUpdateCheckResult>? CheckCompleted { add { } remove { } }
 
-        public event Action<DeskBox.Models.AppUpdateDownloadProgress>? DownloadProgressChanged;
+        public event Action<DeskBox.Models.AppUpdateDownloadProgress>? DownloadProgressChanged { add { } remove { } }
 
-        public event Action<DeskBox.Models.AppUpdateDownloadResult>? DownloadCompleted;
+        public event Action<DeskBox.Models.AppUpdateDownloadResult>? DownloadCompleted { add { } remove { } }
 
         public AppUpdateCheckResult? LastCheckResult => CheckResult;
 

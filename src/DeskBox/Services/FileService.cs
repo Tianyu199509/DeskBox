@@ -1652,33 +1652,31 @@ public sealed partial class FileService
 
             if (useShellProgress && onItemError is null)
             {
-                // Interactive imports use the modern Windows Shell operation on a
-                // dedicated STA thread with the 45 s inactivity watchdog. It owns
-                // enumeration, conflicts, errors, cancellation and the native
-                // progress window for both copy and move operations, on every
-                // build channel and volume relationship. The legacy
-                // SHFileOperation bridge for AOT same-volume moves was retired
-                // (2026-10-13): it ran on an unpumped MTA thread-pool thread with
-                // no watchdog, which could hang a same-volume paste forever.
-                // User-cancelled shell transfers surface as
-                // FileTransferCanceledException carrying the completed set —
-                // callers turn that into the same partial-count feedback the
-                // legacy silent return used to produce. A caller that asked for
-                // per-item error decisions must stay on the managed engine —
-                // Shell transfers cannot surface them.
-                leaseOwnedByShellWorker = true;
-                return await ExecuteModernShellTransferPlanAsync(
-                    operations,
-                    move,
-                    ownerWindowHandle,
-                    progress,
-                    cancellationToken,
-                    showElevationPrompt: ownerWindowHandle != IntPtr.Zero,
-                    activeSessionLease: transferSession);
+                // Keep Shell UI for conflicts, directories, cloud placeholders, locked
+                // files, or ACL-protected sources like Public Desktop (#138); route
+                // clean writable regular files/shortcuts to the managed engine (#1443).
+                bool bypassShell = ownerWindowHandle != IntPtr.Zero &&
+                    await Task.Run(
+                        () => CanBypassShellForInteractiveTransfer(operations, move, cancellationToken),
+                        cancellationToken);
+                if (!bypassShell)
+                {
+                    leaseOwnedByShellWorker = true;
+                    return await ExecuteModernShellTransferPlanAsync(
+                        operations,
+                        move,
+                        ownerWindowHandle,
+                        progress,
+                        cancellationToken,
+                        showElevationPrompt: ownerWindowHandle != IntPtr.Zero,
+                        activeSessionLease: transferSession);
+                }
+
+                App.Log($"[FileTransfer] Interactive fast-path routed to managed engine count={operations.Count} move={move}");
             }
 
-            if (progress is not null || cancellationToken.CanBeCanceled ||
-                onItemError is not null)
+            if (useShellProgress || progress is not null ||
+                cancellationToken.CanBeCanceled || onItemError is not null)
             {
                 // Keep synchronous filesystem probes, partial-file cleanup and
                 // rollback off the caller's synchronization context. In the UI the

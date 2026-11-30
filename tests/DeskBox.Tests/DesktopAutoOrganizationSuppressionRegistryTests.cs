@@ -292,7 +292,7 @@ public sealed class DesktopAutoOrganizationSuppressionRegistryTests : IDisposabl
     }
 
     [Fact]
-    public void Ledger_RoundTripsSurvivingClaims()
+    public async Task Ledger_RoundTripsSurvivingClaims()
     {
         Directory.CreateDirectory(_root);
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -324,12 +324,12 @@ public sealed class DesktopAutoOrganizationSuppressionRegistryTests : IDisposabl
         // observed the first one; drain both registries or the in-flight
         // temp-file write races this test's directory teardown (seen as an
         // IOException on slower CI runners).
-        Assert.True(first.WaitForPendingPersistAsync().Wait(TimeSpan.FromSeconds(10)));
-        Assert.True(second.WaitForPendingPersistAsync().Wait(TimeSpan.FromSeconds(10)));
+        await first.WaitForPendingPersistAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await second.WaitForPendingPersistAsync().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
-    public void Ledger_DropsExpiredClaims()
+    public async Task Ledger_DropsExpiredClaims()
     {
         Directory.CreateDirectory(_root);
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -358,8 +358,8 @@ public sealed class DesktopAutoOrganizationSuppressionRegistryTests : IDisposabl
         File.WriteAllText(destination, "arrived after expiry");
         Assert.False(second.TryConsume(destination));
 
-        Assert.True(first.WaitForPendingPersistAsync().Wait(TimeSpan.FromSeconds(10)));
-        Assert.True(second.WaitForPendingPersistAsync().Wait(TimeSpan.FromSeconds(10)));
+        await first.WaitForPendingPersistAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await second.WaitForPendingPersistAsync().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     public void Dispose()

@@ -2361,9 +2361,10 @@ public static partial class IconHelper
             // When shortcut arrows are hidden, extracting directly from the
             // verified .ico/.exe/.dll avoids spawning ThumbnailProxy, eliminates
             // url.dll batch contention, and avoids Shell item canvas padding on
-            // 32/48 px Steam game icons inside a 96/256 px canvas.
+            // 32/48 px Steam game icons inside a 96/256 px canvas. Also skip the
+            // url.dll shell proxy for non-ASCII IconFile paths (FB#1347).
             return new InternetShortcutLoadDecision(
-                UseShellProxyFirst: !hideShortcutArrowOverlay,
+                UseShellProxyFirst: !hideShortcutArrowOverlay && !ContainsNonAscii(iconLocation!),
                 FallbackSource: directSource);
         }
 

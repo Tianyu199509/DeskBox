@@ -7,7 +7,27 @@ public sealed class DesktopOrganizationRuleResolver
     public DesktopOrganizationRule? Resolve(
         DesktopOrganizationFileSnapshot item,
         IEnumerable<DesktopOrganizationRule> rules,
-        IReadOnlyCollection<WidgetConfig> widgets)
+        IReadOnlyCollection<WidgetConfig> widgets) =>
+        ResolveCore(item, rules, widgets, enabledState: true);
+
+    /// <summary>
+    /// Resolves a paused (<c>IsEnabled == false</c>) rule for manual desktop
+    /// organization so pausing background auto-organization (or legacy disabled
+    /// rules) still routes manual runs into the user's existing widget instead
+    /// of spawning duplicate "<c>Category (2)</c>" folders. Widget-level
+    /// <see cref="DesktopOrganizationRule.ExcludedExtensions"/> are still honored.
+    /// </summary>
+    internal DesktopOrganizationRule? ResolvePaused(
+        DesktopOrganizationFileSnapshot item,
+        IEnumerable<DesktopOrganizationRule> rules,
+        IReadOnlyCollection<WidgetConfig> widgets) =>
+        ResolveCore(item, rules, widgets, enabledState: false);
+
+    private static DesktopOrganizationRule? ResolveCore(
+        DesktopOrganizationFileSnapshot item,
+        IEnumerable<DesktopOrganizationRule> rules,
+        IReadOnlyCollection<WidgetConfig> widgets,
+        bool enabledState)
     {
         var validWidgetIds = widgets
             .Where(widget =>
@@ -17,8 +37,20 @@ public sealed class DesktopOrganizationRuleResolver
             .Select(widget => widget.Id)
             .ToHashSet(StringComparer.Ordinal);
 
-        var candidates = rules
-            .Where(rule => rule.IsEnabled && validWidgetIds.Contains(rule.TargetWidgetId))
+        IReadOnlyCollection<DesktopOrganizationRule> ruleList =
+            rules as IReadOnlyCollection<DesktopOrganizationRule> ?? rules.ToList();
+        var excludedWidgetIds = enabledState
+            ? null
+            : ruleList
+                .Where(rule => NormalizeExtensions(rule.ExcludedExtensions).Contains(item.Extension))
+                .Select(rule => rule.TargetWidgetId)
+                .ToHashSet(StringComparer.Ordinal);
+
+        var candidates = ruleList
+            .Where(rule =>
+                rule.IsEnabled == enabledState &&
+                validWidgetIds.Contains(rule.TargetWidgetId) &&
+                (excludedWidgetIds is null || !excludedWidgetIds.Contains(rule.TargetWidgetId)))
             .Where(rule => !NormalizeExtensions(rule.ExcludedExtensions).Contains(item.Extension))
             .Select(rule => new
             {

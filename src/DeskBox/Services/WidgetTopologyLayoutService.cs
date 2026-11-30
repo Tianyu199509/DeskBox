@@ -1498,8 +1498,8 @@ internal sealed class WidgetTopologyLayoutService
             SettingsService.WidgetDisplayScalingElasticScale,
             StringComparison.Ordinal);
 
-        Dictionary<DisplayPlanKey, List<(WidgetSurfaceLayoutReference Reference, bool Occupies)>> placements = [];
-        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? _) in EnumerateSurfaces(settings))
+        Dictionary<DisplayPlanKey, List<(WidgetSurfaceLayoutReference Reference, bool Occupies, double MaxGrowScale)>> placements = [];
+        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group) in EnumerateSurfaces(settings))
         {
             if (!profile.Surfaces.TryGetValue(surfaceId, out WidgetSurfaceLayoutProfile? entry) ||
                 entry is null ||
@@ -1515,7 +1515,12 @@ internal sealed class WidgetTopologyLayoutService
                 placements[key] = list = [];
             }
 
-            list.Add((reference, !config.IsDisabled));
+            double maxGrowScale = IsSizeLockedSurface(config, group)
+                ? 1.0
+                : IsFixedContentSurface(settings, config, group)
+                    ? WidgetElasticLayout.FixedContentMaxGrowScale
+                    : double.PositiveInfinity;
+            list.Add((reference, !config.IsDisabled, maxGrowScale));
         }
 
         // Keyed by (monitor instance, reference frame WxH): native surfaces whose
@@ -1540,7 +1545,7 @@ internal sealed class WidgetTopologyLayoutService
             }
         }
 
-        foreach ((DisplayPlanKey key, List<(WidgetSurfaceLayoutReference Reference, bool Occupies)> items) in placements)
+        foreach ((DisplayPlanKey key, List<(WidgetSurfaceLayoutReference Reference, bool Occupies, double MaxGrowScale)> items) in placements)
         {
             (double width, double height) = EffectiveWorkArea(key.Monitor);
             double frameWidth = items[0].Reference.FrameWidth;
@@ -1552,7 +1557,7 @@ internal sealed class WidgetTopologyLayoutService
                 height,
                 [.. items
                     .Where(item => item.Occupies)
-                    .Select(item => PlaceRect(item.Reference, frameWidth, frameHeight))],
+                    .Select(item => PlaceRect(item.Reference, frameWidth, frameHeight, item.MaxGrowScale))],
                 allowGrow: allowGrow);
         }
 
@@ -1796,7 +1801,8 @@ internal sealed class WidgetTopologyLayoutService
     private static ElasticRect PlaceRect(
         WidgetSurfaceLayoutReference reference,
         double frameWidth,
-        double frameHeight)
+        double frameHeight,
+        double maxGrowScale = double.PositiveInfinity)
     {
         double left = IsFarAnchorX(reference.PositionAnchor)
             ? frameWidth - reference.PositionMarginX - reference.Width
@@ -1804,7 +1810,7 @@ internal sealed class WidgetTopologyLayoutService
         double top = IsFarAnchorY(reference.PositionAnchor)
             ? frameHeight - reference.PositionMarginY - reference.Height
             : reference.PositionMarginY;
-        return new ElasticRect(left, top, left + reference.Width, top + reference.Height);
+        return new ElasticRect(left, top, left + reference.Width, top + reference.Height, maxGrowScale);
     }
 
     private static (double Width, double Height) EffectiveWorkArea(WidgetTopologyMonitorProfile monitor) =>

@@ -697,6 +697,40 @@ public sealed class StudioImagePipelineAndCompactionTests
         return sb.ToString();
     }
 
+    [Fact]
+    public void BuildChatRequestPayload_EmptyUserPromptWithStructuredTurns_OmitsRedundantEmptyUserTurn()
+    {
+        var resolved = new ResolvedAiInvocation(
+            DeskBoxAiService.FindProviderPreset("openai"),
+            "https://api.openai.com/v1/chat/completions",
+            "gpt-4.1-mini",
+            "sk-test",
+            AiThinkingMode.Disabled,
+            UsesCustomEndpoint: false);
+        IReadOnlyList<AiChatTurnMessage> structuredTurns =
+        [
+            new AiChatTurnMessage("user", "Build a clock card"),
+            new AiChatTurnMessage("assistant", "Working on it")
+        ];
+
+        byte[] payloadBytes = AiChatTransportClient.BuildChatRequestPayload(
+            resolved,
+            systemPrompt: "sys",
+            userPrompt: string.Empty,
+            stream: true,
+            includeThinkingParams: false,
+            isProbe: false,
+            structuredTurns: structuredTurns);
+
+        using JsonDocument doc = JsonDocument.Parse(payloadBytes);
+        JsonElement messages = doc.RootElement.GetProperty("messages");
+        Assert.Equal(3, messages.GetArrayLength());
+        Assert.Equal("system", messages[0].GetProperty("role").GetString());
+        Assert.Equal("user", messages[1].GetProperty("role").GetString());
+        Assert.Equal("Build a clock card", messages[1].GetProperty("content").GetString());
+        Assert.Equal("assistant", messages[2].GetProperty("role").GetString());
+    }
+
     private static string CreateTempDir()
     {
         string path = Path.Combine(Path.GetTempPath(), $"dbx-img-pipe-{Guid.NewGuid():N}");

@@ -285,6 +285,8 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                 ArgsJson: argsJson),
             CultureName = activeCulture,
             WidgetId = _vm.Config.Id,
+            WindowWidth = _vm.Config.Width > 0 ? (int)Math.Round(_vm.Config.Width) : currentManifest.DefaultSize.Width,
+            WindowHeight = _vm.Config.Height > 0 ? (int)Math.Round(_vm.Config.Height) : currentManifest.DefaultSize.Height,
             ClockZones = _vm.ManifestUsesClock() ? BuildClockScriptZones() : null,
             SystemMetrics = _vm.CapabilityHost.SystemMetricsSnapshot,
             DeviceState = _vm.CapabilityHost.DeviceStateSnapshot,
@@ -544,7 +546,9 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
         return trimmed.StartsWith("state.", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("collection.", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("popover.", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("tip.", StringComparison.OrdinalIgnoreCase);
+               trimmed.StartsWith("tip.", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "window.resize", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "ui.resize", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static WidgetFeedbackSeverity ParseScriptToastSeverity(string? tone) =>

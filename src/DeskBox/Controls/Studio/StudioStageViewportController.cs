@@ -936,6 +936,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
             _previewVm.PropertyChanged += OnPreviewVmPropertyChanged;
             _previewVm.SettingChanged += OnPreviewVmSettingChanged;
             _previewVm.SecretChanged += OnPreviewVmSecretChanged;
+            _previewVm.WindowResizeRequested += OnPreviewVmWindowResizeRequested;
         }
 
         _previewVm.AllowPreviewHostStandIns = !_session.IsSampleDataMutedInPreview;
@@ -1309,6 +1310,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
                 _previewVm.PropertyChanged += OnPreviewVmPropertyChanged;
                 _previewVm.SettingChanged += OnPreviewVmSettingChanged;
                 _previewVm.SecretChanged += OnPreviewVmSecretChanged;
+                _previewVm.WindowResizeRequested += OnPreviewVmWindowResizeRequested;
             }
 
             _previewVm.AllowPreviewHostStandIns = !_session.IsSampleDataMutedInPreview;
@@ -2318,6 +2320,90 @@ internal sealed partial class StudioStageViewportController : IDisposable
         });
     }
 
+    private void OnPreviewVmWindowResizeRequested(CustomWidgetWindowResizeRequest request)
+    {
+        _shell.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_shell.IsClosed ||
+                _session.Page != StudioPage.Preview ||
+                _session.IsCapsulePreviewMode ||
+                !string.IsNullOrWhiteSpace(_activeStudioPopoverPreviewId) ||
+                _widgetFrame is null ||
+                _previewContent is null ||
+                _previewVm is null)
+            {
+                return;
+            }
+
+            if (request.ClearAutoSizePause)
+            {
+                _previewVm.SetAutoSizeHeightPaused(false, persist: false);
+            }
+            else if (request.IsDeclarativeAutoSizePass && _previewVm.IsAutoSizeHeightPaused)
+            {
+                return;
+            }
+
+            double nextWidth = _widgetFrame.Width;
+            double nextHeight = _widgetFrame.Height;
+            if (!double.IsFinite(nextWidth) || nextWidth <= 0)
+            {
+                nextWidth = _currentPreviewWidgetWidth;
+            }
+            if (!double.IsFinite(nextHeight) || nextHeight <= 0)
+            {
+                nextHeight = _previewVm.Manifest.DefaultSize.Height;
+            }
+
+            if (request.WidthDip is double reqW && double.IsFinite(reqW) && reqW > 0)
+            {
+                nextWidth = Math.Clamp(reqW, SettingsService.MinWidgetWidth, 640);
+            }
+
+            if (request.FitHeightToContent)
+            {
+                (_, double measuredBodyH) = _previewContent.MeasureNaturalContentSize(nextWidth);
+                if (measuredBodyH <= 1.0)
+                {
+                    return;
+                }
+
+                const double stageHeaderAndBorderDip = 38.0;
+                double rawTotalH = Math.Ceiling(measuredBodyH + stageHeaderAndBorderDip);
+                CustomWidgetAutoSizeSpec autoSpec = _previewVm.Manifest.AutoSize;
+                double minH = Math.Max(SettingsService.MinWidgetHeight, autoSpec.MinHeight ?? 0);
+                double maxH = autoSpec.MaxHeight is int specMax && specMax > 0
+                    ? Math.Min(900, Math.Max(minH, specMax))
+                    : 900;
+                nextHeight = Math.Clamp(rawTotalH, minH, maxH);
+            }
+            else if (request.HeightDip is double reqH && double.IsFinite(reqH) && reqH > 0)
+            {
+                nextHeight = Math.Clamp(reqH, SettingsService.MinWidgetHeight, 900);
+            }
+
+            bool widthChanged = Math.Abs(_widgetFrame.Width - nextWidth) >= 1.5;
+            bool heightChanged = Math.Abs(_widgetFrame.Height - nextHeight) >= 1.5;
+            if (!widthChanged && !heightChanged)
+            {
+                return;
+            }
+
+            _widgetFrame.Width = nextWidth;
+            _widgetFrame.Height = nextHeight;
+            _currentPreviewWidgetWidth = nextWidth;
+            _previewVm.Config.Width = nextWidth;
+            _previewVm.Config.Height = nextHeight;
+
+            if (_sizeQuickButton is not null)
+            {
+                RefreshSizeQuickButtonChrome(new CustomWidgetSizeSpec(
+                    (int)Math.Round(nextWidth),
+                    (int)Math.Round(nextHeight)));
+            }
+        });
+    }
+
     internal void DisposePreview()
     {
         DisposePreviewContentOnly();
@@ -2333,6 +2419,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
                 _previewVm.PropertyChanged -= OnPreviewVmPropertyChanged;
                 _previewVm.SettingChanged -= OnPreviewVmSettingChanged;
                 _previewVm.SecretChanged -= OnPreviewVmSecretChanged;
+                _previewVm.WindowResizeRequested -= OnPreviewVmWindowResizeRequested;
                 _previewVm.Dispose();
             }
         }
@@ -2436,20 +2523,8 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _currentStageZoomPercent = null;
         _refreshStageZoomBadgeAction = null;
         _sampleDataToggleButton = null;
-        _shell.ChatPanel.DirectStageTitleText = null;
-        _shell.ChatPanel.DirectStatsBadgeText = null;
-        _shell.ChatPanel.DirectThinkingContainer = null;
-        _shell.ChatPanel.DirectThinkingHeaderText = null;
-        _shell.ChatPanel.DirectThinkingCollapsedPreviewText = null;
-        _shell.ChatPanel.DirectThinkingScroller = null;
-        _shell.ChatPanel.DirectThinkingText = null;
         _shell.ChatPanel.PendingChatStickyScrollQueued = false;
-        _shell.ChatPanel.PendingThinkingStickyScrollQueued = false;
-        _shell.ChatPanel.DirectActionTracePanel = null;
-        _shell.ChatPanel.DirectStreamHintText = null;
-        _shell.ChatPanel.DirectStep1Pill = null;
-        _shell.ChatPanel.DirectStep2Pill = null;
-        _shell.ChatPanel.DirectStep3Pill = null;
+        _shell.ChatPanel.ClearDirectStreamingRefs();
     }
 
     internal void ClearWallpaperLayerBackground()

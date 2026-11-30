@@ -228,6 +228,27 @@ public static class CustomWidgetActionSchemaValidator
                     Code: "ScriptDispatchMissingExport"));
             }
         }
+
+        // 7. window.resize / ui.resize parameter check
+        if (string.Equals(actionType, "window.resize", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(actionType, "ui.resize", StringComparison.OrdinalIgnoreCase))
+        {
+            bool hasWidth = el.TryGetProperty("width", out _) || el.TryGetProperty("w", out _);
+            bool hasHeight = el.TryGetProperty("height", out _) || el.TryGetProperty("h", out _);
+            bool hasFit = el.TryGetProperty("fit", out _) ||
+                          el.TryGetProperty("mode", out _) ||
+                          el.TryGetProperty("autoSize", out _) ||
+                          el.TryGetProperty("sizeToContent", out _) ||
+                          el.TryGetProperty("value", out _);
+            if (!hasWidth && !hasHeight && !hasFit)
+            {
+                diagnostics.Add(new(
+                    diagPath,
+                    $"Action '{actionType}' requires at least one of 'width', 'height', or 'fit': \"height\".",
+                    IsError: true,
+                    Code: "ScriptDispatchMissingResizeTarget"));
+            }
+        }
     }
 
     private static void ValidateCallbackProperty(

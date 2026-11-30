@@ -16,7 +16,7 @@ public sealed class CustomWidgetPomodoroV5Tests
     private static readonly string[] AllLocales =
     [
         "ar-SA", "bn-BD", "de-DE", "en-US", "es-ES", "fr-FR",
-        "hi-IN", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "zh-CN", "zh-TW"
+        "hi-IN", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW"
     ];
 
     private static DateTimeOffset At(int hour, int minute = 0, int second = 0) =>
@@ -77,7 +77,8 @@ public sealed class CustomWidgetPomodoroV5Tests
     {
         CustomWidgetTemplateBundle bundle =
             CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.PomodoroTemplateId);
-        Assert.False(bundle.Locales.IsEmpty);
+        Assert.NotNull(bundle.Locales);
+        Assert.False(bundle.Locales!.IsEmpty);
 
         CustomWidgetParseResult parsed = CustomWidgetManifestParser.Parse(bundle.ManifestJson);
         Assert.NotNull(parsed.Manifest);

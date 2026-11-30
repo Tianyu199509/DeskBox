@@ -19,8 +19,28 @@ public readonly record struct FolderPickResult(
 public static class FolderPickerService
 {
     private static int s_pickInFlight;
+    private static nint s_activeOwnerHwnd;
+    private static nint s_graceOwnerHwnd;
+    private static long s_graceOwnerHoldUntilTick64;
 
     internal static bool IsPickInFlight => Volatile.Read(ref s_pickInFlight) != 0;
+
+    internal static bool IsPickInFlightForOwner(IntPtr ownerHwnd)
+    {
+        if (ownerHwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref s_pickInFlight) != 0 &&
+            Volatile.Read(ref s_activeOwnerHwnd) == ownerHwnd)
+        {
+            return true;
+        }
+
+        return Volatile.Read(ref s_graceOwnerHwnd) == ownerHwnd &&
+               Environment.TickCount64 < Volatile.Read(ref s_graceOwnerHoldUntilTick64);
+    }
 
     /// <summary>
     /// The folder-pick entrance. This deliberately shows the native common
@@ -62,6 +82,7 @@ public static class FolderPickerService
             return new FolderPickResult(null, FolderPickOutcome.Cancelled, 0);
         }
 
+        Volatile.Write(ref s_activeOwnerHwnd, ownerHwnd);
         var stopwatch = Stopwatch.StartNew();
         try
         {
@@ -83,6 +104,13 @@ public static class FolderPickerService
         }
         finally
         {
+            if (ownerHwnd != IntPtr.Zero)
+            {
+                Volatile.Write(ref s_graceOwnerHwnd, ownerHwnd);
+                Volatile.Write(ref s_graceOwnerHoldUntilTick64, Environment.TickCount64 + 450);
+            }
+
+            Volatile.Write(ref s_activeOwnerHwnd, 0);
             Interlocked.Exchange(ref s_pickInFlight, 0);
         }
     }

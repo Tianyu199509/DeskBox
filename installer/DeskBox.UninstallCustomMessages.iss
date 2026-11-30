@@ -68,3 +68,9 @@ korean.ManagedStorageShortcutCreateFailed=바탕 화면 바로 가기를 만들�
 korean.StoreEditionDataPreserved=Microsoft Store 버전의 DeskBox가 아직 설치되어 있습니다. 해당 데이터는 별도 위치에 저장되어 있어 이번 제거 작업의 영향을 받지 않으며, 안전을 위해 데스크톱 버전의 데이터도 유지됩니다.
 korean.StoreEditionStateUnknown=Microsoft Store 버전의 DeskBox가 설치되어 있는지 확인하지 못했습니다. 안전을 위해 앱 데이터를 유지했습니다.%n%n먼저 Store 버전을 제거한 후 다시 시도하거나, 데이터 유지를 선택하세요.
 korean.StoreEditionInstallNotice=이 PC에 Microsoft Store 버전의 DeskBox가 이미 설치되어 있습니다.%n%n두 버전을 함께 유지하면 시작 프로그램 충돌이나 설정 분리가 발생할 수 있습니다. 설치 후 첫 실행 시 Store 버전 데이터를 가져올 수 있으며, 이후 Store 버전을 제거하는 것을 권장합니다.%n%n데스크톱 버전 설치를 계속하시겠습니까?
+
+turkish.ManagedStorageShortcutPrompt=Kaldırdıktan sonra bu dosyaları kolayca bulabilmek için masaüstünde bir "DeskBox Files" kısayolu oluşturulsun mu?%n%nKısayol şurayı açar:%n%1
+turkish.ManagedStorageShortcutCreateFailed=Masaüstü kısayolu oluşturulamadı. Dosyalarınız hâlâ şu konumda güvende:%n%1
+turkish.StoreEditionDataPreserved=DeskBox'ın Microsoft Store sürümü hâlâ yüklü. Verileri ayrı bir konumda bulunur ve bu kaldırma işleminden etkilenmez; masaüstü sürümünün verileri de güvenlik amacıyla korunur.
+turkish.StoreEditionStateUnknown=DeskBox'ın Microsoft Store sürümünün yüklü olup olmadığı doğrulanamadı. Güvenlik için uygulama verileri korundu.%n%nLütfen önce Store sürümünü kaldırıp yeniden deneyin veya verileri korumayı seçin.
+turkish.StoreEditionInstallNotice=Bu bilgisayarda DeskBox'ın Microsoft Store sürümü zaten yüklü.%n%nHer iki sürümü birlikte çalıştırmak başlangıç çakışmalarına ve ayarların ayrışmasına yol açabilir. Kurulumdan sonra DeskBox ilk açılışta Store sürümü verilerinizi içe aktarabilir; sonrasında Store sürümünü kaldırmanızı öneririz.%n%nMasaüstü sürümünün kurulumuna devam edilsin mi?

@@ -117,7 +117,7 @@ public static class CustomWidgetTemplates
         # DeskBox Native Custom Widget Developer Guide (AI Agent Skill)
 
         DeskBox Custom Widgets render **100% native WinUI 3 Fluent 2 controls** from a single declarative `manifest.json` file located at:
-        `{{CUSTOM_WIDGETS_DIR}}\<widgetId>\manifest.json` (Direct install: `%LOCALAPPDATA%\DeskBox\data\custom-widgets\<widgetId>\manifest.json`; Microsoft Store install: `%USERPROFILE%\DeskBox\.appdata\data\custom-widgets\<widgetId>\manifest.json` — with optional sidecar `logic.js` for isolated QuickJS ES2023 pure computation and optional `locales/<culture>.json` + `locales/_meta.json` directory for multi-locale copy).
+        `{{CUSTOM_WIDGETS_DIR}}\<widgetId>\manifest.json` (Direct install: `%LOCALAPPDATA%\DeskBox\data\custom-widgets\<widgetId>\manifest.json`; Microsoft Store install: `%USERPROFILE%\.deskbox\data\custom-widgets\<widgetId>\manifest.json` — with optional sidecar `logic.js` for isolated QuickJS ES2023 pure computation and optional `locales/<culture>.json` + `locales/_meta.json` directory for multi-locale copy).
 
         Writing through `deskbox_upsert_widget` is STAGE-BY-DEFAULT: it validates the bundle, creates a pending stage and returns a `stageId` without changing the desktop. Only an explicit user confirmation (`commit: true` with the same `stageId` — `manifestJson` may be omitted on `stageId`-only commits — or the Workshop's `Place on desktop` button) writes the widget to the desktop. Editing a file inside a Workshop draft workspace refreshes the preview only; never assume a file save is a desktop commit.
 
@@ -238,12 +238,13 @@ public static class CustomWidgetTemplates
         - `system.openSetting`: Opens `ms-settings:` URI (`key` or `url`, e.g. `"ms-settings:network-wifi"`).
         - `reminder.notify` / `toast.show`: Sends Windows 11 system Toast notification (`title`, `message`) + widget banner.
         - `url.open`: `{ "type": "url.open", "url": "${$item.url}" }` (opens `https://` link in user's browser)
+        - `window.resize`: `{ "type": "window.resize", "width": 360, "height": 480 }` or `{ "type": "window.resize", "fit": "height" }` (adjusts widget window dimensions within host bounds or fits height to content; for declarative continuous height auto-fitting on quote/calendar cards, set root `"autoSize": "height"` or `{ "mode": "height", "maxHeight": 680 }`)
         - `source.refresh`: `{ "type": "source.refresh", "targetId": "feed" }` (alias `"sourceId": "feed"`; omit ID to refresh all `rss` / `httpJson` / `weather` / `deviceState` / `music` / `todo` sources immediately)
         - `ai.run`: Runs a fast non-thinking structured AI micro-task inside the widget using DeskBox's global AI provider and maps the JSON output into `state` and/or `collections`:
           `{ "type": "ai.run", "guard": "${state.draft != ''}", "prompt": "Summarize and extract actionable tasks:\n${state.draft}", "stateMap": { "summary": "summary" }, "collection": "items", "mode": "prepend", "itemsPath": "items", "fieldMap": { "title": "title", "tag": "tag", "done": "done" }, "maxItems": 6, "then": { "type": "state.set", "key": "draft", "value": "" } }`
           Automatically updates `state.aiStatus` (`"idle"` | `"running"` | `"error"`), `state.aiError`, and `state.aiUpdatedAt` (`"HH:mm"`). On failure or missing API key, `then` is skipped so user input in `state.draft` is preserved.
         - `clipboard.copy`: `{ "type": "clipboard.copy", "text": "..." }`
-        - `script.run`: `{ "type": "script.run", "fn": "step", "arg": "1" }` — invokes exported synchronous ES2023 function `step(ctx, arg)` in sidecar `logic.js` within DeskBox's offline QuickJS sandbox (no network/DOM/filesystem, <= 50ms CPU, <= 4MB RAM). `ctx.state` natively persists structured JSON (`boolean`, `number`, `string`, `array`, `object`) in `store.json` without `JSON.stringify`! `ctx.collections` exposes `get(key)`, `add/append(key, item)`, `prepend(key, item)`, `update(key, id, patch)`, `remove(key, id)`, `clear(key)`, `set(key, items)`; `ctx.ui` exposes `toast(msg)`, `copy(text)`, `notify(title, msg)`, `refreshSource(id)`; `ctx.env` exposes `locale` (active host UI culture e.g. `fr-FR`), `idleSeconds`, `dayType`, `isHoliday`, `isWorkday`, `holidayName`, `weather`, `clipboard`, `transform`, `clockZones`, `sys` (`cpuPercent`, `memoryPercent`, `memoryUsedGb`, `memoryTotalGb`, `memorySummary`, `gpuPercent`, `gpuName`, `gpuVramSummary`, `diskPercent`, `diskSummary`, `netDown`, `netUp`, `batteryPercent`, `batteryStatus`, `uptime`), and `device` (`volume`, `isMuted`, `audioDeviceName`, `brightness`, `wifiEnabled`, `wifiStatus`, `bluetoothEnabled`, `bluetoothStatus`, `networkConnected`, `keepAwake`, `batteryPercent`, `isCharging`) — note that `ctx.sources` does NOT exist. Because exported `script.run` handlers are dry-run validated with empty event context at compile time, ALWAYS guard `ctx.args?.foo` and `ctx.event?.item` with optional chaining! Declare `"script": { "entry": "logic.js", "tickIntervalMs": 0 }` and export `onInit(ctx)` (required cold-start projection for `$computed.*`), plus optional `onSourceData(ctx, sourceId, rawText)` and visibility-aware `onTick(ctx, nowUnixMs)`.
+        - `script.run`: `{ "type": "script.run", "fn": "step", "arg": "1" }` — invokes exported synchronous ES2023 function `step(ctx, arg)` in sidecar `logic.js` within DeskBox's offline QuickJS sandbox (no network/DOM/filesystem, <= 50ms CPU, <= 4MB RAM). `ctx.state` natively persists structured JSON (`boolean`, `number`, `string`, `array`, `object`) in `store.json` without `JSON.stringify`! `ctx.collections` exposes `get(key)`, `add/append(key, item)`, `prepend(key, item)`, `update(key, id, patch)`, `remove(key, id)`, `clear(key)`, `set(key, items)`; `ctx.ui` exposes `toast(msg)`, `copy(text)`, `notify(title, msg)`, `refreshSource(id)`, `resize({ width, height, fit: 'height' })`; `ctx.env` exposes `locale` (active host UI culture e.g. `fr-FR`), `windowWidth`, `windowHeight`, `idleSeconds`, `dayType`, `isHoliday`, `isWorkday`, `holidayName`, `weather`, `clipboard`, `transform`, `clockZones`, `sys` (`cpuPercent`, `memoryPercent`, `memoryUsedGb`, `memoryTotalGb`, `memorySummary`, `gpuPercent`, `gpuName`, `gpuVramSummary`, `diskPercent`, `diskSummary`, `netDown`, `netUp`, `batteryPercent`, `batteryStatus`, `uptime`), and `device` (`volume`, `isMuted`, `audioDeviceName`, `brightness`, `wifiEnabled`, `wifiStatus`, `bluetoothEnabled`, `bluetoothStatus`, `networkConnected`, `keepAwake`, `batteryPercent`, `isCharging`) — note that `ctx.sources` does NOT exist. Because exported `script.run` handlers are dry-run validated with empty event context at compile time, ALWAYS guard `ctx.args?.foo` and `ctx.event?.item` with optional chaining! Declare `"script": { "entry": "logic.js", "tickIntervalMs": 0 }` and export `onInit(ctx)` (required cold-start projection for `$computed.*`), plus optional `onSourceData(ctx, sourceId, rawText)` and visibility-aware `onTick(ctx, nowUnixMs)`.
         - `popover.open` / `popover.close` / `popover.toggle`: `{ "type": "popover.toggle", "popoverId": "detail" }`
         - `collection.reorder`: `{ "type": "collection.reorder", "collection": "tasks", "fromIndex": 0, "toIndex": 2 }`
         - `http.request`: Interactive REST/Webhook call (`id`, `jobKey`, `method`: `GET|POST|PUT|PATCH|DELETE`, `url`, `headers` with `${$secrets.*}`, `body`, `stateMap`, `collection`, and `onComplete` / `export function onHttpResponse(ctx, res)` receiving unified `res = { id, jobKey, type, ok, status, text, data, error, timedOut, cancelled, durationMs, meta }`).
@@ -310,6 +311,20 @@ public static class CustomWidgetTemplates
             "icon": { "type": "string" },
             "minSize": { "$ref": "#/$defs/sizeSpec" },
             "defaultSize": { "$ref": "#/$defs/sizeSpec" },
+            "autoSize": {
+              "oneOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["none", "height"] },
+                {
+                  "type": "object",
+                  "properties": {
+                    "mode": { "type": "string", "enum": ["none", "height"] },
+                    "minHeight": { "type": "integer", "minimum": 25, "maximum": 1200 },
+                    "maxHeight": { "type": "integer", "minimum": 25, "maximum": 1600 }
+                  }
+                }
+              ]
+            },
             "settings": {
               "type": "array",
               "items": { "$ref": "#/$defs/settingDef" }
@@ -510,6 +525,8 @@ public static class CustomWidgetTemplates
                     "tip.open",
                     "tip.close",
                     "tip.toggle",
+                    "window.resize",
+                    "ui.resize",
                     "audio.cue",
                     "audio.play",
                     "audio.pause",
@@ -533,6 +550,9 @@ public static class CustomWidgetTemplates
                 "jobKey": { "type": "string" },
                 "guard": { "type": "string" },
                 "key": { "type": "string" },
+                "width": { "type": ["number", "string"] },
+                "height": { "type": ["number", "string"] },
+                "fit": { "type": "string" },
                 "op": { "type": "string", "enum": ["copy", "move", "rename", "recycle"] },
                 "fn": { "type": "string" },
                 "onProgress": { "type": "string" },
@@ -748,7 +768,8 @@ public static class CustomWidgetTemplates
                 "textColor": { "type": "string" },
                 "borderColor": { "type": "string" },
                 "borderWidth": { "type": ["string", "number"] },
-                "fontSize": { "type": "number" },
+                "fontSize": { "type": ["number", "string"] },
+                "lineHeight": { "type": ["number", "string"] },
                 "fontWeight": { "type": "string" },
                 "fontFamily": { "type": "string" },
                 "opacity": { "type": "number" },

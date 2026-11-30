@@ -71,6 +71,16 @@ public partial class App
             recoveryOfferMarker?.SnapshotAppVersion,
             recoveryOfferMarker?.SnapshotWidgetCount ?? 0,
             _lastRecoveryOfferOutcome.ToString());
+        var (hoverScrollEnabled, mouseWheelRoutingRaw, wheelScrollLines, wheelScrollChars) =
+            Win32Helper.QuerySystemMouseWheelParameters();
+        var mouseInput = new DeskBoxMouseInputDiagnostic(
+            HoverInactiveWindowScrollEnabled: hoverScrollEnabled,
+            MouseWheelRoutingRaw: mouseWheelRoutingRaw,
+            WheelScrollLines: wheelScrollLines,
+            WheelScrollChars: wheelScrollChars,
+            IsProcessElevated: ShellUnelevatedLaunch.IsCurrentProcessElevated(),
+            IsExplorerElevated: ShellUnelevatedLaunch.IsShellWindowElevated() ?? _startupElevationAssessment.IsExplorerElevated,
+            IsUacEnabled: !_startupElevationAssessment.IsUacDisabled);
 
         return new DeskBoxDiagnosticSnapshot(
             SchemaVersion: 10,
@@ -104,7 +114,8 @@ public partial class App
             StorageMigration: WidgetManager?.StorageMigrationDiagnostic,
             StartupLedger: startupLedger,
             CallbackRadar: callbackRadar,
-            RecentInteractionBreadcrumbs: Platform.InteractionBreadcrumbRecorder.Snapshot());
+            RecentInteractionBreadcrumbs: Platform.InteractionBreadcrumbRecorder.Snapshot(),
+            MouseInput: mouseInput);
     }
 
     internal DeskBoxHotkeyDiagnostic BuildHotkeyDiagnostics()
@@ -194,11 +205,51 @@ public partial class App
     private static string GetAppCompatReport()
     {
         string exePath = Path.Combine(AppContext.BaseDirectory, "DeskBox.exe");
-        string? currentUser = GetAppCompatLayerValue(Registry.CurrentUser, exePath);
+        string? currentUser = GetPerUserAppCompatLayerValue(exePath);
         string? localMachine = GetAppCompatLayerValue(Registry.LocalMachine, exePath);
+        string aliasReport = string.Empty;
+        if (AppDistributionService.Current.IsPackaged)
+        {
+            var aliasFlags = new List<string>();
+            foreach (string aliasCandidate in DragDropPermissionService.GetPackagedExecutionAliasCandidates(
+                         AppDistributionService.Current.TryGetPackagedAppUserModelId()))
+            {
+                string? hkcuAlias = GetPerUserAppCompatLayerValue(aliasCandidate);
+                string? hklmAlias = GetAppCompatLayerValue(Registry.LocalMachine, aliasCandidate);
+                if (!string.IsNullOrWhiteSpace(hkcuAlias) || !string.IsNullOrWhiteSpace(hklmAlias))
+                {
+                    aliasFlags.Add($"'{aliasCandidate}'(hkcu={hkcuAlias ?? "none"},hklm={hklmAlias ?? "none"})");
+                }
+            }
+
+            if (aliasFlags.Count > 0)
+            {
+                aliasReport = " alias=[" + string.Join("; ", aliasFlags) + "]";
+            }
+        }
 
         return $"exe='{exePath}' hkcu={(string.IsNullOrWhiteSpace(currentUser) ? "none" : currentUser)} " +
-               $"hklm={(string.IsNullOrWhiteSpace(localMachine) ? "none" : localMachine)}";
+               $"hklm={(string.IsNullOrWhiteSpace(localMachine) ? "none" : localMachine)}{aliasReport}";
+    }
+
+    private static string? GetPerUserAppCompatLayerValue(string exePath)
+    {
+        try
+        {
+            using RegistryKey? directPerUserKey = DragDropPermissionService.OpenPerUserAppCompatLayersReadOnly();
+            if (directPerUserKey is not null)
+            {
+                return directPerUserKey.GetValue(exePath) is string directVal && !string.IsNullOrWhiteSpace(directVal)
+                    ? directVal
+                    : null;
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"error:{ex.Message}";
+        }
+
+        return GetAppCompatLayerValue(Registry.CurrentUser, exePath);
     }
 
     private static string GetUacPolicyReport()

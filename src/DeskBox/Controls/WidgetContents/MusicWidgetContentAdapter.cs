@@ -49,6 +49,9 @@ public sealed class MusicWidgetContentAdapter :
 
     public MusicWidgetViewModel ViewModel { get; }
 
+    internal bool HasActiveInternalPointerInteraction =>
+        MaterializedView is MusicWidgetContent { HasActiveInternalPointerInteraction: true };
+
     protected override void OnViewMaterialized(FrameworkElement view)
     {
         base.OnViewMaterialized(view);

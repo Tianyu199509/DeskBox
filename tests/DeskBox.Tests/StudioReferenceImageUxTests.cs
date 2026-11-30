@@ -401,7 +401,7 @@ public sealed class StudioReferenceImageUxTests
         string repoRoot = TestPaths.FromRepository(".");
         string stringsDir = Path.Combine(repoRoot, "src", "DeskBox", "Strings");
         string[] localeFiles = Directory.GetFiles(stringsDir, "*.json");
-        Assert.Equal(13, localeFiles.Length);
+        Assert.Equal(14, localeFiles.Length);
 
         foreach (string file in localeFiles)
         {

@@ -48,11 +48,21 @@ internal static class RestoreMachineLocalPathRebase
         }
 
         string trimmed = sourceDataPath.Trim();
-        int segmentIndex = trimmed.LastIndexOf("\\DeskBox\\.appdata\\", StringComparison.OrdinalIgnoreCase);
+        int segmentIndex = trimmed.LastIndexOf("\\.deskbox\\", StringComparison.OrdinalIgnoreCase);
         if (segmentIndex <= 0 &&
-            trimmed.EndsWith("\\DeskBox\\.appdata", StringComparison.OrdinalIgnoreCase))
+            trimmed.EndsWith("\\.deskbox", StringComparison.OrdinalIgnoreCase))
         {
-            segmentIndex = trimmed.Length - "\\DeskBox\\.appdata".Length;
+            segmentIndex = trimmed.Length - "\\.deskbox".Length;
+        }
+
+        if (segmentIndex <= 0)
+        {
+            segmentIndex = trimmed.LastIndexOf("\\DeskBox\\.appdata\\", StringComparison.OrdinalIgnoreCase);
+            if (segmentIndex <= 0 &&
+                trimmed.EndsWith("\\DeskBox\\.appdata", StringComparison.OrdinalIgnoreCase))
+            {
+                segmentIndex = trimmed.Length - "\\DeskBox\\.appdata".Length;
+            }
         }
 
         if (segmentIndex <= 0)
@@ -136,6 +146,16 @@ internal static class RestoreMachineLocalPathRebase
         }
 
         if (TryRebaseProfilePath(
+                settings.FileWidget.CustomWidgetExportRootPath,
+                sourceProfile,
+                targetProfile,
+                out string newExportRootPath))
+        {
+            settings.FileWidget.CustomWidgetExportRootPath = newExportRootPath;
+            settingsCount++;
+        }
+
+        if (TryRebaseDelimitedProfilePaths(
                 settings.Music.MusicLocalLyricsFolder,
                 sourceProfile,
                 targetProfile,
@@ -148,6 +168,13 @@ internal static class RestoreMachineLocalPathRebase
         int widgetCount = 0;
         foreach (WidgetConfig widget in settings.WidgetLayout.Widgets)
         {
+            if (widget.WidgetKind == WidgetKind.File)
+            {
+                // Object IDs (VolumeSerialNumber + FILE_ID_128) are bound to the
+                // source machine's filesystem and must never carry across profiles.
+                DeskBox.Services.Storage.WidgetFolderIdentityService.ClearPersistedIdentity(widget);
+            }
+
             if (widget.WidgetKind != WidgetKind.File ||
                 !widget.FollowsDefaultStoragePath ||
                 string.IsNullOrWhiteSpace(widget.MappedFolderPath))
@@ -164,6 +191,53 @@ internal static class RestoreMachineLocalPathRebase
         }
 
         return new RestorePathRebaseResult(true, settingsCount, widgetCount, sourceProfile, rebasedStorageRoot);
+    }
+
+    private static bool TryRebaseDelimitedProfilePaths(
+        string? rawPaths,
+        string sourceProfile,
+        string targetProfile,
+        out string rebasedPaths)
+    {
+        rebasedPaths = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPaths))
+        {
+            return false;
+        }
+
+        if (rawPaths.IndexOf(';') < 0 && rawPaths.IndexOf('；') < 0)
+        {
+            return TryRebaseProfilePath(rawPaths, sourceProfile, targetProfile, out rebasedPaths);
+        }
+
+        string[] segments = rawPaths.Split([';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length == 0)
+        {
+            return false;
+        }
+
+        bool anyChanged = false;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string cleanSeg = segments[i].Trim('"').Trim();
+            if (TryRebaseProfilePath(cleanSeg, sourceProfile, targetProfile, out string segRebased))
+            {
+                segments[i] = segRebased;
+                anyChanged = true;
+            }
+            else
+            {
+                segments[i] = cleanSeg;
+            }
+        }
+
+        if (!anyChanged)
+        {
+            return false;
+        }
+
+        rebasedPaths = string.Join(';', segments);
+        return true;
     }
 
     internal static bool TryRebaseProfilePath(

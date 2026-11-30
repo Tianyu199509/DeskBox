@@ -38,6 +38,7 @@ internal static partial class SettingsSearchMatcher
         ["weather", "forecast", "天气"],
         ["todo", "task", "tasks", "待办"],
         ["note", "notes", "markdown", "quickcapture", "随记", "便签"],
+        ["scrollbar", "scroll", "indicator", "滚动条", "指示条", "位置指示条"],
         ["language", "locale", "i18n", "语言"]
     ];
 
@@ -52,6 +53,23 @@ internal static partial class SettingsSearchMatcher
         return GetScore(terms.AsSpan(), title, breadcrumb, description);
     }
 
+    internal static string FoldTurkishI(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.IndexOfAny('\u0130', '\u0131') < 0)
+        {
+            return value;
+        }
+
+        return string.Create(value.Length, value, static (dst, src) =>
+        {
+            for (int i = 0; i < src.Length; i++)
+            {
+                char ch = src[i];
+                dst[i] = ch is '\u0130' or '\u0131' ? 'i' : ch;
+            }
+        });
+    }
+
     internal static int GetScore(
         ReadOnlySpan<string> terms,
         string title,
@@ -63,10 +81,15 @@ internal static partial class SettingsSearchMatcher
             return NoMatch;
         }
 
+        string foldedTitle = FoldTurkishI(title);
+        string foldedBreadcrumb = FoldTurkishI(breadcrumb);
+        string foldedDescription = FoldTurkishI(description);
+
         int totalScore = 0;
         for (int index = 0; index < terms.Length; index++)
         {
-            int termScore = GetTermScore(terms[index], title, breadcrumb, description);
+            string foldedTerm = FoldTurkishI(terms[index]);
+            int termScore = GetTermScore(foldedTerm, foldedTitle, foldedBreadcrumb, foldedDescription);
             if (termScore == NoMatch)
             {
                 return NoMatch;

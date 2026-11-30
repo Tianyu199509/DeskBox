@@ -125,6 +125,56 @@ public sealed class ManagedStorageSettingsCoordinator : IManagedStorageSettings
         return true;
     }
 
+    public bool ReadSyncMappedWidgetShortcuts() =>
+        _settings.Settings.FileWidget.SyncMappedWidgetShortcuts;
+
+    public bool SetSyncMappedWidgetShortcuts(bool enabled)
+    {
+        ThrowIfStopped();
+        FileWidgetSettingsSlice fileWidget = _settings.Settings.FileWidget;
+        if (fileWidget.SyncMappedWidgetShortcuts == enabled)
+        {
+            return false;
+        }
+
+        fileWidget.SyncMappedWidgetShortcuts = enabled;
+        _settings.SaveDebounced();
+        return true;
+    }
+
+    public string ReadEffectiveCustomWidgetExportRootPath() =>
+        SettingsService.NormalizeCustomWidgetExportRootPath(
+            _settings.Settings.FileWidget.CustomWidgetExportRootPath);
+
+    public bool IsCustomWidgetExportRootCustomized() =>
+        !string.IsNullOrWhiteSpace(_settings.Settings.FileWidget.CustomWidgetExportRootPath);
+
+    public string SetCustomWidgetExportRootPath(string? path)
+    {
+        ThrowIfStopped();
+        FileWidgetSettingsSlice fileWidget = _settings.Settings.FileWidget;
+        string defaultPath = SettingsService.GetDefaultCustomWidgetExportRootPath();
+        string normalized = string.IsNullOrWhiteSpace(path)
+            ? string.Empty
+            : SettingsService.NormalizeCustomWidgetExportRootPath(path);
+        if (!string.IsNullOrEmpty(normalized) &&
+            string.Equals(
+                Path.TrimEndingDirectorySeparator(normalized),
+                Path.TrimEndingDirectorySeparator(defaultPath),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = string.Empty;
+        }
+
+        if (!string.Equals(fileWidget.CustomWidgetExportRootPath, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            fileWidget.CustomWidgetExportRootPath = normalized;
+            _settings.SaveDebounced();
+        }
+
+        return ReadEffectiveCustomWidgetExportRootPath();
+    }
+
     private static string NormalizeDropAction(string? action) => action switch
     {
         ManagedDropActions.Copy => ManagedDropActions.Copy,

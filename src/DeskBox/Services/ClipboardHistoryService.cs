@@ -3024,6 +3024,12 @@ public sealed partial class ClipboardHistoryService : IDisposable
         _ = PruneOnSettingsChangedAsync();
     }
 
+    public void RefreshChordObserverRegistration()
+    {
+        _chordObserver.Stop();
+        ReconcileChordObserver();
+    }
+
     private void ReconcileChordObserver()
     {
         if (_isDisposed || !_isMonitoring || _isPaused)

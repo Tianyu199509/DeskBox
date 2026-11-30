@@ -91,6 +91,7 @@ public sealed record StudioChatMessage
     public IReadOnlyList<string> Suggestions { get; init; } = [];
     public IReadOnlyList<StudioActionChip> ActionChips { get; init; } = [];
     public IReadOnlyList<StudioClarifyQuestionSpec> ClarifyQuestions { get; init; } = [];
+    public IReadOnlyList<string> PlanChecklist { get; init; } = [];
     public string? SubmittedSummary { get; init; }
     public string? LimitationNote { get; init; }
     public IReadOnlyList<StudioReferenceImageAttachment> ReferenceImages { get; init; } = [];
@@ -1653,7 +1654,53 @@ public sealed class CustomWidgetStudioSessionStore
                     writer.WriteString("id", step.Id);
                     writer.WriteString("state", step.State.ToString());
                     writer.WriteString("label", step.Label);
+                    if (step.Phase is { } stepPhase)
+                    {
+                        writer.WriteString("phase", stepPhase.ToString());
+                    }
+                    if (step.Kind != StudioProcessStepKind.ToolCall)
+                    {
+                        writer.WriteString("kind", step.Kind.ToString());
+                    }
+                    if (!string.IsNullOrWhiteSpace(step.Detail))
+                    {
+                        string boundedDetail = step.Detail.Length > 1200
+                            ? "…\n" + step.Detail[^1200..]
+                            : step.Detail;
+                        writer.WriteString("detail", boundedDetail);
+                    }
+                    if (step.TargetNodes is { Count: > 0 })
+                    {
+                        writer.WritePropertyName("targets");
+                        writer.WriteStartArray();
+                        int tWritten = 0;
+                        foreach (string t in step.TargetNodes)
+                        {
+                            if (!string.IsNullOrWhiteSpace(t) && tWritten++ < 6)
+                            {
+                                writer.WriteStringValue(t);
+                            }
+                        }
+                        writer.WriteEndArray();
+                    }
+                    if (step.DurationMs > 0)
+                    {
+                        writer.WriteNumber("durationMs", step.DurationMs);
+                    }
                     writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+            if (msg.PlanChecklist.Count > 0)
+            {
+                writer.WritePropertyName("planChecklist");
+                writer.WriteStartArray();
+                foreach (string item in msg.PlanChecklist)
+                {
+                    if (!string.IsNullOrWhiteSpace(item))
+                    {
+                        writer.WriteStringValue(item);
+                    }
                 }
                 writer.WriteEndArray();
             }
@@ -1760,7 +1807,18 @@ public sealed class CustomWidgetStudioSessionStore
             string text = GetStringOrDefault(item, "text");
             List<StudioReferenceImageAttachment> referenceImages =
                 ReadReferenceImagesArray(item, "referenceImages", attachmentsDirectory);
-            if (string.IsNullOrWhiteSpace(text) && referenceImages.Count == 0)
+            List<StudioStreamStepItem> executionSteps = ReadExecutionStepsArray(item);
+            List<StudioClarifyQuestionSpec> clarifyQuestions = ParseClarifyQuestionsFromObject(item, maxQuestions: 4);
+            List<string> planChecklist = ReadStringArray(item, "planChecklist");
+            string? limitationNote = GetOptionalString(item, "limitationNote");
+            string? executionSummary = GetOptionalString(item, "executionSummary");
+            if (string.IsNullOrWhiteSpace(text) &&
+                referenceImages.Count == 0 &&
+                executionSteps.Count == 0 &&
+                clarifyQuestions.Count == 0 &&
+                planChecklist.Count == 0 &&
+                string.IsNullOrWhiteSpace(limitationNote) &&
+                string.IsNullOrWhiteSpace(executionSummary))
             {
                 continue;
             }
@@ -1776,15 +1834,16 @@ public sealed class CustomWidgetStudioSessionStore
                 IsSuperseded = GetBoolOrDefault(item, "isSuperseded"),
                 TargetNodePath = GetOptionalString(item, "targetNodePath"),
                 TargetNodeLabel = GetOptionalString(item, "targetNodeLabel"),
-                ExecutionSummary = GetOptionalString(item, "executionSummary"),
+                ExecutionSummary = executionSummary,
                 ThinkingText = GetOptionalString(item, "thinkingText"),
-                ExecutionSteps = ReadExecutionStepsArray(item),
+                ExecutionSteps = executionSteps,
                 DiffPills = ReadStringArray(item, "diffPills"),
                 Suggestions = ReadStringArray(item, "suggestions"),
                 ActionChips = ReadActionChipsArray(item),
-                ClarifyQuestions = ParseClarifyQuestionsFromObject(item, maxQuestions: 4),
+                ClarifyQuestions = clarifyQuestions,
+                PlanChecklist = planChecklist,
                 SubmittedSummary = GetOptionalString(item, "submittedSummary"),
-                LimitationNote = GetOptionalString(item, "limitationNote"),
+                LimitationNote = limitationNote,
                 ReferenceImages = referenceImages
             });
         }
@@ -2090,10 +2149,27 @@ public sealed class CustomWidgetStudioSessionStore
                 }
 
                 string rawState = GetStringOrDefault(el, "state");
-                StudioStreamStepState state = Enum.TryParse(rawState, ignoreCase: true, out StudioStreamStepState parsedState)
+                StudioStreamStepState state = Enum.TryParse(rawState, ignoreCase: true, out StudioStreamStepState parsedState) && Enum.IsDefined(parsedState)
                     ? parsedState
                     : StudioStreamStepState.Completed;
-                list.Add(new StudioStreamStepItem(id, state, label));
+                StudioProcessPhase? phase = Enum.TryParse(GetOptionalString(el, "phase"), ignoreCase: true, out StudioProcessPhase parsedPhase) && Enum.IsDefined(parsedPhase)
+                    ? parsedPhase
+                    : null;
+                StudioProcessStepKind kind = Enum.TryParse(GetOptionalString(el, "kind"), ignoreCase: true, out StudioProcessStepKind parsedKind) && Enum.IsDefined(parsedKind)
+                    ? parsedKind
+                    : StudioProcessStepKind.ToolCall;
+                string? detail = GetOptionalString(el, "detail");
+                List<string> targets = ReadStringArray(el, "targets");
+                long durationMs = GetInt64OrDefault(el, "durationMs", 0);
+                list.Add(new StudioStreamStepItem(
+                    id,
+                    state,
+                    label,
+                    Phase: phase,
+                    Kind: kind,
+                    Detail: detail,
+                    TargetNodes: targets.Count > 0 ? targets : null,
+                    DurationMs: Math.Max(0, durationMs)));
             }
         }
         return list;

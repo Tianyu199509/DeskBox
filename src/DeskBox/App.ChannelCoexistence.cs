@@ -215,11 +215,77 @@ public partial class App
                 executeOnlyOnce: true);
         }
 
+        EnsureCustomDataRootAccessibleBeforeSettingsLoad(ref dataPaths, isInteractiveLaunch);
+
         _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
             dataPaths,
             DistributionService.CurrentChannel,
             isInteractiveLaunch,
             log: Log);
+    }
+
+    private void EnsureCustomDataRootAccessibleBeforeSettingsLoad(
+        ref DeskBoxDataPathService dataPaths,
+        bool isInteractiveLaunch)
+    {
+        while (dataPaths.IsConfiguredCustomRootUnavailable)
+        {
+            string missingPath = dataPaths.UnavailableCustomRootPath ?? string.Empty;
+            if (!isInteractiveLaunch)
+            {
+                // Silent background logon launch while an encrypted/external volume is still locked:
+                // exit cleanly without overwriting data-root.json or creating blank settings.
+                Log($"[DataRootBootstrap] Configured custom data root '{missingPath}' is unavailable during silent launch; exiting cleanly.");
+                DrainLogQueue();
+                Environment.Exit(0);
+                return;
+            }
+
+            string culture = System.Globalization.CultureInfo.CurrentUICulture.Name;
+            bool isRtl = Models.CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture);
+            string title = global::DeskBox.Services.LocalizationService.TranslateForCulture(culture, "DataRootBootstrap.OfflineTitle");
+            string bodyTemplate = global::DeskBox.Services.LocalizationService.TranslateForCulture(culture, "DataRootBootstrap.OfflineBody");
+            string body = string.Format(System.Globalization.CultureInfo.CurrentCulture, bodyTemplate, missingPath);
+
+            bool retry = SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
+                title,
+                body,
+                yesNo: true,
+                isRtl: isRtl);
+            if (retry)
+            {
+                DeskBoxDataPathService.ResetCurrentInstance();
+                dataPaths = DeskBoxDataPathService.Current;
+                continue;
+            }
+
+            string resetConfirmBody = global::DeskBox.Services.LocalizationService.TranslateForCulture(
+                culture,
+                "DataRootBootstrap.OfflineResetConfirmBody");
+            bool confirmReset = SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
+                title,
+                resetConfirmBody,
+                yesNo: true,
+                isRtl: isRtl);
+            if (!confirmReset)
+            {
+                Log($"[DataRootBootstrap] User chose to exit while custom data root '{missingPath}' remains unavailable.");
+                DrainLogQueue();
+                Environment.Exit(0);
+                return;
+            }
+
+            AppDataRootBootstrapStore.SaveCustomRoot(
+                DistributionService.IsMicrosoftStore,
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                customRootPath: null,
+                legacyCopyRootPath: null);
+            DeskBoxDataPathService.ResetCurrentInstance();
+            dataPaths = DeskBoxDataPathService.Current;
+            Log($"[DataRootBootstrap] User reset unavailable custom data root '{missingPath}' back to default.");
+            break;
+        }
     }
 
     private void ShowPostChannelMigrationNoticeIfNeeded()

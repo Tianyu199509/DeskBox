@@ -11,6 +11,13 @@ using DeskBox.Services;
 
 namespace DeskBox.Services.Studio;
 
+internal sealed record StudioPendingPlanContinuation(
+    string ClarifyMessageId,
+    IReadOnlyList<StudioStreamStepItem> Phase1Steps,
+    IReadOnlyList<string> ConfirmedChecklist,
+    string ReceiptSummary,
+    IReadOnlyList<StudioReferenceImageAttachment>? CarriedReferenceImages = null);
+
 /// <summary>
 /// Owns the mutable session state, revision history, chat transcript, capability pinning,
 /// setting/secret overrides, i18n sync plan cache, and draft persistence for a Custom Widget Studio session.
@@ -134,6 +141,7 @@ internal sealed class StudioSessionController
         }
     }
     internal string? PendingChannelSelectionIdea { get; set; }
+    internal string? SelectedStarterPromptText { get; set; }
     internal string? PendingAgentStageId { get; set; }
     internal string? PendingAgentStageManifest { get; set; }
     internal bool IsCommittingPendingAgentStage { get; set; }
@@ -213,6 +221,7 @@ internal sealed class StudioSessionController
     internal string? InFlightTargetNodeLabel { get; set; }
     internal string InFlightDetectedWidgetName { get; set; } = string.Empty;
     internal AiGenerationStage InFlightStage { get; set; } = AiGenerationStage.Connecting;
+    internal StudioPendingPlanContinuation? ActivePlanContinuation { get; set; }
 
     // ── I18n Queue & Preview Culture ────────────────────────────────────
     internal bool IsLocaleCenterOpen { get; set; }
@@ -746,6 +755,7 @@ internal sealed class StudioSessionController
     {
         _suppressDraftPersistOnExit = false;
         PendingRecoveryDraft = null;
+        ActivePlanContinuation = null;
         WasReconciledExternalOnOpen = false;
         IsExternalImportSession = draft.IsExternalImportSession;
         if (!string.IsNullOrWhiteSpace(draft.SelectedEmoji))
@@ -837,6 +847,7 @@ internal sealed class StudioSessionController
     {
         _suppressDraftPersistOnExit = true;
         PendingRecoveryDraft = null;
+        ActivePlanContinuation = null;
         UncommittedEditCount = 0;
         HasDirtySettingOverrides = false;
         HasDirtyChromeModeOverride = false;
@@ -1318,6 +1329,7 @@ internal sealed class StudioSessionController
         LastFailedLocaleErrors.Clear();
         InFlightTargetNodeLabel = null;
         InFlightDetectedWidgetName = string.Empty;
+        ActivePlanContinuation = null;
         SessionSettingOverrides.Clear();
         SessionSecretOverrides.Clear();
         IsExternalImportSession = false;

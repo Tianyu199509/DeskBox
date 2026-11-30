@@ -42,7 +42,8 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     private static readonly string[] ClickRaiseScopes =
     [
         DynamicClickRaiseScopes.Single,
-        DynamicClickRaiseScopes.Group
+        DynamicClickRaiseScopes.CurrentDisplay,
+        DynamicClickRaiseScopes.AllDisplays
     ];
     private const string ClickRaiseScopeKeyPrefix = "Settings.ClickRaiseScope.";
 
@@ -52,7 +53,7 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     private string[]? _cachedLayerModeNames;
     private string[]? _cachedClickRaiseScopeNames;
     private string _layerMode = WidgetLayerModes.Dynamic;
-    private string _clickRaiseScope = DynamicClickRaiseScopes.Group;
+    private string _clickRaiseScope = DynamicClickRaiseScopes.CurrentDisplay;
     private string _fileOpenMethod = FileOpenMethods.SingleClick;
     private string _showDesktopBehavior = ShowDesktopBehaviors.HideWithWindows;
     private bool _fileItemContextMenuEnabled;

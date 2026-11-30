@@ -19,16 +19,21 @@ internal static class TestOrganizerServices
         FileService fileService,
         Func<string>? desktopPathProvider = null,
         string? recoveryJournalPath = null,
-        DesktopIconPositionService? desktopIconPositions = null)
+        DesktopIconPositionService? desktopIconPositions = null,
+        DesktopAutoOrganizationSuppressionRegistry? suppressionRegistry = null,
+        string? shortcutBackupRootPath = null,
+        Func<string, ShortcutMetadataSnapshot?>? shortcutMetadataReader = null)
     {
         return new OrganizerService(
             settingsService,
             fileService,
             desktopPathProvider,
-            new DesktopAutoOrganizationSuppressionRegistry(
+            suppressionRegistry ?? new DesktopAutoOrganizationSuppressionRegistry(
                 ledgerPath: NewTempStorePath("suppressions")),
             recoveryJournalPath ?? NewTempStorePath("recovery"),
-            desktopIconPositions);
+            desktopIconPositions,
+            shortcutBackupRootPath,
+            shortcutMetadataReader);
     }
 
     private static string NewTempStorePath(string role) => Path.Combine(

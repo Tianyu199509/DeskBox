@@ -30,7 +30,8 @@ public partial class SettingsViewModel
         LocalizationService.LanguageArabic,
         LocalizationService.LanguageBengali,
         LocalizationService.LanguageRussian,
-        SettingsService.LanguageKorean
+        SettingsService.LanguageKorean,
+        SettingsService.LanguageTurkish
     ];
     public string[] AvailableLanguageDisplayNames => _cachedLanguageDisplayNames ??= AvailableLanguages.Select(_localizationService.GetLanguageDisplayName).ToArray();
 

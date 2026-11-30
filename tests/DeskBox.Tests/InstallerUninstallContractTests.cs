@@ -16,7 +16,8 @@ public sealed class InstallerUninstallContractTests
         "arabic",
         "bengali",
         "russian",
-        "korean"
+        "korean",
+        "turkish"
     ];
 
     private static readonly string[] AppDataChoiceMessages =
@@ -559,6 +560,7 @@ public sealed class InstallerUninstallContractTests
     [InlineData("bengali", "bn-BD")]
     [InlineData("russian", "ru-RU")]
     [InlineData("korean", "ko-KR")]
+    [InlineData("turkish", "tr-TR")]
     [InlineData("chinesetraditional", "zh-TW")]
     public void InstallerLanguage_IsPassedToFirstAppLaunch(
         string installerLanguage,

@@ -170,7 +170,9 @@ public sealed class CustomWidgetAiGeneratorService
         AiThinkingMode? thinkingOverride = null,
         string? runtimeTraceSummary = null,
         IReadOnlyList<string>? sessionCapabilityPackIds = null,
-        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null) =>
+        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
+        bool requirePlanConfirmation = false,
+        IReadOnlyList<StudioStreamStepItem>? seedSteps = null) =>
         _turnOrchestrator.RunStudioTurnAsync(
             providerId,
             userMessage,
@@ -195,7 +197,9 @@ public sealed class CustomWidgetAiGeneratorService
             thinkingOverride,
             runtimeTraceSummary,
             sessionCapabilityPackIds,
-            referenceImages);
+            referenceImages,
+            requirePlanConfirmation,
+            seedSteps);
 
     public Task<WidgetIncrementalI18nBatchResult> RunIncrementalI18nQueueAsync(
         string providerId,

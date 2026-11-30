@@ -114,6 +114,8 @@ public sealed class CustomWidgetScriptExecutionInput
     public double? IdleSecondsOverride { get; init; }
     public string? CultureName { get; init; }
     public string? WidgetId { get; init; }
+    public int? WindowWidth { get; init; }
+    public int? WindowHeight { get; init; }
     public IReadOnlyList<string>? ClockZones { get; init; }
     public CustomWidgetSystemMetricsSnapshot? SystemMetrics { get; init; }
     public CustomWidgetDeviceStateSnapshot? DeviceState { get; init; }
@@ -1097,6 +1099,14 @@ public static partial class CustomWidgetScriptEngine
         writer.WriteString("locale", locale);
         writer.WriteBoolean("isPreview", input.IsPreview);
         writer.WriteBoolean("ambientPlaying", input.IsAmbientPlaying);
+        if (input.WindowWidth is int winW && winW > 0)
+        {
+            writer.WriteNumber("windowWidth", winW);
+        }
+        if (input.WindowHeight is int winH && winH > 0)
+        {
+            writer.WriteNumber("windowHeight", winH);
+        }
 
         if ((envFlags & CustomWidgetScriptEnvFlags.IdleSeconds) != 0)
         {

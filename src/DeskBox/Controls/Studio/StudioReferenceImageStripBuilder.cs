@@ -1202,12 +1202,36 @@ internal static class StudioReferenceImageStripBuilder
             return;
         }
 
-        IReadOnlyList<string> pickedPaths = await NativeFileOpenDialog.PickFilesOutOfProcessAsync(
-            shell.WindowHandle,
-            defaultFolder: null,
-            fileTypeFilters: SupportedPickerFileExtensions,
-            allowMultiSelect: remaining > 1,
-            noDereferenceLinks: false);
+        if (shell.IsDialogOpen || shell.WindowHandle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        IReadOnlyList<string> pickedPaths;
+        shell.IsDialogOpen = true;
+        try
+        {
+            if (remaining > 1)
+            {
+                pickedPaths = await FileOpenPickerService.PickMultipleFilesAsync(
+                    shell.WindowHandle,
+                    SupportedPickerFileExtensions,
+                    Microsoft.Windows.Storage.Pickers.PickerLocationId.PicturesLibrary);
+            }
+            else
+            {
+                string? single = await FileOpenPickerService.PickSingleFileAsync(
+                    shell.WindowHandle,
+                    SupportedPickerFileExtensions,
+                    Microsoft.Windows.Storage.Pickers.PickerLocationId.PicturesLibrary);
+                pickedPaths = !string.IsNullOrWhiteSpace(single) ? [single] : [];
+            }
+        }
+        finally
+        {
+            shell.IsDialogOpen = false;
+        }
+
         if (pickedPaths.Count == 0 || shell.IsClosed)
         {
             return;
@@ -1357,9 +1381,19 @@ internal static class StudioReferenceImageStripBuilder
             }
         }
 
-        card.DragEnter += (_, _) => cachedDragHasImage = null;
+        int dragEpoch = 0;
+        Task<bool>? pendingImageProbeTask = null;
+
+        card.DragEnter += (_, _) =>
+        {
+            dragEpoch++;
+            pendingImageProbeTask = null;
+            cachedDragHasImage = null;
+        };
         card.DragLeave += (_, _) =>
         {
+            dragEpoch++;
+            pendingImageProbeTask = null;
             cachedDragHasImage = null;
             ApplyDragHighlight(false);
         };
@@ -1394,13 +1428,17 @@ internal static class StudioReferenceImageStripBuilder
                 return;
             }
 
+            int capturedEpoch = dragEpoch;
             DragOperationDeferral deferral = e.GetDeferral();
             try
             {
-                IReadOnlyList<IStorageItem> items = await dataView.GetStorageItemsAsync();
-                bool hasSupportedImage = items.Any(static item =>
-                    StudioImageAttachmentProcessor.IsSupportedImageFilePath(item.Name) ||
-                    (!string.IsNullOrWhiteSpace(item.Path) && StudioImageAttachmentProcessor.IsSupportedImageFilePath(item.Path)));
+                Task<bool> probeTask = pendingImageProbeTask ??= ProbeHasSupportedImageAsync(dataView);
+                bool hasSupportedImage = await probeTask;
+                if (capturedEpoch != dragEpoch || shell.IsClosed)
+                {
+                    return;
+                }
+
                 cachedDragHasImage = hasSupportedImage;
                 if (hasSupportedImage)
                 {
@@ -1413,17 +1451,26 @@ internal static class StudioReferenceImageStripBuilder
             }
             catch
             {
-                cachedDragHasImage = false;
-                ApplyDragHighlight(false);
+                if (capturedEpoch == dragEpoch)
+                {
+                    cachedDragHasImage = false;
+                    ApplyDragHighlight(false);
+                }
             }
             finally
             {
+                if (capturedEpoch == dragEpoch)
+                {
+                    pendingImageProbeTask = null;
+                }
                 deferral.Complete();
             }
         };
 
         card.Drop += async (_, e) =>
         {
+            dragEpoch++;
+            pendingImageProbeTask = null;
             cachedDragHasImage = null;
             ApplyDragHighlight(false);
             if (shell.IsDialogOpen || shell.IsClosed || shell.Session.IsI18nQueueRunning || !DeskBoxDragData.HasDroppedFiles(e.DataView))
@@ -1431,6 +1478,15 @@ internal static class StudioReferenceImageStripBuilder
                 return;
             }
 
+            bool knownNonImageInternal = DeskBoxDragData.IsInternalFileDrag(e.DataView) &&
+                !DeskBoxDragData.GetInternalDroppedFiles(e.DataView)
+                    .Any(static f => StudioImageAttachmentProcessor.IsSupportedImageFilePath(f.Path));
+            if (knownNonImageInternal)
+            {
+                return;
+            }
+
+            e.Handled = true;
             DataPackageOperation allowedOps = e.AllowedOperations;
             DragOperationDeferral deferral = e.GetDeferral();
             try
@@ -1442,10 +1498,10 @@ internal static class StudioReferenceImageStripBuilder
                     .ToArray();
                 if (imagePaths.Length == 0)
                 {
+                    e.AcceptedOperation = DataPackageOperation.None;
                     return;
                 }
 
-                e.Handled = true;
                 e.AcceptedOperation = DeskBoxDragData.GetFileAssociationDropCompletionOperation(
                     e.DataView,
                     allowedOps,
@@ -1454,6 +1510,7 @@ internal static class StudioReferenceImageStripBuilder
             }
             catch (Exception ex)
             {
+                e.AcceptedOperation = DataPackageOperation.None;
                 shell.HostBridge.Log($"[CustomWidgetStudio] Composer image drop failed: {ex.Message}");
             }
             finally
@@ -1461,6 +1518,14 @@ internal static class StudioReferenceImageStripBuilder
                 deferral.Complete();
             }
         };
+    }
+
+    private static async Task<bool> ProbeHasSupportedImageAsync(DataPackageView dataView)
+    {
+        IReadOnlyList<IStorageItem> items = await dataView.GetStorageItemsAsync();
+        return items.Any(static item =>
+            StudioImageAttachmentProcessor.IsSupportedImageFilePath(item.Name) ||
+            (!string.IsNullOrWhiteSpace(item.Path) && StudioImageAttachmentProcessor.IsSupportedImageFilePath(item.Path)));
     }
 
     private static void AcceptImageDragOver(

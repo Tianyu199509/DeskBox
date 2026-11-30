@@ -7,7 +7,7 @@
   python scripts/check_ai_widget_localization.py --apply-cleanup # 执行 P0 资源清理（幂等）
 
 检查项：
-  1. 13 个 Strings/*.json 的 key 集合是否完全一致；
+  1. 14 个 Strings/*.json 的 key 集合是否完全一致；
   2. 面向用户的重点前缀在非中文语种中是否仍回退为 en-US 原文；
   3. 已删除的旧引导词条 / 已改名的 key 是否残留。
 """
@@ -71,6 +71,7 @@ STAGE_COPY = {
     "hi-IN": {"CustomWidget.Workshop.AgentStage.Notice": "बाह्य टूल से {0} परिवर्तन पुष्टि के लिए लंबित हैं; डेस्कटॉप अपरिवर्तित है।", "CustomWidget.Workshop.AgentStage.ViewButton": "पूर्वावलोकन"},
     "bn-BD": {"CustomWidget.Workshop.AgentStage.Notice": "বাহ্যিক টুল থেকে {0} টি পরিবর্তন নিশ্চিতকরণের অপেক্ষায় আছে; ডেস্কটপ অপরিবর্তিত।", "CustomWidget.Workshop.AgentStage.ViewButton": "পূর্বরূপ"},
     "ar-SA": {"CustomWidget.Workshop.AgentStage.Notice": "هناك {0} تغيير(ات) بانتظار التأكيد من أداة خارجية؛ سطح المكتب لم يتغير.", "CustomWidget.Workshop.AgentStage.ViewButton": "معاينة"},
+    "tr-TR": {"CustomWidget.Workshop.AgentStage.Notice": "Harici bir araçtan bekleyen {0} değişiklik var; masaüstü değiştirilmedi.", "CustomWidget.Workshop.AgentStage.ViewButton": "Önizleme"},
 }
 
 # P2 GUI 闭环：待确认提示条的「忽略」、预览态说明、提交失败兜底、修订来源标签。
@@ -88,6 +89,7 @@ STAGE_EXTRA = {
     "hi-IN": ("अनदेखा करें", "यह बाह्य टूल का लंबित परिवर्तन है; डेस्कटॉप अपरिवर्तित है। «डेस्कटॉप पर रखें» चुनने पर ही लागू होगा।", "कमिट विफल; लंबित परिवर्तन सुरक्षित है और दोबारा प्रयास किया जा सकता है।", "बाह्य टूल (लंबित)"),
     "bn-BD": ("উপেক্ষা করুন", "এটি বাহ্যিক টুলের অপেক্ষমাণ পরিবর্তন; ডেস্কটপ অপরিবর্তিত। «ডেস্কটপে রাখুন» বেছে নিলেই কার্যকর হবে।", "কমিট ব্যর্থ; অপেক্ষমাণ পরিবর্তন সংরক্ষিত আছে, আবার চেষ্টা করা যাবে।", "বাহ্যিক টুল (অপেক্ষমাণ)"),
     "ar-SA": ("تجاهل", "هذا تغيير معلق من أداة خارجية؛ سطح المكتب لم يتغير. لن يُطبَّق إلا بعد اختيار «وضع على سطح المكتب».", "فشل التأكيد؛ لا يزال التغيير المعلق محفوظًا ويمكن إعادة المحاولة.", "أداة خارجية (معلق)"),
+    "tr-TR": ("Yoksay", "Bu, harici bir araçtan gelen bekleyen bir değişikliktir; masaüstü değiştirilmedi. Yalnızca Masaüstüne Yerleştir'i seçtikten sonra geçerli olur.", "Uygulama başarısız oldu; bekleyen değişiklik korundu ve yeniden denenebilir.", "Harici araç (beklemede)"),
 }
 STAGE_EXTRA_COPY = {
     lang: {
@@ -106,7 +108,7 @@ TECH_HEADER = {
     "ja-JP": "技術的な詳細", "ko-KR": "기술 세부 정보", "de-DE": "Technische Details",
     "fr-FR": "Détails techniques", "es-ES": "Detalles técnicos", "ru-RU": "Технические подробности",
     "pt-BR": "Detalhes técnicos", "hi-IN": "तकनीकी विवरण", "bn-BD": "প্রযুক্তিগত বিবরণ",
-    "ar-SA": "التفاصيل التقنية",
+    "ar-SA": "التفاصيل التقنية", "tr-TR": "Teknik ayrıntılar",
 }
 
 EXTRA_COPY = {
@@ -142,6 +144,7 @@ VALUE_FIXES = {
     "hi-IN": {"CustomWidget.Workshop.Upsell.Button": "मॉडल सेवा कॉन्फ़िगर करें"},
     "bn-BD": {"CustomWidget.Workshop.Upsell.Button": "মডেল পরিষেবা কনফিগার করুন"},
     "ar-SA": {"CustomWidget.Workshop.Upsell.Button": "إعداد خدمة النماذج"},
+    "tr-TR": {"CustomWidget.Workshop.Upsell.Button": "Model hizmetini yapılandır"},
 }
 
 # P2：工具说明必须与「默认暂存、确认后提交」的新行为一致
@@ -159,6 +162,7 @@ UPSERT_COPY = {
     "hi-IN": "कस्टम विजेट को जाँचें और स्टेज करें (डेस्कटॉप अपरिवर्तित); पुष्टि के बाद कमिट करें",
     "bn-BD": "কাস্টম উইজেট যাচাই ও স্টেজ করুন (ডেস্কটপ অপরিবর্তিত); নিশ্চিত হলে কমিট করুন",
     "ar-SA": "التحقق من الأداة المخصصة وإعدادها مؤقتًا (سطح المكتب دون تغيير افتراضيًا)؛ التأكيد بعد موافقة المستخدم مع الحفاظ على البيانات",
+    "tr-TR": "Özel paneli doğrular ve hazırlar; varsayılan olarak masaüstü değişmez. Kullanıcı onayından sonra verileri koruyarak uygular",
 }
 
 # 首次选择弹窗：把实现层命名改为用户语言（P1 渐进披露的第一步）
@@ -188,6 +192,7 @@ USER_FRIENDLY = {
     "hi-IN": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "मेरा मॉडल सेवा", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "स्थानीय कोडिंग टूल", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "मुफ़्त वेब AI"},
     "bn-BD": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "আমার মডেল পরিষেবা", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "স্থানীয় কোডিং টুল", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "বিনামূল্যে ওয়েব AI"},
     "ar-SA": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "خدمة النماذج الخاصة بي", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "أداة برمجة محلية", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "ذكاء اصطناعي عبر الويب مجانًا"},
+    "tr-TR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Kendi model hizmetim", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Yerel kodlama aracı", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "Ücretsiz web yapay zekâsı"},
 }
 
 KEY_LINE = re.compile(r'^\s*"([^"]+)"\s*:')
@@ -297,7 +302,7 @@ def check(allow_fallback: int = 0) -> int:
     if fallback > allow_fallback:
         problems.append(
             f"重点前缀英文回退 {fallback}/{total} 超过上限 {allow_fallback}："
-            "新增面向用户的 key 时必须同时补齐 10 个非中英语种；仅紧急情况可用 --allow-fallback 放宽"
+            "新增面向用户的 key 时必须同时补齐 11 个非中英语种；仅紧急情况可用 --allow-fallback 放宽"
         )
     for p in problems:
         print("  [FAIL]", p)

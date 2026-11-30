@@ -40,11 +40,14 @@ public static class InfoTip
     public static readonly DependencyProperty BodyKeyProperty =
         RegisterAttachedSafe("BodyKey", typeof(string), typeof(InfoTip), OnKeyChanged);
 
+    public static readonly DependencyProperty BodyAppendixProperty =
+        RegisterAttachedSafe("BodyAppendix", typeof(string), typeof(InfoTip), null);
+
     private static DependencyProperty RegisterAttachedSafe(
         string name,
         Type propertyType,
         Type ownerType,
-        PropertyChangedCallback callback)
+        PropertyChangedCallback? callback)
     {
         try
         {
@@ -78,6 +81,16 @@ public static class InfoTip
     public static void SetBodyKey(DependencyObject obj, string? value)
     {
         obj.SetValue(BodyKeyProperty, value);
+    }
+
+    public static string? GetBodyAppendix(DependencyObject obj)
+    {
+        return (string?)obj.GetValue(BodyAppendixProperty);
+    }
+
+    public static void SetBodyAppendix(DependencyObject obj, string? value)
+    {
+        obj.SetValue(BodyAppendixProperty, value);
     }
 
     private static void OnKeyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -177,14 +190,82 @@ public static class InfoTip
             header.Style = headerStyle;
         }
 
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6
-        };
+        var panel = new InfoTipHeaderPanel();
         panel.Children.Add(header);
-        panel.Children.Add(CreateAnchorButton(titleKey, bodyKey));
+        Button anchor = CreateAnchorButton(titleKey, bodyKey);
+        anchor.Tag = card;
+        panel.Children.Add(anchor);
         return panel;
+    }
+
+    /// <summary>
+    /// Two-child header panel (wrapping title TextBlock + "?" badge Button).
+    /// Unlike a horizontal StackPanel — which measures children with infinite
+    /// width and breaks TextWrapping.Wrap on long localized headers — this panel
+    /// reserves the badge width first, constrains the TextBlock to the remaining
+    /// card column width so multi-language titles wrap cleanly, and still hugs
+    /// the "?" badge directly beside short single-line titles.
+    /// </summary>
+    private sealed partial class InfoTipHeaderPanel : Panel
+    {
+        private const double Spacing = 6.0;
+
+        protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
+        {
+            if (Children.Count < 2)
+            {
+                return default;
+            }
+
+            UIElement textChild = Children[0];
+            UIElement badgeChild = Children[1];
+
+            badgeChild.Measure(new Windows.Foundation.Size(double.PositiveInfinity, availableSize.Height));
+            Windows.Foundation.Size badgeSize = badgeChild.DesiredSize;
+
+            double maxTextWidth = double.IsInfinity(availableSize.Width)
+                ? double.PositiveInfinity
+                : Math.Max(0, availableSize.Width - badgeSize.Width - Spacing);
+
+            textChild.Measure(new Windows.Foundation.Size(maxTextWidth, availableSize.Height));
+            Windows.Foundation.Size textSize = textChild.DesiredSize;
+
+            double totalWidth = textSize.Width > 0
+                ? textSize.Width + Spacing + badgeSize.Width
+                : badgeSize.Width;
+            if (!double.IsInfinity(availableSize.Width))
+            {
+                totalWidth = Math.Min(availableSize.Width, Math.Ceiling(totalWidth * 64.0) / 64.0);
+            }
+
+            return new Windows.Foundation.Size(totalWidth, Math.Max(textSize.Height, badgeSize.Height));
+        }
+
+        protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size finalSize)
+        {
+            if (Children.Count < 2)
+            {
+                return finalSize;
+            }
+
+            UIElement textChild = Children[0];
+            UIElement badgeChild = Children[1];
+
+            Windows.Foundation.Size badgeSize = badgeChild.DesiredSize;
+            Windows.Foundation.Size textSize = textChild.DesiredSize;
+            double maxTextWidth = Math.Max(0, finalSize.Width - badgeSize.Width - Spacing);
+            double actualTextWidth = Math.Min(textSize.Width, maxTextWidth);
+            double textY = Math.Max(0, (finalSize.Height - textSize.Height) / 2.0);
+            textChild.Arrange(new Windows.Foundation.Rect(0, textY, actualTextWidth, textSize.Height));
+
+            double badgeX = actualTextWidth > 0 ? actualTextWidth + Spacing : 0;
+            double firstLineHeight = Math.Min(textSize.Height, Math.Max(badgeSize.Height, 20.0));
+            double badgeY = textSize.Height > badgeSize.Height * 1.6
+                ? Math.Max(0, (firstLineHeight - badgeSize.Height) / 2.0)
+                : Math.Max(0, (finalSize.Height - badgeSize.Height) / 2.0);
+            badgeChild.Arrange(new Windows.Foundation.Rect(badgeX, badgeY, badgeSize.Width, badgeSize.Height));
+            return finalSize;
+        }
     }
 
     /// <summary>
@@ -248,7 +329,17 @@ public static class InfoTip
         s_sharedTitleBlock.Visibility = string.IsNullOrEmpty(s_sharedTitleBlock.Text)
             ? Visibility.Collapsed
             : Visibility.Visible;
-        FillBody(s_sharedBodyHost!, string.IsNullOrWhiteSpace(bodyKey) ? string.Empty : Localized.T(bodyKey!));
+        string bodyText = string.IsNullOrWhiteSpace(bodyKey) ? string.Empty : Localized.T(bodyKey!);
+        string? appendix = GetBodyAppendix(button)
+            ?? (button.Tag is DependencyObject owner ? GetBodyAppendix(owner) : null);
+        if (!string.IsNullOrWhiteSpace(appendix))
+        {
+            bodyText = string.IsNullOrWhiteSpace(bodyText)
+                ? appendix
+                : $"{bodyText}\n\n{appendix}";
+        }
+
+        FillBody(s_sharedBodyHost!, bodyText);
 
         // Reset per show: anchors can live in different windows/roots, and a
         // stale XamlRoot or startup-pinned PopupRoot theme would break ShowAt

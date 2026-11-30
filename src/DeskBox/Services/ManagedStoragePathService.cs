@@ -376,16 +376,24 @@ internal static class ManagedStoragePathService
 
         if (!string.IsNullOrWhiteSpace(userProfilePath))
         {
-            string storeAppData = Path.Combine(
+            string storeRoot = Path.Combine(
+                userProfilePath,
+                DeskBoxDataPathService.StoreDurableRootDirectoryName);
+            string storeRecoveryRoot = Path.Combine(
+                userProfilePath,
+                DeskBoxDataPathService.StoreDurableRecoveryDirectoryName);
+            string legacyStoreAppData = Path.Combine(
                 userProfilePath,
                 "DeskBox",
-                DeskBoxDataPathService.StoreDurableSubdirectoryName);
-            string storeRecovery = Path.Combine(
+                DeskBoxDataPathService.LegacyStoreDurableSubdirectoryName);
+            string legacyStoreRecovery = Path.Combine(
                 userProfilePath,
                 "DeskBox",
-                DeskBoxDataPathService.StoreDurableRecoverySubdirectoryName);
-            if (IsSameOrAncestorOf(storeAppData, trimmed) ||
-                IsSameOrAncestorOf(storeRecovery, trimmed))
+                DeskBoxDataPathService.LegacyStoreDurableRecoverySubdirectoryName);
+            if (IsSameOrAncestorOf(storeRoot, trimmed) ||
+                IsSameOrAncestorOf(storeRecoveryRoot, trimmed) ||
+                IsSameOrAncestorOf(legacyStoreAppData, trimmed) ||
+                IsSameOrAncestorOf(legacyStoreRecovery, trimmed))
             {
                 return new ManagedStorageRootValidationResult(
                     ManagedStorageRootValidationProblem.SystemOrProfileRoot,

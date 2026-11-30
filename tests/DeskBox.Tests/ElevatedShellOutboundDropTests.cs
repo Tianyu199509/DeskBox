@@ -23,6 +23,7 @@ public sealed class ElevatedShellOutboundDropTests
         "ko-KR",
         "pt-BR",
         "ru-RU",
+        "tr-TR",
         "zh-CN",
         "zh-TW",
     ];

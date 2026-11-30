@@ -83,4 +83,65 @@ public sealed class BeddingLeakConfirmationPolicyTests
 
         Assert.True(confirmed);
     }
+
+    [Fact]
+    public void IsVisuallyInsignificantWindow_IgnoresZeroSizedAndClickThroughLayeredOverlays()
+    {
+        const int transparentBit = 0x00000020;
+        const int layeredBit = 0x00080000;
+
+        Assert.True(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(
+            0, 0, 0, transparentBit, layeredBit));
+        Assert.True(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(
+            1920, 0, 0, transparentBit, layeredBit));
+        Assert.True(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(
+            1920, 1080, transparentBit | layeredBit, transparentBit, layeredBit));
+
+        // Normal layered or transparent-only windows with real bounds still count.
+        Assert.False(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(
+            1920, 1080, layeredBit, transparentBit, layeredBit));
+        Assert.False(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(
+            800, 600, 0, transparentBit, layeredBit));
+    }
+
+    [Fact]
+    public void RecordRepairAttempt_ThrottlesRepeatedRepairsForSameWitnessWithBackoff()
+    {
+        long now = 10_000;
+        var tracking = BeddingLeakConfirmationPolicy.RecordRepairAttempt(
+            BeddingLeakConfirmationPolicy.LeakTracking.Empty,
+            WitnessA,
+            now);
+
+        Assert.False(BeddingLeakConfirmationPolicy.IsRepairThrottled(tracking, WitnessA, now + 1));
+
+        tracking = BeddingLeakConfirmationPolicy.RecordRepairAttempt(tracking, WitnessA, now + 5_000);
+        Assert.True(BeddingLeakConfirmationPolicy.IsRepairThrottled(tracking, WitnessA, now + 20_000));
+        Assert.False(BeddingLeakConfirmationPolicy.IsRepairThrottled(tracking, WitnessA, now + 40_000));
+        Assert.False(BeddingLeakConfirmationPolicy.IsRepairThrottled(tracking, WitnessB, now + 20_000));
+    }
+
+    [Fact]
+    public void ClearPendingObservation_PreservesRepairBackoff_AndUnrebeddableWitnessAppliesLongCooldown()
+    {
+        long now = 50_000;
+        var tracking = BeddingLeakConfirmationPolicy.RecordRepairAttempt(
+            BeddingLeakConfirmationPolicy.LeakTracking.Empty,
+            WitnessA,
+            now);
+        tracking = BeddingLeakConfirmationPolicy.RecordRepairAttempt(tracking, WitnessA, now + 1_000);
+        var (observed, _) = BeddingLeakConfirmationPolicy.Observe(tracking, WitnessA, requiredConfirmations: 2);
+
+        var cleared = BeddingLeakConfirmationPolicy.ClearPendingObservation(observed);
+        Assert.Equal(IntPtr.Zero, cleared.LastWitness);
+        Assert.Equal(0, cleared.Confirmations);
+        Assert.True(BeddingLeakConfirmationPolicy.IsRepairThrottled(cleared, WitnessA, now + 15_000));
+
+        var unrebeddable = BeddingLeakConfirmationPolicy.RecordUnrebeddableWitness(cleared, WitnessA, now + 2_000);
+        Assert.True(BeddingLeakConfirmationPolicy.IsRepairThrottled(unrebeddable, WitnessA, now + 2_000 + 5 * 60_000));
+        Assert.False(BeddingLeakConfirmationPolicy.IsRepairThrottled(
+            unrebeddable,
+            WitnessA,
+            now + 2_000 + BeddingLeakConfirmationPolicy.UnrebeddableWitnessCooldownMs));
+    }
 }

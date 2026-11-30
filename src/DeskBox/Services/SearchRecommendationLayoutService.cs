@@ -714,7 +714,11 @@ public sealed partial class SearchRecommendationLayoutService
         return createdFolderId;
     }
 
-    public bool ReorderInsideFolder(string folderId, string draggedAppKey, int targetIndex)
+    public bool ReorderInsideFolder(
+        string folderId,
+        string draggedAppKey,
+        int targetIndex,
+        IReadOnlyList<string>? currentVisibleAppKeys = null)
     {
         if (string.IsNullOrWhiteSpace(folderId) || string.IsNullOrWhiteSpace(draggedAppKey))
         {
@@ -724,10 +728,22 @@ public sealed partial class SearchRecommendationLayoutService
         bool changed = false;
         lock (_gate)
         {
+            if (currentVisibleAppKeys is { Count: > 0 })
+            {
+                MaterializeVisibleOrderUnderLock(currentVisibleAppKeys);
+                PruneInvisibleTopLevelNodesUnderLock(currentVisibleAppKeys);
+            }
+
             PersistedLayoutNode? folder = FindFolderNodeUnderLock(folderId);
             if (folder is null)
             {
                 return false;
+            }
+
+            if (currentVisibleAppKeys is not { Count: > 0 } && folder.FolderAppKeys.Count > 1)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                folder.FolderAppKeys.RemoveAll(k => string.IsNullOrWhiteSpace(k) || !seen.Add(k));
             }
 
             int currentIndex = folder.FolderAppKeys.FindIndex(
@@ -781,6 +797,7 @@ public sealed partial class SearchRecommendationLayoutService
         lock (_gate)
         {
             MaterializeVisibleOrderUnderLock(currentVisibleAppKeys);
+            PruneInvisibleTopLevelNodesUnderLock(currentVisibleAppKeys);
 
             int folderIndex = _data.Entries.FindIndex(node =>
                 string.Equals(node.Kind, EntryKindFolder, StringComparison.OrdinalIgnoreCase) &&
@@ -856,6 +873,7 @@ public sealed partial class SearchRecommendationLayoutService
         lock (_gate)
         {
             MaterializeVisibleOrderUnderLock(currentVisibleAppKeys);
+            PruneInvisibleTopLevelNodesUnderLock(currentVisibleAppKeys);
 
             int folderIndex = _data.Entries.FindIndex(node =>
                 string.Equals(node.Kind, EntryKindFolder, StringComparison.OrdinalIgnoreCase) &&

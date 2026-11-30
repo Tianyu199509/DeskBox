@@ -137,6 +137,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
             if (current is Border border)
             {
+                ForgetMountedDropZone(border);
                 Enqueue(border.Child);
             }
             else if (current is ContentControl cc)

@@ -523,6 +523,12 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        VerticalAlignment="Center"/>
                         </Border>
+                        <Button x:Name="ClosePopupButton"
+                                svc:Localized.AutomationNameKey="Common.Close"
+                                Style="{StaticResource ClearInputButtonStyle}"
+                                Click="ClosePopupButton_Click">
+                            <FontIcon Glyph="&#xE8BB;" FontSize="10"/>
+                        </Button>
                     </StackPanel>
                 </Grid>
             </Border>

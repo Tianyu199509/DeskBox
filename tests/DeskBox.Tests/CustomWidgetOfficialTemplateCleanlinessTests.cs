@@ -167,7 +167,7 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
             Assert.Equal(CustomWidgetOriginKinds.Official, stampedParsed.Manifest!.Origin);
 
             CustomWidgetLocaleCatalog locales = bundle.Locales!;
-            Assert.Equal(13, locales.Locales.Count);
+            Assert.Equal(14, locales.Locales.Count);
             Assert.NotNull(locales.Meta);
 
             string baseLocaleCode = locales.Meta!.BaseLocale;

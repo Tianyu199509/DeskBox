@@ -715,4 +715,43 @@ public sealed class FileOpenEcosystemHardeningTests
             _ => false
         };
     }
+
+    [Fact]
+    public void HasEnforceRedirectionTrustFlag_AndSelectOpenDispatchMode_HandlesRedirectionTrust()
+    {
+        Assert.False(Win32Helper.HasEnforceRedirectionTrustFlag(0));
+        Assert.True(Win32Helper.HasEnforceRedirectionTrustFlag(1));
+        Assert.True(Win32Helper.HasEnforceRedirectionTrustFlag(0b11));
+
+        // When RedirectionGuard or MSIX packaging is active, local .lnk shortcuts
+        // and local executables must delegate through Explorer (ShellDispatch)
+        // instead of local ShellExecuteEx (which triggers Win32 448 on junctions).
+        Assert.Equal(
+            OpenItemDispatchMode.ShellDispatch,
+            FileService.SelectOpenDispatchMode(
+                isShellLinkShortcut: true,
+                targetKind: ShortcutTargetKind.LocalFileSystem,
+                pathToOpen: @"C:\Tools\app.lnk",
+                isProcessElevated: false,
+                isPackagedProcess: false,
+                isRedirectionTrustEnforced: true));
+        Assert.Equal(
+            OpenItemDispatchMode.ShellDispatch,
+            FileService.SelectOpenDispatchMode(
+                isShellLinkShortcut: true,
+                targetKind: ShortcutTargetKind.LocalFileSystem,
+                pathToOpen: @"C:\Tools\app.lnk",
+                isProcessElevated: false,
+                isPackagedProcess: true,
+                isRedirectionTrustEnforced: false));
+        Assert.Equal(
+            OpenItemDispatchMode.ShellDispatch,
+            FileService.SelectOpenDispatchMode(
+                isShellLinkShortcut: false,
+                targetKind: ShortcutTargetKind.LocalFileSystem,
+                pathToOpen: @"C:\Tools\portable.exe",
+                isProcessElevated: false,
+                isPackagedProcess: false,
+                isRedirectionTrustEnforced: true));
+    }
 }

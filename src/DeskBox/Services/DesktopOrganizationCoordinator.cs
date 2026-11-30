@@ -345,15 +345,7 @@ public sealed class DesktopOrganizationCoordinator
                         rule.TargetWidgetId,
                         target.WidgetId,
                         StringComparison.Ordinal));
-                if (!string.IsNullOrWhiteSpace(effectiveDirectoryPath))
-                {
-                    TryDeleteEmptyDirectory(effectiveDirectoryPath);
-                }
-                if (!string.IsNullOrWhiteSpace(target.DirectoryPath) &&
-                    !string.Equals(target.DirectoryPath, effectiveDirectoryPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    TryDeleteEmptyDirectory(target.DirectoryPath);
-                }
+                TryDeleteCreatedTargetDirectoryIfEmpty(target);
             }
             else
             {
@@ -484,7 +476,12 @@ public sealed class DesktopOrganizationCoordinator
         return WidgetScreenCatalog.FindScreenForPoint(screens, cursor) ?? screens.FirstOrDefault();
     }
 
-    private static void TryDeleteEmptyDirectory(string path)
+    internal static bool TryDeleteCreatedTargetDirectoryIfEmpty(OrganizationHistoryTarget target) =>
+        target.DirectoryWasCreated &&
+        !string.IsNullOrWhiteSpace(target.DirectoryPath) &&
+        TryDeleteEmptyDirectory(target.DirectoryPath);
+
+    private static bool TryDeleteEmptyDirectory(string path)
     {
         try
         {
@@ -493,11 +490,14 @@ public sealed class DesktopOrganizationCoordinator
                 !Directory.EnumerateFileSystemEntries(path).Any())
             {
                 Directory.Delete(path);
+                return true;
             }
         }
         catch
         {
         }
+
+        return false;
     }
 
     private const uint SpiGetWorkArea = 0x0030;

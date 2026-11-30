@@ -1861,6 +1861,19 @@ public sealed partial class WidgetManager
             adapter => adapter.AddExternalItemAsync(title, dueDate, priority, explicitItemId),
             result => result);
 
+    internal async Task<string?> TryAttachLinkedFileToLiveTodoAsync(string widgetId, string filePath)
+    {
+        (bool Ok, string? ItemId)? outcome = await RunLiveTodoMutationOnUiAsync<(bool Ok, string? ItemId)>(
+            widgetId,
+            async adapter =>
+            {
+                string? id = await adapter.ViewModel.AddExternalLinkedFileItemAsync(filePath);
+                return (!string.IsNullOrEmpty(id), id);
+            },
+            result => result.Ok);
+        return outcome?.ItemId;
+    }
+
     internal Task<bool?> TryToggleExternalTodoItemAsync(string widgetId, string itemId) =>
         RunLiveTodoMutationOnUiAsync(
             widgetId,
@@ -1960,6 +1973,17 @@ public sealed partial class WidgetManager
             {
                 return 0;
             }
+        }
+
+        int? liveCreatedCount = await RunLiveTodoMutationOnUiAsync(
+            todoConfig.Id,
+            adapter => adapter.ViewModel.ImportQuickCaptureItemsAsync(
+                validItems,
+                applyActiveFilterContext: false),
+            count => count > 0);
+        if (liveCreatedCount.HasValue)
+        {
+            return liveCreatedCount.Value;
         }
 
         var store = new TodoWidgetStore(todoConfig.Id);

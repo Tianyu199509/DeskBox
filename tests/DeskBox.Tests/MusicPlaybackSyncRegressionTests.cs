@@ -633,6 +633,36 @@ public sealed class MusicPlaybackSyncRegressionTests
             extrapolatedPosition: TimeSpan.FromSeconds(41),
             isSeeking: false,
             liveTimeline: null));
+
+        // Minimized player leaves Position=40s and PositionUpdatedUtc=20s ago while local clock is at 60s:
+        // extrapolated live position matches 60s, so probe must NOT unnecessarily escalate & reset.
+        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        var staleTuplePlaying = new MusicTimelineSnapshot(
+            TimeSpan.FromSeconds(40),
+            TimeSpan.FromMinutes(3),
+            nowUtc.AddSeconds(-20),
+            PlaybackRate: 1.0,
+            MusicPlaybackState.Playing);
+        Assert.False(MusicWidgetViewModel.ShouldEscalateTimelineProbeToFullReconcile(
+            hasCurrentMediaInfo: true,
+            currentPlaybackState: MusicPlaybackState.Playing,
+            resolvedLivePlaybackState: MusicPlaybackState.Playing,
+            currentEffectiveDuration: TimeSpan.FromMinutes(3),
+            extrapolatedPosition: TimeSpan.FromSeconds(60),
+            isSeeking: false,
+            staleTuplePlaying,
+            nowUtc));
+
+        // Fresh PositionUpdatedUtc reporting Position=2s against extrapolatedPosition=50s still escalates.
+        Assert.True(MusicWidgetViewModel.ShouldEscalateTimelineProbeToFullReconcile(
+            hasCurrentMediaInfo: true,
+            currentPlaybackState: MusicPlaybackState.Playing,
+            resolvedLivePlaybackState: MusicPlaybackState.Playing,
+            currentEffectiveDuration: TimeSpan.FromMinutes(3),
+            extrapolatedPosition: TimeSpan.FromSeconds(50),
+            isSeeking: false,
+            steadySnapshot with { Position = TimeSpan.FromSeconds(2), PositionUpdatedUtc = nowUtc },
+            nowUtc));
     }
 
     private static byte[] CreateSyntheticImagePayload(byte seed, int length)

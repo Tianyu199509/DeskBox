@@ -106,6 +106,17 @@ public sealed partial class FileDisplaySettingsViewModel : ObservableObject
         }
     }
 
+    [ObservableProperty]
+    public partial bool ShowFileWidgetScrollBar { get; set; } = true;
+
+    partial void OnShowFileWidgetScrollBarChanged(bool value)
+    {
+        if (!_isSyncingPresentation)
+        {
+            _settings.SetShowFileWidgetScrollBar(value);
+        }
+    }
+
     /// <summary>
     /// Re-projects the persisted file-display state onto the binding surface
     /// without writing back. Called on construction, settings broadcasts and
@@ -124,6 +135,7 @@ public sealed partial class FileDisplaySettingsViewModel : ObservableObject
             ShowImageFilesAsIcons = snapshot.ShowImageFilesAsIcons;
             ShowListItemDetails = snapshot.ShowListItemDetails;
             ShowFileItemPathTooltips = snapshot.ShowFileItemPathTooltips;
+            ShowFileWidgetScrollBar = snapshot.ShowFileWidgetScrollBar;
         }
         finally
         {

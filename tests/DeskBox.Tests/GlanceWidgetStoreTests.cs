@@ -35,6 +35,7 @@ public sealed class GlanceWidgetStoreTests : IDisposable
         Assert.Equal(GlanceTraditionalCalendarMode.None, data.TraditionalCalendarMode);
         Assert.True(data.ShowChineseFestivals);
         Assert.True(data.ShowPhotoControls);
+        Assert.Equal(GlanceTextColorMode.Adaptive, data.TextColorMode);
     }
 
     [Fact]
@@ -70,6 +71,38 @@ public sealed class GlanceWidgetStoreTests : IDisposable
         GlanceWidgetData reloaded = await store.LoadAsync();
 
         Assert.Equal(GlanceTimeFormatMode.FollowSystem, reloaded.TimeFormat);
+    }
+
+    [Theory]
+    [InlineData(GlanceTextColorMode.Adaptive)]
+    [InlineData(GlanceTextColorMode.Light)]
+    [InlineData(GlanceTextColorMode.Dark)]
+    [InlineData(GlanceTextColorMode.FollowWidget)]
+    public async Task SaveAsync_PreservesTextColorMode(GlanceTextColorMode mode)
+    {
+        var store = new GlanceWidgetStore(_tempRoot);
+        await store.SaveAsync(new GlanceWidgetData
+        {
+            TextColorMode = mode
+        });
+
+        GlanceWidgetData reloaded = await new GlanceWidgetStore(_tempRoot).LoadAsync();
+
+        Assert.Equal(mode, reloaded.TextColorMode);
+    }
+
+    [Fact]
+    public async Task SaveAsync_NormalizesUnknownTextColorModeToAdaptive()
+    {
+        var store = new GlanceWidgetStore(_tempRoot);
+        await store.SaveAsync(new GlanceWidgetData
+        {
+            TextColorMode = (GlanceTextColorMode)999
+        });
+
+        GlanceWidgetData reloaded = await new GlanceWidgetStore(_tempRoot).LoadAsync();
+
+        Assert.Equal(GlanceTextColorMode.Adaptive, reloaded.TextColorMode);
     }
 
     [Fact]

@@ -305,6 +305,22 @@ public static class DragDropPermissionService
             detail = Text(localizationService, "Settings.DragDropPermission.Detail.Ok");
         }
 
+        if (isCurrentElevated &&
+            !isUacDisabled &&
+            issue is DragDropDiagnosticIssue.PermissionMismatch
+                or DragDropDiagnosticIssue.FullyElevatedSession
+                or DragDropDiagnosticIssue.ShortcutRunAs)
+        {
+            string mouseHint = Text(localizationService, "Settings.DragDropPermission.MouseWheelUipiHint");
+            if (!string.IsNullOrWhiteSpace(mouseHint) &&
+                !string.Equals(mouseHint, "Settings.DragDropPermission.MouseWheelUipiHint", StringComparison.Ordinal))
+            {
+                detail = string.IsNullOrWhiteSpace(detail)
+                    ? mouseHint
+                    : detail + Environment.NewLine + mouseHint;
+            }
+        }
+
         return new DragDropPermissionDiagnostic(
             severity,
             issue,
@@ -805,60 +821,42 @@ public static class DragDropPermissionService
     }
 
     /// <summary>
-    /// Relaunches this executable at Explorer's (standard-user) integrity via
-    /// PROC_THREAD_ATTRIBUTE_PARENT_PROCESS (see
-    /// <see cref="DeskBox.Platform.ShellUnelevatedLaunch"/>). When
-    /// <paramref name="additionalArguments"/> is given it is appended to the
-    /// new instance's command line — the launch gate passes
-    /// "--await-parent-exit &lt;pid&gt;" (plus "--startup" for unattended
-    /// launches) so the new instance waits out the elevated holder of the
-    /// single-instance mutex instead of racing it. Falls back to a plain
-    /// ShellExecute relaunch when the shell-parented creation is impossible.
+    /// Relaunches this executable at Explorer's (standard-user) integrity by
+    /// delegating activation through Explorer's hosted
+    /// <c>IShellDispatch2::ShellExecute</c> COM automation object (see
+    /// <see cref="DeskBox.Platform.PackagedUnelevatedRelaunch"/>). When
+    /// <paramref name="additionalArguments"/> is given it is passed on the
+    /// new instance's command line (or via the short-lived fallback marker when
+    /// <c>shell:AppsFolder\&lt;AUMID&gt;</c> is used on Store builds).
     /// </summary>
     public static bool TryRelaunchAsExplorerUser(string additionalArguments = "")
     {
         if (AppDistributionService.Current.IsMicrosoftStore &&
             AppDistributionService.Current.TryGetPackagedAppUserModelId() is { Length: > 0 } aumid)
         {
-            // Prefer the MSIX AppExecutionAlias (deskbox.exe) when Explorer is
-            // unelevated: launching the alias preserves package identity AND
-            // passes command-line arguments ("--await-parent-exit <pid>") cleanly,
-            // whereas shell:AppsFolder\<AUMID> activation drops CLI arguments.
+            // Prefer the MSIX AppExecutionAlias (deskbox.exe) via Explorer COM
+            // when Explorer is unelevated: launching the alias preserves package
+            // identity AND passes command-line arguments cleanly, whereas
+            // shell:AppsFolder\<AUMID> activation drops CLI arguments.
             if (ShellUnelevatedLaunch.IsShellWindowElevated() == false)
             {
                 foreach (string aliasCandidate in GetPackagedExecutionAliasCandidates(aumid))
                 {
                     if (File.Exists(aliasCandidate) &&
-                        ShellUnelevatedLaunch.TryStartAtShellIntegrity(
+                        PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
                             aliasCandidate,
                             additionalArguments,
+                            Path.GetDirectoryName(aliasCandidate),
                             App.Log))
                     {
                         return true;
                     }
                 }
-            }
 
-            if (PackagedUnelevatedRelaunch.TryRelaunchPackagedAppViaExplorer(
-                    aumid,
-                    additionalArguments,
-                    App.Log))
-            {
-                return true;
-            }
-
-            if (ShellUnelevatedLaunch.IsShellWindowElevated() == false &&
-                PackagedUnelevatedRelaunch.TryFormatAppsFolderTarget(aumid, out string appsFolderTarget))
-            {
-                // shell:AppsFolder\<AUMID> drops CLI arguments, so persist a short-lived
-                // parent PID breadcrumb that the relaunched instance consumes before taking the mutex.
                 WriteAwaitParentExitFallbackMarker(additionalArguments);
-                string explorerExe = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                    "explorer.exe");
-                if (ShellUnelevatedLaunch.TryStartAtShellIntegrity(
-                        explorerExe,
-                        appsFolderTarget,
+                if (PackagedUnelevatedRelaunch.TryRelaunchPackagedAppViaExplorer(
+                        aumid,
+                        additionalArguments,
                         App.Log))
                 {
                     return true;
@@ -876,15 +874,9 @@ public static class DragDropPermissionService
             return false;
         }
 
-        if (ShellUnelevatedLaunch.TryStartAtShellIntegrity(exePath, additionalArguments, App.Log))
-        {
-            return true;
-        }
-
-        // Secondary Direct channel: delegate ShellExecute to Explorer's hosted
-        // IShellDispatch2 object when PROC_THREAD_ATTRIBUTE_PARENT_PROCESS is
-        // blocked (e.g. third-party HIPS filtering OpenProcess on explorer.exe),
-        // provided Explorer itself runs unelevated.
+        // Delegate ShellExecute to Explorer's hosted IShellDispatch2 object
+        // whenever Explorer runs unelevated so the relaunched process runs
+        // at Explorer's Medium integrity without PPID spoofing.
         if (ShellUnelevatedLaunch.IsShellWindowElevated() == false &&
             PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
                 exePath,
@@ -1077,6 +1069,9 @@ public static class DragDropPermissionService
 
     private const string PerUserRootName = "HKCU";
 
+    internal static RegistryKey? OpenPerUserAppCompatLayersReadOnly() =>
+        OpenPerUserAppCompatLayersKey(writable: false);
+
     /// <summary>
     /// Opens the current user's AppCompat Layers key through HKU\<SID>
     /// instead of HKCU. Same rationale as the Run entry store: explicit user
@@ -1168,6 +1163,11 @@ public static class DragDropPermissionService
             return Text(localizationService, "Settings.AutoStart.WindowsDisabled");
         }
 
+        if (startupState == StartupRegistrationState.DisabledByTaskScheduler)
+        {
+            return Text(localizationService, "Settings.AutoStart.TaskDisabled");
+        }
+
         if (startupState == StartupRegistrationState.Pending)
         {
             return Text(localizationService, "Settings.AutoStart.Pending");
@@ -1175,6 +1175,19 @@ public static class DragDropPermissionService
 
         if (string.IsNullOrWhiteSpace(startupValue))
         {
+            if (startupState == StartupRegistrationState.Enabled)
+            {
+                return Format(
+                    localizationService,
+                    "Settings.DragDropPermission.Status.Normal",
+                    Text(localizationService, "Settings.AutoStart.Title"));
+            }
+
+            if (startupState == StartupRegistrationState.BlockedOrFailed)
+            {
+                return Text(localizationService, "Settings.AutoStart.Failed");
+            }
+
             return Text(localizationService, "Settings.DragDropPermission.Status.StartupDisabled");
         }
 

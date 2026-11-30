@@ -125,8 +125,8 @@ public static class PerformanceSettingsPolicy
         return NormalizeCacheBudget(cacheBudget) switch
         {
             CacheBudgetSmall => 1,
-            CacheBudgetLarge => 2,
-            _ => 1
+            CacheBudgetLarge => 3,
+            _ => 2
         };
     }
 

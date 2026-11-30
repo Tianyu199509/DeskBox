@@ -522,11 +522,12 @@
                 <Setter Property="Padding" Value="2,0" />
                 <Setter Property="TextWrapping" Value="NoWrap" />
                 <Setter Property="BorderThickness" Value="1" />
-                <!-- The inline rename box is an active edit surface, so its
-                     border is the neutral strong stroke rather than the accent. -->
-                <Setter Property="BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="CornerRadius" Value="2" />
+                <!-- Use the theme-contrasting overlay plate rather than a
+                     transparent/white control fill so light widget foreground
+                     text stays legible while focused and editing (FB#1332). -->
+                <Setter Property="BorderBrush" Value="{ThemeResource WidgetOverlayStrokeBrush}" />
+                <Setter Property="Background" Value="{ThemeResource WidgetOverlayInputSurfaceBrush}" />
+                <Setter Property="CornerRadius" Value="4" />
             </Style>
 
             <Style x:Key="WidgetTitleRenameTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource WidgetInlineRenameTextBoxStyle}">

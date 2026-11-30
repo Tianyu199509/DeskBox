@@ -346,6 +346,18 @@ internal sealed class MusicTimelineExtrapolator
                 reportedNow = ClampToDuration(extrapolated, EffectiveDuration);
             }
         }
+        else if (wasAdvancing &&
+                 !trackChanged &&
+                 _anchorUtc != default &&
+                 _lastSmtcRawPosition.HasValue &&
+                 _lastSmtcRawPosition.Value == normalizedRaw)
+        {
+            // Minimized players often stop updating SMTC LastUpdatedTime (leaving it
+            // default/1601-01-01 or stale) while playback continues on the same track.
+            // Preserve the local extrapolated clock instead of snapping back to the
+            // frozen raw position on every probe/refresh.
+            reportedNow = ClampToDuration(currentBeforeUpdate, EffectiveDuration);
+        }
         else
         {
             reportedNow = ClampToDuration(normalizedRaw, EffectiveDuration);

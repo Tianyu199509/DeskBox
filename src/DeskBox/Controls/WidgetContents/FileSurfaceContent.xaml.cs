@@ -144,6 +144,7 @@ public sealed partial class FileSurfaceContent :
     private bool _isImportBusy;
     private IntPtr _hostWindowHandle;
     private bool _hasSurfaceActivationFocus;
+    private bool _pendingPostPointerActivationFocusHeal;
     private DateTimeOffset? _importBusyStartedAtUtc;
     private bool _isDisposed;
     private bool _emptyStateUpdateQueued;
@@ -255,7 +256,7 @@ public sealed partial class FileSurfaceContent :
             handledEventsToo: true);
         Root.AddHandler(
             UIElement.PointerPressedEvent,
-            new PointerEventHandler((_, _) => _suppressNextRightTap = false),
+            new PointerEventHandler(Root_PointerPressedHandled),
             handledEventsToo: true);
         ItemsGrid.AddHandler(
             UIElement.PreviewKeyDownEvent,
@@ -560,6 +561,95 @@ public sealed partial class FileSurfaceContent :
         }
     }
 
+    private void Root_PointerPressedHandled(object sender, PointerRoutedEventArgs e)
+    {
+        _suppressNextRightTap = false;
+        if (_isDisposed ||
+            !IsLoaded ||
+            !e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed ||
+            e.OriginalSource is not DependencyObject source)
+        {
+            return;
+        }
+
+        if (FileItemSelectionGeometry.HasAncestor<ScrollBar>(source) ||
+            FileItemSelectionGeometry.HasAncestor<ButtonBase>(source) ||
+            DeskBox.Helpers.TransientInputFocusGuard.IsInsideTextInputControl(source))
+        {
+            return;
+        }
+
+        DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+            this,
+            "file-surface-pointer",
+            expectTextInput: false);
+    }
+
+    private bool HasBlockingInlineEditorOpen() =>
+        _itemRenameTarget is not null ||
+        _pendingMenuRenameHandoffDepth > 0 ||
+        _stackPopoverTitleEditing ||
+        IsStackPopoverItemRenameEditing ||
+        DeskBox.Helpers.TransientInputFocusGuard.HasActiveEditorOrShellTitleRename(this);
+
+    internal void EnsureSurfaceKeyboardFocusIfUnfocused(ListViewBase? preferredView = null)
+    {
+        _pendingPostPointerActivationFocusHeal = false;
+        if (_isDisposed || !IsLoaded || HasBlockingInlineEditorOpen())
+        {
+            return;
+        }
+
+        if (preferredView is not null && ReferenceEquals(preferredView, _stackPopoverItemsView))
+        {
+            if (_stackPopoverItemsView.XamlRoot is { } popoverRoot)
+            {
+                DependencyObject? popoverFocused = FocusManager.GetFocusedElement(popoverRoot) as DependencyObject;
+                if (popoverFocused is null ||
+                    !DeskBox.Helpers.TransientInputFocusGuard.IsVisualDescendantOf(
+                        popoverFocused,
+                        _stackPopoverItemsView))
+                {
+                    _stackPopoverItemsView.Focus(FocusState.Programmatic);
+                }
+            }
+
+            return;
+        }
+
+        if (!IsSurfaceWindowKeyboardFocused() || Root.XamlRoot is not { } xamlRoot)
+        {
+            return;
+        }
+
+        DependencyObject? focused = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+        if (focused is not null &&
+            DeskBox.Helpers.TransientInputFocusGuard.IsVisualDescendantOf(focused, Root))
+        {
+            return;
+        }
+
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private void SchedulePostPointerActivationFocusHealIfPending()
+    {
+        if (!_pendingPostPointerActivationFocusHeal)
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_pendingPostPointerActivationFocusHeal &&
+                !_isDisposed &&
+                !Win32Helper.IsAnyMouseButtonDown())
+            {
+                EnsureSurfaceKeyboardFocusIfUnfocused();
+            }
+        });
+    }
+
     internal void OnActivated()
     {
         _hasSurfaceActivationFocus = true;
@@ -572,10 +662,26 @@ public sealed partial class FileSurfaceContent :
             DeskBox.Helpers.TransientInputFocusGuard.HasActiveEditorOrShellTitleRename(this);
         if (IsLoaded && !pointerActivation)
         {
+            _pendingPostPointerActivationFocusHeal = false;
             if (!preserveActiveEditor)
             {
                 Root.Focus(FocusState.Programmatic);
             }
+        }
+        else if (IsLoaded && pointerActivation && !preserveActiveEditor)
+        {
+            _pendingPostPointerActivationFocusHeal = true;
+            DispatcherQueue.TryEnqueue(
+                DispatcherQueuePriority.Low,
+                () =>
+                {
+                    if (_pendingPostPointerActivationFocusHeal &&
+                        !_isDisposed &&
+                        !Win32Helper.IsAnyMouseButtonDown())
+                    {
+                        EnsureSurfaceKeyboardFocusIfUnfocused();
+                    }
+                });
         }
         App.LogVerbose(
             $"[FileStack] Surface activated widget={WidgetId} " +
@@ -619,6 +725,7 @@ public sealed partial class FileSurfaceContent :
     internal void OnDeactivated()
     {
         _hasSurfaceActivationFocus = false;
+        _pendingPostPointerActivationFocusHeal = false;
         CancelPendingSlowClickRename();
         // File hydration and folder watchers follow the actual window visibility,
         // rather than foreground activation. Desktop-layer groups intentionally
@@ -1147,9 +1254,24 @@ public sealed partial class FileSurfaceContent :
 
         TryStartSlowClickRename(sender, item, controlPressed || shiftPressed);
 
-        if (!_settingsService.Settings.DoubleClickToOpen &&
+        bool opensOnSingleClick =
+            !_settingsService.Settings.DoubleClickToOpen &&
             !controlPressed &&
-            !shiftPressed)
+            !shiftPressed;
+        if (!opensOnSingleClick)
+        {
+            if (!IsFromStackPopover(sender))
+            {
+                DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+                    this,
+                    "file-item-select",
+                    expectTextInput: false);
+            }
+
+            EnsureSurfaceKeyboardFocusIfUnfocused(sender as ListViewBase);
+        }
+
+        if (opensOnSingleClick)
         {
             bool fromStackPopover =
                 ReferenceEquals(sender, _stackPopoverItemsView);
@@ -2089,6 +2211,10 @@ public sealed partial class FileSurfaceContent :
             if (!_isDisposed)
             {
                 PersistSurfaceReorder();
+                if (ViewModel.HasActiveInteractiveLayoutUndoBatch)
+                {
+                    ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+                }
             }
 
             if (fromStackPopover)
@@ -4062,10 +4188,11 @@ public sealed partial class FileSurfaceContent :
                     out WidgetStackItem? sourceStack,
                     out WidgetItem[] detachItems))
             {
-                removed = DetachStackItemsToSurfaceIndex(
-                    sourceStack.StackKey,
-                    detachItems,
-                    detachInsertionIndex);
+                removed = CommitLayoutUndoTransaction(() =>
+                    DetachStackItemsToSurfaceIndex(
+                        sourceStack.StackKey,
+                        detachItems,
+                        detachInsertionIndex));
             }
 
             DataPackageOperation internalRequestedOp = !string.IsNullOrWhiteSpace(payload.StackReorderKey)
@@ -4526,6 +4653,10 @@ public sealed partial class FileSurfaceContent :
         ResetExternalDropPreview();
         ApplyDropVisual(FileDropVisualState.None);
         PersistSurfaceReorder();
+        if (ViewModel.HasActiveInteractiveLayoutUndoBatch)
+        {
+            ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+        }
         ResetDragPayloadCache();
     }
 
@@ -6124,7 +6255,6 @@ public sealed partial class FileSurfaceContent :
                 _surfaceReorderLastView = null;
             }
 
-            ViewModel.BeginInteractiveLayoutUndoBatch();
             _isSurfaceReorderDragActive = true;
             HideAllNameExpansions();
             _surfaceReorderStackKey = stackKey;
@@ -6152,7 +6282,6 @@ public sealed partial class FileSurfaceContent :
 
         if (!_isSurfaceReorderDragActive)
         {
-            ViewModel.BeginInteractiveLayoutUndoBatch();
             if (ViewModel.UsesStackProjection)
             {
                 if (!draggedItems.All(ViewModel.PrepareVisibleItemReorder))
@@ -6177,7 +6306,6 @@ public sealed partial class FileSurfaceContent :
     {
         if (!_isSurfaceReorderDragActive)
         {
-            ViewModel.BeginInteractiveLayoutUndoBatch();
             _surfaceReorderPaths = paths.ToArray();
             _isSurfaceReorderDragActive =
                 _surfaceReorderPaths.Length > 0;
@@ -6612,14 +6740,26 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        ApplySurfaceReorder(position);
-        if (string.IsNullOrWhiteSpace(_surfaceReorderStackKey))
+        ViewModel.BeginInteractiveLayoutUndoBatch();
+        try
         {
-            ViewModel.PersistManualOrder();
-        }
+            ApplySurfaceReorder(position);
+            if (string.IsNullOrWhiteSpace(_surfaceReorderStackKey))
+            {
+                ViewModel.PersistManualOrder();
+            }
 
-        ViewModel.CommitInteractiveLayoutUndoBatch();
-        PersistSurfaceReorder();
+            ViewModel.CommitInteractiveLayoutUndoBatch();
+        }
+        catch
+        {
+            ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+            throw;
+        }
+        finally
+        {
+            PersistSurfaceReorder();
+        }
     }
 
     private void ApplyDropVisual(FileDropVisualState state)

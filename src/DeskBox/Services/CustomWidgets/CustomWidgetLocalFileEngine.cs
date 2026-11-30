@@ -178,10 +178,13 @@ public static class CustomWidgetLocalFileEngine
     }
 
     /// <summary>
-    /// Resolves the widget's managed export root under <c>%USERPROFILE%\Documents\DeskBox\&lt;safeSlug&gt;</c>.
-    /// Lives under User Documents so both Direct and Microsoft Store MSIX builds bypass AppData VFS redirection.
+    /// Optional provider returning the user-configured export root path from
+    /// <c>AppSettings.FileWidget.CustomWidgetExportRootPath</c>. Null or empty
+    /// falls back to <c>%USERPROFILE%\Documents\DeskBox</c>.
     /// </summary>
-    public static string ResolveWidgetManagedDocumentsRoot(string? widgetFolderSlug)
+    public static Func<string?>? ConfiguredExportRootProvider { get; set; }
+
+    public static string GetDefaultExportRootPath()
     {
         string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (string.IsNullOrWhiteSpace(docs))
@@ -192,7 +195,42 @@ public static class CustomWidgetLocalFileEngine
                 : Path.GetTempPath();
         }
 
-        return Path.GetFullPath(Path.Combine(docs, "DeskBox", SanitizeWidgetFolderSlug(widgetFolderSlug)));
+        return Path.GetFullPath(Path.Combine(docs, "DeskBox"));
+    }
+
+    public static string ResolveEffectiveExportRootPath(string? configuredRootOverride = null)
+    {
+        string? raw = configuredRootOverride ?? ConfiguredExportRootProvider?.Invoke();
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            try
+            {
+                string expanded = Environment.ExpandEnvironmentVariables(raw.Trim());
+                if (Path.IsPathFullyQualified(expanded) &&
+                    !expanded.StartsWith(@"\\", StringComparison.Ordinal) &&
+                    !ManagedStoragePathService.IsDriveOrShareRoot(expanded))
+                {
+                    return Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded));
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return Path.TrimEndingDirectorySeparator(GetDefaultExportRootPath());
+    }
+
+    /// <summary>
+    /// Resolves the widget's managed export root under the configured export root
+    /// (default <c>%USERPROFILE%\Documents\DeskBox\&lt;safeSlug&gt;</c>).
+    /// Lives outside AppData so both Direct and Microsoft Store MSIX builds bypass AppData VFS redirection.
+    /// </summary>
+    public static string ResolveWidgetManagedDocumentsRoot(string? widgetFolderSlug)
+    {
+        return Path.GetFullPath(Path.Combine(
+            ResolveEffectiveExportRootPath(),
+            SanitizeWidgetFolderSlug(widgetFolderSlug)));
     }
 
     /// <summary>

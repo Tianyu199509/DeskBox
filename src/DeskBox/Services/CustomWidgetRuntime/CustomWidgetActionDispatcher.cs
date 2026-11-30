@@ -823,7 +823,10 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "file.pick":
                 {
-                    IntPtr ownerHwnd = _vm.OwnerWindowHandleResolver?.Invoke() ?? IntPtr.Zero;
+                    IntPtr baseOwnerHwnd = _vm.OwnerWindowHandleResolver?.Invoke() ?? IntPtr.Zero;
+                    DeskBox.Views.WidgetEditorPopoverWindow? activePopover =
+                        DeskBox.Views.WidgetEditorPopoverWindow.TryFindTopmostShownForOwner(baseOwnerHwnd);
+                    IntPtr ownerHwnd = activePopover?.WindowHandle ?? baseOwnerHwnd;
                     string pickMode = CustomWidgetExpressionEvaluator.Interpolate(action.Mode, evalContext).Trim();
                     bool pickFolder = string.Equals(pickMode, "folder", StringComparison.OrdinalIgnoreCase) ||
                                       string.Equals(pickMode, "directory", StringComparison.OrdinalIgnoreCase);
@@ -841,40 +844,43 @@ internal sealed class CustomWidgetActionDispatcher
                         : (!string.IsNullOrWhiteSpace(action.Fn) ? action.Fn!.Trim() : "onFilePickResult");
 
                     IReadOnlyList<string> picked;
-                    if (pickFolder)
+                    using (activePopover?.BeginModalPickerScope())
                     {
-                        string? folder = ownerHwnd != IntPtr.Zero
-                            ? await FolderPickerService.PickFolderAsync(ownerHwnd, "widget-action")
-                            : null;
-                        picked = !string.IsNullOrWhiteSpace(folder) ? [folder] : [];
-                    }
-                    else
-                    {
-                        IReadOnlyList<string> filters = CustomWidgetOnboardingHelper.ParseAcceptFileTypeFilters(
-                            action.Accept ?? action.Format);
-                        if (filters.Count > 0 && ownerHwnd != IntPtr.Zero)
+                        if (pickFolder)
                         {
-                            if (action.Multiple)
-                            {
-                                picked = await FileOpenPickerService.PickMultipleFilesAsync(
-                                    ownerHwnd,
-                                    filters,
-                                    Microsoft.Windows.Storage.Pickers.PickerLocationId.Desktop);
-                            }
-                            else
-                            {
-                                string? single = await FileOpenPickerService.PickSingleFileAsync(
-                                    ownerHwnd,
-                                    filters,
-                                    Microsoft.Windows.Storage.Pickers.PickerLocationId.Desktop);
-                                picked = !string.IsNullOrWhiteSpace(single) ? [single] : [];
-                            }
+                            string? folder = ownerHwnd != IntPtr.Zero
+                                ? await FolderPickerService.PickFolderAsync(ownerHwnd, "widget-action")
+                                : null;
+                            picked = !string.IsNullOrWhiteSpace(folder) ? [folder] : [];
                         }
                         else
                         {
-                            picked = ownerHwnd != IntPtr.Zero
-                                ? await FileOpenPickerService.PickFilesAsync(ownerHwnd)
-                                : [];
+                            IReadOnlyList<string> filters = CustomWidgetOnboardingHelper.ParseAcceptFileTypeFilters(
+                                action.Accept ?? action.Format);
+                            if (filters.Count > 0 && ownerHwnd != IntPtr.Zero)
+                            {
+                                if (action.Multiple)
+                                {
+                                    picked = await FileOpenPickerService.PickMultipleFilesAsync(
+                                        ownerHwnd,
+                                        filters,
+                                        Microsoft.Windows.Storage.Pickers.PickerLocationId.Desktop);
+                                }
+                                else
+                                {
+                                    string? single = await FileOpenPickerService.PickSingleFileAsync(
+                                        ownerHwnd,
+                                        filters,
+                                        Microsoft.Windows.Storage.Pickers.PickerLocationId.Desktop);
+                                    picked = !string.IsNullOrWhiteSpace(single) ? [single] : [];
+                                }
+                            }
+                            else
+                            {
+                                picked = ownerHwnd != IntPtr.Zero
+                                    ? await FileOpenPickerService.PickFilesAsync(ownerHwnd)
+                                    : [];
+                            }
                         }
                     }
 
@@ -1812,6 +1818,86 @@ internal sealed class CustomWidgetActionDispatcher
 
                     _vm.SyncFlatStateValue("lastCancelledCount", cancelledCount.ToString(CultureInfo.InvariantCulture));
                     needsRebuild = true;
+                    break;
+                }
+
+                case "window.resize":
+                case "ui.resize":
+                {
+                    string rawFit = CustomWidgetExpressionEvaluator.Interpolate(
+                        action.Fit ?? action.Mode ?? string.Empty,
+                        evalContext).Trim();
+                    if (string.IsNullOrEmpty(rawFit) &&
+                        string.IsNullOrWhiteSpace(action.Width) &&
+                        string.IsNullOrWhiteSpace(action.Height) &&
+                        !string.IsNullOrWhiteSpace(action.Value))
+                    {
+                        rawFit = CustomWidgetExpressionEvaluator.Interpolate(action.Value, evalContext).Trim();
+                    }
+
+                    bool fitHeight =
+                        string.Equals(rawFit, "height", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(rawFit, "content", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(rawFit, "vertical", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(rawFit, "auto", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(rawFit, "true", StringComparison.OrdinalIgnoreCase);
+
+                    double? reqWidth = null;
+                    if (!string.IsNullOrWhiteSpace(action.Width))
+                    {
+                        string wStr = CustomWidgetExpressionEvaluator.Interpolate(action.Width, evalContext).Trim();
+                        if (wStr.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+                        {
+                            wStr = wStr[..^2].Trim();
+                        }
+                        if (double.TryParse(wStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedW) &&
+                            double.IsFinite(parsedW) &&
+                            parsedW > 0)
+                        {
+                            reqWidth = Math.Clamp(parsedW, SettingsService.MinWidgetWidth, 1600);
+                        }
+                    }
+
+                    double? reqHeight = null;
+                    if (!string.IsNullOrWhiteSpace(action.Height))
+                    {
+                        string hStr = CustomWidgetExpressionEvaluator.Interpolate(action.Height, evalContext).Trim();
+                        if (hStr.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hStr = hStr[..^2].Trim();
+                        }
+                        if (string.Equals(hStr, "auto", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(hStr, "content", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(hStr, "fit", StringComparison.OrdinalIgnoreCase))
+                        {
+                            fitHeight = true;
+                        }
+                        else if (double.TryParse(hStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedH) &&
+                                 double.IsFinite(parsedH) &&
+                                 parsedH > 0)
+                        {
+                            reqHeight = Math.Clamp(parsedH, SettingsService.MinWidgetHeight, 1600);
+                        }
+                    }
+
+                    if (reqWidth.HasValue || reqHeight.HasValue || fitHeight)
+                    {
+                        if (reqWidth.HasValue && _vm.IsPreviewOnlyInternal)
+                        {
+                            _vm.Config.Width = reqWidth.Value;
+                        }
+                        if (reqHeight.HasValue && !fitHeight && _vm.IsPreviewOnlyInternal)
+                        {
+                            _vm.Config.Height = reqHeight.Value;
+                        }
+
+                        _vm.RequestWindowResize(new CustomWidgetWindowResizeRequest(
+                            WidthDip: reqWidth,
+                            HeightDip: fitHeight ? null : reqHeight,
+                            FitHeightToContent: fitHeight,
+                            ClearAutoSizePause: fitHeight,
+                            IsDeclarativeAutoSizePass: false));
+                    }
                     break;
                 }
 

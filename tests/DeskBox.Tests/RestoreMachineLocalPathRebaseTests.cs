@@ -223,4 +223,24 @@ public sealed class RestoreMachineLocalPathRebaseTests
         Assert.Equal(@"C:\Users\bob\Music\Lyrics", settings.Music.MusicLocalLyricsFolder);
         Assert.Equal(@"C:\Users\bob\Music\Lyrics", settings.MusicLocalLyricsFolder);
     }
+
+    [Fact]
+    public void Rebase_MovesSemicolonSeparatedMusicLocalLyricsFoldersUnderSourceProfile()
+    {
+        var settings = new AppSettings();
+        settings.Music.MusicLocalLyricsFolder =
+            @"C:\Users\alice\AppData\Local\NetEase\CloudMusic\Cache;D:\QQMusicLyricNew;C:\Users\alice\Music\Lyrics";
+
+        RestorePathRebaseResult result = RestoreMachineLocalPathRebase.Rebase(
+            settings,
+            AliceDataPath,
+            BobProfile);
+
+        Assert.True(result.Performed);
+        Assert.True(result.Changed);
+        Assert.Equal(1, result.SettingsPathsRebased);
+        Assert.Equal(
+            @"C:\Users\bob\AppData\Local\NetEase\CloudMusic\Cache;D:\QQMusicLyricNew;C:\Users\bob\Music\Lyrics",
+            settings.Music.MusicLocalLyricsFolder);
+    }
 }

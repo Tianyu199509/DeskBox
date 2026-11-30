@@ -57,7 +57,11 @@ public sealed class GlanceBackgroundPresenterStateTests
         state.ReleaseFrame();
         state.Activate();
 
-        Assert.NotNull(state.Request(First, 1280, allowTransition: false));
+        GlanceBackgroundLoadTicket? ticket = state.Request(First, 1280, allowTransition: false);
+        Assert.NotNull(ticket);
+        Assert.Equal(First, ticket!.Value.Path);
+        Assert.True(state.TryAcceptOpened(ticket.Value.Token));
+        Assert.Equal(First, state.FramePath);
     }
 
     [Fact]

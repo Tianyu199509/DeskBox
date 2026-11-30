@@ -253,6 +253,9 @@ public sealed class DesktopOrganizationRecoveryJournal
     public List<DesktopOrganizationRecoveryItem> Items { get; set; } = [];
 
     public List<string> CreatedWidgetIds { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public List<string>? CreatedDirectories { get; set; }
 }
 
 /// <summary>

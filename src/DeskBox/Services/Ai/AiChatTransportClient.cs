@@ -288,10 +288,14 @@ internal static partial class AiChatTransportClient
                 string.Equals(resolved.Preset.Id, "deepseek", StringComparison.OrdinalIgnoreCase) ||
                 resolved.Model.Contains("deepseek", StringComparison.OrdinalIgnoreCase) ||
                 resolved.Endpoint.Contains("deepseek", StringComparison.OrdinalIgnoreCase);
+            bool isStrictStandardEndpoint =
+                string.Equals(resolved.Preset.Id, "openai", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(resolved.Preset.Id, "anthropic", StringComparison.OrdinalIgnoreCase);
             bool preserveNonEmptyReasoning =
+                requireReasoningHistory ||
                 forceIncludeReasoningHistory ||
                 isDeepSeekRoute ||
-                !explicitlyDisabledThinkingOnWire;
+                (!explicitlyDisabledThinkingOnWire && !isStrictStandardEndpoint);
 
             writer.WriteStartArray("messages");
             if (!string.IsNullOrWhiteSpace(systemPrompt))
@@ -320,10 +324,18 @@ internal static partial class AiChatTransportClient
                 }
             }
 
-            writer.WriteStartObject();
-            writer.WriteString("role", "user");
-            WriteUserMessageContent(writer, userPrompt, userImages);
-            writer.WriteEndObject();
+            bool skipRedundantEmptyUserTurn =
+                string.IsNullOrEmpty(userPrompt) &&
+                userImages is not { Count: > 0 } &&
+                structuredTurns is { Count: > 0 } &&
+                string.Equals(structuredTurns[0].Role, "user", StringComparison.OrdinalIgnoreCase);
+            if (!skipRedundantEmptyUserTurn)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("role", "user");
+                WriteUserMessageContent(writer, userPrompt, userImages);
+                writer.WriteEndObject();
+            }
 
             if (structuredTurns is { Count: > 0 })
             {
@@ -1205,7 +1217,8 @@ internal static partial class AiChatTransportClient
             StreamingHint: accumulator.GetStreamingHint(),
             ThinkingTokens: thinkTokens,
             ContentTokens: contentTokens,
-            TotalOutputTokens: totalOutTokens));
+            TotalOutputTokens: totalOutTokens,
+            LiveThoughtTitle: accumulator.LatestThoughtTitle));
     }
 
     internal static async Task<(bool Success, int StatusCode, TimeSpan? RetryAfter, string Content, string? Error)>

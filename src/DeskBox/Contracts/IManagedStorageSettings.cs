@@ -93,4 +93,14 @@ public interface IManagedStorageSettings
     /// Writes whether the post-drop receipt hint is shown.
     /// </summary>
     bool SetDragOutResultHintEnabled(bool enabled);
+
+    bool ReadSyncMappedWidgetShortcuts() => true;
+
+    bool SetSyncMappedWidgetShortcuts(bool enabled) => false;
+
+    string ReadEffectiveCustomWidgetExportRootPath() => string.Empty;
+
+    bool IsCustomWidgetExportRootCustomized() => false;
+
+    string SetCustomWidgetExportRootPath(string? path) => string.Empty;
 }

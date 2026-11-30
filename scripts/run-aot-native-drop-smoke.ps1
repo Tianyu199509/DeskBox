@@ -374,7 +374,7 @@ if ([int]$auditSummary.auditProfileVersion -ne 59 -or
     [int]$auditSummary.warningCodeCounts.WMC1510 -gt [int]$auditSummary.analysisContract.maximumWmc1510Count -or
     @($auditSummary.alwaysThrowMessages).Count -ne 0 -or
     [int]$auditSummary.rustNative.abiVersion -ne 2 -or
-    [int]$auditSummary.rustNative.capabilities -ne 511) {
+    [int]$auditSummary.rustNative.capabilities -ne 1023) {
     throw "Native-drop smoke requires a successful profile 59 / schema 55 audit."
 }
 

@@ -1202,13 +1202,18 @@ public sealed partial class CustomWidgetNativeRenderer
         string resolvedColor = CustomWidgetExpressionEvaluator.Interpolate(spec.Color, ctx);
         tb.Foreground = ResolveForegroundBrush(resolvedColor);
         ApplyRawTextTypographyOverrides(tb, spec, ctx);
+        ApplyIconFallbackFontIfNeeded(tb, tb.Text);
 
         bool animateDiscreteHero = (string.Equals(spec.Style, "hero", StringComparison.OrdinalIgnoreCase) ||
                                     spec.AnimateChange) &&
                                    !ContainsSystemMetricsToken(rawTemplate);
+        bool hasDynamicFontSize = IsDynamicScalarExpression(spec.FontSizeExpression);
+        bool hasDynamicLineHeight = IsDynamicScalarExpression(spec.LineHeightExpression);
         if (ContainsDynamicToken(rawTemplate) ||
             ContainsDynamicToken(spec.Color) ||
-            ContainsDynamicToken(spec.TextColor))
+            ContainsDynamicToken(spec.TextColor) ||
+            hasDynamicFontSize ||
+            hasDynamicLineHeight)
         {
             RegisterRetainedPatcher(liveCtx =>
             {
@@ -1216,10 +1221,19 @@ public sealed partial class CustomWidgetNativeRenderer
                 if (!string.Equals(tb.Text, nextText, StringComparison.Ordinal))
                 {
                     tb.Text = nextText;
+                    ApplyIconFallbackFontIfNeeded(tb, nextText);
                     if (animateDiscreteHero)
                     {
                         TryAnimateTextChange(tb);
                     }
+                }
+                if (hasDynamicFontSize && TryResolveExplicitFontSize(spec, liveCtx, out double liveFs) && Math.Abs(tb.FontSize - liveFs) > 0.05)
+                {
+                    tb.FontSize = liveFs;
+                }
+                if (hasDynamicFontSize || hasDynamicLineHeight)
+                {
+                    ApplyTextBlockLineHeight(tb, spec, liveCtx);
                 }
                 if (ContainsDynamicToken(spec.TextColor) || ContainsDynamicToken(spec.Color))
                 {
@@ -1258,6 +1272,10 @@ public sealed partial class CustomWidgetNativeRenderer
             textBox.FlowDirection = explicitInputDir;
         }
         ApplyCompactInputStyle(textBox);
+        if (TryResolveExplicitFontSize(spec, ctx, out double explicitInputFs))
+        {
+            textBox.FontSize = explicitInputFs;
+        }
         MarkInteractiveElement(textBox);
         AttachHostKeyboardInputActivation(textBox);
 

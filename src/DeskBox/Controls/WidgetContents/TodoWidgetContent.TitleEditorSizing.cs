@@ -107,6 +107,11 @@ public sealed partial class TodoWidgetContent
         CapturePreferredDetailTitleHeight();
     }
 
+    private void ResetDetailTitleHeightDragState()
+    {
+        _isDetailTitleHeightDragging = false;
+    }
+
     private void DetailTitleHeightSizer_KeyUp(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key is VirtualKey.Up or VirtualKey.Down)

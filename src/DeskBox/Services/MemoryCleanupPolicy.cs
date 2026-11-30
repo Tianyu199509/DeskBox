@@ -94,7 +94,7 @@ internal static class MemoryCleanupPolicy
             ref due);
         AddIfDue(
             BackgroundMemoryCleanupStage.DeepFinalizerCollection,
-            softDelaySeconds,
+            deepDelaySeconds,
             hiddenDuration,
             completedStages,
             ref due);
@@ -122,7 +122,7 @@ internal static class MemoryCleanupPolicy
             ref nextDelay);
         ConsiderPendingStage(
             BackgroundMemoryCleanupStage.DeepFinalizerCollection,
-            softDelaySeconds,
+            deepDelaySeconds,
             hiddenDuration,
             completedStages,
             ref nextDelay);

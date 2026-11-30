@@ -288,6 +288,41 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
         Assert.DoesNotContain("sk-1234567890abcdef123456", sanitized, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ExportAsync_RespectsIncludeStudioRecentContextFlag_AndUpdatesReadme()
+    {
+        Directory.CreateDirectory(_temporaryRoot);
+        string logPath = Path.Combine(_temporaryRoot, "DeskBox.log");
+        string studioCacheDir = Path.Combine(_temporaryRoot, "data", "cache");
+        Directory.CreateDirectory(studioCacheDir);
+        string studioArchivePath = Path.Combine(studioCacheDir, "studio-ai-recent.json");
+        await File.WriteAllTextAsync(logPath, "[Startup] ready=True\n");
+        await File.WriteAllTextAsync(
+            studioArchivePath,
+            """{"schemaVersion":1,"entries":[{"entryId":"e1","userPrompt":"Build a clock"}]}""");
+
+        var service = new DeskBoxDiagnosticsBundleService();
+
+        string outWithDir = Path.Combine(_temporaryRoot, "out-with");
+        string outWithoutDir = Path.Combine(_temporaryRoot, "out-without");
+
+        string zipWith = await service.ExportAsync(outWithDir, CreateSnapshot(), logPath, includeStudioRecentContext: true);
+        using (ZipArchive archiveWith = ZipFile.OpenRead(zipWith))
+        {
+            Assert.Contains(archiveWith.Entries, e => e.FullName == "studio-ai-recent.json");
+            string readmeWith = await ReadEntryAsync(archiveWith, "README.txt");
+            Assert.Contains("studio-ai-recent.json", readmeWith, StringComparison.Ordinal);
+        }
+
+        string zipWithout = await service.ExportAsync(outWithoutDir, CreateSnapshot(), logPath, includeStudioRecentContext: false);
+        using (ZipArchive archiveWithout = ZipFile.OpenRead(zipWithout))
+        {
+            Assert.DoesNotContain(archiveWithout.Entries, e => e.FullName == "studio-ai-recent.json");
+            string readmeWithout = await ReadEntryAsync(archiveWithout, "README.txt");
+            Assert.Contains("excluded", readmeWithout, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     private static DeskBoxDiagnosticSnapshot CreateSnapshot()
     {
         return new DeskBoxDiagnosticSnapshot(

@@ -18,6 +18,14 @@ internal readonly record struct EverythingIpcQueryReply(
     uint TotalResults,
     IReadOnlyList<EverythingIpcResultEntry> Items);
 
+internal readonly record struct EverythingIpcProbeResult(
+    bool WindowFound,
+    bool Connected,
+    string? Version,
+    uint Error,
+    uint OwnerProcessId,
+    string? OwnerExecutablePath);
+
 /// <summary>
 /// Pure Win32 <c>WM_USER</c> + <c>WM_COPYDATA</c> client for the Everything 1.4/1.5
 /// IPC v2 binary protocol with zero external SDK DLL or dynamic VC++ runtime dependencies
@@ -26,6 +34,7 @@ internal readonly record struct EverythingIpcQueryReply(
 internal static unsafe partial class EverythingNativeMethods
 {
     internal const string DefaultIpcWindowClass = "EVERYTHING_TASKBAR_NOTIFICATION";
+    private const string InstanceIpcWindowClassPrefix = "EVERYTHING_TASKBAR_NOTIFICATION_";
     private const string ReplyWindowClassName = "DeskBoxEverythingIpcReplyWindow";
 
     internal const uint ErrorOk = 0;
@@ -125,6 +134,94 @@ internal static unsafe partial class EverythingNativeMethods
     [LibraryImport("user32.dll", EntryPoint = "FindWindowW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint FindWindow(string? lpClassName, string? lpWindowName);
 
+    [LibraryImport("user32.dll", EntryPoint = "EnumWindows")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool EnumWindows(
+        delegate* unmanaged[Stdcall]<nint, nint, int> lpEnumFunc,
+        nint lParam);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", SetLastError = true)]
+    private static unsafe partial int GetClassName(
+        nint hWnd,
+        char* lpClassName,
+        int nMaxCount);
+
+    internal static bool IsEverythingIpcWindowClass(string? className) =>
+        string.Equals(className, DefaultIpcWindowClass, StringComparison.Ordinal) ||
+        (className is not null &&
+         className.StartsWith(InstanceIpcWindowClassPrefix, StringComparison.Ordinal));
+
+    private sealed class IpcWindowEnumState
+    {
+        public nint FoundHwnd;
+    }
+
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(
+        CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static unsafe int EnumIpcWindowCallback(nint hWnd, nint lParam)
+    {
+        try
+        {
+            if (lParam == 0)
+            {
+                return 0;
+            }
+
+            var handle = GCHandle.FromIntPtr(lParam);
+            if (handle.Target is not IpcWindowEnumState state)
+            {
+                return 0;
+            }
+
+            char* classBuffer = stackalloc char[128];
+            int length = GetClassName(hWnd, classBuffer, 128);
+            if (length > InstanceIpcWindowClassPrefix.Length)
+            {
+                var span = new ReadOnlySpan<char>(classBuffer, length);
+                if (span.StartsWith(InstanceIpcWindowClassPrefix.AsSpan(), StringComparison.Ordinal))
+                {
+                    state.FoundHwnd = hWnd;
+                    return 0;
+                }
+            }
+
+            return 1;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    internal static unsafe nint FindIpcWindow(string ipcWindowClass = DefaultIpcWindowClass)
+    {
+        nint exact = FindWindow(ipcWindowClass, null);
+        if (exact != 0)
+        {
+            return exact;
+        }
+
+        if (!string.Equals(ipcWindowClass, DefaultIpcWindowClass, StringComparison.Ordinal))
+        {
+            return 0;
+        }
+
+        // Everything 1.5 alpha registers named-instance IPC windows such as
+        // "EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)" by default (GH#669).
+        var state = new IpcWindowEnumState();
+        GCHandle stateHandle = GCHandle.Alloc(state);
+        try
+        {
+            _ = EnumWindows(&EnumIpcWindowCallback, GCHandle.ToIntPtr(stateHandle));
+        }
+        finally
+        {
+            stateHandle.Free();
+        }
+
+        return state.FoundHwnd;
+    }
+
     [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
     private static partial nint SendMessageTimeout(
         nint hWnd,
@@ -170,6 +267,24 @@ internal static unsafe partial class EverythingNativeMethods
     [LibraryImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")]
     private static partial uint GetCurrentThreadId();
 
+    [LibraryImport("kernel32.dll", EntryPoint = "OpenProcess", SetLastError = true)]
+    private static partial nint OpenProcess(
+        uint dwDesiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+        uint dwProcessId);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool QueryFullProcessImageName(
+        nint hProcess,
+        uint dwFlags,
+        char* lpExeName,
+        ref uint lpdwSize);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CloseHandle", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(nint hObject);
+
     [LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
     private static partial nint DefWindowProc(nint hWnd, uint msg, nuint wParam, nint lParam);
 
@@ -211,23 +326,35 @@ internal static unsafe partial class EverythingNativeMethods
         uint dwWakeMask,
         uint dwFlags);
 
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
     internal static (bool Connected, string? Version, uint Error) ProbeConnection(
         string ipcWindowClass = DefaultIpcWindowClass)
     {
-        nint ipcHwnd = FindWindow(ipcWindowClass, null);
+        EverythingIpcProbeResult detailed = ProbeConnectionDetailed(ipcWindowClass);
+        return (detailed.Connected, detailed.Version, detailed.Error);
+    }
+
+    internal static EverythingIpcProbeResult ProbeConnectionDetailed(
+        string ipcWindowClass = DefaultIpcWindowClass)
+    {
+        nint ipcHwnd = FindIpcWindow(ipcWindowClass);
         if (ipcHwnd == 0)
         {
-            return (false, null, ErrorIpc);
+            return new EverythingIpcProbeResult(false, false, null, ErrorIpc, 0, null);
         }
+
+        _ = GetWindowThreadProcessId(ipcHwnd, out uint ownerPid);
+        string? ownerPath = ownerPid != 0 ? TryQueryProcessImagePath(ownerPid) : null;
 
         if (!TryQueryUserUint(ipcHwnd, IpcIsDbLoaded, out uint dbLoaded))
         {
-            return (false, null, ErrorIpc);
+            return new EverythingIpcProbeResult(true, false, null, ErrorIpc, ownerPid, ownerPath);
         }
 
         if (dbLoaded == 0)
         {
-            return (false, null, ErrorOk);
+            return new EverythingIpcProbeResult(true, false, null, ErrorOk, ownerPid, ownerPath);
         }
 
         _ = TryQueryUserUint(ipcHwnd, IpcGetMajorVersion, out uint major);
@@ -235,7 +362,37 @@ internal static unsafe partial class EverythingNativeMethods
         _ = TryQueryUserUint(ipcHwnd, IpcGetRevision, out uint revision);
         _ = TryQueryUserUint(ipcHwnd, IpcGetBuildNumber, out uint build);
         string version = $"{major}.{minor}.{revision}.{build}";
-        return (true, version, ErrorOk);
+        return new EverythingIpcProbeResult(true, true, version, ErrorOk, ownerPid, ownerPath);
+    }
+
+    internal static string? TryQueryProcessImagePath(uint processId)
+    {
+        if (processId == 0)
+        {
+            return null;
+        }
+
+        nint handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (handle == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            char* buffer = stackalloc char[1024];
+            uint size = 1024;
+            if (QueryFullProcessImageName(handle, 0, buffer, ref size) && size > 0 && size < 1024)
+            {
+                return new string(buffer, 0, (int)size);
+            }
+
+            return null;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
     }
 
     internal static bool TryQuery(
@@ -254,7 +411,7 @@ internal static unsafe partial class EverythingNativeMethods
         errorCode = ErrorOk;
 
         cancellationToken.ThrowIfCancellationRequested();
-        nint ipcHwnd = FindWindow(ipcWindowClass, null);
+        nint ipcHwnd = FindIpcWindow(ipcWindowClass);
         if (ipcHwnd == 0)
         {
             errorCode = ErrorIpc;

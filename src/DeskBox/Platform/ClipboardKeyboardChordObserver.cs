@@ -263,6 +263,12 @@ internal sealed class ClipboardKeyboardChordObserver : IDisposable
         }
     }
 
+    public void RefreshRegistration()
+    {
+        Stop();
+        Configure(_observeDoubleCopy, _observeExternalPaste);
+    }
+
     private void EnsureStarted()
     {
         lock (_sync)
@@ -488,19 +494,31 @@ internal sealed class ClipboardKeyboardChordObserver : IDisposable
 
                 if (obs == ClipboardChordObservation.DoubleCopyTriggered)
                 {
-                    IntPtr fg = ClipboardPlatformInterop.GetForegroundWindow();
-                    if (ClipboardPlatformInterop.IsEligibleExternalPasteTarget(fg))
-                    {
-                        ThreadPool.UnsafeQueueUserWorkItem(static cb => cb(), _onDoubleCopy, preferLocal: false);
-                    }
+                    ThreadPool.UnsafeQueueUserWorkItem(
+                        static cb =>
+                        {
+                            IntPtr fg = ClipboardPlatformInterop.GetForegroundWindow();
+                            if (ClipboardPlatformInterop.IsEligibleExternalPasteTarget(fg))
+                            {
+                                cb();
+                            }
+                        },
+                        _onDoubleCopy,
+                        preferLocal: false);
                 }
                 else if (obs == ClipboardChordObservation.ExternalPasteTriggered)
                 {
-                    IntPtr fg = ClipboardPlatformInterop.GetForegroundWindow();
-                    if (ClipboardPlatformInterop.IsEligibleExternalPasteTarget(fg))
-                    {
-                        ThreadPool.UnsafeQueueUserWorkItem(static cb => cb(), _onExternalPaste, preferLocal: false);
-                    }
+                    ThreadPool.UnsafeQueueUserWorkItem(
+                        static cb =>
+                        {
+                            IntPtr fg = ClipboardPlatformInterop.GetForegroundWindow();
+                            if (ClipboardPlatformInterop.IsEligibleExternalPasteTarget(fg))
+                            {
+                                cb();
+                            }
+                        },
+                        _onExternalPaste,
+                        preferLocal: false);
                 }
             }
         }

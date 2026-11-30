@@ -112,7 +112,7 @@ public sealed record AiProviderCredentialEntry(
 /// for AI API keys. Stored in <c>%LOCALAPPDATA%\DeskBox\data\ai-credentials.json</c>, completely
 /// outside <c>manifest.json</c> and <c>store.json</c> so <c>.dbxwidget</c> exports never leak keys.
 /// </summary>
-public sealed class CustomWidgetAiCredentialStore
+public sealed class CustomWidgetAiCredentialStore : IDisposable
 {
     private static readonly Lazy<CustomWidgetAiCredentialStore> SharedInstance =
         new(() => new CustomWidgetAiCredentialStore(null, watchExternalChanges: true));
@@ -125,6 +125,9 @@ public sealed class CustomWidgetAiCredentialStore
     private byte[]? _lastLoadedContentHash;
     private FileSystemWatcher? _watcher;
     private Timer? _watcherDebounceTimer;
+    private FileSystemEventHandler? _watcherChangedHandler;
+    private RenamedEventHandler? _watcherRenamedHandler;
+    private int _disposed;
 
     public CustomWidgetAiCredentialStore(string? rootDataDirectory = null, bool watchExternalChanges = false)
     {
@@ -333,12 +336,12 @@ public sealed class CustomWidgetAiCredentialStore
                 IncludeSubdirectories = false,
                 EnableRaisingEvents = true
             };
-            FileSystemEventHandler schedule = (_, _) => ScheduleDebouncedExternalCheck();
-            RenamedEventHandler scheduleRename = (_, _) => ScheduleDebouncedExternalCheck();
-            watcher.Changed += schedule;
-            watcher.Created += schedule;
-            watcher.Deleted += schedule;
-            watcher.Renamed += scheduleRename;
+            _watcherChangedHandler = (_, _) => ScheduleDebouncedExternalCheck();
+            _watcherRenamedHandler = (_, _) => ScheduleDebouncedExternalCheck();
+            watcher.Changed += _watcherChangedHandler;
+            watcher.Created += _watcherChangedHandler;
+            watcher.Deleted += _watcherChangedHandler;
+            watcher.Renamed += _watcherRenamedHandler;
             _watcher = watcher;
         }
         catch
@@ -349,6 +352,11 @@ public sealed class CustomWidgetAiCredentialStore
 
     private void ScheduleDebouncedExternalCheck()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         try
         {
             _watcherDebounceTimer?.Change(120, Timeout.Infinite);
@@ -356,6 +364,41 @@ public sealed class CustomWidgetAiCredentialStore
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        FileSystemWatcher? watcher = Interlocked.Exchange(ref _watcher, null);
+        if (watcher is not null)
+        {
+            try
+            {
+                watcher.EnableRaisingEvents = false;
+                if (_watcherChangedHandler is not null)
+                {
+                    watcher.Changed -= _watcherChangedHandler;
+                    watcher.Created -= _watcherChangedHandler;
+                    watcher.Deleted -= _watcherChangedHandler;
+                }
+
+                if (_watcherRenamedHandler is not null)
+                {
+                    watcher.Renamed -= _watcherRenamedHandler;
+                }
+            }
+            catch
+            {
+            }
+
+            watcher.Dispose();
+        }
+
+        Interlocked.Exchange(ref _watcherDebounceTimer, null)?.Dispose();
     }
 
     private bool ShouldReloadFromExternalDiskChangeNoLock(long currentTicks)

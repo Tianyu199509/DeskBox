@@ -2442,51 +2442,52 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             return true;
         }
 
+        string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
         if (!string.IsNullOrEmpty(item.Note) &&
-            item.Note.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.Note).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.UrlTitle) &&
-            item.UrlTitle.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.UrlTitle).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.CodeLanguage) &&
-            item.CodeLanguage.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.CodeLanguage).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.SummaryText) &&
-            item.SummaryText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.SummaryText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.PlainText) &&
-            item.PlainText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.PlainText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.OcrText) &&
-            item.OcrText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.OcrText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.SourceAppName) &&
-            (item.SourceAppName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-             ClipboardClassifier.NormalizeFriendlyAppDisplayName(item.SourceAppName).Contains(query, StringComparison.OrdinalIgnoreCase)))
+            (SettingsSearchMatcher.FoldTurkishI(item.SourceAppName).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase) ||
+             SettingsSearchMatcher.FoldTurkishI(ClipboardClassifier.NormalizeFriendlyAppDisplayName(item.SourceAppName)).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         if (item.FilePaths.Count > 0 &&
-            item.FilePaths.Any(path => path.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            item.FilePaths.Any(path => SettingsSearchMatcher.FoldTurkishI(path).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }

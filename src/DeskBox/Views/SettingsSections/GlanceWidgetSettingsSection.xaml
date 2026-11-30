@@ -356,6 +356,17 @@
                                 SelectionChanged="FontComboBox_SelectionChanged" />
                         </toolkit:SettingsCard>
                         <toolkit:SettingsCard
+                            x:Name="TextColorCard"
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Glance.TextColor.Description"
+                            svc:Localized.HeaderKey="Glance.TextColor.Title">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.TextColor.Title"
+                                x:Name="TextColorComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                SelectionChanged="TextColorComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"
                             svc:Localized.DescriptionKey="Settings.Glance.TimeFormat.Description"
                             svc:Localized.HeaderKey="Glance.Typography.TimeFormat">
