@@ -157,7 +157,7 @@ public sealed partial class WidgetManager
                 return 0;
             }
 
-            List<WidgetConfig> fileWidgets = _settingsService.Settings.Widgets
+            List<WidgetConfig> fileWidgets = _settingsService.Settings.WidgetLayout.Widgets
                 .Where(w => w.WidgetKind == WidgetKind.File &&
                             !IsDeleted(w.Id) &&
                             !string.IsNullOrWhiteSpace(w.MappedFolderPath))
@@ -288,7 +288,7 @@ public sealed partial class WidgetManager
             // Capture pre-batch snapshot so N-way swaps (A -> tmp, B -> A, tmp -> B)
             // match against each widget's pre-batch path and identity independently.
             List<(WidgetConfig Config, string ConfiguredPath, bool HasIdentity, WidgetFolderObjectIdentity Identity)> snapshot =
-                _settingsService.Settings.Widgets
+                _settingsService.Settings.WidgetLayout.Widgets
                     .Where(w => w.WidgetKind == WidgetKind.File &&
                                 !IsDeleted(w.Id) &&
                                 !string.IsNullOrWhiteSpace(w.MappedFolderPath))
@@ -620,7 +620,7 @@ public sealed partial class WidgetManager
             GetSiblingChannelProtectedFolderPaths(),
             StringComparer.OrdinalIgnoreCase);
 
-        foreach (WidgetConfig other in _settingsService.Settings.Widgets)
+        foreach (WidgetConfig other in _settingsService.Settings.WidgetLayout.Widgets)
         {
             if (other.WidgetKind != WidgetKind.File ||
                 IsDeleted(other.Id) ||
@@ -1049,15 +1049,15 @@ public sealed partial class WidgetManager
             FollowsDefaultStoragePath = true,
             ManagedFolderName = folderName,
             BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
-            Width = _settingsService.Settings.DefaultWidgetWidth,
-            Height = _settingsService.Settings.DefaultWidgetHeight,
+            Width = _settingsService.Settings.WidgetShell.DefaultWidgetWidth,
+            Height = _settingsService.Settings.WidgetShell.DefaultWidgetHeight,
             IsVisible = true,
             IsDisabled = false
         };
 
         ApplyNewWidgetPlacement(config);
         _ = WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
-        _settingsService.Settings.Widgets.Add(config);
+        _settingsService.Settings.WidgetLayout.Widgets.Add(config);
         ManagedStorageOwnershipFileOps.RegisterManagedFolders(
             GetManagedStorageRootPath(),
             [folderName],
