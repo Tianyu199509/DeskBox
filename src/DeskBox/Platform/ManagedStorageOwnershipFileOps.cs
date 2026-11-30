@@ -499,13 +499,22 @@ internal static class ManagedStorageOwnershipFileOps
             }
 
             File.WriteAllText(tempPath, sb.ToString(), Encoding.UTF8);
-            if (File.Exists(manifestPath))
+            try
             {
-                File.SetAttributes(manifestPath, FileAttributes.Normal);
-            }
+                if (File.Exists(manifestPath))
+                {
+                    File.SetAttributes(manifestPath, FileAttributes.Normal);
+                }
 
-            File.Move(tempPath, manifestPath, overwrite: true);
-            File.SetAttributes(manifestPath, FileAttributes.Hidden);
+                File.Move(tempPath, manifestPath, overwrite: true);
+                File.SetAttributes(manifestPath, FileAttributes.Hidden);
+            }
+            finally
+            {
+                // A manifest held open by another process fails the replace; the
+                // half-published temp file must not linger in the user's folder.
+                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(tempPath);
+            }
         }
         catch
         {
