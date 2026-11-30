@@ -30,6 +30,12 @@ public sealed class SettingsIpcClient : IAsyncDisposable
     private sealed record PendingCall(string Method, TaskCompletionSource<SettingsIpcEnvelope> Completion);
     private long _nextRequestId;
     private volatile bool _disposed;
+    // Set once the read loop has ended (PR-4 review): it is the only thing
+    // that can complete a request, so a call registered after the loop's
+    // FailPending sweep must fail fast instead of waiting out its ceiling —
+    // forever for the unbounded widget.migrate-* methods — on a pipe that
+    // may still accept the write (oversized-envelope exit keeps the pipe open).
+    private volatile bool _readerExited;
     // Serializes request writes: the appearance-preview forwarder fires from
     // a pool thread while UI-thread facades call synchronously and the
     // background Everything warmup primes — concurrent Writes on one
@@ -244,6 +250,7 @@ public sealed class SettingsIpcClient : IAsyncDisposable
             {
             }
 
+            _readerExited = true;
             FailPending("pipe disconnected");
             Disconnected?.Invoke();
         });
@@ -273,6 +280,11 @@ public sealed class SettingsIpcClient : IAsyncDisposable
         var completion = new TaskCompletionSource<SettingsIpcEnvelope>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = new PendingCall(method, completion);
+        if (_readerExited)
+        {
+            _pending.TryRemove(id, out _);
+            throw new IOException("pipe disconnected");
+        }
 
         var envelope = new SettingsIpcEnvelope(
             id,
@@ -317,12 +329,15 @@ public sealed class SettingsIpcClient : IAsyncDisposable
 
     private void FailPending(string reason)
     {
-        foreach ((_, PendingCall call) in _pending)
+        // Remove-then-complete per key: a sweep followed by Clear() dropped
+        // any request registered in between without ever completing it.
+        foreach (long id in _pending.Keys)
         {
-            call.Completion.TrySetException(new IOException(reason));
+            if (_pending.TryRemove(id, out PendingCall? call))
+            {
+                call.Completion.TrySetException(new IOException(reason));
+            }
         }
-
-        _pending.Clear();
     }
 
     public async ValueTask DisposeAsync()
