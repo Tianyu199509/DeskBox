@@ -280,7 +280,9 @@ internal static class RecoverySnapshotPeekReader
         int live = 0;
         foreach (JsonNode? widget in widgets)
         {
-            string? id = ReadString(widget?["id"]);
+            // A non-object entry (scalar or nested array) has no id to read — the
+            // JsonObject indexer would throw — so, like an id-less object, it counts live.
+            string? id = widget is JsonObject widgetObject ? ReadString(widgetObject["id"]) : null;
             if (id is null || !deletedIds.Contains(id))
             {
                 live++;
@@ -309,7 +311,17 @@ internal static class RecoverySnapshotPeekReader
         return result;
     }
 
-    private static string? ReadString(JsonNode? node) => (node as JsonValue)?.GetValue<string>();
+    // A member that should be a string but holds another JSON type (a numeric widget
+    // id, a numeric tombstone, a number where the manifest kind belongs) must read as
+    // "absent": GetValue<string>() throws on it, and a throw here escapes the peek's
+    // catch list, abandoning the candidate scan for every older snapshot behind the
+    // malformed archive. Only a real JSON string is ever read back.
+    private static string? ReadString(JsonNode? node) =>
+        node is JsonValue value &&
+        value.TryGetValue<JsonElement>(out JsonElement element) &&
+        element.ValueKind == JsonValueKind.String
+            ? element.GetString()
+            : null;
 
     private static int? ReadInt32(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<int>(out int parsed) ? parsed : null;
