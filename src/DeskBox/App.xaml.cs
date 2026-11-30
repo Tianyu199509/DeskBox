@@ -5587,7 +5587,7 @@ public partial class App : Application
             "Tray.FullyElevatedNotice.Title",
             "Tray.FullyElevatedNotice.Message",
             TrayBalloonIconKind.Info,
-            "Maintenance");
+            "CompatibilityDiagnosticsSettings");
         if (shown)
         {
             MarkFullyElevatedNoticeAcknowledged();
