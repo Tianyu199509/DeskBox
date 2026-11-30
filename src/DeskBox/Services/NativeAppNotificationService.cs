@@ -432,20 +432,34 @@ public sealed class NativeAppNotificationService : IDisposable
 
     private void OnNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
     {
-        var userInput = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var input in args.UserInput)
+        // Raised by the notification platform on a COM callback thread: a
+        // managed exception that escapes this handler takes the process down,
+        // and the input map is platform-provided. Queue what can be read and
+        // log the rest.
+        try
         {
-            if (!string.IsNullOrWhiteSpace(input.Key))
+            var userInput = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (args.UserInput is { } inputs)
             {
-                userInput[input.Key] = input.Value ?? string.Empty;
+                foreach (var input in inputs)
+                {
+                    if (!string.IsNullOrWhiteSpace(input.Key))
+                    {
+                        userInput[input.Key] = input.Value ?? string.Empty;
+                    }
+                }
             }
-        }
 
-        _activated(new NativeAppNotificationActivation(
-            args.Argument,
-            userInput,
-            NativeAppNotificationActivationSource.NotificationInvokedEvent,
-            DateTimeOffset.UtcNow,
-            Environment.ProcessId));
+            _activated(new NativeAppNotificationActivation(
+                args.Argument,
+                userInput,
+                NativeAppNotificationActivationSource.NotificationInvokedEvent,
+                DateTimeOffset.UtcNow,
+                Environment.ProcessId));
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Notification] Native notification invoked callback failed: {ex.Message}");
+        }
     }
 }
