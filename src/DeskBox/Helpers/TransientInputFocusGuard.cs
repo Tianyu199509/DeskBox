@@ -54,6 +54,7 @@ internal static class TransientInputFocusGuard
 
         if (Win32Helper.GetForegroundWindow() != windowHandle)
         {
+            _ = DeskBox.Services.UIAccessRelayService.TryTransferForegroundIfHigherIntegrity(windowHandle);
             _ = Win32Helper.AllowSetForegroundWindow((uint)Environment.ProcessId);
             _ = Win32Helper.SetForegroundWindow(windowHandle);
             _ = SetActiveWindow(windowHandle);

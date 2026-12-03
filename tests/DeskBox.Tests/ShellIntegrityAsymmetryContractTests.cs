@@ -80,25 +80,16 @@ public class ShellIntegrityAsymmetryContractTests
                 CanRelaunchUnelevated: true)));
     }
 
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public void NoticeVariant_SameLevelElevatedDesktopExplainsInsteadOfOfferingExit(
-        bool uacDisabled,
-        bool builtInAdmin)
+    [Fact]
+    public void NoticeVariant_RetiresDeadExplainFullyElevatedModalBranch()
     {
-        // 2026-10-22: same-level elevated desktops are no longer silent —
-        // WinUI cannot start XAML drags in an elevated process, so they get
-        // the one-time informed explanation (restore path at the system
-        // level), never a one-click exit that would change nothing here.
+        // Same-level elevated desktops now use ElevatedPointerDrag plus the
+        // non-blocking Tray.FullyElevatedNotice toast; the modal ExplainFullyElevated
+        // branch is retired so stale "drag-out unavailable" copy cannot resurface.
+        ElevationNoticeVariant[] variants = Enum.GetValues<ElevationNoticeVariant>();
         Assert.Equal(
-            ElevationNoticeVariant.ExplainFullyElevated,
-            ElevationNoticeWindow.SelectVariant(new StartupElevationAssessment(
-                IsCurrentProcessElevated: true,
-                IsExplorerElevated: true,
-                IsUacDisabled: uacDisabled,
-                CanRelaunchUnelevated: false,
-                IsBuiltInAdminAccount: builtInAdmin)));
+            [ElevationNoticeVariant.ExitElevatedInstance, ElevationNoticeVariant.ExplainShellAboveApp],
+            variants);
     }
 
     [Theory]

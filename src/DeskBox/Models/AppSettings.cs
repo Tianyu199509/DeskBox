@@ -1022,4 +1022,7 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="FileWidgetSettingsSlice.CustomWidgetExportRootPath"/>
     public string CustomWidgetExportRootPath { get => FileWidget.CustomWidgetExportRootPath; set => FileWidget.CustomWidgetExportRootPath = value; }
+
+    /// <inheritdoc cref="CoreSettingsSlice.EnableShellContextMenu"/>
+    public bool EnableShellContextMenu { get => Core.EnableShellContextMenu; set => Core.EnableShellContextMenu = value; }
 }

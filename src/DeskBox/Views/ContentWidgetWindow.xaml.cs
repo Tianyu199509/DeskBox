@@ -1371,6 +1371,7 @@ IsHideAnimationRunning = true;
 
         HoldTemporaryTopMost();
         base.Activate();
+        _ = DeskBox.Services.UIAccessRelayService.TryTransferForegroundIfHigherIntegrity(HWnd);
         Win32Helper.SetForegroundWindow(HWnd);
         RootGrid.Focus(FocusState.Programmatic);
         _contentHost.OnActivated();
@@ -1924,6 +1925,7 @@ IsHideAnimationRunning = true;
         _titleViewModel.RefreshDisplayName();
         _titleViewModel.RefreshMetrics();
         ApplyAppearancePreview();
+        TrimDetachedInactiveGroupContentViewsForVisibleIdle();
     }
 
     // ── Drag handlers (delegate to base) ───────────────────────

@@ -33,6 +33,7 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
     private AutoResetEvent? _nativeSignalEvent;
     private RegisteredWaitHandle? _nativeWaitHandle;
     private bool _nativeHookActive;
+    private bool _uiAccessHookActive;
     private int _startupError;
     private long _lifecycleGeneration;
     private long _triggerCount;
@@ -73,14 +74,21 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         {
             ShortcutNativeModule? nativeModule;
             bool nativeActive;
+            bool uiAccessActive;
             IntPtr hookHandle;
             Thread? thread;
             lock (_sync)
             {
                 nativeActive = _nativeHookActive;
+                uiAccessActive = _uiAccessHookActive;
                 nativeModule = _nativeHookModule;
                 hookHandle = _hookHandle;
                 thread = _thread;
+            }
+
+            if (uiAccessActive)
+            {
+                return UIAccessRelayService.IsRelayActive;
             }
 
             if (nativeActive && nativeModule is not null)
@@ -152,7 +160,7 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
     string IHookHealthProbeTarget.ProbeName => "desktop-double-click";
 
     bool IHookHealthProbeTarget.HookProbeWanted =>
-        _settingsService.Settings.DesktopDoubleClickEnabled && !_disposed;
+        !_uiAccessHookActive && _settingsService.Settings.DesktopDoubleClickEnabled && !_disposed;
 
     bool IHookHealthProbeTarget.HookConfirmedDead => !IsActive;
 
@@ -195,12 +203,27 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
 
     public void RefreshRegistration()
     {
-        Stop();
+        UIAccessRelayService? relay = UIAccessRelayService.Current;
+        relay?.OnLifecycleRecoveryRequested();
+
         if (!_settingsService.Settings.DesktopDoubleClickEnabled)
+        {
+            Stop();
+            return;
+        }
+
+        bool alreadyRelayed;
+        lock (_sync)
+        {
+            alreadyRelayed = !_disposed && _uiAccessHookActive;
+        }
+
+        if (alreadyRelayed && relay is { IsActive: true })
         {
             return;
         }
 
+        Stop();
         if (!TryStart(out int errorCode))
         {
             App.Log($"[DesktopDoubleClick] Hook registration failed error={errorCode}");
@@ -226,6 +249,31 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
     {
         errorCode = 0;
         Stop();
+
+        if (!IsNativeInputHookDisabledByEnvironment() &&
+            UIAccessRelayService.Current is { IsActive: true } relay &&
+            relay.TrySetDesktopDoubleClickEnabled(true, OnRelayedMouseDown, out int relayError))
+        {
+            bool registered = false;
+            lock (_sync)
+            {
+                if (!_disposed)
+                {
+                    _lifecycleGeneration++;
+                    _uiAccessHookActive = true;
+                    LastErrorCode = 0;
+                    registered = true;
+                }
+            }
+
+            if (registered)
+            {
+                App.Log("[DesktopDoubleClick] Hook registered via UIAccess relay");
+                return true;
+            }
+
+            _ = relay.TrySetDesktopDoubleClickEnabled(false, null, out _);
+        }
 
         if (!IsNativeInputHookDisabledByEnvironment() &&
             TryStartNativeHook(out int nativeError))
@@ -290,6 +338,7 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         AutoResetEvent? nativeSignalEvent;
         RegisteredWaitHandle? nativeWaitHandle;
         bool hadNativeHook;
+        bool hadUIAccessHook;
         lock (_sync)
         {
             _lifecycleGeneration++;
@@ -300,10 +349,17 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
             nativeSignalEvent = _nativeSignalEvent;
             nativeWaitHandle = _nativeWaitHandle;
             hadNativeHook = _nativeHookActive;
+            hadUIAccessHook = _uiAccessHookActive;
             _nativeHookModule = null;
             _nativeSignalEvent = null;
             _nativeWaitHandle = null;
             _nativeHookActive = false;
+            _uiAccessHookActive = false;
+        }
+
+        if (hadUIAccessHook && UIAccessRelayService.Current is { IsActive: true } activeRelay)
+        {
+            _ = activeRelay.TrySetDesktopDoubleClickEnabled(false, null, out _);
         }
 
         if (nativeWaitHandle is not null)
@@ -467,6 +523,40 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         }
     }
 
+    private void OnRelayedMouseDown(int x, int y, uint time, uint flags)
+    {
+        Volatile.Write(ref _lastCallbackTicks, Environment.TickCount64);
+        long generation;
+        lock (_sync)
+        {
+            if (!_uiAccessHookActive || _disposed)
+            {
+                return;
+            }
+
+            generation = _lifecycleGeneration;
+        }
+
+        var data = new Win32Helper.MSLLHOOKSTRUCT
+        {
+            pt = new Win32Helper.POINT { X = x, Y = y },
+            time = time,
+            flags = flags,
+        };
+        long receivedCount = Interlocked.Increment(ref _mouseDownCount);
+        bool isInjected = (flags & MouseInjectedFlag) != 0;
+        if (isInjected)
+        {
+            Interlocked.Increment(ref _injectedMouseDownCount);
+        }
+
+        QueueMouseDownForValidation(new QueuedMouseDown(
+            generation,
+            receivedCount,
+            data,
+            isInjected));
+    }
+
     private IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
         // Any delivered callback proves the hook is still installed — Windows
@@ -617,7 +707,7 @@ public sealed class DesktopDoubleClickActivationService : IDisposable, IHookHeal
         {
             return !_disposed &&
                 generation == _lifecycleGeneration &&
-                (_nativeHookActive || _hookHandle != IntPtr.Zero);
+                (_uiAccessHookActive || _nativeHookActive || _hookHandle != IntPtr.Zero);
         }
     }
 

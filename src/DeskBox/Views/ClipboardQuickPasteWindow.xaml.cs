@@ -345,10 +345,14 @@ public sealed partial class ClipboardQuickPasteWindow : Window
         HidePopupCore(detachViewAssets: false);
         try
         {
-            (bool copied, bool pasted) = await _viewModel.PasteItemAsync(item, preferPlainText);
-            if (copied && !pasted)
+            (bool copied, ClipboardPasteOutcome outcome) = await _viewModel.PasteItemWithOutcomeAsync(item, preferPlainText);
+            if (copied && outcome != ClipboardPasteOutcome.Pasted)
             {
-                App.Log("[Clipboard] Quick-paste fell back to clipboard copy (UIPI or target unavailable)");
+                App.Log($"[Clipboard] Quick-paste fell back to clipboard copy (outcome={outcome})");
+                DesktopToastHudService.Shared.TryShowClipboardElevatedPasteFallback(
+                    outcome,
+                    _localizationService,
+                    _settingsService);
             }
         }
         finally
@@ -366,10 +370,14 @@ public sealed partial class ClipboardQuickPasteWindow : Window
         HidePopupCore(detachViewAssets: false);
         try
         {
-            (bool copied, bool pasted) = await _viewModel.PasteNextQueueItemAsync(preferPlainText);
-            if (copied && !pasted)
+            (bool copied, ClipboardPasteOutcome outcome) = await _viewModel.PasteNextQueueItemWithOutcomeAsync(preferPlainText);
+            if (copied && outcome != ClipboardPasteOutcome.Pasted)
             {
-                App.Log("[Clipboard] Quick-paste queue next fell back to clipboard copy (UIPI or target unavailable)");
+                App.Log($"[Clipboard] Quick-paste queue next fell back to clipboard copy (outcome={outcome})");
+                DesktopToastHudService.Shared.TryShowClipboardElevatedPasteFallback(
+                    outcome,
+                    _localizationService,
+                    _settingsService);
             }
         }
         finally

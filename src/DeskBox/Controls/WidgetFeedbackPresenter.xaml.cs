@@ -88,6 +88,11 @@ public sealed partial class WidgetFeedbackPresenter : UserControl
     /// </summary>
     private void AnnounceToAutomation(string message, WidgetFeedbackSeverity severity)
     {
+        if (!AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+        {
+            return;
+        }
+
         // CreatePeerForElement rather than FromElement alone: the peer may not
         // exist yet on the first toast (or right after Narrator activates),
         // and a missing peer would silently drop the announcement.

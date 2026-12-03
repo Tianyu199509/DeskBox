@@ -1169,6 +1169,8 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
     private string _searchText = string.Empty;
     private string? _pendingDebouncedSearchText;
     private CancellationTokenSource? _searchDebounceCts;
+    private CancellationTokenSource? _progressiveOcrSearchCts;
+    private string? _activeProgressiveOcrQuery;
     private const int SearchInputDebounceMs = 35;
     private bool _isSearchOpen;
     private bool _isInitialized;
@@ -1679,6 +1681,18 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         return await _service.PasteItemToExternalWindowAsync(item.Id, forcePlainText).ConfigureAwait(true);
     }
 
+    internal async Task<(bool Copied, DeskBox.Platform.ClipboardPasteOutcome Outcome)> PasteItemWithOutcomeAsync(
+        ClipboardItemViewModel item,
+        bool forcePlainText = false)
+    {
+        if (_service is null)
+        {
+            return (false, DeskBox.Platform.ClipboardPasteOutcome.CopiedFallback);
+        }
+
+        return await _service.PasteItemToExternalWindowWithOutcomeAsync(item.Id, forcePlainText).ConfigureAwait(true);
+    }
+
     public async Task TogglePinAsync(ClipboardItemViewModel item)
     {
         if (_service is not null)
@@ -2054,6 +2068,14 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             : Task.FromResult((false, false));
     }
 
+    internal Task<(bool Copied, DeskBox.Platform.ClipboardPasteOutcome Outcome)> PasteNextQueueItemWithOutcomeAsync(
+        bool forcePlainText = false)
+    {
+        return _service is not null
+            ? _service.PasteNextFromQueueWithOutcomeAsync(forcePlainText)
+            : Task.FromResult((false, DeskBox.Platform.ClipboardPasteOutcome.CopiedFallback));
+    }
+
     public Task<bool> SkipQueueHeadAsync()
     {
         return _service is not null
@@ -2101,6 +2123,8 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         _isViewAttached = isAttached;
         if (!isAttached)
         {
+            CancelSearchDebounce();
+            CancelProgressiveOcrSearch();
             _isDirty = true;
             ReleaseCachedThumbnails();
             VisibleItems.Clear();
@@ -2314,6 +2338,9 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         string secretMode = slice.ClipboardSensitiveProtectionMode;
         bool showSourceApp = slice.ClipboardShowSourceApp;
         string query = _searchText.Trim();
+        ClipboardFilterKind effectiveFilter = _isSearchOpen && !string.IsNullOrWhiteSpace(query)
+            ? ClipboardFilterKind.All
+            : _activeFilter;
 
         var filtered = new List<ClipboardItemViewModel>(source.Count);
         List<ClipboardItemViewModel>? fileItemsToVerify = null;
@@ -2323,7 +2350,7 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         foreach (ClipboardHistoryItem item in source)
         {
             aliveIds.Add(item.Id);
-            if (!MatchesFilter(item, _activeFilter) || !MatchesQuery(item, query))
+            if (!MatchesFilter(item, effectiveFilter) || !MatchesQuery(item, query))
             {
                 continue;
             }
@@ -2419,6 +2446,117 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         if (fileItemsToVerify is { Count: > 0 })
         {
             _ = RefreshFileExistenceAsync(fileItemsToVerify);
+        }
+
+        UpdateProgressiveOcrSearch(query, source);
+    }
+
+    private volatile bool _isProgressiveOcrScanning;
+
+    private static int CountPendingOcrImages(IReadOnlyList<ClipboardHistoryItem> items)
+    {
+        int count = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (ClipboardHistoryService.IsEligibleForProgressiveSearchOcr(items[i]))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private void UpdateProgressiveOcrSearch(
+        string query,
+        IReadOnlyList<ClipboardHistoryItem> source)
+    {
+        ClipboardFilterKind effectiveFilter = _isSearchOpen && !string.IsNullOrWhiteSpace(query)
+            ? ClipboardFilterKind.All
+            : _activeFilter;
+        bool filterIncludesImages = effectiveFilter is
+            ClipboardFilterKind.All or
+            ClipboardFilterKind.Images or
+            ClipboardFilterKind.Pinned;
+        if (_isDisposed ||
+            _service is null ||
+            string.IsNullOrWhiteSpace(query) ||
+            !filterIncludesImages ||
+            !ClipboardOcrService.IsSupported)
+        {
+            CancelProgressiveOcrSearch();
+            return;
+        }
+
+        if (CountPendingOcrImages(source) == 0)
+        {
+            CancelProgressiveOcrSearch();
+            return;
+        }
+
+        if (_isProgressiveOcrScanning &&
+            _progressiveOcrSearchCts is { IsCancellationRequested: false } &&
+            string.Equals(_activeProgressiveOcrQuery, query, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        CancelProgressiveOcrSearch();
+        _activeProgressiveOcrQuery = query;
+        var cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
+        _progressiveOcrSearchCts = cts;
+        _isProgressiveOcrScanning = true;
+        ClipboardHistoryService service = _service;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(300, token).ConfigureAwait(false);
+                while (!_isDisposed && _isViewAttached && !token.IsCancellationRequested)
+                {
+                    int beforePending = CountPendingOcrImages(service.Items);
+                    if (beforePending == 0)
+                    {
+                        break;
+                    }
+
+                    _ = await service.ScanPendingImagesForSearchAsync(maxImages: 14, token).ConfigureAwait(false);
+                    int afterPending = CountPendingOcrImages(service.Items);
+                    if (afterPending == 0 || afterPending >= beforePending)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                if (Interlocked.CompareExchange(ref _progressiveOcrSearchCts, null, cts) == cts)
+                {
+                    _isProgressiveOcrScanning = false;
+                }
+
+                cts.Dispose();
+            }
+        });
+    }
+
+    private void CancelProgressiveOcrSearch()
+    {
+        _activeProgressiveOcrQuery = null;
+        _isProgressiveOcrScanning = false;
+        if (Interlocked.Exchange(ref _progressiveOcrSearchCts, null) is { } cts)
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
@@ -2792,6 +2930,7 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
 
         _isDisposed = true;
         CancelSearchDebounce();
+        CancelProgressiveOcrSearch();
         if (_service is not null)
         {
             _service.ItemsChanged -= Service_ItemsChanged;

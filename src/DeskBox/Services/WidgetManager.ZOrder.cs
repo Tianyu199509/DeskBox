@@ -983,19 +983,22 @@ public sealed partial class WidgetManager
             return false;
         }
 
+        bool activeVisualWork = HasActiveVisualWork;
         if (_widgetsRaisedFromTray ||
             _isTogglingWidgetsDesktopLayer ||
             _sessionManager.IsInteractionActive ||
             ShellContextMenuProxy.IsMenuRoundInFlight ||
-            HasActiveExpandedWidgetLayerLease())
+            HasActiveExpandedWidgetLayerLease() ||
+            activeVisualWork)
         {
             App.LogVerbose(
                 $"[ZOrder] TemporaryRaise restore deferred reason={reason} " +
                 $"generation={generation} trayRaised={_widgetsRaisedFromTray} " +
                 $"toggling={_isTogglingWidgetsDesktopLayer} " +
                 $"interaction={_sessionManager.IsInteractionActive} " +
+                $"visualWork={activeVisualWork} " +
                 $"expanded={_expandedWidgetLayerLease.IsActive}");
-            if (retryWhenBusy &&
+            if ((retryWhenBusy || activeVisualWork) &&
                 attempt < MaxTemporaryRaiseRestoreAttempts &&
                 !_widgetsRaisedFromTray &&
                 !_expandedWidgetLayerLease.IsActive)

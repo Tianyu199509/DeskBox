@@ -112,6 +112,7 @@ internal static class SettingsSearchCatalog
         new("Interaction", "Settings.ClickRaiseScope.Title", "Settings.ClickRaiseScope.Description"),
         new("Interaction", "Settings.ShowDesktopBehavior.Title", "Settings.ShowDesktopBehavior.Description"),
         new("Interaction", "Settings.DesktopDoubleClick.Title", "Settings.DesktopDoubleClick.Description"),
+        new("Interaction", "Settings.ShellContextMenu.Title", "Settings.ShellContextMenu.Description"),
         new("Interaction", "Settings.Section.CapsuleMode", null),
         new("Interaction", "Settings.Section.WidgetGroups", null),
         new("Interaction", "Settings.Displays.Title", "Settings.Displays.Description"),

@@ -371,6 +371,7 @@
 
             <Border
                 x:Name="TodoSearchBarHost"
+                x:Load="False"
                 Padding="8,2"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"

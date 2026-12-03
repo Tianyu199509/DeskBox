@@ -1608,7 +1608,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         OpenSettingsLabel.Text = _localizationService.T("Search.Action.OpenSettings");
 
-        ToolTipService.SetToolTip(ClearQueryButton, _localizationService.T("Common.Close"));
         ToolTipService.SetToolTip(ClosePopupButton, _localizationService.T("Common.Close"));
         SortNameLabel.Text = _localizationService.T("Search.Sort.Name");
         SortTypeLabel.Text = _localizationService.T("Search.Sort.Type");
@@ -1643,9 +1642,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         string hint = _viewModel.HotkeyHint;
         HotkeyHintText.Text = hint;
         bool hasText = !string.IsNullOrEmpty(SearchTextBox.Text);
-        ClearQueryButton.Visibility = hasText
-            ? Visibility.Visible
-            : Visibility.Collapsed;
         HotkeyHintBadge.Visibility = !hasText &&
                                      _latchedInlineScope == SearchInlineScope.None &&
                                      !string.IsNullOrWhiteSpace(hint)
@@ -2477,6 +2473,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void StartMorphAnimation()
     {
+        FreezeInnerSurfaceHeightForMorph();
         if (_morphAnimationRegistration is not null || _isWindowClosed)
         {
             return;
@@ -2486,6 +2483,63 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _morphAnimationRegistration = WidgetCompactAnimationCoordinator.Register(
             OnMorphFrameRendered,
             _hwnd);
+    }
+
+    private double _cachedMorphChromeOverhead;
+
+    private void FreezeInnerSurfaceHeightForMorph()
+    {
+        if (_isWindowClosed || _heightMorphTargetLogical <= 0)
+        {
+            return;
+        }
+
+        double chromeOverhead = _cachedMorphChromeOverhead;
+        if (chromeOverhead <= 0 ||
+            (double.IsNaN(ResultsSplitGrid.Height) && double.IsNaN(RecommendedAppsGrid.Height)))
+        {
+            chromeOverhead = Math.Max(
+                0,
+                RootGrid.ActualHeight - Math.Max(ResultsSplitGrid.ActualHeight, RecommendedAppsGrid.ActualHeight));
+            if (chromeOverhead > 0)
+            {
+                _cachedMorphChromeOverhead = chromeOverhead;
+            }
+        }
+
+        if (chromeOverhead <= 0 || chromeOverhead >= _heightMorphTargetLogical)
+        {
+            return;
+        }
+
+        double targetInnerHeight = Math.Max(0, _heightMorphTargetLogical - chromeOverhead);
+        if (ResultsPanel.Visibility == Visibility.Visible)
+        {
+            ResultsSplitGrid.VerticalAlignment = VerticalAlignment.Top;
+            ResultsSplitGrid.Height = targetInnerHeight;
+        }
+
+        if (RecommendedAppsGrid.Visibility == Visibility.Visible)
+        {
+            RecommendedAppsGrid.VerticalAlignment = VerticalAlignment.Top;
+            RecommendedAppsGrid.Height = targetInnerHeight;
+        }
+    }
+
+    private void UnfreezeInnerSurfaceHeightAfterMorph()
+    {
+        _cachedMorphChromeOverhead = 0;
+        if (!double.IsNaN(ResultsSplitGrid.Height))
+        {
+            ResultsSplitGrid.Height = double.NaN;
+            ResultsSplitGrid.VerticalAlignment = VerticalAlignment.Stretch;
+        }
+
+        if (!double.IsNaN(RecommendedAppsGrid.Height))
+        {
+            RecommendedAppsGrid.Height = double.NaN;
+            RecommendedAppsGrid.VerticalAlignment = VerticalAlignment.Stretch;
+        }
     }
 
     private void OnMorphFrameRendered()
@@ -2574,6 +2628,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             try { registration.Dispose(); } catch { }
         }
 
+        UnfreezeInnerSurfaceHeightAfterMorph();
         _heightSpringVelocity = 0;
         _widthSpringVelocity = 0;
         _heightSpringLastTimestamp = 0;
@@ -2652,13 +2707,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchTextBox_Loaded(object sender, RoutedEventArgs e)
     {
-        if (SearchRecommendationLayoutEngine.FindVisualChild<Button>(SearchTextBox, "DeleteButton") is { } nativeDeleteButton)
-        {
-            nativeDeleteButton.MaxWidth = 0;
-            nativeDeleteButton.MaxHeight = 0;
-            nativeDeleteButton.Opacity = 0;
-            nativeDeleteButton.IsHitTestVisible = false;
-        }
+        HideNativeSearchTextBoxDeleteButton();
 
         if (IsPopupVisible && !_isWindowClosed && _pendingInitialSearchBoxFocus)
         {
@@ -2666,35 +2715,15 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
     }
 
-    private void ClearQueryButton_Click(object sender, RoutedEventArgs e)
+    private void HideNativeSearchTextBoxDeleteButton()
     {
-        _searchDebounceTimer?.Stop();
-        _suppressScopeLatchTextChange = true;
-        try
+        if (SearchRecommendationLayoutEngine.FindVisualChild<Button>(SearchTextBox, "DeleteButton") is { } nativeDeleteButton)
         {
-            SearchTextBox.Text = string.Empty;
+            nativeDeleteButton.MaxWidth = 0;
+            nativeDeleteButton.MaxHeight = 0;
+            nativeDeleteButton.Opacity = 0;
+            nativeDeleteButton.IsHitTestVisible = false;
         }
-        finally
-        {
-            _suppressScopeLatchTextChange = false;
-        }
-
-        ClearQueryButton.Visibility = Visibility.Collapsed;
-        HotkeyHintBadge.Visibility = _latchedInlineScope == SearchInlineScope.None &&
-                                     !string.IsNullOrWhiteSpace(_viewModel.HotkeyHint)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        UpdateScopePrefixBadge(string.Empty);
-        if (_latchedInlineScope != SearchInlineScope.None)
-        {
-            _viewModel.Query = GetEffectivePopupQuery();
-        }
-        else
-        {
-            _viewModel.ClearSearch();
-        }
-        UpdatePanelVisibility();
-        SearchTextBox.Focus(FocusState.Programmatic);
     }
 
     private void ClosePopupButton_Click(object sender, RoutedEventArgs e) => HidePopup();
@@ -2720,9 +2749,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             RecommendedAppsGrid.CancelDrag();
             RecommendationOverlays.CloseOverlays(immediate: true);
         }
-        ClearQueryButton.Visibility = hasText
-            ? Visibility.Visible
-            : Visibility.Collapsed;
         HotkeyHintBadge.Visibility = !hasText &&
                                      _latchedInlineScope == SearchInlineScope.None &&
                                      !string.IsNullOrWhiteSpace(_viewModel.HotkeyHint)
@@ -2760,6 +2786,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     {
         _pendingInitialSearchBoxFocus = false;
         DeskBox.Helpers.ImeCompositionGuard.AttachAncestors(SearchTextBox);
+        HideNativeSearchTextBoxDeleteButton();
         HotkeyHintBadge.Opacity = 0.50;
         ApplySearchInputWellVisuals();
     }

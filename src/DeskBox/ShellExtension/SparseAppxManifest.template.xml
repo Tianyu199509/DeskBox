@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 desktop4 desktop5 desktop6 com rescap">
+
+  <Identity
+    Name="TianyuZhu.DeskBox.Shell"
+    Publisher="CN=Tianyu Zhu, O=Tianyu Zhu, L=Wuhan, S=Hubei, C=CN"
+    Version="__VERSION__"
+    ProcessorArchitecture="__ARCH__" />
+
+  <Properties>
+    <DisplayName>DeskBox Shell Integration</DisplayName>
+    <PublisherDisplayName>Tianyu Zhu</PublisherDisplayName>
+    <Logo>Assets\ShellLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="ShellHost"
+      Executable="DeskBox.ThumbnailProxy.exe"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        DisplayName="DeskBox Shell Integration"
+        Description="DeskBox File Explorer Context Menu Integration"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\ShellSquare150x150Logo.png"
+        Square44x44Logo="Assets\ShellSquare44x44Logo.png"
+        AppListEntry="none" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="DeskBox Shell Context Menu">
+              <com:Class
+                Id="8A7E4C10-5B92-4D3E-9A11-2F6C8B40E101"
+                Path="deskbox_shell_ext.dll"
+                ThreadingModel="Both"
+                DisplayName="DeskBox Item Menu" />
+              <com:Class
+                Id="8A7E4C11-5B92-4D3E-9A11-2F6C8B40E102"
+                Path="deskbox_shell_ext.dll"
+                ThreadingModel="Both"
+                DisplayName="DeskBox Background Menu" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*">
+              <desktop4:Verb Id="DeskBoxSendFiles" Clsid="8A7E4C10-5B92-4D3E-9A11-2F6C8B40E101" />
+            </desktop4:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="DeskBoxSendDir" Clsid="8A7E4C10-5B92-4D3E-9A11-2F6C8B40E101" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="DeskBoxBackground" Clsid="8A7E4C11-5B92-4D3E-9A11-2F6C8B40E102" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+</Package>

@@ -96,6 +96,9 @@ public sealed class SettingsIpcClient : IAsyncDisposable
             // up to 100s — a 60s ceiling turned every slow-network check
             // into a timeout throw while the main process was still working.
             [SettingsIpcMethods.UpdateCheck] = TimeSpan.FromSeconds(110),
+            // 1.6.3: StartInstallerHelper verifies Authenticode signature +
+            // SHA-256 on ~50 MB installer and stages DeskBox.Updater.exe.
+            [SettingsIpcMethods.UpdateStartInstaller] = TimeSpan.FromSeconds(60),
             [SettingsIpcMethods.BackupSettingsProbe] = TimeSpan.FromMinutes(2),
             [SettingsIpcMethods.BackupSettingsList] = TimeSpan.FromMinutes(2),
             [SettingsIpcMethods.CloudDownloadSnapshot] = TimeSpan.FromMinutes(30),

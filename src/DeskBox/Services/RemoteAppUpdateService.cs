@@ -27,7 +27,7 @@ public sealed class RemoteAppUpdateService : IAppUpdateService, IDisposable
         _useInProcessStoreService =
             inProcessStoreUpdate is not null ||
             AppDistributionService.Current.IsMicrosoftStore ||
-            AppDistributionService.Current.IsPackaged;
+            AppDistributionService.Current.IsStorePackageIdentity;
         if (inProcessStoreUpdate is not null)
         {
             _storeUpdateService = AttachStoreService(inProcessStoreUpdate);
@@ -254,6 +254,7 @@ public sealed class RemoteAppUpdateService : IAppUpdateService, IDisposable
             SettingsIpcPayload.Encode(
                 new SettingsIpcStartInstaller(installerPath, silent, appCultureName),
                 SettingsIpcJsonContext.Default.SettingsIpcStartInstaller));
+        _cachedState = null;
         if (!ok ||
             SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppUpdateInstallResult)
                 is not { } result)

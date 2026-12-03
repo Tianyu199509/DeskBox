@@ -9,9 +9,10 @@ param(
     [string]$ExpectedSubjectContains = "",
 
     [string[]]$TimestampUrls = @(
+        "http://timestamp.sectigo.com",
+        "http://timestamp.acs.microsoft.com",
         "http://time.certum.pl",
-        "http://timestamp.digicert.com",
-        "http://timestamp.sectigo.com"
+        "http://timestamp.digicert.com"
     ),
 
     [string]$Description = "DeskBox",
@@ -25,6 +26,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+if ($PSVersionTable.PSEdition -eq "Desktop") {
+    Import-Module (Join-Path $PSHOME "Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1") -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $PSHOME "Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1") -ErrorAction SilentlyContinue
+}
 
 function Get-SignToolPath {
     $hostSubdir = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq
@@ -112,6 +118,56 @@ $certificate = Resolve-CodeSigningCertificate `
     -SubjectFilter $ExpectedSubjectContains `
     -AllowSelfSigned ([bool]$AllowSelfSignedForTesting)
 
+function Assert-AppxPublisherMatchesCertificate {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackagePath,
+        [Parameter(Mandatory = $true)][System.Security.Cryptography.X509Certificates.X509Certificate2]$SigningCertificate
+    )
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($PackagePath)
+    try {
+        $manifestEntry = $archive.Entries |
+            Where-Object { $_.FullName -in @("AppxManifest.xml", "AppxMetadata/AppxBundleManifest.xml") } |
+            Select-Object -First 1
+        if ($null -eq $manifestEntry) {
+            throw "Package '$PackagePath' does not contain AppxManifest.xml or AppxMetadata/AppxBundleManifest.xml."
+        }
+
+        $reader = [System.IO.StreamReader]::new($manifestEntry.Open(), [System.Text.Encoding]::UTF8, $true)
+        try {
+            [xml]$manifestXml = $reader.ReadToEnd()
+        }
+        finally {
+            $reader.Dispose()
+        }
+
+        $identityNode = $manifestXml.DocumentElement.Identity
+        $manifestPublisher = if ($null -ne $identityNode) { [string]$identityNode.Publisher } else { "" }
+        if ([string]::IsNullOrWhiteSpace($manifestPublisher)) {
+            throw "Package '$PackagePath' manifest does not declare an <Identity Publisher='...' /> attribute."
+        }
+
+        $expectedDn = $SigningCertificate.SubjectName.Format($false)
+        $actualDn = try {
+            ([System.Security.Cryptography.X509Certificates.X500DistinguishedName]::new($manifestPublisher)).Format($false)
+        }
+        catch {
+            $manifestPublisher.Trim()
+        }
+
+        if ($actualDn -ne $expectedDn -and $manifestPublisher.Trim() -ne $SigningCertificate.Subject.Trim()) {
+            throw (
+                "MSIX/AppX Identity Publisher mismatch for '$PackagePath': manifest Publisher='$manifestPublisher' " +
+                "does not match signing certificate Subject='$($SigningCertificate.Subject)' (AppxSip 0x8007000B)."
+            )
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
+
 if ($ResolveOnly) {
     [pscustomobject]@{
         SignTool   = $signTool
@@ -134,6 +190,11 @@ foreach ($rawPath in $FilePaths) {
         throw "File to sign does not exist: '$resolvedPath'."
     }
 
+    $ext = [System.IO.Path]::GetExtension($resolvedPath)
+    if ($ext -in @(".msix", ".msixbundle", ".appx", ".appxbundle")) {
+        Assert-AppxPublisherMatchesCertificate -PackagePath $resolvedPath -SigningCertificate $certificate
+    }
+
     $signed = $false
     $lastOutput = ""
     if ($AllowSelfSignedForTesting -and $TimestampUrls.Count -eq 0) {
@@ -151,7 +212,14 @@ foreach ($rawPath in $FilePaths) {
         }
     }
     else {
-        foreach ($tsUrl in $TimestampUrls) {
+        $flattenedTimestampUrls = @(
+            foreach ($rawTs in $TimestampUrls) {
+                if (-not [string]::IsNullOrWhiteSpace($rawTs)) {
+                    $rawTs -split ',' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ }
+                }
+            }
+        )
+        foreach ($tsUrl in $flattenedTimestampUrls) {
             if ([string]::IsNullOrWhiteSpace($tsUrl)) { continue }
             $args = @(
                 "sign",
@@ -177,6 +245,13 @@ foreach ($rawPath in $FilePaths) {
     }
 
     $sig = Get-AuthenticodeSignature -LiteralPath $resolvedPath
+    $actualThumbprint = if ($null -ne $sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
+    # Checked for test signatures too: chain trust is bypassed in that mode, so this is the
+    # only thing proving the requested certificate, not some other store entry, signed the file.
+    if ($null -eq $actualThumbprint -or
+        -not [string]::Equals($actualThumbprint, $certificate.Thumbprint, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Signed file '$resolvedPath' carries signer '$actualThumbprint' instead of the requested certificate '$($certificate.Thumbprint)'."
+    }
     if (-not $AllowSelfSignedForTesting) {
         if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
             throw "Signature verification failed for '$resolvedPath': status=$($sig.Status) ($($sig.StatusMessage))."

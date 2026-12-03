@@ -113,6 +113,9 @@ public sealed class CoreSettingsSlice
     /// </summary>
     public bool HasResolvedInitialFileWidgetSetup { get; set; }
 
+    /// <summary>Whether the native Explorer shell context menu ("Send to DeskBox") is enabled.</summary>
+    public bool EnableShellContextMenu { get; set; } = true;
+
     /// <summary>
     /// When the one-time fully-elevated-desktop informed notice (built-in
     /// Administrator / UAC-off desktops) was last acknowledged, in UTC ticks.

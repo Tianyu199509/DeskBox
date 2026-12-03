@@ -5,11 +5,26 @@ namespace DeskBox.Services;
 
 public sealed class AppDistributionService
 {
+    public const string StoreIdentityName = "D1FC332A.DeskBoxWidgets";
+    public const string StorePackageFamilyPrefix = StoreIdentityName + "_";
+
     public static AppDistributionService Current { get; } = new();
 
     public AppDistributionService(AppDistributionChannel? channel = null)
+        : this(
+            channel,
+            PackageIdentityHelper.HasPackageIdentity(),
+            ShellIntegrationFileOps.TryGetCurrentPackageFullName())
     {
-        IsPackaged = PackageIdentityHelper.HasPackageIdentity();
+    }
+
+    internal AppDistributionService(
+        AppDistributionChannel? channel,
+        bool isPackaged,
+        string? packageFullName)
+    {
+        IsPackaged = isPackaged;
+        PackageFullName = string.IsNullOrWhiteSpace(packageFullName) ? null : packageFullName.Trim();
 #if DESKBOX_STORE
         CurrentChannel = AppDistributionChannel.MicrosoftStore;
 #else
@@ -19,6 +34,19 @@ public sealed class AppDistributionService
 
     public AppDistributionChannel CurrentChannel { get; }
     public bool IsPackaged { get; }
+    public string? PackageFullName { get; }
+
+    /// <summary>
+    /// True only when the current process runs inside the Microsoft Store MSIX identity
+    /// (<c>D1FC332A.DeskBoxWidgets_*</c>), never when running unpackaged or inside the
+    /// Direct Sparse shell-extension package (<c>TianyuZhu.DeskBox.Shell_*</c>).
+    /// </summary>
+    public bool IsStorePackageIdentity =>
+        IsPackaged &&
+        !string.IsNullOrEmpty(PackageFullName) &&
+        (string.Equals(PackageFullName, StoreIdentityName, StringComparison.OrdinalIgnoreCase) ||
+         PackageFullName.StartsWith(StorePackageFamilyPrefix, StringComparison.OrdinalIgnoreCase));
+
     public bool IsMicrosoftStore => CurrentChannel == AppDistributionChannel.MicrosoftStore;
     public string ChannelName => IsMicrosoftStore ? "Microsoft Store" : "Direct";
 

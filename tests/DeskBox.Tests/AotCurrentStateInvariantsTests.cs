@@ -935,6 +935,7 @@ public sealed class AotCurrentStateInvariantsTests
                      "windows-11-vs2026-arm",
                      "build-stage-7c1-distribution.ps1",
                      "stage7c1-${{ matrix.rid }}-distribution",
+                     ".artifacts/stage7c1-${{ matrix.rid }}/direct-installer/*.exe.sha256",
                      "Cross-architecture evidence manifest",
                      "physicalUserDeviceExecuted",
                      "signingExecuted",
@@ -943,6 +944,16 @@ public sealed class AotCurrentStateInvariantsTests
                  })
         {
             Assert.Contains(token, workflow, StringComparison.Ordinal);
+        }
+
+        foreach (string removedToken in new[]
+                 {
+                     "verify-authenticode",
+                     "expected-signer-cn",
+                     "verify-signature:"
+                 })
+        {
+            Assert.DoesNotContain(removedToken, workflow, StringComparison.Ordinal);
         }
 
         foreach (string token in new[]

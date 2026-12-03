@@ -61,11 +61,23 @@ public sealed class MusicWidgetContentAdapter :
             content.OnCompactStateChanged(_isCompactCollapsed);
             content.ApplyPerformanceSettings();
         }
+
+        if (_isWindowVisible)
+        {
+            _ = ViewModel.InitializeAsync();
+        }
     }
 
     protected override void OnHibernatingView(FrameworkElement view)
     {
         (view as MusicWidgetContent)?.Dispose();
+        ViewModel.OnHostHibernating();
+    }
+
+    public override void OnWindowLongHidden()
+    {
+        base.OnWindowLongHidden();
+        ViewModel.OnWindowLongHidden();
     }
 
     public override Task InitializeAsync()

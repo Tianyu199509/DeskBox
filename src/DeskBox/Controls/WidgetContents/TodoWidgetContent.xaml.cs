@@ -201,6 +201,10 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             {
                 value.PropertyChanged += ViewModel_PropertyChanged;
                 value.VisibleItems.CollectionChanged += VisibleItems_CollectionChanged;
+                if (value.IsSearchOpen)
+                {
+                    EnsureSearchBarRealized();
+                }
             }
 
             RefreshFilterButtons();
@@ -599,6 +603,12 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(TodoWidgetViewModel.IsSearchOpen) or nameof(TodoWidgetViewModel.SearchBarVisibility) &&
+            ViewModel?.IsSearchOpen == true)
+        {
+            EnsureSearchBarRealized();
+        }
+
         if (e.PropertyName == nameof(TodoWidgetViewModel.SelectedFilter))
         {
             ClearCopySelection();
@@ -1679,6 +1689,14 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         }
     }
 
+    private void EnsureSearchBarRealized()
+    {
+        if (TodoSearchBarHost is null)
+        {
+            _ = FindName(nameof(TodoSearchBarHost));
+        }
+    }
+
     public void OpenSearchBar()
     {
         if (_isDisposed || ViewModel is null)
@@ -1686,19 +1704,19 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        EnsureSearchBarRealized();
         ViewModel.IsSearchOpen = true;
         DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "todo-search");
-        DispatcherQueue?.TryEnqueue(() =>
+        if (TodoSearchTextBox is not null && DispatcherQueue is { } dq)
         {
-            if (_isDisposed || TodoSearchTextBox is null)
-            {
-                return;
-            }
-
             DeskBox.Helpers.ImeCompositionGuard.AttachAncestors(TodoSearchTextBox);
-            TodoSearchTextBox.Focus(FocusState.Programmatic);
-            TodoSearchTextBox.SelectAll();
-        });
+            DeskBox.Helpers.InlineEditorFocus.FocusWhenLoaded(
+                TodoSearchTextBox,
+                static tb => tb.SelectAll(),
+                dq,
+                "TodoSearch",
+                canContinue: () => !_isDisposed && ViewModel?.IsSearchOpen == true);
+        }
     }
 
     private void CloseSearchBar(bool focusList)

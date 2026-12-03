@@ -11,6 +11,9 @@ internal sealed class VisibleIdleMemoryTracker
     private TimeSpan _maintenanceCooldown;
     private DateTimeOffset? _idleSince;
     private DateTimeOffset? _lastMaintenanceAt;
+    private bool _episodeSettled;
+
+    internal bool IsEpisodeSettled => _episodeSettled;
 
     public VisibleIdleMemoryTracker(
         TimeSpan requiredIdleDuration,
@@ -36,6 +39,7 @@ internal sealed class VisibleIdleMemoryTracker
         _maintenanceCooldown = maintenanceCooldown;
         _idleSince = null;
         _lastMaintenanceAt = null;
+        _episodeSettled = false;
     }
 
     public bool Observe(DateTimeOffset now, bool isEligible)
@@ -43,6 +47,12 @@ internal sealed class VisibleIdleMemoryTracker
         if (!isEligible)
         {
             _idleSince = null;
+            _episodeSettled = false;
+            return false;
+        }
+
+        if (_episodeSettled)
+        {
             return false;
         }
 
@@ -71,9 +81,15 @@ internal sealed class VisibleIdleMemoryTracker
         _lastMaintenanceAt = now;
     }
 
+    internal void MarkEpisodeSettled()
+    {
+        _episodeSettled = true;
+    }
+
     public void Reset()
     {
         _idleSince = null;
+        _episodeSettled = false;
     }
 
     private static void ValidateDurations(

@@ -213,7 +213,9 @@ public sealed class FileWidgetContentAdapter :
             content.OutboundDragCompleted -= Content_OutboundDragCompleted;
             content.DisposeLeafOnly();
             _rematerializeProgressively = true;
-            ViewModel.ReleaseAllItemIcons(resetRenderWindow: true);
+            ViewModel.ReleaseAllItemIcons(
+                resetRenderWindow: true,
+                preserveSharedTypeIcons: _isWindowVisible && !_isCompactCollapsed);
         }
     }
 

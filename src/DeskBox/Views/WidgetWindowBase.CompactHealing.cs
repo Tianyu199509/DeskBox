@@ -81,7 +81,7 @@ public abstract partial class WidgetWindowBase
                 Config.WidgetKind,
                 compactWidth,
                 clampCustomWidth: !alignWidth,
-                heightContentMode: SettingsService.Settings.WidgetCompactContentMode),
+                heightContentMode: SettingsService.Settings.WidgetShell.WidgetCompactContentMode),
             ResolveCompactWorkArea(expandedBounds));
     }
 

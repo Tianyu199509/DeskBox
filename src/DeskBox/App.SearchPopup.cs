@@ -22,6 +22,7 @@ public partial class App
             return Task.CompletedTask;
         }
 
+        PrefetchHotModulesOnCommittedWake();
         OpenSearchPopupCore(initialQuery: null);
         return Task.CompletedTask;
     }
@@ -33,6 +34,7 @@ public partial class App
     /// </summary>
     public void OpenSearchPopup()
     {
+        PrefetchHotModulesOnCommittedWake();
         if (!UiDispatcherQueue.HasThreadAccess)
         {
             UiDispatcherQueue.TryEnqueue(OpenSearchPopup);
@@ -48,6 +50,7 @@ public partial class App
     /// </summary>
     public void OpenSearchPopupWithQuery(string query)
     {
+        PrefetchHotModulesOnCommittedWake();
         if (!UiDispatcherQueue.HasThreadAccess)
         {
             UiDispatcherQueue.TryEnqueue(() => OpenSearchPopupWithQuery(query));
@@ -157,6 +160,7 @@ public partial class App
         EventHandler popupShownHandler = (_, _) => CancelBackgroundMemoryCleanup();
         EventHandler popupHiddenHandler = (_, _) =>
         {
+            CancelGlobalSearchClipboardOcr();
             NotifyMemoryCleanupActivity();
             ScheduleBackgroundMemoryCleanup("search-popup-hidden");
         };
@@ -510,6 +514,43 @@ public partial class App
                     dq.TryEnqueue(() => action());
                 }
             });
+    }
+
+    private void DisposeSearchServices()
+    {
+        CancelGlobalSearchClipboardOcr();
+        _searchSettings?.OnRuntimeStopping();
+        var popup = _searchPopupWindow;
+        _searchPopupWindow = null;
+        if (popup is not null)
+        {
+            EnsureXamlLoopLifelineIfNoOtherWindows();
+            try
+            {
+                popup.Close();
+            }
+            catch (Exception ex)
+            {
+                Log($"[Search] Popup close failed during cleanup: {ex.Message}");
+            }
+        }
+
+        _fileMetaService?.Dispose();
+        _fileMetaService = null;
+        if (_searchHotkeyService is { } hotkeyService)
+        {
+            hotkeyService.RegistrationChanged -= OnSettingsIpcHotkeyRegistrationChanged;
+            hotkeyService.Dispose();
+        }
+        _searchHotkeyService = null;
+        _searchEngineService?.Dispose();
+        _searchEngineService = null;
+        _everythingSearchService = null;
+        _searchHistoryService = null;
+        _searchActionService = null;
+        _searchSettings?.OnRuntimeChanged();
+        Log("[Search] Services disposed");
+        ScheduleLightMemoryCleanup(completedHeavyOperation: true);
     }
 
     private sealed class SearchWidgetSubscriptionHandle(Action unsubscribe) : IDisposable

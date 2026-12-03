@@ -403,11 +403,16 @@ public sealed partial class WidgetManager
                 (window.WindowHandle != IntPtr.Zero &&
                  Win32Helper.IsWindowVisible(window.WindowHandle)))
             {
-                if (!keepCapsuleWarm)
+                if (window.IsTargetCollapsed)
                 {
-                    cachedContentCount += window.IsTargetCollapsed
-                        ? window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: false)
-                        : window.HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
+                    if (!keepCapsuleWarm)
+                    {
+                        cachedContentCount += window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: false);
+                    }
+                }
+                else
+                {
+                    cachedContentCount += window.TrimDetachedInactiveGroupContentViewsForVisibleIdle();
                 }
                 continue;
             }
@@ -483,11 +488,16 @@ public sealed partial class WidgetManager
                     released += window.HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
                 }
             }
-            else if (!keepCapsuleWarm)
+            else if (window.IsTargetCollapsed)
             {
-                released += window.IsTargetCollapsed
-                    ? window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: false)
-                    : window.HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
+                if (!keepCapsuleWarm && !window.IsBoundsTransitionActive)
+                {
+                    released += window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: false);
+                }
+            }
+            else
+            {
+                released += window.TrimDetachedInactiveGroupContentViewsForVisibleIdle();
             }
         }
 

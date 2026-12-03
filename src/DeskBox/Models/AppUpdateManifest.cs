@@ -256,7 +256,8 @@ public enum AppUpdateDownloadFailureKind
     HashMismatch,
     Network,
     FileSystem,
-    Cancelled
+    Cancelled,
+    SignatureInvalid
 }
 
 public sealed class AppUpdateDownloadResult

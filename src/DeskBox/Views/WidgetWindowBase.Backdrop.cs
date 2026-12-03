@@ -857,9 +857,9 @@ public abstract partial class WidgetWindowBase
 
         _isInteractionBackdropDowngraded = false;
         _lastAppliedBackdropSignature = null;
-        RoundedBackdropMaskService.TrimIdle();
         DetachAcrylicControllerTarget();
         DetachMicaControllerTarget();
+        RoundedBackdropMaskService.TrimIdle();
     }
 
     protected void SuspendBackdropTargetsForHiddenWindow()

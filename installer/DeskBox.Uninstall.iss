@@ -13,6 +13,10 @@ const
   // while the Store edition is present (or its state cannot be verified) those
   // roots are still kept as a conservative safety measure.
   DeskBoxStorePackageIdentityName = 'D1FC332A.DeskBoxWidgets';
+  DeskBoxDirectShellSparsePackageIdentityName = 'TianyuZhu.DeskBox.Shell';
+  DeskBoxUnregisterSparseMsixArgument = '--unregister-shell-sparse-msix';
+  DeskBoxShellMenuStateFileName = 'shell-menu-state.json';
+  DeskBoxPendingShellImportsDirName = 'pending-shell-imports';
   DeskBoxStorePackagesAncestorKey = 'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion';
   DeskBoxStorePackagesRegistryKey = 'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages';
   DeskBoxTemporaryRootPath = '{%TEMP}\DeskBox';
@@ -1210,6 +1214,11 @@ begin
   if DirExists(CacheDir) then
     DelTree(CacheDir, True, True, True);
 
+  if DirExists(AddBackslash(CustomRootPath) + DeskBoxPendingShellImportsDirName) then
+    DelTree(AddBackslash(CustomRootPath) + DeskBoxPendingShellImportsDirName, True, True, True);
+  if FileExists(AddBackslash(CustomRootPath) + DeskBoxShellMenuStateFileName) then
+    DeleteFile(AddBackslash(CustomRootPath) + DeskBoxShellMenuStateFileName);
+
   if FindFirst(AddBackslash(CustomRootPath) + 'DeskBox*.log', FindRec) then
   begin
     try
@@ -1519,10 +1528,65 @@ begin
   end;
 end;
 
+procedure RemoveDirectShellSparsePackage;
+var
+  ExePath: string;
+  Params: string;
+  ResultCode: Integer;
+begin
+  if (not DirExists(ExpandConstant('{win}\System32\WindowsApps'))) and
+     (not DirExists(ExpandConstant('{commonpf}\WindowsApps'))) and
+     (not RegKeyExists(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Services\AppXSvc')) then
+    Exit;
+
+  ExePath := ExpandConstant('{app}\' + DeskBoxProcessName);
+  if not FileExists(ExePath) then
+    Exit;
+
+  Params := DeskBoxUnregisterSparseMsixArgument;
+  if IsAdminInstallMode then
+    Params := Params + ' --all-users';
+
+  ResultCode := 0;
+  if Exec(ExePath, Params, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('DeskBox uninstall unregistered Direct shell Sparse MSIX (' + DeskBoxDirectShellSparsePackageIdentityName + '), exitCode=' + IntToStr(ResultCode) + '.')
+  else
+    Log('DeskBox uninstall skipped Direct shell Sparse MSIX cleanup, errorCode=' + IntToStr(ResultCode) + '.');
+end;
+
+procedure CleanupDirectShellContextMenuState;
+var
+  AppDataRoot: string;
+  CustomRootPath: string;
+  StatePath: string;
+  QueueDir: string;
+begin
+  AppDataRoot := ExpandConstant(DeskBoxAppDataRootPath);
+  StatePath := AddBackslash(AppDataRoot) + DeskBoxShellMenuStateFileName;
+  QueueDir := AddBackslash(AppDataRoot) + DeskBoxPendingShellImportsDirName;
+  if FileExists(StatePath) then
+    DeleteFile(StatePath);
+  if DirExists(QueueDir) then
+    DelTree(QueueDir, True, True, True);
+
+  if TryGetCustomAppDataRootPath(CustomRootPath) and DirExists(CustomRootPath) then
+  begin
+    StatePath := AddBackslash(CustomRootPath) + DeskBoxShellMenuStateFileName;
+    QueueDir := AddBackslash(CustomRootPath) + DeskBoxPendingShellImportsDirName;
+    if FileExists(StatePath) then
+      DeleteFile(StatePath);
+    if DirExists(QueueDir) then
+      DelTree(QueueDir, True, True, True);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     StopDeskBoxProcess;
+    RemoveDirectShellSparsePackage;
+  end;
 
   if CurUninstallStep = usPostUninstall then
   begin
@@ -1543,6 +1607,7 @@ begin
     RemoveAppCompatFlag;
     RemoveNotificationRegistration;
     RemoveDeskBoxProtocolRegistration;
+    CleanupDirectShellContextMenuState;
     RemoveDeskBoxDataDirectories;
     if PurgeDeskBoxAppData then
       Log('DeskBox uninstall removed local app data and recovery snapshots.')

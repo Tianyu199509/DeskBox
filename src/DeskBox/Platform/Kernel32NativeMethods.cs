@@ -110,6 +110,139 @@ internal static partial class Kernel32NativeMethods
         out ulong totalNumberOfBytes,
         out ulong totalNumberOfFreeBytes);
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Win32MemoryRangeEntry
+    {
+        public nint VirtualAddress;
+        public nuint NumberOfBytes;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetCurrentProcess")]
+    internal static partial nint GetCurrentProcess();
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW",
+        SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial nint GetModuleHandle(string? moduleName);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "PrefetchVirtualMemory", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static unsafe partial bool PrefetchVirtualMemory(
+        nint hProcess,
+        nuint numberOfEntries,
+        Win32MemoryRangeEntry* virtualAddresses,
+        uint flags);
+
+    internal static unsafe void TryPrefetchLoadedModuleImages(ReadOnlySpan<nint> moduleBases)
+    {
+        if (moduleBases.IsEmpty)
+        {
+            return;
+        }
+
+        const uint maxPrefetchBytesPerModule = 64u * 1024u * 1024u;
+        Win32MemoryRangeEntry* entries = stackalloc Win32MemoryRangeEntry[4];
+        int count = 0;
+        for (int i = 0; i < moduleBases.Length && count < 4; i++)
+        {
+            nint modBase = moduleBases[i];
+            if (modBase == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                byte* ptr = (byte*)modBase;
+                if (*(ushort*)ptr != 0x5A4D) // 'MZ'
+                {
+                    continue;
+                }
+
+                int peOffset = *(int*)(ptr + 0x3C);
+                if (peOffset < 64 || peOffset > 4096 - 120 || *(uint*)(ptr + peOffset) != 0x00004550u) // 'PE\0\0'
+                {
+                    continue;
+                }
+
+                ushort optionalMagic = *(ushort*)(ptr + peOffset + 24);
+                if (optionalMagic is not (0x010B or 0x020B))
+                {
+                    continue;
+                }
+
+                uint sizeOfImage = *(uint*)(ptr + peOffset + 24 + 56);
+                if (sizeOfImage < 4096)
+                {
+                    continue;
+                }
+
+                entries[count++] = new Win32MemoryRangeEntry
+                {
+                    VirtualAddress = modBase,
+                    NumberOfBytes = Math.Min(sizeOfImage, maxPrefetchBytesPerModule)
+                };
+            }
+            catch
+            {
+            }
+        }
+
+        if (count > 0)
+        {
+            _ = PrefetchVirtualMemory(GetCurrentProcess(), (nuint)count, entries, 0);
+        }
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetProcessTimes", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool GetProcessTimes(
+        nint hProcess,
+        out long lpCreationTime,
+        out long lpExitTime,
+        out long lpKernelTime,
+        out long lpUserTime);
+
+    internal static bool TryGetProcessAgeMilliseconds(
+        int processId,
+        DateTimeOffset nowUtc,
+        out long ageMilliseconds)
+    {
+        ageMilliseconds = 0;
+        if (processId <= 0)
+        {
+            return false;
+        }
+
+        const uint processQueryLimitedInformation = 0x1000;
+        nint handle = OpenProcess(processQueryLimitedInformation, false, processId);
+        if (handle == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!GetProcessTimes(handle, out long creationFileTime, out _, out _, out _) ||
+                creationFileTime <= 0)
+            {
+                return false;
+            }
+
+            DateTimeOffset createdUtc = DateTimeOffset.FromFileTime(creationFileTime);
+            double elapsedMs = (nowUtc - createdUtc).TotalMilliseconds;
+            ageMilliseconds = elapsedMs <= 0 ? 0L : (long)Math.Min(elapsedMs, long.MaxValue / 2);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
     private const uint CpUtf8 = 65001;
     private const uint LocaleIdefaultAnsiCodePage = 0x0000100B;
     private const uint LocaleReturnNumber = 0x20000000;

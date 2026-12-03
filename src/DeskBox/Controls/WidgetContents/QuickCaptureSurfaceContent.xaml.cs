@@ -600,7 +600,7 @@ public sealed partial class QuickCaptureSurfaceContent :
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         StartRelativeTimestampTimer();
-        RebuildFilterChipBar();
+        RebuildFilterChipBarIfNeeded();
         UpdateInlineComposerPresentation();
         if (_isWindowRevealCompleted)
         {
@@ -616,7 +616,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 ReconcileDetailSelection();
             }
         }
-        RefreshItemMaterialSurfaces();
+        RefreshItemMaterialSurfacesIfNeeded();
         QueueSegmentedRestore();
         if (_isInternalQuickCaptureDrag && !Win32Helper.IsAnyMouseButtonDown())
         {
@@ -3824,6 +3824,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             return;
         }
 
+        InvalidateFilterAndMaterialSurfaceCaches();
         ApplyDetailMaterialSurface();
         RefreshItemMaterialSurfaces();
         RebuildFilterChipBar();
@@ -3839,6 +3840,8 @@ public sealed partial class QuickCaptureSurfaceContent :
         {
             return;
         }
+
+        MarkItemMaterialSurfacesRefreshed();
 
         foreach (QuickCaptureItemViewModel item in ViewModel.Items)
         {
@@ -4001,7 +4004,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             ? null
             : FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         return ResolveFocusTargetName(
-            IsVisualDescendantOrSelf(focused, InlineComposerTextBox),
+            InlineComposerTextBox is not null && IsVisualDescendantOrSelf(focused, InlineComposerTextBox),
             DetailMarkdownEditor is not null && IsVisualDescendantOrSelf(focused, DetailMarkdownEditor),
             IsVisualDescendantOrSelf(focused, SearchTextBox),
             ReferenceEquals(focused, ItemsList));

@@ -175,8 +175,8 @@ public sealed class ElevatedShellOutboundDropTests
             "DragDropPermissionService.OpenUserAccountControlSettings",
             settingsMaintenance,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "DragDropPermissionService.OpenUserAccountControlSettings",
+        Assert.DoesNotContain(
+            "ExplainFullyElevated",
             noticeWindow,
             StringComparison.Ordinal);
     }

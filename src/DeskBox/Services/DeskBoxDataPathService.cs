@@ -171,6 +171,8 @@ public sealed class DeskBoxDataPathService
             $"DeskBox_Studio_Ipc_{InstanceScope}_S{sessionId}";
         AgentBridgePipeName =
             $"DeskBox_Agent_Ipc_{InstanceScope}_S{sessionId}";
+        ShellIpcPipeName =
+            $"DeskBox_Shell_Ipc_{InstanceScope}_S{sessionId}";
         PrimaryOwnerMappingName =
             $"DeskBox_PrimaryOwner_{InstanceScope}_S{sessionId}";
 
@@ -251,6 +253,7 @@ public sealed class DeskBoxDataPathService
     public string SettingsIpcPipeName { get; }
     public string StudioIpcPipeName { get; }
     public string AgentBridgePipeName { get; }
+    public string ShellIpcPipeName { get; }
     public string DataDirectory => Path.Combine(RootPath, "data");
     public string UpdatesDirectory => _updatesDirectory;
     // Recovery snapshots intentionally live beside, rather than inside, the

@@ -191,10 +191,11 @@ public static class LocalFileLyricsProvider
         }
     }
 
-    internal static void TrimIdleDirectoryIndex(TimeSpan? maxIdle = null)
+    internal static TimeSpan? TrimIdleDirectoryIndex(TimeSpan? maxIdle = null)
     {
         TimeSpan ttl = maxIdle ?? DefaultDirectoryIndexIdleTtl;
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        TimeSpan? earliestRemaining = null;
         lock (s_directoryIndexGate)
         {
             if (s_directoryIndexCache.Count > 0)
@@ -202,10 +203,19 @@ public static class LocalFileLyricsProvider
                 List<string>? expiredKeys = null;
                 foreach (KeyValuePair<string, CachedDirectoryIndex> pair in s_directoryIndexCache)
                 {
-                    if (now - pair.Value.LastAccessedUtc >= ttl)
+                    TimeSpan elapsed = now - pair.Value.LastAccessedUtc;
+                    if (elapsed >= ttl)
                     {
                         expiredKeys ??= new List<string>(s_directoryIndexCache.Count);
                         expiredKeys.Add(pair.Key);
+                    }
+                    else
+                    {
+                        TimeSpan remaining = ttl - elapsed;
+                        if (earliestRemaining is null || remaining < earliestRemaining.Value)
+                        {
+                            earliestRemaining = remaining;
+                        }
                     }
                 }
 
@@ -223,10 +233,19 @@ public static class LocalFileLyricsProvider
                 List<string>? expiredNeKeys = null;
                 foreach (KeyValuePair<string, CachedNetEaseQueueIndex> pair in s_netEaseQueueCache)
                 {
-                    if (now - pair.Value.LastAccessedUtc >= ttl)
+                    TimeSpan elapsed = now - pair.Value.LastAccessedUtc;
+                    if (elapsed >= ttl)
                     {
                         expiredNeKeys ??= new List<string>(s_netEaseQueueCache.Count);
                         expiredNeKeys.Add(pair.Key);
+                    }
+                    else
+                    {
+                        TimeSpan remaining = ttl - elapsed;
+                        if (earliestRemaining is null || remaining < earliestRemaining.Value)
+                        {
+                            earliestRemaining = remaining;
+                        }
                     }
                 }
 
@@ -239,6 +258,8 @@ public static class LocalFileLyricsProvider
                 }
             }
         }
+
+        return earliestRemaining;
     }
 
     /// <summary>

@@ -620,7 +620,7 @@ public sealed class Feedback1253To1259RegressionTests : IDisposable
         var service = new SettingsService(_temporaryRoot);
         await service.LoadAsync();
 
-        Assert.Equal(20, service.Settings.SchemaVersion);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, service.Settings.SchemaVersion);
         Assert.Equal(3, WidgetLayoutStore.CurrentSchemaVersion);
         Assert.True(FeatureWidgetSettings.IsEnabled(service.Settings, WidgetKind.Search));
         WidgetConfig preserved = Assert.Single(service.Settings.Widgets, w => w.Id == "v159-search-active");

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
 using DeskBox.Models;
+using DeskBox.Platform;
 using DeskBox.Services;
 using DeskBox.ViewModels;
 
@@ -11,6 +12,15 @@ namespace DeskBox.Tests;
 public sealed class AppUpdateServiceTests : IDisposable
 {
     private readonly string _tempRoot = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
+
+    private static AuthenticodeVerificationResult TrustedSyntheticSignatureVerifier(string _) =>
+        new(
+            IsTrustedOfficialRelease: true,
+            HasAnyValidAuthenticodeSignature: true,
+            WinTrustStatus: 0,
+            SignerCommonName: AuthenticodeTrustVerifier.ExpectedSignerCommonName,
+            RootThumbprint: "D3DD483E2BBF4C05E8AF10F5FA7626CFD3DC3092",
+            FailureReason: string.Empty);
 
     [Fact]
     public void InstallerAssetSelection_UsesTheCurrentProcessArchitecture()
@@ -305,12 +315,17 @@ public sealed class AppUpdateServiceTests : IDisposable
         {
             Content = new ByteArrayContent(payload)
         });
-        var service = new AppUpdateService(httpClient, updateRootPath: _tempRoot);
+        var service = new AppUpdateService(
+            httpClient,
+            manifestUrl: null,
+            updateRootPath: _tempRoot,
+            githubLatestReleaseApiUrl: null,
+            installerSignatureVerifier: TrustedSyntheticSignatureVerifier);
 
         var result = await service.DownloadUpdateAsync(new AppUpdateManifest
         {
             Version = "1.2.2",
-            DownloadUrl = "https://deskbox.fun/DeskBox_Setup_1.2.2_x64.exe",
+            DownloadUrl = $"https://deskbox.fun/DeskBox_Setup_1.2.2_{AppUpdateService.CurrentInstallerArchitectureSuffix}.exe",
             Sha256 = sha256,
             Size = payload.Length
         });
@@ -716,7 +731,8 @@ public sealed class AppUpdateServiceTests : IDisposable
             httpClient,
             "https://example.test/update/stable.json",
             _tempRoot,
-            "https://api.github.com/repos/Tianyu199509/DeskBox/releases/latest");
+            "https://api.github.com/repos/Tianyu199509/DeskBox/releases/latest",
+            TrustedSyntheticSignatureVerifier);
 
         // Pre-download 1.6.0 before it gets withdrawn by the admin.
         var preDownload = await service.DownloadUpdateAsync(new AppUpdateManifest
@@ -820,7 +836,12 @@ public sealed class AppUpdateServiceTests : IDisposable
             return new HttpResponseMessage(HttpStatusCode.InternalServerError);
         });
 
-        var service = new AppUpdateService(httpClient, updateRootPath: _tempRoot);
+        var service = new AppUpdateService(
+            httpClient,
+            manifestUrl: null,
+            updateRootPath: _tempRoot,
+            githubLatestReleaseApiUrl: null,
+            installerSignatureVerifier: TrustedSyntheticSignatureVerifier);
         var manifest = new AppUpdateManifest
         {
             SchemaVersion = 1,
@@ -907,7 +928,12 @@ public sealed class AppUpdateServiceTests : IDisposable
             }
         });
 
-        var service = new AppUpdateService(httpClient, updateRootPath: _tempRoot);
+        var service = new AppUpdateService(
+            httpClient,
+            manifestUrl: null,
+            updateRootPath: _tempRoot,
+            githubLatestReleaseApiUrl: null,
+            installerSignatureVerifier: TrustedSyntheticSignatureVerifier);
         for (int iteration = 0; iteration < 8; iteration++)
         {
             var events = new List<string>();
@@ -1008,7 +1034,12 @@ public sealed class AppUpdateServiceTests : IDisposable
                 Headers = { ContentLength = payload.Length }
             }
         });
-        var service = new AppUpdateService(httpClient, updateRootPath: _tempRoot);
+        var service = new AppUpdateService(
+            httpClient,
+            manifestUrl: null,
+            updateRootPath: _tempRoot,
+            githubLatestReleaseApiUrl: null,
+            installerSignatureVerifier: TrustedSyntheticSignatureVerifier);
         var manifest = new DeskBox.Models.AppUpdateManifest
         {
             Version = "1.6.3",
@@ -1026,6 +1057,185 @@ public sealed class AppUpdateServiceTests : IDisposable
         File.Delete(installerPath);
 
         Assert.Null(service.LastDownloadedInstallerPath);
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_DefaultVerifierRejectsUnsignedInstallerAndCleansTempFile()
+    {
+        byte[] unsignedPayload = "MZ-unsigned-installer-bytes"u8.ToArray();
+        string sha256 = Convert.ToHexString(SHA256.HashData(unsignedPayload));
+        string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
+        using var httpClient = CreateHttpClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(unsignedPayload)
+        });
+        var service = new AppUpdateService(httpClient, updateRootPath: _tempRoot);
+
+        AppUpdateDownloadResult result = await service.DownloadUpdateAsync(new AppUpdateManifest
+        {
+            Version = "1.6.3",
+            DownloadUrl = $"https://deskbox.fun/update/DeskBox_Setup_1.6.3_{arch}.exe",
+            Sha256 = sha256,
+            Size = unsignedPayload.Length
+        });
+
+        Assert.False(result.Success);
+        Assert.Equal(AppUpdateDownloadFailureKind.SignatureInvalid, result.FailureKind);
+        Assert.Null(service.LastDownloadedInstallerPath);
+        string versionDir = Path.Combine(_tempRoot, "1.6.3");
+        Assert.Empty(Directory.EnumerateFiles(versionDir));
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_DiscardsUnsignedCachedInstallerAndRedownloadsSignedPayload()
+    {
+        int networkDownloads = 0;
+        byte[] payload = "signed-rehydrated-installer"u8.ToArray();
+        string sha256 = Convert.ToHexString(SHA256.HashData(payload));
+        string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
+        string fileName = $"DeskBox_Setup_1.6.3_{arch}.exe";
+        string versionDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "1.6.3")).FullName;
+        string targetPath = Path.Combine(versionDir, fileName);
+        await File.WriteAllBytesAsync(targetPath, payload);
+
+        using var httpClient = CreateHttpClient(_ =>
+        {
+            networkDownloads++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(payload)
+            };
+        });
+
+        // First call checks cached targetPath (untrusted), second call checks freshly downloaded tempPath (trusted).
+        int verifyCalls = 0;
+        var service = new AppUpdateService(
+            httpClient,
+            manifestUrl: null,
+            updateRootPath: _tempRoot,
+            githubLatestReleaseApiUrl: null,
+            installerSignatureVerifier: _ => ++verifyCalls == 1
+                ? new AuthenticodeVerificationResult(false, false, AuthenticodeTrustVerifier.TrustENoSignature, null, null, "Unsigned cache")
+                : TrustedSyntheticSignatureVerifier(targetPath));
+
+        AppUpdateDownloadResult result = await service.DownloadUpdateAsync(new AppUpdateManifest
+        {
+            SchemaVersion = 1,
+            Version = "1.6.3",
+            DownloadUrl = $"https://deskbox.fun/update/{fileName}",
+            Sha256 = sha256,
+            Size = payload.Length
+        });
+
+        Assert.True(result.Success);
+        Assert.Equal(1, networkDownloads);
+        Assert.Equal(2, verifyCalls);
+    }
+
+    [Fact]
+    public async Task StartInstallerHelper_RefusesUnverifiedSha256OrInvalidSignatureAndPurgesCorruptedCache()
+    {
+        string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
+        string versionDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "1.6.3")).FullName;
+        string rogueInstaller = Path.Combine(versionDir, $"DeskBox_Setup_1.6.3_{arch}.exe");
+        await File.WriteAllBytesAsync(rogueInstaller, "MZ-rogue"u8.ToArray());
+
+        // 1) Refuses an installer placed inside updates/ that has no verified _lastDownloadedSha256:
+        var unprimedService = new AppUpdateService(updateRootPath: _tempRoot);
+        AppUpdateInstallResult missingShaResult = unprimedService.StartInstallerHelper(rogueInstaller);
+        Assert.False(missingShaResult.Success);
+
+        // 2) Refuses and deletes a previously downloaded installer if its signature fails at launch time:
+        byte[] payload = "MZ-tampered-after-download"u8.ToArray();
+        string sha256 = Convert.ToHexString(SHA256.HashData(payload));
+        bool allowSignature = true;
+        using var httpClient = CreateHttpClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(payload)
+        });
+        var service = new AppUpdateService(
+            httpClient,
+            manifestUrl: null,
+            updateRootPath: _tempRoot,
+            githubLatestReleaseApiUrl: null,
+            installerSignatureVerifier: _ => allowSignature
+                ? TrustedSyntheticSignatureVerifier(rogueInstaller)
+                : new AuthenticodeVerificationResult(false, false, AuthenticodeTrustVerifier.TrustEBadDigest, null, null, "Tampered"));
+
+        AppUpdateDownloadResult dl = await service.DownloadUpdateAsync(new AppUpdateManifest
+        {
+            SchemaVersion = 1,
+            Version = "1.6.3",
+            DownloadUrl = $"https://deskbox.fun/update/DeskBox_Setup_1.6.3_{arch}.exe",
+            Sha256 = sha256,
+            Size = payload.Length
+        });
+        Assert.True(dl.Success);
+
+        allowSignature = false;
+        AppUpdateInstallResult tamperedLaunch = service.StartInstallerHelper(dl.FilePath!);
+        Assert.False(tamperedLaunch.Success);
+        Assert.False(File.Exists(dl.FilePath!));
+        Assert.Null(service.LastDownloadedInstallerPath);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_RefusesToFetchGitHubSha256SidecarFromUntrustedDomain()
+    {
+        bool untrustedSidecarRequested = false;
+        string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
+        using var httpClient = CreateHttpClient(request =>
+        {
+            string url = request.RequestUri!.ToString();
+            if (url.Contains("stable.json", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            if (url.Contains("evil.example.com", StringComparison.OrdinalIgnoreCase))
+            {
+                untrustedSidecarRequested = true;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(new string('A', 64))
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    $$"""
+                    {
+                      "tag_name": "v1.6.3",
+                      "html_url": "https://github.com/Tianyu199509/DeskBox/releases/tag/v1.6.3",
+                      "assets": [
+                        {
+                          "name": "DeskBox_Setup_1.6.3_{{arch}}.exe",
+                          "browser_download_url": "https://github.com/Tianyu199509/DeskBox/releases/download/v1.6.3/DeskBox_Setup_1.6.3_{{arch}}.exe",
+                          "size": 1024
+                        },
+                        {
+                          "name": "DeskBox_Setup_1.6.3_{{arch}}.exe.sha256",
+                          "browser_download_url": "https://evil.example.com/DeskBox_Setup_1.6.3_{{arch}}.exe.sha256",
+                          "size": 95
+                        }
+                      ]
+                    }
+                    """,
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+
+        var service = new AppUpdateService(
+            httpClient,
+            "https://deskbox.fun/update/stable.json",
+            _tempRoot,
+            AppUpdateService.DefaultGitHubLatestReleaseApiUrl);
+
+        AppUpdateCheckResult check = await service.CheckForUpdatesAsync("1.6.2");
+        Assert.False(untrustedSidecarRequested);
+        Assert.NotEqual(AppUpdateCheckStatus.UpdateAvailable, check.Status);
     }
 
     private sealed class ChunkedAsyncStream(byte[] data, int chunkSize) : Stream

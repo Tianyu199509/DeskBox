@@ -32,8 +32,66 @@ namespace DeskBox.Services;
 /// height (~1.5x font) so long CJK explanations stay readable; bold marks
 /// the lead term of each point, matching Microsoft's help-copy style.
 /// </remarks>
-public static class InfoTip
+public static partial class InfoTip
 {
+    internal const string ElevatedHotkeyNoticeTitleKey = "Settings.GlobalHotkey.ElevatedNotice.Title";
+
+    private static readonly object s_elevatedNoticeGate = new();
+    private static readonly List<WeakReference<Button>> s_elevatedNoticeButtons = new();
+    private static volatile bool s_elevatedHotkeyNoticeSuppressed;
+
+    public static bool IsElevatedHotkeyNoticeSuppressed => s_elevatedHotkeyNoticeSuppressed;
+
+    public static void SetElevatedHotkeyNoticeSuppressed(bool suppressed)
+    {
+        s_elevatedHotkeyNoticeSuppressed = suppressed;
+
+        List<Button> liveButtons = new();
+        lock (s_elevatedNoticeGate)
+        {
+            for (int i = s_elevatedNoticeButtons.Count - 1; i >= 0; i--)
+            {
+                if (s_elevatedNoticeButtons[i].TryGetTarget(out Button? btn))
+                {
+                    liveButtons.Add(btn);
+                }
+                else
+                {
+                    s_elevatedNoticeButtons.RemoveAt(i);
+                }
+            }
+        }
+
+        Visibility desired = suppressed ? Visibility.Collapsed : Visibility.Visible;
+        for (int i = 0; i < liveButtons.Count; i++)
+        {
+            Button btn = liveButtons[i];
+            if (btn.DispatcherQueue is { HasThreadAccess: false } dq)
+            {
+                dq.TryEnqueue(() => ApplyAnchorVisibility(btn, desired));
+            }
+            else
+            {
+                ApplyAnchorVisibility(btn, desired);
+            }
+        }
+    }
+
+    private static void ApplyAnchorVisibility(Button button, Visibility desired)
+    {
+        try
+        {
+            if (button.Visibility != desired)
+            {
+                button.Visibility = desired;
+                (button.Parent as FrameworkElement)?.InvalidateMeasure();
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public static readonly DependencyProperty TitleKeyProperty =
         RegisterAttachedSafe("TitleKey", typeof(string), typeof(InfoTip), OnKeyChanged);
 
@@ -220,19 +278,23 @@ public static class InfoTip
             UIElement textChild = Children[0];
             UIElement badgeChild = Children[1];
 
+            bool badgeCollapsed = badgeChild.Visibility == Visibility.Collapsed;
+            double effectiveSpacing = badgeCollapsed ? 0.0 : Spacing;
             badgeChild.Measure(new Windows.Foundation.Size(double.PositiveInfinity, availableSize.Height));
-            Windows.Foundation.Size badgeSize = badgeChild.DesiredSize;
+            Windows.Foundation.Size badgeSize = badgeCollapsed ? default : badgeChild.DesiredSize;
 
             double maxTextWidth = double.IsInfinity(availableSize.Width)
                 ? double.PositiveInfinity
-                : Math.Max(0, availableSize.Width - badgeSize.Width - Spacing);
+                : Math.Max(0, availableSize.Width - badgeSize.Width - effectiveSpacing);
 
             textChild.Measure(new Windows.Foundation.Size(maxTextWidth, availableSize.Height));
             Windows.Foundation.Size textSize = textChild.DesiredSize;
 
-            double totalWidth = textSize.Width > 0
-                ? textSize.Width + Spacing + badgeSize.Width
-                : badgeSize.Width;
+            double totalWidth = badgeCollapsed
+                ? textSize.Width
+                : (textSize.Width > 0
+                    ? textSize.Width + effectiveSpacing + badgeSize.Width
+                    : badgeSize.Width);
             if (!double.IsInfinity(availableSize.Width))
             {
                 totalWidth = Math.Min(availableSize.Width, Math.Ceiling(totalWidth * 64.0) / 64.0);
@@ -251,14 +313,22 @@ public static class InfoTip
             UIElement textChild = Children[0];
             UIElement badgeChild = Children[1];
 
-            Windows.Foundation.Size badgeSize = badgeChild.DesiredSize;
+            bool badgeCollapsed = badgeChild.Visibility == Visibility.Collapsed;
+            double effectiveSpacing = badgeCollapsed ? 0.0 : Spacing;
+            Windows.Foundation.Size badgeSize = badgeCollapsed ? default : badgeChild.DesiredSize;
             Windows.Foundation.Size textSize = textChild.DesiredSize;
-            double maxTextWidth = Math.Max(0, finalSize.Width - badgeSize.Width - Spacing);
+            double maxTextWidth = Math.Max(0, finalSize.Width - badgeSize.Width - effectiveSpacing);
             double actualTextWidth = Math.Min(textSize.Width, maxTextWidth);
             double textY = Math.Max(0, (finalSize.Height - textSize.Height) / 2.0);
             textChild.Arrange(new Windows.Foundation.Rect(0, textY, actualTextWidth, textSize.Height));
 
-            double badgeX = actualTextWidth > 0 ? actualTextWidth + Spacing : 0;
+            if (badgeCollapsed)
+            {
+                badgeChild.Arrange(new Windows.Foundation.Rect(0, 0, 0, 0));
+                return finalSize;
+            }
+
+            double badgeX = actualTextWidth > 0 ? actualTextWidth + effectiveSpacing : 0;
             double firstLineHeight = Math.Min(textSize.Height, Math.Max(badgeSize.Height, 20.0));
             double badgeY = textSize.Height > badgeSize.Height * 1.6
                 ? Math.Max(0, (firstLineHeight - badgeSize.Height) / 2.0)
@@ -305,6 +375,16 @@ public static class InfoTip
         string helpLabel = Localized.T("Common.Help");
         AutomationProperties.SetName(button, helpLabel);
         ToolTipService.SetToolTip(button, helpLabel);
+
+        if (string.Equals(titleKey, ElevatedHotkeyNoticeTitleKey, StringComparison.Ordinal))
+        {
+            button.Visibility = s_elevatedHotkeyNoticeSuppressed ? Visibility.Collapsed : Visibility.Visible;
+            lock (s_elevatedNoticeGate)
+            {
+                s_elevatedNoticeButtons.Add(new WeakReference<Button>(button));
+            }
+        }
+
         return button;
     }
 

@@ -924,6 +924,10 @@ public partial class WidgetViewModel
         }
 
         Items[index].Icon = null;
+        Items[index].IsSharedTypeIcon = false;
+        Items[index].IsProvisionalIcon = false;
+        Items[index].HydratedIconRequestSignature = 0;
+        Items[index].ResolvedIconPath = null;
         _fileService.ClearIconCache(folderPath, _hideShortcutArrowOverlay, _showImageFilesAsIcons);
         StartItemHydration();
     }
@@ -1396,6 +1400,15 @@ public partial class WidgetViewModel
         WidgetItem source,
         bool preserveExistingIconWhenMissing = false)
     {
+        if (!string.Equals(target.Path, source.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            target.ResolvedIconPath = source.ResolvedIconPath;
+        }
+        else if (!string.IsNullOrWhiteSpace(source.ResolvedIconPath))
+        {
+            target.ResolvedIconPath = source.ResolvedIconPath;
+        }
+
         target.Name = source.Name;
         target.Path = source.Path;
         if (!string.IsNullOrWhiteSpace(source.TargetPath) ||
@@ -1421,22 +1434,32 @@ public partial class WidgetViewModel
         if (!preserveExistingIconWhenMissing || source.Icon is not null)
         {
             target.Icon = source.Icon;
+            target.IsSharedTypeIcon = source.IsSharedTypeIcon;
+            target.IsProvisionalIcon = source.IsProvisionalIcon;
+            target.HydratedIconRequestSignature = source.HydratedIconRequestSignature;
         }
-        else if (ShouldDropStaleHydratedIcon(
+        else if (target.IsCloudUnhydrated != source.IsCloudUnhydrated ||
+                 ShouldDropStaleHydratedIcon(
                      target.Icon is not null,
                      target.HydratedIconFileSize,
                      target.HydratedIconStamp,
                      source.FileSize,
                      source.LastModified))
         {
-            // Ledger mismatch: the file's size or timestamp moved since its
-            // icon was extracted (sleep-time replacements, external edits).
-            // Drop the reference so the hydration universe re-fetches under
-            // the new, content-versioned cache key; matches keep the icon
-            // without touching the cache at all.
+            // Ledger mismatch: the file's size, timestamp, or cloud hydration
+            // state moved since its icon was extracted (sleep-time replacements,
+            // external edits, OneDrive downloads). Drop the reference so the
+            // hydration universe re-fetches under the new, content-versioned
+            // cache key; matches keep the icon without touching the cache at all.
             target.Icon = null;
+            target.IsSharedTypeIcon = false;
+            target.IsProvisionalIcon = false;
+            target.HydratedIconRequestSignature = 0;
+            target.ResolvedIconPath = null;
         }
         target.FileSize = source.FileSize;
+        target.LastWriteTimeUtcTicks = source.LastWriteTimeUtcTicks;
+        target.IsCloudUnhydrated = source.IsCloudUnhydrated;
         if (source.IsFolderItemCountLoaded)
         {
             target.FolderItemCount = source.FolderItemCount;

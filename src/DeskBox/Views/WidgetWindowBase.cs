@@ -344,9 +344,11 @@ public abstract partial class WidgetWindowBase : Window
             Math.Max(1, size.Height));
     }
 
-    public Task WaitForFirstPresentedFrameAsync(CancellationToken cancellationToken)
+    public Task WaitForFirstPresentedFrameAsync(
+        CancellationToken cancellationToken,
+        int requiredFrames = 2)
     {
-        return TrayAnimation.WaitForContentReadyAsync(cancellationToken);
+        return TrayAnimation.WaitForContentReadyAsync(cancellationToken, requiredFrames);
     }
 
     /// <summary>Called during ConfigureWindow to install subclass-specific hooks (e.g. file drop subclass).</summary>

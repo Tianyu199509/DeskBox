@@ -90,15 +90,31 @@ public sealed partial class QuickCaptureWidgetViewModel
             _restoredViewForInitialization = view;
         }
 
+        QuickCaptureViewMode previousView = _selectedView;
         QuickCaptureViewMode target = IsViewVisible(view)
             ? view
             : MapDefaultView(
                 SettingsService.GetFirstVisibleQuickCaptureTab(
                     _settingsService.Settings));
-        SelectedView = target;
+        if (previousView != target)
+        {
+            _selectedView = target;
+            ScheduleCurrentViewSave();
+            OnPropertyChanged(nameof(SelectedView));
+            OnPropertyChanged(nameof(IsRecordsView));
+            OnPropertyChanged(nameof(IsPinnedView));
+            OnPropertyChanged(nameof(InputAreaVisibility));
+        }
+
         _viewSwitchRefreshTimer.Stop();
         if (_cachedData is { } data)
         {
+            if (CanSkipImmediateRestoreProjection(data, target))
+            {
+                SetViewSwitchLoading(false);
+                return;
+            }
+
             _ = RefreshFromDataAsync(data);
         }
         else

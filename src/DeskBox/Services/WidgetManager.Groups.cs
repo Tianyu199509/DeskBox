@@ -1440,6 +1440,7 @@ public sealed partial class WidgetManager
 
         IWidgetContent? cachedContent =
             persistentWindow.TakeCachedGroupContent(targetConfig.Id);
+        bool hadMaterializedView = IsCachedGroupMemberViewMaterialized(cachedContent);
         var timeline = new WidgetGroupSwitchTimeline(
             cachedContent is null
                 ? WidgetGroupSwitchTimeline.SourceFresh
@@ -1531,7 +1532,8 @@ public sealed partial class WidgetManager
             try
             {
                 await persistentWindow.WaitForFirstPresentedFrameAsync(
-                    frameTimeout.Token);
+                    frameTimeout.Token,
+                    ResolveGroupSwitchFirstFrameCount(group, hadMaterializedView, request));
                 timeline.MarkFirstFrame(System.Diagnostics.Stopwatch.GetTimestamp());
             }
             catch (OperationCanceledException)

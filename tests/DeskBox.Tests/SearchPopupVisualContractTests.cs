@@ -397,6 +397,8 @@ public sealed class SearchPopupVisualContractTests
         Assert.NotNull(closeButton);
         Assert.Equal("ClosePopupButton_Click", (string?)closeButton!.Attribute("Click"));
         Assert.NotEqual("Collapsed", (string?)closeButton.Attribute("Visibility"));
+        Assert.DoesNotContain("ClearQueryButton", popupXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearQueryButton", popupCode, StringComparison.Ordinal);
         Assert.Contains("ClosePopupButton_Click(object sender, RoutedEventArgs e) => HidePopup();", popupCode, StringComparison.Ordinal);
         Assert.Contains("ToolTipService.SetToolTip(ClosePopupButton, _localizationService.T(\"Common.Close\"));", popupCode, StringComparison.Ordinal);
     }

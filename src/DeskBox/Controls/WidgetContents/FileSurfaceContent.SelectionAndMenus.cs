@@ -709,11 +709,10 @@ public sealed partial class FileSurfaceContent
             return null;
         }
 
-        List<OpenWithHandlerEntry> apps;
+        IReadOnlyList<CachedOpenWithAppDescriptor> apps;
         try
         {
-            apps = ShellOpenWithHelper.GetRecommendedApps(item.Path)
-                .ToList();
+            apps = ShellOpenWithHelper.GetRecommendedAppDescriptors(item.Path);
         }
         catch
         {
@@ -721,13 +720,14 @@ public sealed partial class FileSurfaceContent
         }
 
         var items = new List<MenuFlyoutItemBase>();
-        foreach (OpenWithHandlerEntry app in apps)
+        foreach (CachedOpenWithAppDescriptor app in apps)
         {
-            OpenWithHandlerEntry captured = app;
-            var appItem = new MenuFlyoutItem { Text = captured.UiName };
+            string capturedAssocName = app.AssocName;
+            string capturedUiName = app.UiName;
+            var appItem = new MenuFlyoutItem { Text = capturedUiName };
             appItem.Click += (_, _) =>
             {
-                if (!captured.TryInvoke(item.Path))
+                if (!ShellOpenWithHelper.TryInvokeRecommendedApp(item.Path, capturedAssocName, capturedUiName))
                 {
                     ShowFeedback(new WidgetFeedbackRequest(
                         T("Widget.Error.OperationIncomplete"),
@@ -774,8 +774,6 @@ public sealed partial class FileSurfaceContent
         };
         items.Add(chooseApp);
 
-        // The Shell association handlers behind the entries must stay alive
-        // until the submenu round ends (idempotent for the two close paths).
         bool disposed = false;
 
         // Prefetch app icons in the background: extraction starts the moment
@@ -786,13 +784,14 @@ public sealed partial class FileSurfaceContent
         if (apps.Count > 0 &&
             Root.DispatcherQueue is { } iconDispatcher)
         {
-            var iconPairs = new List<(MenuFlyoutItem Item, OpenWithHandlerEntry App)>();
+            var iconPairs = new List<(MenuFlyoutItem Item, CachedOpenWithAppDescriptor App)>();
             int appIndex = 0;
             foreach (MenuFlyoutItemBase entry in items)
             {
                 if (entry is MenuFlyoutItem menuItem &&
                     appIndex < apps.Count &&
-                    apps[appIndex].IconSourcePath is not null)
+                    (!string.IsNullOrWhiteSpace(apps[appIndex].IconSourcePath) ||
+                     apps[appIndex].AssocName.Contains('!', StringComparison.Ordinal)))
                 {
                     iconPairs.Add((menuItem, apps[appIndex]));
                 }
@@ -805,9 +804,11 @@ public sealed partial class FileSurfaceContent
 
             if (iconPairs.Count > 0)
             {
+                double rasterScale = Root.XamlRoot?.RasterizationScale ?? 1.0;
+                int targetPixelSize = (int)Math.Clamp(Math.Round(20.0 * rasterScale), 20, 48);
                 _ = Task.Run(async () =>
                 {
-                    foreach ((MenuFlyoutItem item2, OpenWithHandlerEntry app)
+                    foreach ((MenuFlyoutItem item2, CachedOpenWithAppDescriptor app)
                              in iconPairs)
                     {
                         if (disposed)
@@ -815,11 +816,9 @@ public sealed partial class FileSurfaceContent
                             return;
                         }
 
-                        byte[]? png = await Task.Run(() =>
-                            IconHelper.GetIndexedIconPngBytes(
-                                app.IconSourcePath!,
-                                app.IconSourceIndex,
-                                20));
+                        byte[]? png = await ShellOpenWithHelper
+                            .ResolveDescriptorIconPngBytesAsync(app, targetPixelSize)
+                            .ConfigureAwait(false);
                         if (png is null || disposed)
                         {
                             continue;
@@ -829,7 +828,7 @@ public sealed partial class FileSurfaceContent
                             await IconHelper.CreateBitmapImageAsync(
                                 iconDispatcher,
                                 png,
-                                20);
+                                targetPixelSize);
                         if (image is null || disposed)
                         {
                             continue;
@@ -851,19 +850,7 @@ public sealed partial class FileSurfaceContent
 
         return new OpenWithMenuPayload(
             items,
-            () =>
-            {
-                if (disposed)
-                {
-                    return;
-                }
-
-                disposed = true;
-                foreach (OpenWithHandlerEntry app in apps)
-                {
-                    app.Dispose();
-                }
-            });
+            () => disposed = true);
     }
 
     private static bool CanExtractArchiveItem(WidgetItem item) =>

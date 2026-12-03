@@ -286,6 +286,19 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool SnapEnabled { get; set; } = true;
 
+    [ObservableProperty]
+    public partial bool ShellContextMenuEnabled { get; set; } = true;
+
+    partial void OnShellContextMenuEnabledChanged(bool value)
+    {
+        if (_isSyncingPresentation)
+        {
+            return;
+        }
+
+        _settings.SetEnableShellContextMenu(value);
+    }
+
     partial void OnSnapEnabledChanged(bool value)
     {
         if (_isSyncingPresentation)
@@ -382,6 +395,7 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
                 ? ShowDesktopBehaviors.KeepVisible
                 : ShowDesktopBehaviors.HideWithWindows;
             FileItemContextMenuEnabled = snapshot.FileItemContextMenuEnabled;
+            ShellContextMenuEnabled = snapshot.ShellContextMenuEnabled;
         }
         finally
         {
@@ -469,4 +483,6 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
         _settings.SetIdleWorkingSetTrimEnabled(value);
     public void SetImmediateHiddenWorkingSetTrimEnabled(bool value) =>
         _settings.SetImmediateHiddenWorkingSetTrimEnabled(value);
+    public void SetEnableShellContextMenu(bool value) =>
+        _settings.SetEnableShellContextMenu(value);
 }

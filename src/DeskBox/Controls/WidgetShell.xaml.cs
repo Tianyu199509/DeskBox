@@ -2327,6 +2327,7 @@ public sealed partial class WidgetShell : UserControl
         WidgetCompactExpansionAnchor expansionAnchor,
         double stableWindowWidth = double.NaN)
     {
+        bool isRtl = FlowDirection == FlowDirection.RightToLeft;
         if (!_isCompactDeferredContentPresentationActive &&
             contentWidth > 0 &&
             contentHeight > 0)
@@ -2339,7 +2340,7 @@ public sealed partial class WidgetShell : UserControl
                 WidgetCompactExpansionAnchor.RightBottom;
             ShellContentPresenter.Width = contentWidth;
             ShellContentPresenter.Height = contentHeight;
-            ShellContentPresenter.HorizontalAlignment = anchorsRight
+            ShellContentPresenter.HorizontalAlignment = (isRtl ? !anchorsRight : anchorsRight)
                 ? HorizontalAlignment.Right
                 : HorizontalAlignment.Left;
             ShellContentPresenter.VerticalAlignment = anchorsBottom
@@ -2364,11 +2365,13 @@ public sealed partial class WidgetShell : UserControl
         if (titleFreeze.ShouldFreeze)
         {
             TitleBarGrid.Width = titleFreeze.Width;
-            TitleBarGrid.HorizontalAlignment = titleFreeze.AlignRight
+            TitleBarGrid.HorizontalAlignment = (isRtl ? !titleFreeze.AlignRight : titleFreeze.AlignRight)
                 ? HorizontalAlignment.Right
                 : HorizontalAlignment.Left;
             _isTransitionTitleBarLayoutFrozen = true;
         }
+
+        FreezeCollapsedChromeForTransition(expansionAnchor, stableWindowWidth);
     }
 
     private void RestoreTransitionContentLayout()
@@ -2388,6 +2391,8 @@ public sealed partial class WidgetShell : UserControl
             TitleBarGrid.HorizontalAlignment = HorizontalAlignment.Stretch;
             _isTransitionTitleBarLayoutFrozen = false;
         }
+
+        RestoreCollapsedChromeAfterTransition();
     }
 
     public void SetCollapsed(bool collapsed, string contentMode)
@@ -6166,7 +6171,8 @@ public sealed partial class WidgetShell : UserControl
 
     private void CompactTextRollViewport_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is FrameworkElement viewport)
+        if (sender is FrameworkElement viewport &&
+            !ShouldSkipCompactViewportClipDuringTransition(viewport, e))
         {
             UpdateElementRectangleClip(viewport, e.NewSize);
         }
@@ -6174,7 +6180,8 @@ public sealed partial class WidgetShell : UserControl
 
     private void CompactIdentityDimLayer_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is FrameworkElement viewport)
+        if (sender is FrameworkElement viewport &&
+            !ShouldSkipCompactViewportClipDuringTransition(viewport, e))
         {
             UpdateElementRectangleClip(viewport, e.NewSize);
         }

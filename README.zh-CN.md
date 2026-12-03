@@ -37,7 +37,7 @@ DeskBox 基于 C#、WinUI 3、.NET 10 Native AOT 与 Rust 原生层构建，在�
 | **官方网站** | 查看产品介绍、下载直装安装包与使用文档 | [deskbox.fun](https://deskbox.fun) |
 | **Microsoft Store（商店付费版）** | 微软商店托管签名与自动更新，适合希望直接支持项目持续维护的用户 | [前往 Microsoft Store](https://apps.microsoft.com/store/detail/9PBZSNB4D69H) |
 
-- **完整性校验**：GitHub Releases 每个安装包均附带同名 `.sha256` 校验文件，安装前可核对文件哈希；详情参阅[代码签名与校验策略](docs/code-signing.md)。
+- **代码签名与完整性校验**：官方直装安装包（`1.6.3+`）均经过 Certum Authenticode 数字签名（`CN=Tianyu Zhu`，含 RFC 3161 时间戳）并附带同名 `.sha256` 校验文件；详情参阅[代码签名与校验策略](docs/code-signing.md)。
 - **系统门槛**：支持 **Windows 10 2004（Build 19041）及以上** 与 **Windows 11（推荐 22H2+）**，原生支持 `x64` 与 `ARM64`（骁龙等 Windows on ARM 设备），支持标准系统目录安装或免提权当前用户安装，可完全离线安装。
 - **版本发布记录**：完整版本演进与详细更新内容请参阅 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -153,18 +153,25 @@ dotnet build .\src\DeskBox\DeskBox.csproj --configuration Debug --no-restore -p:
 .\scripts\publish-aot-retail.ps1 -Platform ARM64
 ```
 
-使用 **Inno Setup 6.5 及以上版本**编译离线安装包（请勿用裸 `dotnet publish` 代替上方脚本，否则安装器缺少 `DeskBox.InstallManifest.txt` 无法安全清理旧版本载荷）：
+发布用安装包走发布脚本签名产出（`-SignThumbprint` 指定代码签名证书，见 [docs/code-signing.md](docs/code-signing.md)）；安装脚本会拒绝编译未签名的构建：
 
 ```powershell
-ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-x64\publish .\installer\DeskBox.iss
-ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-arm64\publish .\installer\DeskBox.arm64.iss
+.\scripts\build-stage-7c1-distribution.ps1 -Platform x64 -SignThumbprint auto
+.\scripts\build-stage-7c1-distribution.ps1 -Platform ARM64 -SignThumbprint auto
 ```
 
-预期生成安装包：
+仅用于本机自测、绝不分发的构建，用 **Inno Setup 6.5 及以上版本**编译并显式声明产物未签名（请勿用裸 `dotnet publish` 代替上方脚本，否则安装器缺少 `DeskBox.InstallManifest.txt` 无法安全清理旧版本载荷）：
+
+```powershell
+ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DDeskBoxAllowUnsignedOutput=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-x64\publish .\installer\DeskBox.iss
+ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DDeskBoxAllowUnsignedOutput=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-arm64\publish .\installer\DeskBox.arm64.iss
+```
+
+预期生成安装包（未签名，仅供本机自测，不得分发）：
 
 ```text
-Output\DeskBox_Setup_1.6.2_x64.exe
-Output\DeskBox_Setup_1.6.2_arm64.exe
+Output\DeskBox_Setup_1.6.3_x64.exe
+Output\DeskBox_Setup_1.6.3_arm64.exe
 ```
 
 ### 项目结构

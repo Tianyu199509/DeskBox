@@ -159,6 +159,7 @@ public partial class App
 
         Log("[SettingsIpc] Server started");
         StartStudioIpcServer();
+        StartShellContextMenuRuntime();
     }
 
     private Views.AgentCommitApprovalWindow? _activeAgentApprovalWindow;
@@ -268,6 +269,7 @@ public partial class App
     private void ShutdownSettingsIpcServer()
     {
         CloseActiveAgentApprovalWindow();
+        ShutdownShellContextMenuRuntime();
         ShutdownStudioIpcServer();
         if (_agentBridgeServer is { } agentBridge)
         {

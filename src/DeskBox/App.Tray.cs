@@ -332,6 +332,7 @@ public partial class App
         }
 
         var clickPoint = new DrawingPoint(cursor.X, cursor.Y);
+        PrefetchHotModulesOnCommittedWake();
         // Tray notifications run inside NativeTrayIconHost's WndProc.
         // Building or showing the menu there re-enters win32k from a message
         // callback (the drag-freeze family), so capture the click anchor now
@@ -403,7 +404,8 @@ public partial class App
                         {
                             SafeFireAndForget(invoked.Action, $"tray-menu-{invoked.CommandId}");
                         }
-                    }))
+                    },
+                    LocalizationService?.CurrentCultureName))
             {
                 return;
             }
@@ -826,6 +828,8 @@ public partial class App
         {
             return;
         }
+
+        PrefetchHotModulesOnCommittedWake();
 
         // The left-click notification runs inside NativeTrayIconHost's WndProc;
         // the toggle preamble (cancel animations, per-window restores) must not
@@ -1377,7 +1381,8 @@ public partial class App
             : IsDarkThemeActive();
         TrayContextMenuWindow.WarmUpIfNeeded(
             EnsureXamlLoopLifelineIfNoOtherWindows,
-            isDarkMenuTheme);
+            isDarkMenuTheme,
+            LocalizationService?.CurrentCultureName);
     }
 
     public void UpdateTrayIcon()

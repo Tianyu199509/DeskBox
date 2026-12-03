@@ -1222,6 +1222,7 @@ public sealed class ClipboardStore
                 UrlTitle = item.UrlTitle,
                 CodeLanguage = item.CodeLanguage,
                 OcrText = ProtectTextForAtRest(item.OcrText),
+                OcrAttempted = item.OcrAttempted,
                 IsSensitive = item.IsSensitive,
                 IsPinned = item.IsPinned,
                 UseCount = item.UseCount,

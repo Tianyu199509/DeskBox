@@ -303,7 +303,7 @@ public sealed partial class ReleaseNotesWindow : Window
         OpenOnlineButton.Content = _localizationService.T("Settings.ReleaseNotes.OpenOnline");
         CloseButton.Content = _localizationService.T("Settings.ReleaseNotes.Close");
         bool isStoreOrPackaged = AppDistributionService.Current.IsMicrosoftStore ||
-                                 AppDistributionService.Current.IsPackaged;
+                                 AppDistributionService.Current.IsStorePackageIdentity;
         OpenOnlineButton.Visibility = !isStoreOrPackaged &&
                                       AppUpdateManifest.IsSafeReleaseNotesUrl(manifest.ReleaseNotesUrl)
             ? Visibility.Visible
@@ -541,7 +541,7 @@ public sealed partial class ReleaseNotesWindow : Window
     private void OpenOnlineButton_Click(object sender, RoutedEventArgs e)
     {
         if (Services.AppDistributionService.Current.IsMicrosoftStore ||
-            Services.AppDistributionService.Current.IsPackaged ||
+            Services.AppDistributionService.Current.IsStorePackageIdentity ||
             _manifest is not { } manifest)
         {
             return;

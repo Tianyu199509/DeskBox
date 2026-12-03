@@ -998,6 +998,21 @@
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.ShellContextMenu.Description"
+                                    svc:Localized.HeaderKey="Settings.ShellContextMenu.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8B7;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ToggleSwitch
+                                        svc:Localized.AutomationNameKey="Settings.ShellContextMenu.Title"
+                                        MinWidth="0"
+                                        OffContent=""
+                                        OnContent=""
+                                        IsOn="{Binding ShellContextMenuEnabled, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
                             </StackPanel>
 
                             <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
@@ -3695,7 +3710,6 @@
 
                                 <toolkit:SettingsCard
                                     HorizontalContentAlignment="Right"
-                                    IsEnabled="{Binding KeepWarmCacheWhenHidden}"
                                     svc:Localized.DescriptionKey="Settings.Performance.CacheBudget.Description"
                                     svc:Localized.HeaderKey="Settings.Performance.CacheBudget.Title">
                                     <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.CacheBudget.Title"

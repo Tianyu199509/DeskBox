@@ -107,6 +107,7 @@ public sealed partial class MusicSpectrumControl : Grid
     private double _progressRatio;
     private int _lastPlayheadIndex = -2;
     private double _silkPhase;
+    private float _silkShimmerWeight;
 
     private LinearGradientBrush? _barFillBrush;
     private SolidColorBrush? _capFillBrush;
@@ -1519,9 +1520,31 @@ public sealed partial class MusicSpectrumControl : Grid
 
         if (_mode == MusicSpectrumMode.AuroraSilk)
         {
-            _silkPhase += dt * 2.6;
+            bool hasSignal = false;
+            for (int i = 0; i < count; i++)
+            {
+                if (targetSlice[i] >= 0.002f)
+                {
+                    hasSignal = true;
+                    break;
+                }
+            }
+
             float backAttack = 1.0f - MathF.Exp(-dt * 14.0f);
             float backRelease = 1.0f - MathF.Exp(-dt * 5.0f);
+            if (hasSignal)
+            {
+                _silkPhase += dt * 2.6;
+                _silkShimmerWeight += (1.0f - _silkShimmerWeight) * backAttack;
+            }
+            else
+            {
+                _silkShimmerWeight += (0.0f - _silkShimmerWeight) * backRelease;
+                if (_silkShimmerWeight < 0.002f)
+                {
+                    _silkShimmerWeight = 0.0f;
+                }
+            }
 
             for (int i = 0; i < count; i++)
             {
@@ -1531,7 +1554,9 @@ public sealed partial class MusicSpectrumControl : Grid
                 _smoothedBars[i] = next;
 
                 int mirrored = (count - 1) - i;
-                float shimmer = 0.06f * MathF.Sin((float)_silkPhase + (i * 0.55f));
+                float shimmer = _silkShimmerWeight > 0.0f
+                    ? (0.06f * _silkShimmerWeight * MathF.Sin((float)_silkPhase + (i * 0.55f)))
+                    : 0.0f;
                 float backDesired = Math.Clamp(0.08f + (0.78f * targetSlice[mirrored]) + shimmer, 0.05f, 1.0f);
                 float backPrev = _secondarySmoothedBars[i];
                 _secondarySmoothedBars[i] = backPrev + ((backDesired - backPrev) * (backDesired > backPrev ? backAttack : backRelease));

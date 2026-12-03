@@ -107,6 +107,43 @@ public sealed class CustomWidgetLocaleCatalog
 
     public static CustomWidgetLocaleCatalog Empty { get; } = new(null, EmptyMap);
 
+    public CustomWidgetLocaleCatalog PruneToActiveCultures(
+        string? activeUiCulture,
+        string? baseLocale = null)
+    {
+        if (Locales.Count <= 2)
+        {
+            return this;
+        }
+
+        string? effectiveBase = string.IsNullOrWhiteSpace(baseLocale) ? Meta?.BaseLocale : baseLocale;
+        IReadOnlyList<string> keepCodes = ResolveBilingualCultureCodes(activeUiCulture, effectiveBase);
+        var pruned = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string code in keepCodes)
+        {
+            if (Locales.TryGetValue(code, out IReadOnlyDictionary<string, string>? dict) && dict is not null)
+            {
+                pruned[code] = dict;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(effectiveBase))
+        {
+            string normBase = NormalizeLocaleFileCode(LocalizationService.NormalizeCultureCode(effectiveBase));
+            if (Locales.TryGetValue(normBase, out IReadOnlyDictionary<string, string>? baseDict) && baseDict is not null)
+            {
+                pruned[normBase] = baseDict;
+            }
+        }
+
+        if (pruned.Count == 0 || pruned.Count == Locales.Count)
+        {
+            return this;
+        }
+
+        return new CustomWidgetLocaleCatalog(Meta, pruned);
+    }
+
     public static IReadOnlyList<CustomWidgetSupportedLocaleInfo> SupportedLocales { get; } =
     [
         new("zh-CN", "简体中文", "Simplified Chinese"),

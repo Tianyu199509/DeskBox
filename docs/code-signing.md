@@ -3,32 +3,107 @@
 DeskBox distributes builds through two channels with different signing and verification flows:
 
 - **Microsoft Store (`MSIX`)**: Signed by Microsoft Partner Center during Store ingestion and publishing.
-- **Direct Installers (`DeskBox_Setup_<version>_x64.exe` and `DeskBox_Setup_<version>_arm64.exe`)**: Built in GitHub Actions (Native AOT Distribution Gate) and published to GitHub Releases alongside matching `.sha256` sidecars.
+- **Direct Installers (`DeskBox_Setup_<version>_x64.exe` and `DeskBox_Setup_<version>_arm64.exe`)**: Authenticode-signed (starting with **DeskBox 1.6.3+**) and published to GitHub Releases and `deskbox.fun` alongside matching `.sha256` sidecars.
 
 ## Current Direct-Installer Policy
 
-Because DeskBox adopts a dual-licensing model (`GPL-3.0-only` + Commercial License, see [LICENSING.md](../LICENSING.md)), direct installers do not use third-party OSS-only foundation signing services.
+Because DeskBox adopts a dual-licensing model (`GPL-3.0-only` + Commercial License, see [LICENSING.md](../LICENSING.md)), official Direct releases use a self-managed commercial Authenticode code-signing certificate rather than OSS-only foundation signing services.
 
-- **Current releases**: Direct installers are unsigned binaries accompanied by per-installer `.sha256` sidecars (`Get-FileHash`) and published over HTTPS on GitHub Releases and `deskbox.fun`. Verify the SHA-256 hash before running an unsigned installer.
-- **Future commercial Authenticode signing**: When a self-managed commercial Authenticode code-signing certificate is provisioned for direct builds, releases will carry Authenticode signatures with an RFC 3161 timestamp, and the CI distribution gate (`verify-signature` job with `verify-authenticode=true`) enforces signature validity before artifacts are accepted.
+- **Active Authenticode signing (`1.6.3` and later)**:
+  - **Signer**: `CN=Tianyu Zhu, O=Tianyu Zhu, L=Wuhan, S=Hubei, C=CN`
+  - **Issuing CA**: `CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL` (RSA-4096, backed by Certum SimplySign Cloud HSM, trusted under the Microsoft Trusted Root Program)
+  - **Timestamping**: RFC 3161 SHA-256 timestamp so signatures remain valid after certificate expiration. `scripts\Sign-DeskBoxFiles.ps1` tries public timestamp authorities in a fixed failover order (Sectigo → Microsoft ACS → Certum → DigiCert) and fails the file when none answers.
+  - **Signed scope**: All first-party payloads resolved by `scripts/Get-DeskBoxSignableFiles.ps1` (`DeskBox.exe`, `DeskBox.Updater.exe`, `DeskBox.ThumbnailProxy.exe`, `deskbox_native.dll`, `deskbox_qjs.dll`, plus `DeskBox.UIAccess.exe`, `deskbox_shell_ext.dll`, and `DeskBox.Shell.msix` once present) are signed and verified by a pre-Inno reverse Authenticode scan gate prior to packaging, and Inno Setup signs the inner setup bootstrapper, uninstaller (`SignedUninstaller=yes`), and outer `DeskBox_Setup_<version>_<arch>.exe` before `.sha256` sidecar generation.
+- **Historical releases (`1.6.2` and earlier)**: Published prior to commercial certificate issuance as unsigned binaries accompanied by `.sha256` sidecars.
 
 ## How to Verify
 
 ```powershell
-# SHA-256 checksum (any release)
-Get-FileHash .\DeskBox_Setup_x.y.z_x64.exe -Algorithm SHA256
-
-# Authenticode signature (when commercial code signing is active)
+# 1. Authenticode signature & RFC 3161 timestamp (1.6.3 and later)
 Get-AuthenticodeSignature .\DeskBox_Setup_x.y.z_x64.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
+
+# 2. SHA-256 checksum (any release)
+Get-FileHash .\DeskBox_Setup_x.y.z_x64.exe -Algorithm SHA256
 ```
+
+Expected Authenticode output for `1.6.3+` official Direct installers:
+
+- `Status`: `Valid`
+- `SignerCertificate.Subject`: contains `CN=Tianyu Zhu`
+- `SignerCertificate.Issuer`: contains `Certum Code Signing 2021 CA`
+- `TimeStamperCertificate`: non-null RFC 3161 timestamp authority certificate
+
+## Release Signing Commands (Maintainer)
+
+With **SimplySign Desktop** signed in and connected on the release machine, and after the source is final (an installer is a release candidate only when its embedded `DeskBox.exe` comes from the same source the test suite ran on):
+
+```powershell
+# Full Native AOT audit + retail publish + signed Direct installer + Store upload.
+# Installers land in .artifacts\stage7c1-distribution\<rid>\direct-installer.
+.\scripts\build-stage-7c1-distribution.ps1 -Platform x64 -SignThumbprint auto
+.\scripts\build-stage-7c1-distribution.ps1 -Platform ARM64 -SignThumbprint auto
+
+# Or sign and repackage an already-published AOT retail payload directory.
+# Installers land in .artifacts\signed-release-<rid>\direct-installer.
+.\scripts\Repackage-SignedDirectInstaller.ps1 -Platform x64 -SignThumbprint auto
+.\scripts\Repackage-SignedDirectInstaller.ps1 -Platform ARM64 -SignThumbprint auto
+
+# Final local verification across signed x64/ARM64 installers, post-signing .sha256
+# sidecars, and dual-arch Store upload. Pass the paths of the chain that was run.
+# After build-stage-7c1-distribution.ps1:
+.\scripts\Verify-DeskBoxSignedReleaseAssets.ps1 -Version 1.6.3 `
+  -X64InstallerPath .\.artifacts\stage7c1-distribution\win-x64\direct-installer\DeskBox_Setup_1.6.3_x64.exe `
+  -Arm64InstallerPath .\.artifacts\stage7c1-distribution\win-arm64\direct-installer\DeskBox_Setup_1.6.3_arm64.exe
+
+# After Repackage-SignedDirectInstaller.ps1:
+.\scripts\Verify-DeskBoxSignedReleaseAssets.ps1 -Version 1.6.3 `
+  -X64InstallerPath .\.artifacts\signed-release-win-x64\direct-installer\DeskBox_Setup_1.6.3_x64.exe `
+  -Arm64InstallerPath .\.artifacts\signed-release-win-arm64\direct-installer\DeskBox_Setup_1.6.3_arm64.exe
+```
+
+Always pass the two installer paths. Without them the script searches a default candidate order (`release-<version>-win-<arch>`, then `.artifacts\stage7c1-distribution\<rid>`, then `.artifacts\signed-release-win-<arch>`), so an unsigned `build-stage-7c1-distribution.ps1` run without `-SignThumbprint` that is still on the machine would be picked up before a signed Repackage output and fail with `NotSigned`. A build with a custom `-OutputDirectory` is only reachable through the explicit paths.
+
+Both architectures have to be rebuilt after any source change; a signed installer from before the last fix is not a release candidate.
+
+CI covers an x64 build on an x64 host and an ARM64 build on a native ARM64 host (the `distribution-audit` ARM64 job refuses another host). An ARM64 installer built on an x64 host is cross-compiled and has no CI coverage: it gets an install-and-run check on ARM64 hardware before it ships.
+
+`scripts\Sign-DeskBoxFiles.ps1` refuses self-signed test certificates by default unless `-AllowSelfSignedForTesting` is explicitly specified.
+
+### Unsigned output is opt-in
+
+`installer\DeskBox.iss` and `installer\DeskBox.arm64.iss` refuse to compile a retail installer without signing. A build that intentionally produces an unsigned artifact has to say so with `/DDeskBoxAllowUnsignedOutput=1`; only three callers do: the CI distribution audit (`build-stage-7c1-distribution.ps1` without `-SignThumbprint`), the installer contract tests, and never-distributed local test builds. `Output\` is scratch space for such manual builds — nothing in the release pipeline writes to or reads from it. Release artifacts live under `.artifacts\`.
+
+After signing, `Sign-DeskBoxFiles.ps1` re-reads each file's signature and throws unless the signer thumbprint equals the requested certificate's and (outside test mode) the status is `Valid` with an RFC 3161 timestamp.
+
+### App-side trust policy
+
+The updater and the app verify installers and the UIAccess helper with `WinVerifyTrust` using `WTD_REVOKE_NONE`: no CRL or OCSP lookup is made, so verification works offline and cannot be stalled by an unreachable revocation endpoint. Trust rests on root SPKI pinning (the Certum roots) plus subject and EKU pinning, not on a leaf thumbprint, so yearly certificate rotation needs no release. The cost is that a certificate revoked inside its validity window is still accepted for already-downloaded packages; the response to a revocation is a new release signed with the replacement certificate.
+
+## Post-Release Reputation & Package Manager SOP (Maintainer)
+
+After `Verify-DeskBoxSignedReleaseAssets.ps1` passes for a new release:
+
+1. **Seed initial cloud reputation via Microsoft Security Intelligence (WDSI)**:
+   - Open the **Microsoft Security Intelligence developer file submission portal** (<https://www.microsoft.com/wdsi/filesubmission>, select *Software developer*).
+   - Submit both signed installers (`DeskBox_Setup_<version>_x64.exe` and `DeskBox_Setup_<version>_arm64.exe`) so Microsoft Defender SmartScreen and the Intelligent Security Graph (ISG) index the new release hashes and Certum signer chain immediately.
+2. **Generate, validate, and submit `winget` (and `Scoop`) manifests**:
+   ```powershell
+   .\scripts\New-DeskBoxWingetManifest.ps1 `
+     -Version 1.6.3 `
+     -X64InstallerPath .\.artifacts\stage7c1-distribution\win-x64\direct-installer\DeskBox_Setup_1.6.3_x64.exe `
+     -Arm64InstallerPath .\.artifacts\stage7c1-distribution\win-arm64\direct-installer\DeskBox_Setup_1.6.3_arm64.exe
+
+   winget validate --manifest .\.artifacts\winget\manifests\t\TianyuZhu\DeskBox\1.6.3\
+   wingetcreate submit .\.artifacts\winget\manifests\t\TianyuZhu\DeskBox\1.6.3\
+   ```
+   `New-DeskBoxWingetManifest.ps1` verifies `Get-AuthenticodeSignature` on both installers before writing `TianyuZhu.DeskBox*.yaml` (and `.artifacts\scoop\deskbox.json`), refusing unsigned or self-signed builds.
 
 ## Windows 11 Smart App Control (SAC) Considerations
 
 On Windows 11 systems where **Smart App Control (SAC)** is in enforcement mode:
 
-- **Direct installers**: Newly published unsigned Direct installers (`DeskBox_Setup_<version>_<arch>.exe`) whose hashes have not yet accumulated cloud reputation in Microsoft's Intelligent Security Graph (ISG) are blocked at launch by Windows Code Integrity (`ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION` / Win32 `4551` and related `ERROR_SYSTEM_INTEGRITY_REPUTATION_*` codes) before elevation or setup initialization.
-- **User guidance**: Users should **not** disable Smart App Control to run an unsigned update, because Windows cannot re-enable SAC without a system reset. `DeskBox.Updater` detects policy/code-integrity launch blocks (`blocked-by-policy`), reopens the existing installation safely, and advises keeping the current version or migrating via backup to the Microsoft Store (`MSIX`) channel, which is signed by Microsoft Partner Center and trusted by SAC.
-- **Future signing scope**: When commercial Authenticode signing is enabled for Direct builds, signing must cover all first-party PE payloads (`DeskBox.exe`, `DeskBox.Updater.exe`, `DeskBox.ThumbnailProxy.exe`, `deskbox_native.dll`, `deskbox_qjs.dll`) prior to packaging as well as Inno Setup's bootstrapper, uninstaller (`SignedUninstaller=yes`), and outer setup executable, followed by `.sha256` sidecar generation.
+- **DeskBox `1.6.3` and later**: Official Direct installers and all bundled first-party `.exe`/`.dll` binaries carry valid Certum Authenticode signatures trusted by Windows Code Integrity and run directly under SAC without disabling system protections.
+- **Historical unsigned releases (`1.6.2` and earlier) or custom local builds**: Unsigned binaries whose hashes have not accumulated cloud reputation in Microsoft's Intelligent Security Graph (ISG) may be blocked by SAC (`ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION` / Win32 `4551` and `ERROR_SYSTEM_INTEGRITY_REPUTATION_*`). Users encountering this on older versions should install the latest signed release (`1.6.3+`) or use the Microsoft Store (`MSIX`) edition rather than turning off Smart App Control (which cannot be re-enabled without resetting Windows). `DeskBox.Updater` retains `blocked-by-policy` diagnostics as defense in depth.
 
 ## Privacy Statement
 

@@ -502,6 +502,7 @@ public const int DefaultSearchMaxResults = 100;
     public event Action? SettingsChanged;
     public event Action? AppearancePreviewChanged;
     public event Action<SettingsPersistenceFailure>? PersistenceFailed;
+    public event Action? PersistenceSucceeded;
 
     /// <summary>
     /// Raised after a locally-committed save (batch 3a): carries the commit
@@ -776,6 +777,7 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.GlobalHotkeyModifiers = DefaultGlobalHotkeyModifiers;
         settings.GlobalHotkeyKey = DefaultGlobalHotkeyKey;
         settings.DesktopDoubleClickEnabled = false;
+        settings.Core.EnableShellContextMenu = true;
         settings.DoubleClickToOpen = true;
         settings.FileWidgetFolderOpenBehavior = FileWidgetFolderOpenBehaviorNames.Explorer;
         settings.FileItemSystemContextMenuEnabled = false;
@@ -1258,6 +1260,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
             try
             {
+                PersistenceSucceeded?.Invoke();
                 if (_lastCommitWroteSettingsFile || _forceNextLocalPersistNotice)
                 {
                     LocalPersistCompleted?.Invoke(commitId);
@@ -2121,7 +2124,7 @@ settings.FocusClickedWidgetOnRaise = false;
                 await Task.Delay(1000, token);
                 if (!token.IsCancellationRequested)
                 {
-                    saved = await SaveToFileOnlyAsync();
+                    saved = await SaveToFileOnlyAsync(allowUnchangedSettingsSkip: true);
                     if (!saved && !token.IsCancellationRequested)
                     {
                         // One bounded retry: a refused or timed-out commit is
@@ -2132,7 +2135,7 @@ settings.FocusClickedWidgetOnRaise = false;
                         await Task.Delay(5000, token);
                         if (!token.IsCancellationRequested)
                         {
-                            saved = await SaveToFileOnlyAsync();
+                            saved = await SaveToFileOnlyAsync(allowUnchangedSettingsSkip: true);
                         }
                     }
                 }
@@ -4904,14 +4907,23 @@ settings.FocusClickedWidgetOnRaise = false;
     private static bool NormalizeDeletionSettings(AppSettings settings)
     {
         int beforeIds = settings.DeletedWidgetIds.Count;
-        settings.DeletedWidgetIds = settings.DeletedWidgetIds
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var deletedSet = new HashSet<string>(beforeIds, StringComparer.Ordinal);
+        var normalizedDeletedIds = new List<string>(beforeIds);
+        for (int i = 0; i < beforeIds; i++)
+        {
+            string? id = settings.DeletedWidgetIds[i];
+            if (!string.IsNullOrWhiteSpace(id) && deletedSet.Add(id))
+            {
+                normalizedDeletedIds.Add(id);
+            }
+        }
 
+        settings.DeletedWidgetIds = normalizedDeletedIds;
         bool changed = settings.DeletedWidgetIds.Count != beforeIds;
 
-        int removed = settings.Widgets.RemoveAll(widget => settings.DeletedWidgetIds.Contains(widget.Id));
+        int removed = deletedSet.Count > 0
+            ? settings.Widgets.RemoveAll(widget => deletedSet.Contains(widget.Id))
+            : 0;
         if (removed > 0)
         {
             changed = true;

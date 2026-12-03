@@ -16,6 +16,7 @@ internal static unsafe class RoundedBackdropMaskService
 {
     private const int D3dDriverTypeHardware = 1;
     private const int D3dDriverTypeWarp = 5;
+    private const uint D3d11CreateDevicePreventInternalThreadingOptimizations = 0x8;
     private const uint D3d11CreateDeviceBgraSupport = 0x20;
     private const uint D3d11SdkVersion = 7;
     private const int SupersampleGrid = 16;
@@ -487,9 +488,15 @@ internal static unsafe class RoundedBackdropMaskService
         }
 
         ReleaseD3dDeviceOnly();
+        // Prefer the inbox WARP adapter for these tiny (~36x36 = 5 KB) static
+        // CPU-rasterized 9-grid masks: UploadRoundedMaskPixels performs a single
+        // UpdateSubresource memcpy with zero shader execution, and using WARP
+        // avoids instantiating a second hardware GPU device context in DeskBox.exe
+        // (~13 driver worker threads + ~13 MB private driver arenas on discrete GPUs)
+        // while preserving full ID3D10Multithread support for DirectComposition.
         int hr = D3D11CreateDevice(
             IntPtr.Zero,
-            D3dDriverTypeHardware,
+            D3dDriverTypeWarp,
             IntPtr.Zero,
             D3d11CreateDeviceBgraSupport,
             IntPtr.Zero,
@@ -502,7 +509,22 @@ internal static unsafe class RoundedBackdropMaskService
         {
             hr = D3D11CreateDevice(
                 IntPtr.Zero,
-                D3dDriverTypeWarp,
+                D3dDriverTypeHardware,
+                IntPtr.Zero,
+                D3d11CreateDeviceBgraSupport | D3d11CreateDevicePreventInternalThreadingOptimizations,
+                IntPtr.Zero,
+                0,
+                D3d11SdkVersion,
+                out t_d3dDevice,
+                out _,
+                out t_d3dContext);
+        }
+
+        if (hr < 0)
+        {
+            hr = D3D11CreateDevice(
+                IntPtr.Zero,
+                D3dDriverTypeHardware,
                 IntPtr.Zero,
                 D3d11CreateDeviceBgraSupport,
                 IntPtr.Zero,

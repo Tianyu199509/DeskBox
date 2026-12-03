@@ -169,15 +169,24 @@ public sealed class DeskBoxUpdaterTests
     }
 
     [Theory]
-    [InlineData(1, true, false, true, "failed")]
-    [InlineData(1, true, false, false, "cancelled")]
-    [InlineData(1, true, true, true, "failed")]
-    [InlineData(2, true, false, true, "cancelled")]
-    public void ElevationSignaturePolicyBlock_MapsToFailedInsteadOfCancelled(
+    // Unsigned installer under ValidateAdminCodeSignatures=1 -> blocked-by-policy:
+    [InlineData(1, true, false, true, false, "blocked-by-policy")]
+    // Signed 1.6.3+ installer under ValidateAdminCodeSignatures=1 -> genuine UAC cancellation:
+    [InlineData(1, true, false, true, true, "cancelled")]
+    // ValidateAdminCodeSignatures=0 -> UAC cancellation regardless of signature:
+    [InlineData(1, true, false, false, false, "cancelled")]
+    [InlineData(1, true, false, false, true, "cancelled")]
+    // Inner installer already opened log and then exited 1 -> real install failure:
+    [InlineData(1, true, true, true, true, "failed")]
+    [InlineData(1, true, true, true, false, "failed")]
+    // Explicit cancellation code:
+    [InlineData(2, true, false, true, false, "cancelled")]
+    public void ElevationSignaturePolicyAndSignedUacCancellation_ClassifyAccurately(
         int exitCode,
         bool elevationRequired,
         bool installerLogWritten,
         bool validateAdminCodeSignatures,
+        bool installerHasValidSignature,
         string expected)
     {
         Assert.Equal(
@@ -186,7 +195,8 @@ public sealed class DeskBoxUpdaterTests
                 exitCode,
                 elevationRequired,
                 installerLogWritten,
-                validateAdminCodeSignatures));
+                validateAdminCodeSignatures,
+                installerHasValidSignature));
     }
 
     [Theory]
@@ -254,27 +264,31 @@ public sealed class DeskBoxUpdaterTests
     }
 
     [Fact]
-    public void ResolveUpdateInstallResultDialog_RoutesBlockedByPolicyToDedicatedCopyAndStoreAction()
+    public void ResolveUpdateInstallResultDialog_RoutesBlockedByPolicyToBothManualDownloadAndStoreAction()
     {
         var policySpec = DeskBox.Views.SettingsWindow.ResolveUpdateInstallResultDialog("blocked-by-policy");
         Assert.Equal("Settings.Update.InstallBlockedByPolicyTitle", policySpec.TitleKey);
         Assert.Equal("Settings.Update.InstallBlockedByPolicyBody", policySpec.BodyKey);
-        Assert.True(policySpec.OfferMicrosoftStoreInsteadOfManualDownload);
+        Assert.True(policySpec.OfferManualDownload);
+        Assert.True(policySpec.OfferMicrosoftStoreSecondaryAction);
 
         var cancelledSpec = DeskBox.Views.SettingsWindow.ResolveUpdateInstallResultDialog("cancelled");
         Assert.Equal("Settings.Update.InstallCancelledTitle", cancelledSpec.TitleKey);
         Assert.Equal("Settings.Update.InstallCancelledBody", cancelledSpec.BodyKey);
-        Assert.False(cancelledSpec.OfferMicrosoftStoreInsteadOfManualDownload);
+        Assert.True(cancelledSpec.OfferManualDownload);
+        Assert.False(cancelledSpec.OfferMicrosoftStoreSecondaryAction);
 
         var mismatchSpec = DeskBox.Views.SettingsWindow.ResolveUpdateInstallResultDialog("path-mismatch");
         Assert.Equal("Settings.Update.InstallFailedTitle", mismatchSpec.TitleKey);
         Assert.Equal("Settings.Update.InstallPathMismatchBody", mismatchSpec.BodyKey);
-        Assert.False(mismatchSpec.OfferMicrosoftStoreInsteadOfManualDownload);
+        Assert.True(mismatchSpec.OfferManualDownload);
+        Assert.False(mismatchSpec.OfferMicrosoftStoreSecondaryAction);
 
         var failedSpec = DeskBox.Views.SettingsWindow.ResolveUpdateInstallResultDialog("failed");
         Assert.Equal("Settings.Update.InstallFailedTitle", failedSpec.TitleKey);
         Assert.Equal("Settings.Update.InstallFailedBody", failedSpec.BodyKey);
-        Assert.False(failedSpec.OfferMicrosoftStoreInsteadOfManualDownload);
+        Assert.True(failedSpec.OfferManualDownload);
+        Assert.False(failedSpec.OfferMicrosoftStoreSecondaryAction);
     }
 
     [Fact]
@@ -295,7 +309,7 @@ public sealed class DeskBoxUpdaterTests
     }
 
     [Fact]
-    public void VerifyInstallerIntegrityBeforeLaunch_EnforcesSha256AndMissingFileGuards()
+    public void VerifyInstallerIntegrityBeforeLaunch_EnforcesNonEmptySha256SignatureAndMissingFileGuards()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"DeskBox_UpdaterIntegrity_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -306,18 +320,73 @@ public sealed class DeskBoxUpdaterTests
             File.WriteAllBytes(installerPath, payload);
             string expectedHex = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
 
-            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex));
+            static DeskBox.UpdaterPlatform.AuthenticodeVerificationResult TrustedStub(string _) =>
+                new(
+                    IsTrustedOfficialRelease: true,
+                    HasAnyValidAuthenticodeSignature: true,
+                    WinTrustStatus: 0,
+                    SignerCommonName: "Tianyu Zhu",
+                    RootThumbprint: "D3DD483E2BBF4C05E8AF10F5FA7626CFD3DC3092",
+                    FailureReason: string.Empty);
+
+            static DeskBox.UpdaterPlatform.AuthenticodeVerificationResult UntrustedStub(string _) =>
+                new(
+                    IsTrustedOfficialRelease: false,
+                    HasAnyValidAuthenticodeSignature: false,
+                    WinTrustStatus: DeskBox.UpdaterPlatform.AuthenticodeTrustVerifier.TrustENoSignature,
+                    SignerCommonName: null,
+                    RootThumbprint: null,
+                    FailureReason: "Unsigned");
+
+            // Valid SHA-256 + trusted official signature passes:
+            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex, TrustedStub));
             Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
                 installerPath,
-                $"sha256:{expectedHex.ToLowerInvariant()}"));
-            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, string.Empty));
+                $"sha256:{expectedHex.ToLowerInvariant()}",
+                TrustedStub));
 
+            // Empty or whitespace SHA-256 bypass is strictly rejected:
+            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, string.Empty, TrustedStub));
+            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, "   ", TrustedStub));
+
+            // Untrusted signature is rejected even when SHA-256 matches:
+            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex, UntrustedStub));
+            // Production overload invokes real WinVerifyTrust and rejects unsigned payload:
+            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex));
+
+            // Mismatched SHA-256 or missing file is rejected:
             Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
                 installerPath,
-                new string('0', 64)));
+                new string('0', 64),
+                TrustedStub));
             Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
                 Path.Combine(tempDir, "missing.exe"),
-                expectedHex));
+                expectedHex,
+                TrustedStub));
+
+            // VerifyAndLockInstallerBeforeLaunch keeps a FileShare.Read handle open to block TOCTOU writes
+            // while still permitting concurrent read/execute opens by Windows CreateProcess/SetupLdr:
+            bool lockedOk = DeskBox.Updater.Program.VerifyAndLockInstallerBeforeLaunch(
+                installerPath,
+                expectedHex,
+                static (path, handle) =>
+                {
+                    Assert.NotNull(handle);
+                    Assert.False(handle.IsInvalid);
+                    Assert.False(handle.IsClosed);
+                    return TrustedStub(path);
+                },
+                out _,
+                out FileStream? heldReadLock);
+            Assert.True(lockedOk);
+            Assert.NotNull(heldReadLock);
+            using (heldReadLock)
+            {
+                Assert.Throws<IOException>(() =>
+                    new FileStream(installerPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite));
+                using var concurrentReader = new FileStream(installerPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                Assert.Equal(payload.Length, concurrentReader.Length);
+            }
         }
         finally
         {

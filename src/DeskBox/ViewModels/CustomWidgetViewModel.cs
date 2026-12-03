@@ -158,11 +158,14 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     private long _notifiedLiveStateVersion;
     private long _collectionsMutationVersion = 1;
     private long _computedMutationVersion = 1;
+    private long _settingsMutationVersion = 1;
     internal long CollectionsMutationVersion => Volatile.Read(ref _collectionsMutationVersion);
     internal void BumpCollectionsVersion() => Interlocked.Increment(ref _collectionsMutationVersion);
     internal long StateMutationVersion => _state.MutationVersion;
     internal long ComputedMutationVersion => Volatile.Read(ref _computedMutationVersion);
     internal void BumpComputedVersion() => Interlocked.Increment(ref _computedMutationVersion);
+    internal long SettingsMutationVersion => Volatile.Read(ref _settingsMutationVersion);
+    internal void BumpSettingsVersion() => Interlocked.Increment(ref _settingsMutationVersion);
     internal bool IsAmbientAudioPlaying =>
         CustomWidgetAudioService.Shared.IsTrackPlaying($"{Config.Id}:ambient") ||
         _audioService.IsTrackPlaying("ambient");
@@ -1431,6 +1434,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         string? weatherCityBefore = ManifestUsesWeather() ? ResolveEffectiveWeatherCity() : null;
 
         _settings[key] = value;
+        BumpSettingsVersion();
         CustomWidgetPomodoroEngine.SyncIdleDurationWithSettings(_state, _settings, key);
         TryRunScriptLifecycleHook("onInit", CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs, persistIfMutated: false);
         if (_scriptRuntime.CompiledScript?.ExportedFunctions.Contains("onSettingsChange") == true)
@@ -1509,7 +1513,10 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             _secrets[normKey] = normVal;
         }
 
-        _settings.Remove(normKey);
+        if (_settings.Remove(normKey))
+        {
+            BumpSettingsVersion();
+        }
         if (!_isPreviewOnly)
         {
             _secretStore.SetSecret(Config.Id, normKey, normVal);
@@ -1814,6 +1821,13 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
 
         if (!incompatibleVersion && _loadedLocales is { HasAnyLocale: true })
         {
+            if (!_isPreviewOnly)
+            {
+                _loadedLocales = _loadedLocales.PruneToActiveCultures(
+                    ActiveCultureName,
+                    _loadedLocales.Meta?.BaseLocale);
+            }
+
             _manifest = _manifest.WithLocales(_loadedLocales);
         }
 
@@ -1867,6 +1881,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
             _settings[k] = v;
         }
+        BumpSettingsVersion();
 
         _stateJson.Clear();
         CustomWidgetEvaluationContext? coldStartEvalCtx = null;

@@ -593,9 +593,19 @@ public partial class SettingsViewModel
             return AppUpdateInstallResult.Failed(_localizationService.T("Settings.Update.Detail.DownloadMissing"));
         }
 
-        var result = _appUpdateService.StartInstallerHelper(
-            installerPath,
-            appCultureName: _localizationService.CurrentCultureName);
+        AppUpdateInstallResult result;
+        try
+        {
+            result = _appUpdateService.StartInstallerHelper(
+                installerPath,
+                appCultureName: _localizationService.CurrentCultureName);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Update] StartDownloadedUpdateInstall threw exception: {ex}");
+            result = AppUpdateInstallResult.Failed(ex.Message);
+        }
+
         if (result.Success)
         {
             _showManualUpdateFallback = false;
@@ -606,6 +616,24 @@ public partial class SettingsViewModel
         {
             App.Log($"[Update] StartDownloadedUpdateInstall failed: {result.ErrorMessage ?? "unknown"}");
             _showManualUpdateFallback = IsDirectInstallerUpdateDelivery;
+            string localizedError = GetFriendlyInstallFailureText(result.ErrorMessage);
+            (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
+            if (string.IsNullOrWhiteSpace(_appUpdateService.LastDownloadedInstallerPath))
+            {
+                _lastUpdateDownloadFailed = _availableUpdateManifest is not null;
+                UpdateStatusText = _availableUpdateManifest is not null
+                    ? _localizationService.Format("Settings.Update.Status.Available", _availableUpdateManifest.Version)
+                    : _localizationService.T("Settings.Update.Status.Failed");
+            }
+            else
+            {
+                UpdateStatusText = _localizationService.T("Settings.Update.Status.Failed");
+            }
+
+            UpdateDetailText = localizedError;
+            result = result.BlockedByPolicy
+                ? AppUpdateInstallResult.PolicyBlocked(localizedError)
+                : AppUpdateInstallResult.Failed(localizedError);
         }
 
         NotifyUpdateActionPropertiesChanged();
@@ -717,7 +745,8 @@ public partial class SettingsViewModel
         {
             AppUpdateDownloadFailureKind.Cancelled => _localizationService.T("Settings.Update.Detail.DownloadCancelled"),
             AppUpdateDownloadFailureKind.HashMissing => _localizationService.T("Settings.Update.Detail.HashMissing"),
-            AppUpdateDownloadFailureKind.HashMismatch => _localizationService.T("Settings.Update.Detail.HashMismatch"),
+            AppUpdateDownloadFailureKind.HashMismatch or AppUpdateDownloadFailureKind.SignatureInvalid =>
+                _localizationService.T("Settings.Update.Detail.HashMismatch"),
             AppUpdateDownloadFailureKind.InvalidManifest => _localizationService.T("Settings.Update.Detail.InvalidManifest"),
             _ when !string.IsNullOrWhiteSpace(result.ErrorMessage) =>
                 GetFriendlyUpdateErrorText(result.ErrorMessage),
@@ -787,6 +816,39 @@ public partial class SettingsViewModel
         }
 
         return _localizationService.T("Settings.Update.Detail.Failed");
+    }
+
+    private string GetFriendlyInstallFailureText(string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(errorMessage))
+        {
+            return _localizationService.T("Settings.Update.InstallStartFailedBody");
+        }
+
+        if (errorMessage.Contains("no longer exists", StringComparison.OrdinalIgnoreCase))
+        {
+            return _localizationService.T("Settings.Update.Detail.DownloadMissing");
+        }
+
+        if (errorMessage.Contains("missing verified SHA-256", StringComparison.OrdinalIgnoreCase))
+        {
+            return _localizationService.T("Settings.Update.Detail.HashMissing");
+        }
+
+        if (errorMessage.Contains("signature verification", StringComparison.OrdinalIgnoreCase) ||
+            errorMessage.Contains("managed update directory", StringComparison.OrdinalIgnoreCase))
+        {
+            return _localizationService.T("Settings.Update.Detail.HashMismatch");
+        }
+
+        if (errorMessage.Contains("TIMEOUT", StringComparison.OrdinalIgnoreCase) ||
+            errorMessage.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+            errorMessage.Contains("timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            return _localizationService.T("Settings.Update.Detail.Timeout");
+        }
+
+        return _localizationService.T("Settings.Update.InstallStartFailedBody");
     }
 
     internal static string GetManualUpdateDownloadUrl(AppUpdateManifest? manifest)

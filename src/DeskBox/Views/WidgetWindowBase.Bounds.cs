@@ -482,6 +482,7 @@ public abstract partial class WidgetWindowBase
                     // dispatch completes, so activation never creates a layer lease.
                     WidgetLayerService.RecordWidgetMouseActivate();
                     base.Activate();
+                    _ = DeskBox.Services.UIAccessRelayService.TryTransferForegroundIfHigherIntegrity(HWnd);
                     bool fgSucceeded = Win32Helper.SetForegroundWindow(HWnd);
                     if (isKeyboardReason)
                     {
@@ -864,13 +865,22 @@ public abstract partial class WidgetWindowBase
         if (message == Win32Helper.WM_WINDOWPOSCHANGING &&
             Win32Helper.TryReadWindowPos(lParam, out Win32Helper.WINDOWPOS windowPos))
         {
-            if (RelativeLayerRestorePolicy.ShouldReattachDetachedWidgetForShowDesktop(
-                    SettingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop,
-                    WidgetLayerService.UsesQuickRevealMode(),
-                    WidgetLayerService.IsDesktopHostTopMost(hWnd),
-                    WidgetLayerService.IsWindowOwnedByDesktopIconLayer(hWnd)))
+            bool keepVisibleOnShowDesktop = SettingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
+            bool isQuickRevealMode = WidgetLayerService.UsesQuickRevealMode();
+            if (!IsBoundsTransitionActive &&
+                keepVisibleOnShowDesktop &&
+                !isQuickRevealMode)
             {
-                _ = WidgetLayerService.TryReattachForShowDesktop(hWnd);
+                bool isOwnedByDesktopShell = WidgetLayerService.IsWindowOwnedByDesktopIconLayer(hWnd);
+                if (!isOwnedByDesktopShell &&
+                    RelativeLayerRestorePolicy.ShouldReattachDetachedWidgetForShowDesktop(
+                        keepVisibleOnShowDesktop,
+                        isQuickRevealMode,
+                        WidgetLayerService.IsDesktopHostTopMost(hWnd),
+                        isOwnedByDesktopShell))
+                {
+                    _ = WidgetLayerService.TryReattachForShowDesktop(hWnd);
+                }
             }
 
             if (WidgetLayerService.ShouldSuppressUnsolicitedZOrderChange(
@@ -1004,11 +1014,28 @@ public abstract partial class WidgetWindowBase
         try
         {
             var bounds = new RectInt32(x, y, width, height);
+            bool pureDragTranslationOnWin11 =
+                IsDragging &&
+                !IsResizing &&
+                WindowsCompatibilityService.IsWindows11OrLater &&
+                Win32Helper.GetWindowRect(HWnd, out Win32Helper.RECT currentRect) &&
+                currentRect.Right - currentRect.Left == bounds.Width &&
+                currentRect.Bottom - currentRect.Top == bounds.Height &&
+                Math.Abs(
+                    Win32Helper.GetDpiScaleForWindow(HWnd, Content?.XamlRoot) -
+                    Win32Helper.GetDpiScaleForPoint(
+                        bounds.X + (bounds.Width / 2),
+                        bounds.Y + (bounds.Height / 2))) < 0.01;
             if (IsCompactBoundsStateActive ||
-                !WindowsCompatibilityService.IsWindows11OrLater)
+                !WindowsCompatibilityService.IsWindows11OrLater ||
+                pureDragTranslationOnWin11)
             {
                 uint flags = Win32Helper.SWP_NOZORDER | Win32Helper.SWP_NOACTIVATE;
-                if (IsResizing && !WindowsCompatibilityService.IsWindows11OrLater)
+                if (pureDragTranslationOnWin11)
+                {
+                    flags |= Win32Helper.SWP_NOSIZE;
+                }
+                else if (IsResizing && !WindowsCompatibilityService.IsWindows11OrLater)
                 {
                     flags |= Win32Helper.SWP_NOCOPYBITS | Win32Helper.SWP_DEFERERASE;
                 }
@@ -1257,7 +1284,9 @@ public abstract partial class WidgetWindowBase
         // must follow drags and resizes in real time — this runs before the
         // drag/resize config guards below on purpose.
         if ((args.DidPositionChange || args.DidSizeChange) &&
-            !_isCollapseAnimationRendering)
+            !_isCollapseAnimationRendering &&
+            !TrayAnimation.IsPositionTransitionActive &&
+            !IsHideAnimationRunning)
         {
             UpdateCustomPanoramaViewport();
         }

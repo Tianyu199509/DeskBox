@@ -12,7 +12,8 @@ public sealed record GlobalHotkeyRuntimeState(
     bool IsRegistered,
     string? LastError,
     string CurrentGestureText,
-    GlobalHotkeyActivation CurrentActivation);
+    GlobalHotkeyActivation CurrentActivation,
+    bool IsUIAccessActive = false);
 
 /// <summary>
 /// Outcome of the desktop double-click activation toggle. Applied=false

@@ -700,8 +700,6 @@ public sealed partial class MarkdownDocumentView : UserControl
             width > MaxShadowMirrorRenderWidth ||
             height > MaxShadowMirrorRenderHeight)
         {
-            // Cap offscreen RenderTargetBitmap height to viewport-sized notes
-            // so tall documents never allocate large full-document surfaces.
             _shadowMirror.Source = null;
             return;
         }
@@ -716,8 +714,12 @@ public sealed partial class MarkdownDocumentView : UserControl
 
         try
         {
+            double renderScale = Math.Clamp(XamlRoot?.RasterizationScale ?? 1.0, 1.0, 1.5);
             var bitmap = new RenderTargetBitmap();
-            await bitmap.RenderAsync(_documentText);
+            await bitmap.RenderAsync(
+                _documentText,
+                Math.Max(1, (int)Math.Ceiling(width * renderScale)),
+                Math.Max(1, (int)Math.Ceiling(height * renderScale)));
             if (generation != _shadowSnapshotGeneration ||
                 !CanRenderShadowMirror())
             {

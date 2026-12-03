@@ -1860,11 +1860,7 @@ public sealed partial class FileSurfaceContent :
         }
 
         WidgetItem[] selectedItems = resolvedItems
-            .Where(item =>
-                !string.IsNullOrWhiteSpace(item.Path) &&
-                (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(item.Path) ||
-                 File.Exists(item.Path) ||
-                 Directory.Exists(item.Path)))
+            .Where(item => FileItemDragPackage.ExistsFileOrDirectoryCached(item.Path))
             .ToArray();
         if (TryBlockTransferMutation(selectedItems))
         {

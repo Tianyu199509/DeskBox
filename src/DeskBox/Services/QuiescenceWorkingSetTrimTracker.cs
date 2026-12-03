@@ -13,7 +13,8 @@ internal readonly record struct QuiescenceTrimActivitySnapshot(
     bool IsTransientUiOpen,
     bool IsDeskBoxForeground,
     bool IsPointerOverDeskBox,
-    bool HasAmbientVisualWork = false);
+    bool HasAmbientVisualWork = false,
+    bool HasNativeVisibleWidgets = false);
 
 internal enum QuiescenceTrimTier
 {
@@ -75,6 +76,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     private bool _episodeRearmedSinceLastTrim;
     private bool _trimmedInCurrentHiddenSession;
     private bool _lastObservedBelowEpisodeFloor;
+    private bool _lastObservedNativeVisibleWidgets;
 
     internal bool IsHiddenSessionSettled
     {
@@ -117,7 +119,9 @@ internal sealed class QuiescenceWorkingSetTrimTracker
         lock (_gate)
         {
             QuiescenceTrimTier tier = ResolveTier(activity);
-            if (tier != QuiescenceTrimTier.Hidden)
+            bool isTrulyHidden = !activity.HasVisibleWidgets && !activity.HasNativeVisibleWidgets;
+            _lastObservedNativeVisibleWidgets = activity.HasNativeVisibleWidgets;
+            if (!isTrulyHidden)
             {
                 _trimmedInCurrentHiddenSession = false;
             }
@@ -163,7 +167,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 _quietTier = tier;
             }
 
-            if (tier == QuiescenceTrimTier.Hidden && _trimmedInCurrentHiddenSession)
+            if (isTrulyHidden && _trimmedInCurrentHiddenSession)
             {
                 return QuiescenceTrimDecision.Skip(
                     QuiescenceTrimTier.Hidden,
@@ -208,7 +212,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 if (currentWorkingSet < EpisodeTrimMinimumWorkingSetBytes)
                 {
                     _lastObservedBelowEpisodeFloor = true;
-                    if (tier == QuiescenceTrimTier.Hidden)
+                    if (isTrulyHidden)
                     {
                         _trimmedInCurrentHiddenSession = true;
                     }
@@ -228,7 +232,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                     EpisodeTrim: true);
             }
 
-            TimeSpan steadyStateCooldown = tier == QuiescenceTrimTier.Hidden
+            TimeSpan steadyStateCooldown = isTrulyHidden
                 ? MinimumTrimInterval
                 : StaticBackgroundMinimumTrimInterval;
             if (_lastTrimAt is DateTimeOffset lastSteadyTrimAt &&
@@ -249,7 +253,16 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                     quiet);
             }
 
-            long growth = readWorkingSetBytes() - baseline;
+            long currentWs = readWorkingSetBytes();
+            if (tier == QuiescenceTrimTier.Hidden && currentWs < EpisodeTrimMinimumWorkingSetBytes)
+            {
+                return QuiescenceTrimDecision.Skip(
+                    tier,
+                    "below-episode-floor",
+                    quiet);
+            }
+
+            long growth = currentWs - baseline;
             long requiredGrowth = Math.Clamp(
                 (long)(baseline * MinimumWorkingSetGrowthRatio),
                 MinimumWorkingSetGrowthBytes,
@@ -277,7 +290,9 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     {
         lock (_gate)
         {
-            if (!activity.HasVisibleWidgets && _trimmedInCurrentHiddenSession)
+            bool isTrulyHidden = !activity.HasVisibleWidgets && !activity.HasNativeVisibleWidgets;
+            bool isOccludedVisible = !activity.HasVisibleWidgets && activity.HasNativeVisibleWidgets;
+            if (isTrulyHidden && _trimmedInCurrentHiddenSession)
             {
                 return null;
             }
@@ -294,6 +309,11 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             {
                 if (_lastObservedBelowEpisodeFloor)
                 {
+                    if (isOccludedVisible)
+                    {
+                        return StaticBackgroundMinimumTrimInterval;
+                    }
+
                     return tier == QuiescenceTrimTier.VisibleForeground
                         ? VisibleForegroundMonitorInterval
                         : BelowEpisodeFloorRetryInterval;
@@ -336,13 +356,15 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             {
                 TimeSpan untilBaseline = BaselineSettleDelay - (now - trimmedAt);
                 if (untilBaseline > TimeSpan.FromSeconds(1) &&
-                    untilBaseline < SteadyStatePollInterval)
+                    (isOccludedVisible || untilBaseline < SteadyStatePollInterval))
                 {
                     return untilBaseline;
                 }
             }
 
-            return SteadyStatePollInterval;
+            return isOccludedVisible
+                ? StaticBackgroundMinimumTrimInterval
+                : SteadyStatePollInterval;
         }
     }
 
@@ -361,7 +383,8 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             _lastObservedBelowEpisodeFloor = false;
             _quietSince = now;
             _trimmedInCurrentHiddenSession =
-                _quietTier is null or QuiescenceTrimTier.Hidden;
+                (_quietTier is null or QuiescenceTrimTier.Hidden) &&
+                !_lastObservedNativeVisibleWidgets;
         }
     }
 

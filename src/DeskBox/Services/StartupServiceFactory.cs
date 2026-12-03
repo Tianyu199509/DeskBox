@@ -10,7 +10,7 @@ public static class StartupServiceFactory
         return new StoreStartupService();
 #else
         var effective = distribution ?? AppDistributionService.Current;
-        return effective.IsMicrosoftStore || effective.IsPackaged
+        return effective.IsMicrosoftStore || effective.IsStorePackageIdentity
             ? new StoreStartupService()
             : new DirectStartupService(settingsService);
 #endif

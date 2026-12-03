@@ -50,6 +50,132 @@ public static class FileItemDragPackage
     internal const DataPackageOperation ProtectedWin11Operations =
         DataPackageOperation.Copy | DataPackageOperation.Link;
 
+    private const long DragProbeCacheTtlMs = 2_000;
+    private const int MaxDragProbeCacheEntries = 256;
+
+    private readonly record struct CachedDragPathProbe(
+        long ExpiresAtTick64,
+        bool ExistsAsFile,
+        bool ExistsAsDirectory,
+        bool IsAppExecLink);
+
+    private static readonly Lock s_dragProbeCacheLock = new();
+    private static readonly Dictionary<string, CachedDragPathProbe> s_dragProbeCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal static void PrewarmPathsInBackground(IReadOnlyList<WidgetItem> candidateItems)
+    {
+        if (candidateItems.Count == 0)
+        {
+            return;
+        }
+
+        var paths = new List<string>(Math.Min(candidateItems.Count, 32));
+        for (int i = 0; i < candidateItems.Count && paths.Count < 32; i++)
+        {
+            string path = candidateItems[i].Path;
+            if (!string.IsNullOrWhiteSpace(path) &&
+                !DesktopOutboundDropCoordinator.MightTouchNetworkPath(path))
+            {
+                paths.Add(path);
+            }
+        }
+
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static state =>
+            {
+                foreach (string path in state)
+                {
+                    _ = GetOrProbePath(path);
+                }
+            },
+            paths,
+            preferLocal: false);
+    }
+
+    internal static bool ExistsFileOrDirectoryCached(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        if (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(path))
+        {
+            return true;
+        }
+
+        CachedDragPathProbe probe = GetOrProbePath(path);
+        return probe.ExistsAsFile || probe.ExistsAsDirectory;
+    }
+
+    internal static bool ExistsFileCached(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        return GetOrProbePath(path).ExistsAsFile;
+    }
+
+    private static bool IsAppExecLinkCached(string path) =>
+        !string.IsNullOrWhiteSpace(path) && GetOrProbePath(path).IsAppExecLink;
+
+    private static CachedDragPathProbe GetOrProbePath(string path)
+    {
+        long now = Environment.TickCount64;
+        lock (s_dragProbeCacheLock)
+        {
+            if (s_dragProbeCache.TryGetValue(path, out CachedDragPathProbe cached) &&
+                now < cached.ExpiresAtTick64)
+            {
+                return cached;
+            }
+        }
+
+        bool isFile = File.Exists(path);
+        bool isDirectory = !isFile && Directory.Exists(path);
+        bool isAppExecLink = false;
+        if (isFile &&
+            string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) &&
+            !DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(path))
+        {
+            try
+            {
+                isAppExecLink = StorageMigrationNativeMethods.IsAppExecutionAliasReparsePoint(path);
+            }
+            catch
+            {
+            }
+        }
+
+        var entry = new CachedDragPathProbe(
+            now + DragProbeCacheTtlMs,
+            isFile,
+            isDirectory,
+            isAppExecLink);
+        if (isFile || isDirectory)
+        {
+            lock (s_dragProbeCacheLock)
+            {
+                if (s_dragProbeCache.Count >= MaxDragProbeCacheEntries)
+                {
+                    s_dragProbeCache.Clear();
+                }
+
+                s_dragProbeCache[path] = entry;
+            }
+        }
+
+        return entry;
+    }
+
     // The user's drag-out preference becomes the OLE preferred drop effect:
     // receivers honoring it take it as the default, receivers ignoring it
     // fall back to their own rules. FollowWindows maps to None so the
@@ -198,8 +324,7 @@ public static class FileItemDragPackage
             return false;
         }
 
-        Func<string, bool> probe = appExecLinkProbe ??
-            StorageMigrationNativeMethods.IsAppExecutionAliasReparsePoint;
+        Func<string, bool> probe = appExecLinkProbe ?? IsAppExecLinkCached;
         foreach (string rawPath in sourcePaths)
         {
             if (string.IsNullOrWhiteSpace(rawPath) ||

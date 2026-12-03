@@ -120,7 +120,7 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
 
         ClosePeekFlyout();
         ViewModel.ExitMultiSelectMode();
-        ViewModel.ActiveFilter = ViewModel.GetFirstVisibleFilterTab();
+        ViewModel.ActiveFilter = ClipboardFilterKind.All;
         ViewModel.SearchText = string.Empty;
         ViewModel.IsSearchOpen = true;
         SynchronizeFilterSelection(bringIntoView: false);
@@ -795,21 +795,38 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                 else
                 {
                     DismissRequested?.Invoke(this, EventArgs.Empty);
-                    await ViewModel.PasteNextQueueItemAsync(preferPlain);
+                    (bool fallbackCopied, DeskBox.Platform.ClipboardPasteOutcome fallbackOutcome) =
+                        await ViewModel.PasteNextQueueItemWithOutcomeAsync(preferPlain);
+                    if (fallbackCopied && fallbackOutcome != DeskBox.Platform.ClipboardPasteOutcome.Pasted)
+                    {
+                        DesktopToastHudService.Shared.TryShowClipboardElevatedPasteFallback(
+                            fallbackOutcome,
+                            _localizationService,
+                            _settingsService);
+                    }
                 }
 
                 return;
             }
 
-            (bool copied, bool pasted) = await ViewModel.PasteNextQueueItemAsync(preferPlain);
+            (bool copied, DeskBox.Platform.ClipboardPasteOutcome outcome) =
+                await ViewModel.PasteNextQueueItemWithOutcomeAsync(preferPlain);
             if (copied)
             {
+                bool pasted = outcome == DeskBox.Platform.ClipboardPasteOutcome.Pasted;
                 RaiseFeedback(
                     pasted
                         ? _localizationService.T("Clipboard.Feedback.Pasted")
                         : _localizationService.T("Clipboard.Feedback.CopiedFallback"),
                     WidgetFeedbackSeverity.Info,
                     "clipboard-paste");
+                if (!pasted)
+                {
+                    DesktopToastHudService.Shared.TryShowClipboardElevatedPasteFallback(
+                        outcome,
+                        _localizationService,
+                        _settingsService);
+                }
             }
         }
         catch (Exception ex)
@@ -2335,12 +2352,14 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
 
     private async Task PasteWithMicroFeedbackAsync(ClipboardItemViewModel item, bool forcePlainText)
     {
-        (bool copied, bool pasted) = await ViewModel.PasteItemAsync(item, forcePlainText);
+        (bool copied, DeskBox.Platform.ClipboardPasteOutcome outcome) =
+            await ViewModel.PasteItemWithOutcomeAsync(item, forcePlainText);
         if (!copied)
         {
             return;
         }
 
+        bool pasted = outcome == DeskBox.Platform.ClipboardPasteOutcome.Pasted;
         ShowInlineCheckmark(item);
         RaiseFeedback(
             pasted
@@ -2348,6 +2367,13 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                 : _localizationService.T("Clipboard.Feedback.CopiedFallback"),
             WidgetFeedbackSeverity.Info,
             "clipboard-paste");
+        if (!pasted)
+        {
+            DesktopToastHudService.Shared.TryShowClipboardElevatedPasteFallback(
+                outcome,
+                _localizationService,
+                _settingsService);
+        }
     }
 
     private void ShowInlineCheckmark(ClipboardItemViewModel item)
@@ -2591,9 +2617,18 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                 };
                 rootStack.Children.Add(imageBorder);
 
-                string cachedOcr = item.Model.OcrText?.Trim() ?? string.Empty;
+                string rawOcrText = item.Model.OcrText?.Trim() ?? string.Empty;
+                bool isOcrRevealed = false;
+                bool ShouldMaskOcr() =>
+                    (item.IsMaskedSecret || item.Model.IsSensitive || ClipboardClassifier.IsHighConfidenceSecret(rawOcrText)) &&
+                    !string.Equals(
+                        _settingsService.Settings.Clipboard.ClipboardSensitiveProtectionMode,
+                        ClipboardSettingsSlice.SecretProtectionNone,
+                        StringComparison.OrdinalIgnoreCase);
+
                 var ocrActionsRow = new Grid { ColumnSpacing = 6 };
                 ocrActionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                ocrActionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 ocrActionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 var ocrExtractBtn = new Button
@@ -2619,6 +2654,19 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                     }
                 };
 
+                var ocrRevealIcon = new FontIcon { Glyph = "\uED1A", FontSize = 11.5 };
+                var ocrRevealBtn = new Button
+                {
+                    Content = ocrRevealIcon,
+                    Padding = new Thickness(7, 3, 7, 3),
+                    MinHeight = 26,
+                    CornerRadius = new CornerRadius(4),
+                    Visibility = !string.IsNullOrEmpty(rawOcrText) && ShouldMaskOcr()
+                        ? Visibility.Visible
+                        : Visibility.Collapsed
+                };
+                Grid.SetColumn(ocrRevealBtn, 1);
+
                 var ocrCopyBtn = new Button
                 {
                     Content = _localizationService.T("Clipboard.Action.Copy"),
@@ -2626,9 +2674,20 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                     MinHeight = 26,
                     FontSize = 11.5,
                     CornerRadius = new CornerRadius(4),
-                    Visibility = string.IsNullOrEmpty(cachedOcr) ? Visibility.Collapsed : Visibility.Visible
+                    Visibility = string.IsNullOrEmpty(rawOcrText) ? Visibility.Collapsed : Visibility.Visible
                 };
-                Grid.SetColumn(ocrCopyBtn, 1);
+                Grid.SetColumn(ocrCopyBtn, 2);
+
+                var ocrEmptyStatusText = new TextBlock
+                {
+                    Text = _localizationService.T("Clipboard.Feedback.OcrEmpty"),
+                    FontSize = 11.5,
+                    Opacity = 0.72,
+                    TextWrapping = TextWrapping.Wrap,
+                    Visibility = item.Model.OcrAttempted && string.IsNullOrEmpty(rawOcrText)
+                        ? Visibility.Visible
+                        : Visibility.Collapsed
+                };
 
                 var ocrResultBox = new TextBox
                 {
@@ -2638,10 +2697,31 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                     FontSize = 12,
                     MinHeight = 64,
                     MaxHeight = 160,
-                    Visibility = string.IsNullOrEmpty(cachedOcr) ? Visibility.Collapsed : Visibility.Visible
+                    Visibility = string.IsNullOrEmpty(rawOcrText) ? Visibility.Collapsed : Visibility.Visible
                 };
                 ScrollViewer.SetVerticalScrollBarVisibility(ocrResultBox, ScrollBarVisibility.Auto);
-                ocrResultBox.Text = cachedOcr;
+
+                void SyncOcrDisplay()
+                {
+                    bool hasOcr = !string.IsNullOrEmpty(rawOcrText);
+                    bool masked = hasOcr && ShouldMaskOcr() && !isOcrRevealed;
+                    ocrResultBox.Text = masked
+                        ? ClipboardClassifier.MaskSecretForDisplay(rawOcrText)
+                        : rawOcrText;
+                    ocrResultBox.Visibility = hasOcr ? Visibility.Visible : Visibility.Collapsed;
+                    ocrCopyBtn.Visibility = hasOcr ? Visibility.Visible : Visibility.Collapsed;
+                    ocrRevealBtn.Visibility = hasOcr && ShouldMaskOcr()
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
+                    ocrRevealIcon.Glyph = isOcrRevealed ? "\uE890" : "\uED1A";
+                }
+
+                SyncOcrDisplay();
+                ocrRevealBtn.Click += (_, _) =>
+                {
+                    isOcrRevealed = !isOcrRevealed;
+                    SyncOcrDisplay();
+                };
 
                 bool ocrInFlight = false;
                 async Task RunOcrExtractionAsync()
@@ -2666,9 +2746,10 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
 
                         if (!string.IsNullOrWhiteSpace(extracted))
                         {
-                            ocrResultBox.Text = extracted;
-                            ocrResultBox.Visibility = Visibility.Visible;
-                            ocrCopyBtn.Visibility = Visibility.Visible;
+                            rawOcrText = extracted.Trim();
+                            isOcrRevealed = false;
+                            ocrEmptyStatusText.Visibility = Visibility.Collapsed;
+                            SyncOcrDisplay();
                             _activePeekFlyout?.RefreshBoundsFromContent();
                             ShowInlineCheckmark(item);
                             RaiseFeedback(
@@ -2678,6 +2759,8 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                         }
                         else
                         {
+                            ocrEmptyStatusText.Visibility = Visibility.Visible;
+                            _activePeekFlyout?.RefreshBoundsFromContent();
                             RaiseFeedback(
                                 _localizationService.T("Clipboard.Feedback.OcrEmpty"),
                                 WidgetFeedbackSeverity.Info,
@@ -2704,7 +2787,7 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                 ocrExtractBtn.Click += async (_, _) => await RunOcrExtractionAsync();
                 ocrCopyBtn.Click += async (_, _) => await RunSafeAsync(async () =>
                 {
-                    string normalizedOcr = (ocrResultBox.Text ?? string.Empty)
+                    string normalizedOcr = (rawOcrText ?? string.Empty)
                         .Replace("\r\n", "\n", StringComparison.Ordinal)
                         .Replace('\r', '\n')
                         .Replace("\n", Environment.NewLine, StringComparison.Ordinal);
@@ -2720,8 +2803,10 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                 }, "Peek.CopyOcr");
 
                 ocrActionsRow.Children.Add(ocrExtractBtn);
+                ocrActionsRow.Children.Add(ocrRevealBtn);
                 ocrActionsRow.Children.Add(ocrCopyBtn);
                 rootStack.Children.Add(ocrActionsRow);
+                rootStack.Children.Add(ocrEmptyStatusText);
                 rootStack.Children.Add(ocrResultBox);
 
                 if (autoRunOcr)

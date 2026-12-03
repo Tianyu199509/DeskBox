@@ -63,6 +63,12 @@ public sealed partial class WeatherWidgetContent : UserControl, IDisposable
     public bool IsExpandedLayoutLoaded =>
         _isViewLoaded && (s_keepAllLayoutsLoadedForAotSmoke || _viewModel.IsExpandedLayout);
 
+    public bool IsExpandedHourlyForecastLoaded =>
+        IsExpandedLayoutLoaded && (s_keepAllLayoutsLoadedForAotSmoke || !_viewModel.IsWeekView);
+
+    public bool IsExpandedWeekForecastLoaded =>
+        IsExpandedLayoutLoaded && (s_keepAllLayoutsLoadedForAotSmoke || _viewModel.IsWeekView);
+
     internal bool IsLoadingActive(Visibility loadingVisibility) =>
         loadingVisibility == Visibility.Visible;
 
@@ -348,6 +354,11 @@ public sealed partial class WeatherWidgetContent : UserControl, IDisposable
         }
         else if (e.PropertyName == nameof(WeatherWidgetViewModel.IsWeekView))
         {
+            if (_isViewLoaded && !_isDisposed)
+            {
+                Bindings.Update();
+            }
+
             UpdateWeatherViewSelection();
         }
         else if (e.PropertyName == nameof(WeatherWidgetViewModel.IsRefreshing))

@@ -184,7 +184,7 @@ public sealed class RelativeLayerRestorePolicyTests
         (AppSettings migratedGroup, bool appliedGroup) =
             new SettingsMigrationPipeline().RunMigrationsOnCopy(legacyGroup);
         Assert.True(appliedGroup);
-        Assert.Equal(20, migratedGroup.SchemaVersion);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, migratedGroup.SchemaVersion);
         Assert.Equal(DynamicClickRaiseScopes.CurrentDisplay, migratedGroup.WidgetShell.DynamicClickRaiseScope);
 
         var explicitSingle = new AppSettings { SchemaVersion = 19 };
@@ -192,7 +192,7 @@ public sealed class RelativeLayerRestorePolicyTests
         (AppSettings migratedSingle, bool appliedSingle) =
             new SettingsMigrationPipeline().RunMigrationsOnCopy(explicitSingle);
         Assert.True(appliedSingle);
-        Assert.Equal(20, migratedSingle.SchemaVersion);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, migratedSingle.SchemaVersion);
         Assert.Equal(DynamicClickRaiseScopes.Single, migratedSingle.WidgetShell.DynamicClickRaiseScope);
 
         var explicitAllDisplays = new AppSettings { SchemaVersion = 19 };
@@ -200,7 +200,7 @@ public sealed class RelativeLayerRestorePolicyTests
         (AppSettings migratedAll, bool appliedAll) =
             new SettingsMigrationPipeline().RunMigrationsOnCopy(explicitAllDisplays);
         Assert.True(appliedAll);
-        Assert.Equal(20, migratedAll.SchemaVersion);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, migratedAll.SchemaVersion);
         Assert.Equal(DynamicClickRaiseScopes.AllDisplays, migratedAll.WidgetShell.DynamicClickRaiseScope);
     }
 

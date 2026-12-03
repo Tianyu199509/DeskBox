@@ -131,7 +131,7 @@ internal interface IDesktopWidgetWindow
     void PrepareForGroupDesktopRestoreFromManager();
     void CompleteGroupDesktopRestoreFromManager(bool placedAtDesktopLayer);
     void MarkRaisedAboveDesktopLayerFromManager();
-    Task WaitForFirstPresentedFrameAsync(CancellationToken cancellationToken);
+    Task WaitForFirstPresentedFrameAsync(CancellationToken cancellationToken, int requiredFrames = 2);
     void PrewarmGroupDropPreview();
     void SetGroupDropPreview(WidgetGroupDropPreviewState state);
     void SetGroupDragSourcePreview(bool active, double anchorNormalizedX = 0.5, double anchorNormalizedY = 0.06);
@@ -342,6 +342,11 @@ public sealed partial class WidgetManager
             return;
         }
 
+        if (stateChanged)
+        {
+            NativeWidgetVisibilityChanged?.Invoke(hasNativeVisibleWidgets);
+        }
+
         App.Log(
             $"[Memory] Widget visibility state changed " +
             $"hasNativeVisibleWidgets={hasNativeVisibleWidgets} " +
@@ -427,6 +432,7 @@ public sealed partial class WidgetManager
 
     public event Action<string>? WidgetRemoved;
     public event Action<bool>? TrayLayerStateChanged;
+    internal event Action<bool>? NativeWidgetVisibilityChanged;
 
     // Stage-2 forwarders onto the unified dispatch portal. Deleted together
     // with the last direct caller (WidgetManager.Groups.cs) once that

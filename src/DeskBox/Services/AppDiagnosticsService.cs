@@ -73,7 +73,8 @@ public sealed class AppDiagnosticsService : IDisposable
             DegradedFolderCount: folderHealth.Count(item => item.Status == FolderWatcherHealth.Degraded),
             AccessDeniedFolderCount: folderHealth.Count(item => item.Status == FolderWatcherHealth.AccessDenied),
             EverythingState: everything?.State,
-            EverythingVersion: everything?.Version);
+            EverythingVersion: everything?.Version,
+            IsUIAccessActive: UIAccessRelayService.IsRelayActive);
     }
 
     /// <summary>
@@ -215,4 +216,5 @@ public sealed record AppRuntimeHealthSnapshot(
     int DegradedFolderCount = 0,
     int AccessDeniedFolderCount = 0,
     EverythingConnectionState? EverythingState = null,
-    string? EverythingVersion = null);
+    string? EverythingVersion = null,
+    bool IsUIAccessActive = false);

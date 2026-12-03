@@ -22,12 +22,12 @@ product_scope: "current-worktree"
 
 - Windows 10 64 位（2004 / build 19041 或更高）或 Windows 11 22H2+
 - x64 或 ARM64 处理器
-- Windows App Runtime 2.5.1（Direct 安装包已内置，无需单独安装）
+- Windows App Runtime 2.7（Direct 安装包已内置私有运行时，无需单独安装）
 - 普通 Windows 用户权限
 
 DeskBox 围绕 WinUI 3 的窗口、材质、圆角、拖放、通知与媒体会话能力设计。Windows 10 会将系统不支持的材质、圆角和部分动画降级为兼容表现；文件同步、拖放和核心格子操作仍按 build 19041+ 验证。
 
-DeskBox 不需要以管理员身份运行。不要在快捷方式兼容性设置中勾选「以管理员身份运行此程序」。资源管理器通常以普通权限运行，DeskBox 如果被提升为管理员权限，Windows 可能阻止两者之间的文件拖放。
+DeskBox 不需要以管理员身份运行。不要在快捷方式兼容性设置中勾选「以管理员身份运行此程序」。资源管理器通常以普通权限运行，DeskBox 如果被提升为管理员权限，Windows 可能阻止两者之间的文件拖放，DeskBox 的权限高于资源管理器时，资源管理器右键菜单里涉及文件的入口也会被隐藏。
 
 ## 下载安装包
 
@@ -39,20 +39,16 @@ Direct 安装包可以从官网或 GitHub Release 获取。
 
 Microsoft Store 渠道由商店负责安装和更新。两个渠道的核心功能一致，但更新方式和部分渠道展示内容可能不同。
 
-从 GitHub 下载时，发布页同时提供 `.sha256` 校验文件，可在安装前核对安装包完整性。
-
-> 注意：当前 Direct 直装包暂未附加商业 Authenticode 数字签名。若你的 Windows 11 开启了「智能应用控制（Smart App Control）」并拦截未签名安装器，请勿为此关闭智能应用控制（关闭后不可逆），可参考[常见问题与故障排查](16-troubleshooting.md)说明或使用已由微软签名的 Microsoft Store 渠道。
+从 GitHub 下载时，自 `1.6.3` 起官方 Direct 直装包已附带商业 Authenticode 数字签名（签名者 `Tianyu Zhu`）并提供同名 `.sha256` 校验文件，可在安装前核对签名与文件完整性。若运行 `1.6.2` 及更早的历史未签名安装包时被 Windows 11「智能应用控制（Smart App Control）」拦截，请勿关闭智能应用控制，直接改用最新签名版安装包或[常见问题与故障排查](16-troubleshooting.md)中的指引即可。
 
 ## 安装过程
 
-Direct 安装包是 Full Native AOT 构建，内置匹配架构的私有 Windows App Runtime，不需要联网下载 .NET 10 或 Windows App Runtime。安装器仍会先检查目标电脑
+Direct 安装包采用 Full Native AOT 构建，已完整内置匹配架构的私有 Windows App Runtime，纯离线即可完成安装，不需要联网下载 .NET 10 或 Windows App Runtime。安装器在覆盖升级时会自动检查当前运行状态：
 
-- 依赖已经存在，直接跳过，避免重复安装。
-- DeskBox 正在运行，先关闭进程，再替换文件。
+- 若检测到旧版安装路径与安装范围（当前用户 / 所有用户），自动沿用原有目录与范围完成就地升级。
+- 若 DeskBox 正在运行，先通知并关闭旧进程，替换程序文件后再重新启动，原有格子配置与数据保持不变。
 
-这种方式可以控制安装包体积，也避免每次升级重复安装相同运行时。
-
-> [图片占位：安装器依赖检查页面。分别标注「已安装，跳过」和「缺少，准备下载」两种状态]
+> [图片占位：安装器安装向导页面，展示安装路径与覆盖升级进度]
 
 ## 首次启动引导
 

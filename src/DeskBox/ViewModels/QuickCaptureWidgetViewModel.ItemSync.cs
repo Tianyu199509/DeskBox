@@ -110,7 +110,10 @@ public sealed partial class QuickCaptureWidgetViewModel
                 IsArchiveChip: true));
         }
 
-        FilterChips = chips;
+        if (!AreFilterChipsEqual(FilterChips, chips))
+        {
+            FilterChips = chips;
+        }
 
         bool canShowPinnedSortControls =
             SelectedView == QuickCaptureViewMode.Pinned &&
@@ -157,6 +160,9 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
 
         SyncVisibleItems(visibleItems, canShowPinnedSortControls);
+        _lastProjectedData = data;
+        _lastProjectedView = SelectedView;
+        _lastProjectedFilterSignature = BuildProjectionFilterSignature();
         _cachedVisibleItemsSource = null;
         OnPropertyChanged(nameof(VisibleItemsSource));
 
@@ -372,5 +378,44 @@ public sealed partial class QuickCaptureWidgetViewModel
         return matchesMetadata ||
                SettingsSearchMatcher.FoldTurkishI(item.Body).Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                (item.Url is not null && SettingsSearchMatcher.FoldTurkishI(item.Url).Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private bool CanSkipImmediateRestoreProjection(
+        QuickCaptureStoreData data,
+        QuickCaptureViewMode targetView) =>
+        ReferenceEquals(_lastProjectedData, data) &&
+        _lastProjectedView == targetView &&
+        Volatile.Read(ref _windowRefreshDirty) == 0 &&
+        string.Equals(
+            _lastProjectedFilterSignature,
+            BuildProjectionFilterSignature(),
+            StringComparison.Ordinal);
+
+    private string BuildProjectionFilterSignature() =>
+        $"{_showArchived}\0{_activeTagFilter ?? string.Empty}\0{_searchText}";
+
+    private static bool AreFilterChipsEqual(
+        IReadOnlyList<QuickCaptureFilterChipDescriptor> left,
+        IReadOnlyList<QuickCaptureFilterChipDescriptor> right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (!EqualityComparer<QuickCaptureFilterChipDescriptor>.Default.Equals(left[i], right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

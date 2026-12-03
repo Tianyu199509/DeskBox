@@ -306,6 +306,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.False(s.ClipboardFetchUrlTitles);
         Assert.True(s.SyncMappedWidgetShortcuts);
         Assert.Equal(string.Empty, s.CustomWidgetExportRootPath);
+        Assert.True(s.EnableShellContextMenu);
     }
 
     [Fact]
@@ -625,5 +626,6 @@ public sealed class SettingsSliceContractBaselineTests
         "clipboardFetchUrlTitles",
         "syncMappedWidgetShortcuts",
         "customWidgetExportRootPath",
+        "enableShellContextMenu",
     ];
 }

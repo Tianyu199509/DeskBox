@@ -1311,7 +1311,7 @@ public sealed class SettingsIpcMethodRouter
                     return (false, null, "missing payload");
                 }
 
-                AppUpdateDownloadResult downloadResult = AppDistributionService.Current.IsPackaged
+                AppUpdateDownloadResult downloadResult = AppDistributionService.Current.IsStorePackageIdentity
                     ? await DeskBox.Platform.UiDispatch.RunAsync(() =>
                         _appUpdate.DownloadUpdateAsync(
                             downloadManifest,

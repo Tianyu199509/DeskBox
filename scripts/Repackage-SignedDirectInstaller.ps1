@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateSet("x64", "ARM64")]
@@ -11,10 +11,13 @@ param(
     [string]$SignThumbprint = "auto",
 
     [string[]]$TimestampUrls = @(
+        "http://timestamp.sectigo.com",
+        "http://timestamp.acs.microsoft.com",
         "http://time.certum.pl",
-        "http://timestamp.digicert.com",
-        "http://timestamp.sectigo.com"
-    )
+        "http://timestamp.digicert.com"
+    ),
+
+    [switch]$AllowSelfSignedForTesting
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,7 +48,8 @@ if (-not $OutputDirectory.StartsWith($artifactRoot + [System.IO.Path]::Directory
 }
 
 $signHelper = Join-Path $PSScriptRoot "Sign-DeskBoxFiles.ps1"
-$resolvedCert = & $signHelper -Thumbprint $SignThumbprint -ResolveOnly
+$signableListScript = Join-Path $PSScriptRoot "Get-DeskBoxSignableFiles.ps1"
+$resolvedCert = & $signHelper -Thumbprint $SignThumbprint -AllowSelfSignedForTesting:$AllowSelfSignedForTesting -ResolveOnly
 Write-Host "Using code-signing certificate: $($resolvedCert.Subject) ($($resolvedCert.Thumbprint))" -ForegroundColor Cyan
 
 if (Test-Path -LiteralPath $OutputDirectory) {
@@ -58,23 +62,31 @@ New-Item -ItemType Directory -Path $installerOutDir -Force | Out-Null
 
 Copy-Item -Path (Join-Path $SourcePublishDirectory "*") -Destination $stagedPublishDir -Recurse -Force
 
-$firstPartyPeFiles = @(
-    "DeskBox.exe",
-    "DeskBox.Updater.exe",
-    "DeskBox.ThumbnailProxy.exe",
-    "deskbox_native.dll",
-    "deskbox_qjs.dll"
-) | ForEach-Object { Join-Path $stagedPublishDir $_ }
+# Single source of truth: Get-DeskBoxSignableFiles.ps1 resolves core payloads plus
+# 1.6.3 DeskBox.UIAccess.exe, deskbox_shell_ext.dll, and DeskBox.Shell.msix.
+$firstPartySignableFiles = @(& $signableListScript -PublishDirectory $stagedPublishDir)
 
-Write-Host "Signing first-party Native AOT & native PE payloads for $Platform..." -ForegroundColor Cyan
-& $signHelper -Thumbprint $resolvedCert.Thumbprint -TimestampUrls $TimestampUrls -FilePaths $firstPartyPeFiles | Out-Null
+Write-Host "Signing first-party Native AOT, native PE & MSIX payloads for $Platform ($($firstPartySignableFiles.Count) files)..." -ForegroundColor Cyan
+& $signHelper `
+    -Thumbprint $resolvedCert.Thumbprint `
+    -TimestampUrls $TimestampUrls `
+    -AllowSelfSignedForTesting:$AllowSelfSignedForTesting `
+    -FilePaths $firstPartySignableFiles | Out-Null
+
+Write-Host "Running reverse Authenticode scan gate across '$stagedPublishDir'..." -ForegroundColor Cyan
+& $signableListScript `
+    -PublishDirectory $stagedPublishDir `
+    -VerifySigned `
+    -AllowSelfSignedForTesting:$AllowSelfSignedForTesting | Out-Null
 
 $innoCandidates = @(
-    (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
-) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+    @(
+        (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+)
 if ($innoCandidates.Count -eq 0) {
     throw "ISCC.exe (Inno Setup 6) was not found."
 }
@@ -92,7 +104,13 @@ $outputBaseName = "{0}_{1}_{2}" -f $baseMatch.Groups[1].Value, $verMatch.Groups[
 
 $powershellExe = (Get-Process -Id $PID).Path
 # Use Inno Setup's $q quote macro so ISCC's argv parser never splits paths containing spaces.
-$signCommand = "`$q$powershellExe`$q -NoProfile -ExecutionPolicy Bypass -File `$q$signHelper`$q -Thumbprint $($resolvedCert.Thumbprint) -FilePath `$f"
+$selfSignedFlag = if ($AllowSelfSignedForTesting) { " -AllowSelfSignedForTesting" } else { "" }
+$timestampArg = if ($TimestampUrls -and $TimestampUrls.Count -gt 0) {
+    " -TimestampUrls `$q" + ($TimestampUrls -join ",") + "`$q"
+} else {
+    ""
+}
+$signCommand = "`$q$powershellExe`$q -NoProfile -ExecutionPolicy Bypass -File `$q$signHelper`$q -Thumbprint $($resolvedCert.Thumbprint)$timestampArg$selfSignedFlag -FilePath `$q`$f`$q"
 
 $innoArgs = @(
     "/Qp",
@@ -114,9 +132,14 @@ if ($LASTEXITCODE -ne 0) {
 
 $installerPath = Join-Path $installerOutDir "$outputBaseName.exe"
 $installerSig = Get-AuthenticodeSignature -LiteralPath $installerPath
-if ($installerSig.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
-    $null -eq $installerSig.TimeStamperCertificate) {
-    throw "Signed installer verification failed for '$installerPath': status=$($installerSig.Status)."
+if (-not $AllowSelfSignedForTesting) {
+    if ($installerSig.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
+        $null -eq $installerSig.TimeStamperCertificate) {
+        throw "Signed installer verification failed for '$installerPath': status=$($installerSig.Status)."
+    }
+}
+elseif ($installerSig.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
+    throw "Test signature was not embedded in installer '$installerPath'."
 }
 
 $sha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash
@@ -130,6 +153,6 @@ $sidecarPath = "$installerPath.sha256"
     Sha256        = $sha256
     Sidecar       = $sidecarPath
     Signature     = $installerSig.Status.ToString()
-    Signer        = $installerSig.SignerCertificate.Subject
-    Timestamper   = $installerSig.TimeStamperCertificate.Subject
+    Signer        = if ($null -ne $installerSig.SignerCertificate) { $installerSig.SignerCertificate.Subject } else { $null }
+    Timestamper   = if ($null -ne $installerSig.TimeStamperCertificate) { $installerSig.TimeStamperCertificate.Subject } else { $null }
 }

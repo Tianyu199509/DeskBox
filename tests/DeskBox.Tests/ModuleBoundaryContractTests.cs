@@ -506,6 +506,10 @@ public sealed class ModuleBoundaryContractTests
         // a primary the same commit created — composite-save rollback inside
         // the store's owned surface.
         ["src/DeskBox/Services/ResilientJsonStore.cs"] = 9,
+        // AppData root bootstrap & relocation service: atomic tmp+move on the
+        // bootstrap pointer plus staging/empty-legacy directory cleanup.
+        ["src/DeskBox/Services/Storage/AppDataRootBootstrapStore.cs"] = 4,
+        ["src/DeskBox/Services/Storage/AppDataRootMigrationService.cs"] = 3,
         ["src/DeskBox/Services/TodoWidgetStore.cs"] = 5,
         ["src/DeskBox/Services/VirtualDropFileNameResolver.cs"] = 1,
         ["src/DeskBox/Services/WidgetManager.FeatureWidgets.cs"] = 1,

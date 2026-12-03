@@ -157,7 +157,7 @@ public sealed partial class ContentWidgetWindow
 
     internal IWidgetContent? TakeCachedGroupContent(string widgetId)
     {
-        TrimCachedGroupContentsToCapacity(GetCachedGroupContentCapacity());
+        TrimCachedGroupContentsToCapacity(GetCachedGroupAdapterCapacity());
         if (string.IsNullOrWhiteSpace(widgetId) ||
             !_cachedGroupContents.Remove(widgetId, out IWidgetContent? content))
         {
@@ -176,13 +176,13 @@ public sealed partial class ContentWidgetWindow
 
     private bool TryRetainGroupContent(IWidgetContent content)
     {
-        int capacity = GetCachedGroupContentCapacity();
+        int adapterCapacity = GetCachedGroupAdapterCapacity();
         bool hasActiveDrag = content is IWidgetGroupContentCacheable
         {
             HasActiveOutboundDrag: true
         };
         if (IsClosing ||
-            (capacity <= 0 && !hasActiveDrag) ||
+            (adapterCapacity <= 0 && !hasActiveDrag) ||
             content is not IWidgetGroupContentCacheable ||
             string.IsNullOrWhiteSpace(content.WidgetId))
         {
@@ -198,7 +198,7 @@ public sealed partial class ContentWidgetWindow
             }
         }
 
-        TrimCachedGroupContentsToCapacity(Math.Max(0, capacity - 1));
+        TrimCachedGroupContentsToCapacity(Math.Max(0, adapterCapacity - 1));
 
         if (hasActiveDrag && content is IWidgetGroupContentCacheable cacheable)
         {
@@ -211,16 +211,101 @@ public sealed partial class ContentWidgetWindow
         }
         _cachedGroupContents[content.WidgetId] = content;
         _cachedGroupContentOrder.AddLast(content.WidgetId);
+        TrimCachedGroupMaterializedViewsToCapacity(
+            GetEffectiveInactiveMaterializedViewCapacity());
         App.LogVerbose($"[WidgetGroup] Cached inactive content member={content.WidgetId}");
         return true;
     }
 
-    private int GetCachedGroupContentCapacity()
+    private static int GetCachedGroupAdapterCapacity() =>
+        PerformanceSettingsPolicy.ResolveInactiveGroupAdapterResidencyCapacity();
+
+    private int GetWarmGroupMaterializedViewCapacity()
     {
         EffectivePerformanceSettings performance =
             PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
-        return PerformanceSettingsPolicy.ResolveInactiveGroupContentCacheCapacity(
-            performance.CacheBudget);
+        return PerformanceSettingsPolicy.ResolveVisibleExpandedGroupMaterializedViewCapacity(
+            performance.CacheBudget,
+            WindowsCompatibilityService.IsSoftwareOrRemoteGraphicsSession);
+    }
+
+    private int GetEffectiveInactiveMaterializedViewCapacity()
+    {
+        if (!Visible)
+        {
+            return 0;
+        }
+
+        if (IsTargetCollapsed)
+        {
+            EffectivePerformanceSettings performance =
+                PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
+            return performance.KeepCapsuleContentWarm
+                ? PerformanceSettingsPolicy.ResolveInactiveGroupContentCacheCapacity(
+                    performance.CacheBudget)
+                : 0;
+        }
+
+        return GetWarmGroupMaterializedViewCapacity();
+    }
+
+    private int TrimCachedGroupMaterializedViewsToCapacity(int materializedViewCapacity)
+    {
+        materializedViewCapacity = Math.Max(0, materializedViewCapacity);
+        int retainedMaterializedCount = 0;
+        int hibernatedCount = 0;
+
+        for (LinkedListNode<string>? node = _cachedGroupContentOrder.Last;
+             node is not null;
+             node = node.Previous)
+        {
+            if (!_cachedGroupContents.TryGetValue(node.Value, out IWidgetContent? candidate))
+            {
+                continue;
+            }
+
+            bool isMaterialized =
+                candidate is not WidgetContentAdapterBase adapter ||
+                adapter.HasMaterializedView;
+            if (!isMaterialized)
+            {
+                continue;
+            }
+
+            if (candidate is IWidgetGroupContentCacheable { HasActiveOutboundDrag: true })
+            {
+                retainedMaterializedCount++;
+                continue;
+            }
+
+            if (retainedMaterializedCount < materializedViewCapacity)
+            {
+                retainedMaterializedCount++;
+                continue;
+            }
+
+            if (ContentWidgetShell.HibernateDetachedGroupMemberView(candidate))
+            {
+                hibernatedCount++;
+            }
+        }
+
+        return hibernatedCount;
+    }
+
+    internal int TrimDetachedInactiveGroupContentViewsForVisibleIdle()
+    {
+        if (IsClosing)
+        {
+            return 0;
+        }
+
+        int beforeAdapters = _cachedGroupContents.Count;
+        TrimCachedGroupContentsToCapacity(GetCachedGroupAdapterCapacity());
+        int evictedAdapters = Math.Max(0, beforeAdapters - _cachedGroupContents.Count);
+        int hibernatedViews = TrimCachedGroupMaterializedViewsToCapacity(
+            GetEffectiveInactiveMaterializedViewCapacity());
+        return evictedAdapters + hibernatedViews;
     }
 
     private void TrimCachedGroupContentsToCapacity(int capacity)
@@ -426,7 +511,9 @@ public sealed partial class ContentWidgetWindow
         }
 
         content.OnWindowLongHidden();
-        TrimCachedGroupContentsToCapacity(GetCachedGroupContentCapacity());
+        TrimCachedGroupContentsToCapacity(GetCachedGroupAdapterCapacity());
+        TrimCachedGroupMaterializedViewsToCapacity(
+            GetEffectiveInactiveMaterializedViewCapacity());
     }
 
     private void DisposeCachedGroupContent(IWidgetContent content)

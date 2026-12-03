@@ -71,6 +71,7 @@ public partial class App
     {
         _isStudioHost = true;
         _studioHostMainProcessId = StudioHostLaunch.TryGetMainProcessId(effectiveCommandLineArgs);
+        OptOutCompanionProcessFromOsRestart();
         JumpListService.RegisterProcessAppUserModelIdOnly();
         Log("[StudioHost] Constructor branch entered");
         InitializeComponent();
@@ -105,6 +106,13 @@ public partial class App
         if (_studioHostMainProcessId == 0)
         {
             Log("[StudioHost] Missing main process id argument; exiting");
+            ExitStudioHost();
+            return;
+        }
+
+        if (!ValidateLiveCompanionMainProcess(_studioHostMainProcessId, out string mainPidRejectionReason))
+        {
+            Log($"[StudioHost] Rejecting stale or mismatched mainPid={_studioHostMainProcessId} ({mainPidRejectionReason}); exiting without showing window");
             ExitStudioHost();
             return;
         }

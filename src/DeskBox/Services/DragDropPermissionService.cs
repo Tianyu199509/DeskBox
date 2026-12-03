@@ -122,7 +122,8 @@ public sealed record StartupElevationAssessment(
     bool IsExplorerElevated,
     bool IsUacDisabled,
     bool CanRelaunchUnelevated,
-    bool IsBuiltInAdminAccount = false)
+    bool IsBuiltInAdminAccount = false,
+    bool ExplorerTokenKnown = true)
 {
     /// <summary>
     /// Asymmetric-integrity verdict derived from the two token snapshots.
@@ -417,6 +418,8 @@ public static class DragDropPermissionService
     /// Cached check for whether the current process runs elevated above the
     /// desktop shell (<see cref="ShellIntegrityMismatch.AppAboveShell"/>),
     /// where UIPI blocks standard Explorer drag-in.
+    /// A snapshot taken before the shell was running is not trusted: it is re-probed
+    /// (rate-limited) until Explorer answers, and reads as "not above the shell" meanwhile.
     /// </summary>
     public static bool IsCurrentProcessElevatedAboveShellCached()
     {
@@ -427,8 +430,47 @@ public static class DragDropPermissionService
 
         StartupElevationAssessment assessment =
             s_cachedStartupElevation ?? AssessStartupElevation();
-        return assessment.Mismatch == ShellIntegrityMismatch.AppAboveShell;
+
+        // DeskBox can be up before Explorer (logon autostart, an elevated scheduled task
+        // on a UAC-off machine). That probe finds no shell process and reads as "shell
+        // unelevated", which would misreport a same-level desktop as AppAboveShell for the
+        // rest of the process: shell-menu file commands rejected, menu items hidden.
+        long now = Environment.TickCount64;
+        if (ShouldReprobeUnknownExplorer(assessment, now, Interlocked.Read(ref s_lastUnknownExplorerProbeTicks)))
+        {
+            Interlocked.Exchange(ref s_lastUnknownExplorerProbeTicks, now);
+            assessment = AssessStartupElevation();
+        }
+
+        return DecideAppAboveShell(assessment);
     }
+
+    // Re-probe cadence for an unresolved shell snapshot; each probe is a process-name lookup.
+    internal const long UnknownExplorerReprobeIntervalMs = 5_000;
+    private static long s_lastUnknownExplorerProbeTicks;
+
+    /// <summary>
+    /// Whether the cached shell snapshot actually found Explorer. False until the first
+    /// successful probe; consumers that persist a decision derived from the snapshot use it
+    /// to know when the decision has to be refreshed.
+    /// </summary>
+    internal static bool IsShellElevationResolvedCached() =>
+        (s_cachedStartupElevation ?? AssessStartupElevation()).ExplorerTokenKnown;
+
+    /// <summary>
+    /// True only for a resolved snapshot: an unresolved one (no Explorer yet) is neither
+    /// confirmed above nor confirmed level, and consumers treat "unresolved" as level.
+    /// </summary>
+    internal static bool DecideAppAboveShell(StartupElevationAssessment assessment) =>
+        assessment.ExplorerTokenKnown &&
+        assessment.Mismatch == ShellIntegrityMismatch.AppAboveShell;
+
+    internal static bool ShouldReprobeUnknownExplorer(
+        StartupElevationAssessment assessment,
+        long nowTicks,
+        long lastProbeTicks) =>
+        !assessment.ExplorerTokenKnown &&
+        nowTicks - lastProbeTicks >= UnknownExplorerReprobeIntervalMs;
 
     public static StartupElevationAssessment AssessStartupElevation()
     {
@@ -449,7 +491,8 @@ public static class DragDropPermissionService
             isExplorerElevated,
             isUacDisabled,
             ComputeCanRelaunchUnelevated(isUacDisabled, isExplorerElevated),
-            DetectBuiltInAdminAccount());
+            DetectBuiltInAdminAccount(),
+            ExplorerTokenKnown: explorerToken.IsElevated.HasValue);
         s_cachedStartupElevation = assessment;
         return assessment;
     }

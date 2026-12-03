@@ -9,7 +9,7 @@ public static class AppUpdateServiceFactory
         return new StoreAppUpdateService();
 #else
         var effective = distribution ?? AppDistributionService.Current;
-        return effective.IsMicrosoftStore || effective.IsPackaged
+        return effective.IsMicrosoftStore || effective.IsStorePackageIdentity
             ? new StoreAppUpdateService()
             : new AppUpdateService();
 #endif

@@ -141,7 +141,13 @@ public sealed record DeskBoxHotkeyDiagnostic(
     long ClipboardInvocationCount = 0,
     long ClipboardDispatchFailureCount = 0,
     bool ClipboardUsesReservedHook = false,
-    bool ClipboardRegistrationFailed = false);
+    bool ClipboardRegistrationFailed = false,
+    // 1.6.3 schema 12: the UIAccess relay only shows up in the log otherwise, which is
+    // exactly what a user cannot attach when hotkeys "work until an elevated window is
+    // in front". UsesUIAccessRelay = at least one slot is currently hosted by the helper.
+    bool UsesUIAccessRelay = false,
+    bool IsUIAccessActive = false,
+    string? LastRelayFailureReason = null);
 
 /// <summary>
 /// Field-wide observability for the callback-isolation invariant (drag-freeze
@@ -176,6 +182,12 @@ public sealed record DeskBoxMouseInputDiagnostic(
     bool IsExplorerElevated,
     bool IsUacEnabled);
 
+public sealed record DeskBoxCodeIntegrityDiagnostic(
+    string ExecutableSignatureStatus,
+    bool IsTrustedOfficialRelease,
+    string? SignerCommonName,
+    string SmartAppControlState);
+
 public sealed record DeskBoxDiagnosticSnapshot(
     int SchemaVersion,
     DateTimeOffset GeneratedAtUtc,
@@ -196,7 +208,8 @@ public sealed record DeskBoxDiagnosticSnapshot(
     DeskBoxStartupLedgerDiagnostic? StartupLedger = null,
     DeskBoxCallbackRadarDiagnostic? CallbackRadar = null,
     IReadOnlyList<string>? RecentInteractionBreadcrumbs = null,
-    DeskBoxMouseInputDiagnostic? MouseInput = null);
+    DeskBoxMouseInputDiagnostic? MouseInput = null,
+    DeskBoxCodeIntegrityDiagnostic? CodeIntegrity = null);
 
 [JsonSourceGenerationOptions(
     GenerationMode = JsonSourceGenerationMode.Metadata,
@@ -217,6 +230,11 @@ internal sealed partial class DiagnosticsJsonContext : JsonSerializerContext
 /// </summary>
 public sealed partial class DeskBoxDiagnosticsBundleService
 {
+    /// <summary>
+    /// Schema of the snapshot this build writes. Nothing reads the number back today
+    /// (no upload path); it exists so a bundle can be told apart when a field is added.
+    /// </summary>
+    internal const int CurrentSchemaVersion = 12;
     private const int MaximumLogTailBytes = 2 * 1024 * 1024;
     private const string ReadmeText = """
         DeskBox diagnostic package
@@ -335,6 +353,35 @@ public sealed partial class DeskBoxDiagnosticsBundleService
     [GeneratedRegex(@"(https?://[^\s\x27""\x60<>?)]+)\?[^\s\x27""\x60<>)]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioUrlQueryParametersRegex();
 
+    [GeneratedRegex(
+        @"(?<prefix>^\s*(?:[0-9]{4}-[0-9]{2}-[0-9]{2}\s+[0-9:.]+\s+)?(?:Original Setup EXE|Dest filename|Creating directory|Filename|Uninstaller filename|Directory for uninstall files|Uninstalling from|Deleting file|Deleting directory)\s*:\s*)(?:[a-z]:[\\/]|\\\\)[^\r\n]+",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex InnoLogPathLineRegex();
+
+    private static readonly Lazy<Platform.AuthenticodeVerificationResult> CachedSelfSignatureVerification =
+        new(VerifyCurrentProcessExecutableOnce, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    public static void WarmUpSelfCodeIntegrityCacheInBackground()
+    {
+        if (CachedSelfSignatureVerification.IsValueCreated)
+        {
+            return;
+        }
+
+        _ = Task.Run(static () => _ = CachedSelfSignatureVerification.Value);
+    }
+
+    private static Platform.AuthenticodeVerificationResult VerifyCurrentProcessExecutableOnce()
+    {
+        string? exePath = AppExecutablePath.ResolveMainExecutablePath();
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            exePath = Path.Combine(AppContext.BaseDirectory, "DeskBox.exe");
+        }
+
+        return Platform.AuthenticodeTrustVerifier.VerifyFile(exePath);
+    }
+
     public async Task<string> ExportAsync(
         string destinationDirectory,
         DeskBoxDiagnosticSnapshot snapshot,
@@ -382,8 +429,10 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         {
         }
 
+        DeskBoxCodeIntegrityDiagnostic? codeIntegrity = CaptureCodeIntegrityDiagnosticSafe();
+
         var snapshot = new DeskBoxDiagnosticSnapshot(
-            SchemaVersion: 10,
+            SchemaVersion: CurrentSchemaVersion,
             GeneratedAtUtc: DateTimeOffset.UtcNow,
             AppVersion: typeof(DeskBoxDiagnosticsBundleService).Assembly.GetName().Version?.ToString(3) ?? "unknown",
             DistributionChannel: AppDistributionService.Current.ChannelName,
@@ -403,7 +452,8 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                     : fallbackReason
             },
             Displays: [],
-            MouseInput: mouseInput);
+            MouseInput: mouseInput,
+            CodeIntegrity: codeIntegrity);
 
         return ExportAsync(
             destinationDirectory,
@@ -531,6 +581,54 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             }
         }
 
+        string? updatesDirectory = isAppRootExport
+            ? DeskBoxDataPathService.Current.UpdatesDirectory
+            : (resolvedLogRoot is not null ? Path.Combine(resolvedLogRoot, "updates") : null);
+        if (!string.IsNullOrWhiteSpace(updatesDirectory) && Directory.Exists(updatesDirectory))
+        {
+            try
+            {
+                string[] recentInstallerLogs = Directory.EnumerateFiles(
+                        updatesDirectory,
+                        "installer-*.log",
+                        SearchOption.TopDirectoryOnly)
+                    .Select(path => new FileInfo(path))
+                    .OrderByDescending(info => info.LastWriteTimeUtc)
+                    .ThenByDescending(info => info.Name, StringComparer.OrdinalIgnoreCase)
+                    .Take(2)
+                    .Select(info => info.FullName)
+                    .ToArray();
+
+                for (int index = 0; index < recentInstallerLogs.Length; index++)
+                {
+                    string entryName = index == 0
+                        ? "installer-latest-sanitized.log"
+                        : "installer-previous-sanitized.log";
+                    try
+                    {
+                        string sanitized = await ReadSanitizedLogTailAsync(recentInstallerLogs[index], cancellationToken);
+                        await WriteTextEntryAsync(archive, entryName, sanitized, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        // Best-effort companion artifact; never fail primary support export.
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Best-effort companion artifact; never fail primary support export.
+            }
+        }
+
         string? studioArchivePath = includeStudioRecentContext
             ? (isAppRootExport
                 ? Path.Combine(DeskBoxDataPathService.Current.DataDirectory, "cache", CustomWidgetDiagnosticArchive.FileName)
@@ -553,6 +651,72 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                 // Best-effort companion artifact; never fail primary support export.
             }
         }
+    }
+
+    internal static DeskBoxCodeIntegrityDiagnostic CaptureCodeIntegrityDiagnosticSafe(string? executablePathOverride = null)
+    {
+        try
+        {
+            Platform.AuthenticodeVerificationResult sigResult = string.IsNullOrWhiteSpace(executablePathOverride)
+                ? CachedSelfSignatureVerification.Value
+                : Platform.AuthenticodeTrustVerifier.VerifyFile(executablePathOverride);
+            string sigStatus = sigResult.HasAnyValidAuthenticodeSignature
+                ? "Valid"
+                : sigResult.WinTrustStatus == Platform.AuthenticodeTrustVerifier.TrustENoSignature
+                    ? "Unsigned"
+                    : $"Invalid(0x{sigResult.WinTrustStatus:X8})";
+
+            return new DeskBoxCodeIntegrityDiagnostic(
+                ExecutableSignatureStatus: sigStatus,
+                IsTrustedOfficialRelease: sigResult.IsTrustedOfficialRelease,
+                SignerCommonName: sigResult.SignerCommonName,
+                SmartAppControlState: ReadSmartAppControlPolicyState());
+        }
+        catch
+        {
+            return new DeskBoxCodeIntegrityDiagnostic(
+                ExecutableSignatureStatus: "Unknown",
+                IsTrustedOfficialRelease: false,
+                SignerCommonName: null,
+                SmartAppControlState: ReadSmartAppControlPolicyState());
+        }
+    }
+
+    internal static string ReadSmartAppControlPolicyState()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\CI\Policy",
+                writable: false);
+            return FormatSmartAppControlPolicyState(key?.GetValue("VerifiedAndReputablePolicyState"));
+        }
+        catch
+        {
+            return "Unknown";
+        }
+    }
+
+    internal static string FormatSmartAppControlPolicyState(object? rawValue) =>
+        rawValue switch
+        {
+            null => "NotPresent",
+            0 => "Off",
+            1 => "Enforcement",
+            2 => "Evaluation",
+            string s when int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsed) =>
+                FormatSmartAppControlPolicyState(parsed),
+            _ => $"Unknown({rawValue})"
+        };
+
+    internal static string FormatExecutableSignatureSummary(DeskBoxCodeIntegrityDiagnostic diagnostic)
+    {
+        if (string.Equals(diagnostic.ExecutableSignatureStatus, "Valid", StringComparison.Ordinal))
+        {
+            return $"Valid(CN={diagnostic.SignerCommonName ?? "unknown"},Official={diagnostic.IsTrustedOfficialRelease})";
+        }
+
+        return diagnostic.ExecutableSignatureStatus;
     }
 
     internal static string SanitizeStudioArchiveJson(string rawJson)
@@ -778,6 +942,8 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             });
         sanitized = JsonSecretPropertyRegex().Replace(sanitized, "\"$1\":\"<REDACTED>\"");
         sanitized = HttpHeaderSecretRegex().Replace(sanitized, "${hdr}<REDACTED>");
+        sanitized = InnoLogPathLineRegex().Replace(sanitized, "${prefix}<PATH>");
+        sanitized = ScrubKnownUserProfilePaths(sanitized);
         sanitized = QuotedWindowsPathRegex().Replace(sanitized, "'<PATH>'");
         sanitized = UnquotedWindowsPathRegex().Replace(sanitized, "<PATH>");
         sanitized = InlineCredentialTokenRegex().Replace(sanitized, "<SECRET>");
@@ -797,6 +963,35 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         return sanitized;
     }
 
+    private static string ScrubKnownUserProfilePaths(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        string scrubbed = value;
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            string normalizedBackslash = userProfile.TrimEnd('\\', '/');
+            string? profileParent = Path.GetDirectoryName(normalizedBackslash);
+            if (!string.IsNullOrWhiteSpace(profileParent))
+            {
+                // Preserve the drive-rooted prefix ("C:\Users\__USER__") so any space inside the
+                // Windows account folder is eliminated while downstream UnquotedWindowsPathRegex
+                // still recognizes and redacts the full path cleanly.
+                string safePlaceholderBackslash = Path.Combine(profileParent.TrimEnd('\\', '/'), "__USER__");
+                string normalizedForward = normalizedBackslash.Replace('\\', '/');
+                string safePlaceholderForward = safePlaceholderBackslash.Replace('\\', '/');
+                scrubbed = scrubbed.Replace(normalizedBackslash, safePlaceholderBackslash, StringComparison.OrdinalIgnoreCase);
+                scrubbed = scrubbed.Replace(normalizedForward, safePlaceholderForward, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return scrubbed;
+    }
+
     /// <summary>
     /// Redacts a single structured value (event-log properties). Unlike
     /// <see cref="SanitizeLog"/> this keeps the file name of a path — the
@@ -811,8 +1006,9 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             return string.Empty;
         }
 
-        string sanitized = UnquotedWindowsPathRegex().Replace(
-            value,
+        string sanitized = ScrubKnownUserProfilePaths(value);
+        sanitized = UnquotedWindowsPathRegex().Replace(
+            sanitized,
             match =>
             {
                 string fileName = Path.GetFileName(match.Value.TrimEnd('.', ','));
@@ -913,7 +1109,9 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         ];
 
         return candidates
-            .Where(value => !string.IsNullOrWhiteSpace(value) && value.Length >= 3)
+            .Where(static value =>
+                !string.IsNullOrWhiteSpace(value) &&
+                (value.Length >= 3 || (value.Length >= 2 && !Ascii.IsValid(value))))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(value => value.Length);
     }

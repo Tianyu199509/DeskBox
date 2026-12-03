@@ -181,6 +181,7 @@ internal sealed class DesktopToastHudService
     internal const string HintIdWin11CrossVolumeCopy = "win11-cross-volume-desktop-copy";
     internal const string HintIdWin10MoveRejected = "win10-move-rejected-by-app";
     internal const string HintIdWin10MoveRemovedWarning = "win10-move-removed-warning";
+    internal const string HintIdClipboardElevatedPasteFallback = "clipboard-elevated-paste-fallback";
 
     public static DesktopToastHudService Shared { get; } = new();
 
@@ -213,6 +214,7 @@ internal sealed class DesktopToastHudService
     private DesktopToastHudWindow? _window;
     private Action<string>? _openSettingsSection;
     private Func<ElementTheme?>? _resolveEffectiveTheme;
+    private Action? _ensureLifelineBeforeClose;
     private DesktopToastPriority? _activePriority;
     private string? _activeHintId;
     private ToastLifetimeState _activeLifetime;
@@ -229,10 +231,72 @@ internal sealed class DesktopToastHudService
 
     public void ConfigureOpenSettings(
         Action<string> openSettingsSection,
-        Func<ElementTheme?>? resolveEffectiveTheme = null)
+        Func<ElementTheme?>? resolveEffectiveTheme = null,
+        Action? ensureLifelineBeforeClose = null)
     {
         _openSettingsSection = openSettingsSection;
         _resolveEffectiveTheme = resolveEffectiveTheme;
+        _ensureLifelineBeforeClose = ensureLifelineBeforeClose;
+    }
+
+    internal void TryReclaimIdleWindow(DesktopToastHudWindow candidate)
+    {
+        lock (_gate)
+        {
+            if (_activeHintId is not null ||
+                _activePriority is not null ||
+                !ReferenceEquals(_window, candidate))
+            {
+                return;
+            }
+
+            _window = null;
+        }
+
+        SetActiveHudWindowHandle(IntPtr.Zero);
+        try
+        {
+            _ensureLifelineBeforeClose?.Invoke();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            candidate.Destroy();
+        }
+        catch
+        {
+        }
+    }
+
+    // The outcome alone decides. CopiedFallbackElevatedTarget is only produced after the
+    // UIAccess relay was absent or its paste command failed, so it is exactly the case the
+    // user needs the manual Ctrl+V hint for; an active relay must not suppress it.
+    internal bool TryShowClipboardElevatedPasteFallback(
+        ClipboardPasteOutcome outcome,
+        LocalizationService localizationService,
+        SettingsService? settingsService = null,
+        string? dataDirectoryOverride = null)
+    {
+        if (outcome != ClipboardPasteOutcome.CopiedFallbackElevatedTarget)
+        {
+            return false;
+        }
+
+        ArgumentNullException.ThrowIfNull(localizationService);
+        return TryShow(
+            new DesktopToastRequest(
+                HintId: HintIdClipboardElevatedPasteFallback,
+                Message: localizationService.T("Clipboard.Hud.CopiedElevatedFallback"),
+                Severity: DesktopToastSeverity.Info,
+                Priority: DesktopToastPriority.ContextualGuide,
+                PersistOnceOnShow: false,
+                PersistDismissOnClose: false,
+                ShowDismissButton: true),
+            settingsService,
+            dataDirectoryOverride);
     }
 
     public bool TryShow(

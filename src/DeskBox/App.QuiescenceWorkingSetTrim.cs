@@ -9,8 +9,41 @@ public partial class App
 {
     private static readonly TimeSpan PostStartupMemorySettleDelay = TimeSpan.FromSeconds(12);
     private static long s_workingSetTrimEpoch;
+    private static long s_lastCommittedWakePrefetchEpoch;
 
     internal static long WorkingSetTrimEpoch => Interlocked.Read(ref s_workingSetTrimEpoch);
+
+    /// <summary>
+    /// Triggered ONLY on explicit, committed user wake gestures (F7 toggle, Alt+D Search,
+    /// Alt+V Quick Paste, or tray click) — never on hover — to batch-fault trimmed code
+    /// pages asynchronously in a single kernel pass when a working-set trim occurred since
+    /// the previous wake. Preserves low idle Task Manager Working Set 100%.
+    /// </summary>
+    internal static void PrefetchHotModulesOnCommittedWake()
+    {
+        long trimEpoch = Interlocked.Read(ref s_workingSetTrimEpoch);
+        if (trimEpoch <= 0 ||
+            Interlocked.Exchange(ref s_lastCommittedWakePrefetchEpoch, trimEpoch) == trimEpoch)
+        {
+            return;
+        }
+
+        _ = Task.Run(static () =>
+        {
+            try
+            {
+                ReadOnlySpan<nint> modules =
+                [
+                    Kernel32NativeMethods.GetModuleHandle(null),
+                    Kernel32NativeMethods.GetModuleHandle("Microsoft.ui.xaml.dll")
+                ];
+                Kernel32NativeMethods.TryPrefetchLoadedModuleImages(modules);
+            }
+            catch
+            {
+            }
+        });
+    }
 
     internal void RefreshMonitorOcclusionNow() =>
         _monitorOcclusionTracker?.RefreshNow();
@@ -19,6 +52,7 @@ public partial class App
     private DispatcherQueueTimer? _quiescenceWorkingSetTrimTimer;
     private DispatcherQueueTimer? _postStartupMemorySettleTimer;
     private int _postStartupMemorySettleAttempts;
+    private int _noThumbnailLedgerPrewarmClaimed;
     private int _quiescenceWorkingSetTrimRunning;
 
     private bool IsQuiescenceWorkingSetTrimEnabled =>
@@ -39,6 +73,72 @@ public partial class App
         SchedulePostStartupMemorySettle();
     }
 
+    private void OnClipboardOcrIdleEngineReleased() =>
+        RequestDeferredFeatureMemoryReclaim("ocr-engine-idle");
+
+    private void OnWarmCacheBudgetExceeded()
+    {
+        if (IsShuttingDown || UiDispatcherQueue is null)
+        {
+            return;
+        }
+
+        if (UiDispatcherQueue.HasThreadAccess)
+        {
+            RearmVisibleIdleMaintenanceIfDormant();
+        }
+        else
+        {
+            UiDispatcherQueue.TryEnqueue(RearmVisibleIdleMaintenanceIfDormant);
+        }
+    }
+
+    private void RearmVisibleIdleMaintenanceIfDormant()
+    {
+        if (IsShuttingDown ||
+            _visibleIdleMemoryMaintenanceTimer is not { IsRunning: false } ||
+            WidgetManager?.CaptureMemoryCleanupVisibilitySnapshot().HasNativeVisibleWidgets != true)
+        {
+            return;
+        }
+
+        EffectivePerformanceSettings perf =
+            PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
+        if (!ConfigureVisibleIdleMemoryTracker(perf))
+        {
+            return;
+        }
+
+        _visibleIdleMemoryTracker.Reset();
+        _visibleIdleMemoryTracker.Observe(
+            DateTimeOffset.UtcNow,
+            MemoryCleanupPolicy.IsVisibleIdleCandidate(CaptureMemoryCleanupActivity()));
+        ScheduleVisibleIdleMemoryMaintenance(GetVisibleIdleMaintenanceScheduleDelay(perf));
+    }
+
+    private static TimeSpan? ResolveNextVisibleIdleMaintenanceDelay(
+        EffectivePerformanceSettings performance,
+        TimeSpan? lyricsPendingDelay)
+    {
+        TimeSpan minAge = TimeSpan.FromSeconds(
+            Math.Max(1, performance.VisibleIdleCacheCleanupDelaySeconds));
+        TimeSpan? shortest = Helpers.IconHelper.GetPendingWarmExcessDelay(minAge);
+        if (lyricsPendingDelay is TimeSpan lyricsDelay && lyricsDelay > TimeSpan.Zero)
+        {
+            shortest = shortest is null || lyricsDelay < shortest.Value
+                ? lyricsDelay
+                : shortest;
+        }
+
+        if (shortest is null)
+        {
+            return null;
+        }
+
+        TimeSpan floor = GetVisibleIdleMaintenanceScheduleDelay(performance);
+        return shortest.Value > floor ? shortest.Value : floor;
+    }
+
     private void EnsureQuiescenceWorkingSetTrimTimerCreated()
     {
         if (_quiescenceWorkingSetTrimTimer is not null)
@@ -46,6 +146,10 @@ public partial class App
             return;
         }
 
+        ClipboardOcrService.IdleEngineReleased -= OnClipboardOcrIdleEngineReleased;
+        ClipboardOcrService.IdleEngineReleased += OnClipboardOcrIdleEngineReleased;
+        Helpers.IconHelper.WarmBudgetExceeded -= OnWarmCacheBudgetExceeded;
+        Helpers.IconHelper.WarmBudgetExceeded += OnWarmCacheBudgetExceeded;
         _quiescenceWorkingSetTrimTimer = UiDispatcherQueue.CreateTimer();
         _quiescenceWorkingSetTrimTimer.IsRepeating = false;
         _quiescenceWorkingSetTrimTimer.Tick += QuiescenceWorkingSetTrimTimer_Tick;
@@ -119,6 +223,30 @@ public partial class App
             return;
         }
 
+        // The first caller of the no-thumbnail ledger pays a one-time file read under its
+        // lock, and that caller is normally the UI thread hydrating a widget. Take that
+        // read here on the pool instead. It runs once per process, before the busy check
+        // below, which only governs the GC settle and can defer this tick several times.
+        if (Interlocked.CompareExchange(ref _noThumbnailLedgerPrewarmClaimed, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                if (IsShuttingDown)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _ = Helpers.ShellNoThumbnailLedger.Current.EntryCount;
+                }
+                catch (Exception ex)
+                {
+                    App.LogVerbose($"[Memory] No-thumbnail ledger prewarm skipped: {ex.Message}");
+                }
+            });
+        }
+
         MemoryCleanupActivitySnapshot activity = CaptureMemoryCleanupActivity();
         bool isUserBusy =
             activity.IsWidgetInteractionActive ||
@@ -179,12 +307,97 @@ public partial class App
                 $"workingSetTrimmed={workingSetTrimmed} " +
                 $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1} " +
                 $"durationMs={result.DurationMilliseconds}");
+            RunIdleCrashDumpCleanupInBackground();
         });
     }
 
     private DispatcherQueueTimer? _deferredFeatureMemoryReclaimTimer;
+    private DispatcherBackupTimer? _dispatcherBackupTimer;
     private string _pendingFeatureMemoryReclaimReason = "feature-disabled";
     private int _deferredFeatureMemoryReclaimRunning;
+
+    private DispatcherBackupTimer CreateSmartDispatcherBackupTimer()
+    {
+        var timer = new DispatcherBackupTimer(UiDispatcherQueue, ResolveNextBackupWakeDelay);
+        _dispatcherBackupTimer = timer;
+        return timer;
+    }
+
+    internal static TimeSpan? ComputeNextBackupWakeDelay(
+        AutomaticBackupOptions localOptions,
+        bool cloudConfigured,
+        int cloudIntervalMinutes)
+    {
+        int minMinutes = int.MaxValue;
+        if (localOptions.IsEnabled)
+        {
+            minMinutes = Math.Min(minMinutes, Math.Max(1, localOptions.IntervalMinutes));
+        }
+
+        if (cloudConfigured)
+        {
+            minMinutes = Math.Min(minMinutes, Math.Max(1, cloudIntervalMinutes));
+        }
+
+        return minMinutes == int.MaxValue
+            ? null
+            : TimeSpan.FromMinutes(Math.Clamp(minMinutes, 1, 15));
+    }
+
+    private TimeSpan? ResolveNextBackupWakeDelay()
+    {
+        Models.AppSettings settings = SettingsService.Settings;
+        AutomaticBackupOptions localOptions = DataBackupSettingsPolicy.GetOptions(settings);
+        CloudBackupOptions cloudOptions = CloudBackupSettingsPolicy.GetOptions(settings);
+        return ComputeNextBackupWakeDelay(
+            localOptions,
+            cloudOptions.IsConfigured,
+            cloudOptions.IntervalMinutes);
+    }
+
+    private bool HasAnyLiveCustomWidgetConfigured()
+    {
+        Models.WidgetLayoutSettingsSlice layout = SettingsService.Settings.WidgetLayout;
+        if (layout.Widgets.Count == 0)
+        {
+            return false;
+        }
+
+        HashSet<string>? deleted = layout.DeletedWidgetIds.Count > 0
+            ? layout.DeletedWidgetIds.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
+        for (int i = 0; i < layout.Widgets.Count; i++)
+        {
+            Models.WidgetConfig w = layout.Widgets[i];
+            if (w.WidgetKind == Models.WidgetKind.Custom &&
+                (deleted is null || !deleted.Contains(w.Id)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void RunIdleCrashDumpCleanupInBackground()
+    {
+        DeskBoxDataPathService? pathService = DeskBoxDataPathService.Current;
+        string? rootDir = pathService?.RootPath;
+        string? dataDir = pathService?.DataDirectory;
+        if (string.IsNullOrWhiteSpace(rootDir) && string.IsNullOrWhiteSpace(dataDir))
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            (int deleted, long bytes) = Platform.StaleCrashDumpCleaner.TryPruneExpiredCrashDumpsOnce(rootDir, dataDir);
+            if (deleted > 0)
+            {
+                Log($"[Maintenance] Pruned {deleted} expired crash dump(s), reclaimed {bytes / (1024 * 1024.0):F1} MB.");
+            }
+        });
+    }
 
     internal void RequestDeferredFeatureMemoryReclaim(string reason)
     {
@@ -270,6 +483,8 @@ public partial class App
 
     private void StopQuiescenceWorkingSetTrim()
     {
+        ClipboardOcrService.IdleEngineReleased -= OnClipboardOcrIdleEngineReleased;
+        Helpers.IconHelper.WarmBudgetExceeded -= OnWarmCacheBudgetExceeded;
         if (_deferredFeatureMemoryReclaimTimer is not null)
         {
             _deferredFeatureMemoryReclaimTimer.Stop();
@@ -322,7 +537,8 @@ public partial class App
                 activity.IsDesktopOrganizationOpen,
             IsDeskBoxForeground: activity.IsDeskBoxForeground,
             IsPointerOverDeskBox: activity.IsPointerOverDeskBox,
-            HasAmbientVisualWork: WidgetManager?.HasAmbientVisualWork == true);
+            HasAmbientVisualWork: WidgetManager?.HasAmbientVisualWork == true,
+            HasNativeVisibleWidgets: activity.HasVisibleWidgets);
     }
 
     private void QuiescenceWorkingSetTrimTimer_Tick(DispatcherQueueTimer sender, object args)

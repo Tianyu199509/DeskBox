@@ -106,6 +106,7 @@ internal interface IMusicSessionController : IDisposable
     Task<bool> TryNextAsync(string? sessionId);
     Task<bool> TrySeekAsync(string? sessionId, TimeSpan position);
     Task<bool> TryChangePlaybackModeAsync(string? sessionId, MusicPlaybackMode playbackMode);
+    void SuspendForHiddenHost() { }
 }
 
 /// <summary>
@@ -325,6 +326,21 @@ public sealed class MusicSessionService : IMusicSessionController, IDisposable
         return await _client
             .TryControlAsync(sessionId, "playback_mode", playbackMode: playbackMode)
             .ConfigureAwait(false);
+    }
+
+    public void SuspendForHiddenHost()
+    {
+        lock (_lifecycleGate)
+        {
+            if (_isDisposed || !_holdsLease)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _isInitialized, false);
+        }
+
+        TearDownCore();
     }
 
     public void Dispose()
