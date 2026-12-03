@@ -52,4 +52,20 @@ public sealed class SearchPopupMaterialContractTests
             StringComparison.Ordinal);
         Assert.DoesNotContain("BuildFrostedSurfaceColor", source, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void BackdropConfiguration_StaysInputActiveWhenPopupDeactivates()
+    {
+        string source = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/SearchPopupWindow.xaml.cs"));
+
+        Assert.DoesNotContain(
+            "_backdropConfiguration.IsInputActive = isActive;",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_backdropConfiguration.IsInputActive = true;",
+            source,
+            StringComparison.Ordinal);
+    }
 }

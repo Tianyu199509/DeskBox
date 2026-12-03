@@ -15,6 +15,7 @@ public sealed class LocalizationServiceLanguageTests
         yield return [SettingsService.LanguageBengali, "bn"];
         yield return [SettingsService.LanguageRussian, "ru"];
         yield return [SettingsService.LanguageKorean, "ko"];
+        yield return [SettingsService.LanguageTurkish, "tr"];
     }
 
     public static IEnumerable<object[]> SupportedLocaleTables()
@@ -31,6 +32,7 @@ public sealed class LocalizationServiceLanguageTests
         yield return ["BnBd"];
         yield return ["RuRu"];
         yield return ["KoKr"];
+        yield return ["TrTr"];
     }
 
     [Fact]
@@ -46,6 +48,7 @@ public sealed class LocalizationServiceLanguageTests
         Assert.Contains(SettingsService.LanguageBengali, localization.AvailableLanguageSettings);
         Assert.Contains(SettingsService.LanguageRussian, localization.AvailableLanguageSettings);
         Assert.Contains(SettingsService.LanguageKorean, localization.AvailableLanguageSettings);
+        Assert.Contains(SettingsService.LanguageTurkish, localization.AvailableLanguageSettings);
     }
 
     [Theory]
@@ -75,6 +78,7 @@ public sealed class LocalizationServiceLanguageTests
             SettingsService.LanguageBengali => "BnBd",
             SettingsService.LanguageRussian => "RuRu",
             SettingsService.LanguageKorean => "KoKr",
+            SettingsService.LanguageTurkish => "TrTr",
             _ => throw new ArgumentOutOfRangeException(nameof(language))
         });
 

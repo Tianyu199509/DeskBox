@@ -19,7 +19,8 @@ public sealed record AiChatTurnMessage(
     string? ReasoningContent = null,
     IReadOnlyList<AiToolCallSpec>? ToolCalls = null,
     string? ToolCallId = null,
-    string? ToolName = null);
+    string? ToolName = null,
+    IReadOnlyList<AiChatImagePart>? Images = null);
 
 public sealed record StudioFinishTurnSpec(
     string Kind,
@@ -30,7 +31,9 @@ public sealed record StudioFinishTurnSpec(
     IReadOnlyList<string> Suggestions,
     StudioBriefUpdateSpec? BriefUpdates,
     IReadOnlyList<StudioClarifyQuestionSpec>? ClarifyQuestions = null,
-    string? LimitationNote = null);
+    string? LimitationNote = null,
+    IReadOnlyList<string>? PlanChecklist = null,
+    string? ThoughtTitle = null);
 
 public sealed record StudioAgenticActionRequest(
     string Action,
@@ -72,6 +75,9 @@ public sealed partial class StreamingTurnAccumulator
     [GeneratedRegex("export\\s+function\\s+(?<fn>[A-Za-z_][A-Za-z0-9_]{1,36})", RegexOptions.CultureInvariant)]
     private static partial Regex StreamingExportFunctionRegex();
 
+    [GeneratedRegex("\"(?:thoughtTitle|thought_title|intentSummary)\"\\s*:\\s*\"(?<title>(?:\\\\.|[^\"\\\\]){2,96})\"", RegexOptions.CultureInvariant)]
+    private static partial Regex StreamingThoughtTitleRegex();
+
     private sealed class ToolCallDraft
     {
         public string Id { get; set; } = string.Empty;
@@ -90,6 +96,7 @@ public sealed partial class StreamingTurnAccumulator
     private string _activeCloseTag = "</think>";
 
     private string? _latchedWidgetName;
+    private string? _latestThoughtTitle;
     private bool _visibleNameLatchDone;
     private bool _toolArgNameLatchDone;
     private long _thinkingTokenMilliUnits;
@@ -99,6 +106,8 @@ public sealed partial class StreamingTurnAccumulator
     public bool IsInsideInlineThink => _insideInlineThink;
 
     public string? LatchedWidgetName => _latchedWidgetName;
+
+    public string? LatestThoughtTitle => _latestThoughtTitle;
 
     public bool HasToolCalls => _toolCalls.Count > 0;
 
@@ -395,6 +404,7 @@ public sealed partial class StreamingTurnAccumulator
             draft.Arguments.Append(argumentsDelta);
             _toolArgTokenMilliUnits += ComputeTokenMilliUnits(argumentsDelta.AsSpan());
             TryLatchWidgetNameFromToolArgs(draft.Arguments);
+            TryLatchThoughtTitleFromBuilder(draft.Arguments);
         }
     }
 
@@ -561,7 +571,7 @@ public sealed partial class StreamingTurnAccumulator
 
             string id = string.IsNullOrWhiteSpace(d.Id) ? $"call_{kv.Key}" : d.Id;
             string args = d.Arguments.Length == 0 ? "{}" : d.Arguments.ToString();
-            result.Add(new AiToolCallSpec(id, d.Name.Trim(), args));
+            result.Add(new AiToolCallSpec(id, StudioToolTransport.NormalizeToolName(d.Name), args));
         }
 
         return result;
@@ -697,6 +707,29 @@ public sealed partial class StreamingTurnAccumulator
         }
     }
 
+    private void TryLatchThoughtTitleFromBuilder(StringBuilder argsBuilder)
+    {
+        if (argsBuilder.Length < 16)
+        {
+            return;
+        }
+
+        int scanLen = Math.Min(argsBuilder.Length, 1024);
+        string prefix = argsBuilder.ToString(0, scanLen);
+        Match match = StreamingThoughtTitleRegex().Match(prefix);
+        if (match.Success)
+        {
+            string raw = match.Groups["title"].Value
+                .Replace("\\n", " ", StringComparison.Ordinal)
+                .Replace("\\\"", "\"", StringComparison.Ordinal)
+                .Trim();
+            if (DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(raw) is { } normalized)
+            {
+                _latestThoughtTitle = normalized;
+            }
+        }
+    }
+
     private static string GetBuilderTail(StringBuilder sb, int maxChars)
     {
         int len = sb.Length;
@@ -728,6 +761,33 @@ public static partial class StudioToolTransport
     public const string ToolPatchScript = "patch_script";
     public const string ToolWriteBundle = "write_bundle";
     public const string ToolFinishTurn = "finish_turn";
+
+    [GeneratedRegex(
+        "\"(?:thoughtTitle|thought_title|intentSummary)\"\\s*:\\s*\"(?<title>(?:\\\\.|[^\"\\\\]){2,96})\"",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 200)]
+    private static partial Regex EncodedThoughtTitleRegex();
+
+    public static string NormalizeToolName(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            return string.Empty;
+        }
+
+        string trimmed = rawName.Trim();
+        return trimmed.ToLowerInvariant() switch
+        {
+            "patch_manifest" or "patchmanifest" or "editmanifest" => ToolEditManifest,
+            "readworkspace" => ToolReadWorkspace,
+            "inspectcapabilities" => ToolInspectCapabilities,
+            "probehttp" => ToolProbeHttp,
+            "patchscript" => ToolPatchScript,
+            "writebundle" => ToolWriteBundle,
+            "finishturn" => ToolFinishTurn,
+            _ => trimmed
+        };
+    }
 
     private static readonly JsonDocumentOptions PermissiveJsonOptions = new()
     {
@@ -771,12 +831,15 @@ public static partial class StudioToolTransport
     {
         writer.WriteStartArray();
 
+        const string thoughtTitleDesc = "Optional concise 1-line decision reason in the user's language (<= 28 chars, zero internal jargon) shown as the step's thought headline.";
+
         // 1. read_workspace
         WriteToolFunctionHeader(
             writer,
             ToolReadWorkspace,
             "Read a folded section, subtree node, symbol body, or line slice of an existing widget workspace without echoing the whole file.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteEnumStringProperty(writer, "section", "Which slice to inspect.", ["overview", "node", "manifest_section", "script", "locales"]);
         WriteStringProperty(writer, "nodePath", "Element ID (#elemId) or JSONPath selector for section='node' or 'manifest_section', e.g. '#inp_keyword' or '$.elements.header_row'.");
         WriteIntegerProperty(writer, "maxDepth", "Maximum subtree nesting depth for 'node' inspection (1-8, default 4).");
@@ -793,6 +856,7 @@ public static partial class StudioToolTransport
             ToolInspectCapabilities,
             "Retrieve exact schema contracts and golden JSON examples for DeskBox Domain Capability Packs (or legacy atomic IDs) by ID or search query. Batch ALL needed pack IDs into a single call rather than splitting across rounds.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));
         WriteStringArrayProperty(
             writer,
@@ -809,6 +873,7 @@ public static partial class StudioToolTransport
             ToolProbeHttp,
             "Execute a read-only GET or HEAD HTTP request to inspect a public API endpoint's status and JSON response skeleton.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteStringProperty(writer, "url", "Target http:// or https:// URL.");
         WriteEnumStringProperty(writer, "method", "HTTP method (GET or HEAD).", ["GET", "HEAD"]);
         WriteObjectProperty(writer, "headers", "Optional key-value HTTP headers.");
@@ -820,24 +885,43 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolEditManifest,
-            "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root') by element ID or top-level key without rewriting untouched elements.");
+            "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root') by element ID (#elemId) or top-level key without rewriting untouched elements. Existing elements in upsertElements are SHALLOW-MERGED by default so omitted keys (children, columns, rows, row, column, columnSpan, bind, etc.) stay intact.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteObjectProperty(
             writer,
             "upsertElements",
-            "Map of element ID -> element object to create or replace in 'elements' (containers reference child IDs as string arrays, and icons use semantic names like 'add', 'edit', 'delete', 'download', e.g. { \"btn_export\": { \"type\": \"Button\", \"icon\": \"download\", \"text\": \"Export\", \"onClick\": ... } }).");
+            "Map of element ID -> partial or new element object in 'elements'. Default = SHALLOW MERGE into an existing element (or create if missing); pass only changed keys, e.g. { \"hdr_title\": { \"text\": \"Updated\" } }. Set \"$replace\": true inside the element object ONLY when intentionally replacing the entire element (requires having seen its full JSON). Use \"$unset\": [\"key\"] inside the element object to delete specific properties ($replace and $unset meta keys are stripped before saving).");
         WriteStringArrayProperty(
             writer,
             "removeElements",
-            "Element IDs to delete from 'elements' (dangling parent references are cleaned up automatically).");
+            "Element IDs to delete from 'elements' (parent references are cleaned automatically; also list any child/descendant IDs being deleted or re-parent them in the same call so no descendants are orphaned).");
         WriteObjectProperty(
             writer,
             "patchRoot",
-            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize').");
+            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize', 'autoSize').");
         WriteStringArrayProperty(
             writer,
             "removeRootKeys",
             "Top-level manifest keys to remove (e.g. 'script', 'onDrop').");
+        writer.WriteStartObject("ops");
+        writer.WriteString("type", "array");
+        writer.WriteString("description", "Optional targeted path operations (prefer upsertElements by element ID; paths accept '#elemId.prop' or '$.elements.<id>.prop').");
+        writer.WriteStartObject("items");
+        writer.WriteString("type", "object");
+        writer.WriteStartObject("properties");
+        WriteEnumStringProperty(writer, "op", "Operation kind.", ["set", "merge", "remove", "append", "insertBefore", "insertAfter"]);
+        WriteStringProperty(writer, "path", "Selector such as '#elemId.prop', '#elemId', or '$.state.key'.");
+        writer.WriteStartObject("value");
+        writer.WriteString("description", "JSON value for set/merge/append/insertBefore/insertAfter.");
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.WriteStartArray("required");
+        writer.WriteStringValue("op");
+        writer.WriteStringValue("path");
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.WriteEndObject();
         writer.WriteEndObject();
         WriteRequiredArray(writer, []);
         WriteToolFunctionFooter(writer);
@@ -848,6 +932,7 @@ public static partial class StudioToolTransport
             ToolPatchScript,
             "Create, replace, or patch logic.js. Pass 'hunks' for targeted SEARCH/REPLACE edits on existing logic.js, or 'content' when creating a brand-new logic.js.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         writer.WriteStartObject("hunks");
         writer.WriteString("type", "array");
         writer.WriteString("description", "Ordered SEARCH/REPLACE hunks applied atomically to logic.js.");
@@ -875,6 +960,7 @@ public static partial class StudioToolTransport
             ToolWriteBundle,
             "Write a widget bundle (use for initial creation or full topic pivot; for widgets with >80 lines of logic.js, you may write 'manifest' + 'sampleData' first and then supply 'logicJs' via patch_script or a second write_bundle call to avoid output truncation).");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteObjectProperty(
             writer,
             "manifest",
@@ -896,6 +982,7 @@ public static partial class StudioToolTransport
             ToolFinishTurn,
             "Complete the Studio turn and commit your reply/edits to the user. May be called in the same assistant response alongside edit_manifest/patch_script/write_bundle for 1-round completion.");
         writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteEnumStringProperty(
             writer,
             "kind",
@@ -904,6 +991,7 @@ public static partial class StudioToolTransport
         WriteStringProperty(writer, "reply", "Friendly 1-2 sentence explanation in the user's language.");
         WriteStringProperty(writer, "changeSummary", "Concise revision summary <= 24 chars.");
         WriteStringProperty(writer, "limitationNote", "Optional concise 1-sentence note ONLY when kind='edit' implements the feasible core of a partially supported request while omitting an out-of-scope sub-feature (omit when fully fulfilled).");
+        WriteStringArrayProperty(writer, "planChecklist", "For kind='clarify' (and initial/major kind='edit'): 2-5 concise, user-readable requirement checklist items covering layout, core interaction, data/metrics, and settings.");
         writer.WriteStartObject("deleteScript");
         writer.WriteString("type", "boolean");
         writer.WriteString("description", "Set true when deleting existing logic.js.");
@@ -1016,14 +1104,17 @@ public static partial class StudioToolTransport
             calls.Add(jsonCall);
         }
 
-        if (blocks.TryGetValue("deskbox-manifest-edit", out List<string>? editBlocks))
+        foreach (string editBlockTag in (ReadOnlySpan<string>)["deskbox-manifest-edit", "deskbox-manifest-patch"])
         {
-            foreach (string raw in editBlocks)
+            if (blocks.TryGetValue(editBlockTag, out List<string>? editBlocks))
             {
-                string trimmedEdit = raw.Trim();
-                if (trimmedEdit.StartsWith('{'))
+                foreach (string raw in editBlocks)
                 {
-                    calls.Add(new AiToolCallSpec($"block_{seq++}", ToolEditManifest, trimmedEdit));
+                    string trimmedEdit = raw.Trim();
+                    if (trimmedEdit.StartsWith('{') || trimmedEdit.StartsWith('['))
+                    {
+                        calls.Add(new AiToolCallSpec($"block_{seq++}", ToolEditManifest, trimmedEdit));
+                    }
                 }
             }
         }
@@ -1188,6 +1279,19 @@ public static partial class StudioToolTransport
                         ToolWriteBundle,
                         SerializeSyntheticWriteBundleArgs(envManifest, envScript, envLocales, envDeleteScript, envSample)));
                 }
+                else if (root.TryGetProperty("manifestEdit", out JsonElement meEl) &&
+                         (meEl.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
+                {
+                    calls.Add(new AiToolCallSpec($"block_{seq++}", ToolEditManifest, meEl.GetRawText()));
+                }
+                else if (root.TryGetProperty("upsertElements", out _) ||
+                         root.TryGetProperty("removeElements", out _) ||
+                         root.TryGetProperty("patchRoot", out _) ||
+                         root.TryGetProperty("removeRootKeys", out _) ||
+                         root.TryGetProperty("ops", out _))
+                {
+                    calls.Add(new AiToolCallSpec($"block_{seq++}", ToolEditManifest, rawJson));
+                }
 
                 calls.Add(new AiToolCallSpec($"block_{seq++}", ToolFinishTurn, rawJson));
                 return true;
@@ -1311,6 +1415,27 @@ public static partial class StudioToolTransport
         }
     }
 
+    public static bool TryParsePatchManifestArgs(
+        string argsJson,
+        out List<StudioManifestPathOp> ops,
+        out string? error)
+    {
+        ops = [];
+        if (!TryParseEditManifestArgs(argsJson, out StudioFlatManifestEditRequest? req, out error) || req is null)
+        {
+            return false;
+        }
+
+        if (req.Ops is { Count: > 0 })
+        {
+            ops.AddRange(req.Ops);
+            return true;
+        }
+
+        error = "Expected at least one path operation ({ \"op\": \"...\", \"path\": \"#elemId.prop\", \"value\": ... }).";
+        return false;
+    }
+
     public static bool TryParseEditManifestArgs(
         string argsJson,
         out StudioFlatManifestEditRequest? editRequest,
@@ -1327,6 +1452,17 @@ public static partial class StudioToolTransport
         try
         {
             JsonNode? parsed = StudioWorkspaceEngine.ParsePermissiveJsonNode(argsJson);
+            if (parsed is JsonArray rootOpsArr)
+            {
+                if (!TryParsePathOpsList(rootOpsArr, out List<StudioManifestPathOp> directOps, out error))
+                {
+                    return false;
+                }
+
+                editRequest = new StudioFlatManifestEditRequest(Ops: directOps);
+                return true;
+            }
+
             if (parsed is not JsonObject rootObj)
             {
                 error = "edit_manifest arguments must be a JSON object.";
@@ -1371,16 +1507,40 @@ public static partial class StudioToolTransport
                 }
             }
 
+            List<StudioManifestPathOp>? pathOps = null;
+            JsonArray? rawOpsArray =
+                rootObj["ops"] as JsonArray ??
+                rootObj["patches"] as JsonArray ??
+                rootObj["operations"] as JsonArray ??
+                rootObj["manifestOps"] as JsonArray;
+            if (rawOpsArray is not null)
+            {
+                if (!TryParsePathOpsList(rawOpsArray, out pathOps, out error))
+                {
+                    return false;
+                }
+            }
+            else if (rootObj["op"] is JsonValue singleOpVal &&
+                     singleOpVal.TryGetValue(out string? singleOp) &&
+                     !string.IsNullOrWhiteSpace(singleOp) &&
+                     rootObj["path"] is JsonValue singlePathVal &&
+                     singlePathVal.TryGetValue(out string? singlePath) &&
+                     !string.IsNullOrWhiteSpace(singlePath))
+            {
+                pathOps = [new StudioManifestPathOp(singleOp.Trim(), singlePath.Trim(), rootObj["value"]?.DeepClone())];
+            }
+
             if ((upsertElements is null || upsertElements.Count == 0) &&
                 (removeElements is null || removeElements.Count == 0) &&
                 (patchRoot is null || patchRoot.Count == 0) &&
-                (removeRootKeys is null || removeRootKeys.Count == 0))
+                (removeRootKeys is null || removeRootKeys.Count == 0) &&
+                (pathOps is null || pathOps.Count == 0))
             {
-                error = "edit_manifest requires at least one of upsertElements, removeElements, patchRoot, or removeRootKeys.";
+                error = "edit_manifest requires at least one of upsertElements, removeElements, patchRoot, removeRootKeys, or ops.";
                 return false;
             }
 
-            editRequest = new StudioFlatManifestEditRequest(upsertElements, removeElements, patchRoot, removeRootKeys);
+            editRequest = new StudioFlatManifestEditRequest(upsertElements, removeElements, patchRoot, removeRootKeys, pathOps);
             return true;
         }
         catch (JsonException jex)
@@ -1388,6 +1548,43 @@ public static partial class StudioToolTransport
             error = $"Invalid edit_manifest JSON arguments: {jex.Message}";
             return false;
         }
+    }
+
+    private static bool TryParsePathOpsList(
+        JsonArray arr,
+        out List<StudioManifestPathOp> ops,
+        out string? error)
+    {
+        ops = [];
+        error = null;
+        for (int i = 0; i < arr.Count; i++)
+        {
+            if (arr[i] is not JsonObject item)
+            {
+                error = $"ops[{i}] must be a JSON object with 'op' and 'path'.";
+                return false;
+            }
+
+            string? op = (item["op"] as JsonValue)?.TryGetValue(out string? oStr) == true ? oStr?.Trim() : null;
+            string? path = ((item["path"] ?? item["nodePath"] ?? item["target"]) as JsonValue)?.TryGetValue(out string? pStr) == true
+                ? pStr?.Trim()
+                : null;
+            if (string.IsNullOrWhiteSpace(op) || string.IsNullOrWhiteSpace(path))
+            {
+                error = $"ops[{i}] requires non-empty string 'op' and 'path'.";
+                return false;
+            }
+
+            ops.Add(new StudioManifestPathOp(op!, path!, item["value"]?.DeepClone()));
+        }
+
+        if (ops.Count == 0)
+        {
+            error = "'ops' array must not be empty.";
+            return false;
+        }
+
+        return true;
     }
 
     public static bool TryParsePatchScriptArgs(string argsJson, out List<StudioScriptPatchHunk> hunks, out string? error)
@@ -1529,6 +1726,12 @@ public static partial class StudioToolTransport
 
         if (!TryParseRootObject(argsJson ?? string.Empty, out JsonDocument? doc, out error))
         {
+            if (error is not null &&
+                error.Contains("possibly truncated", StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"{error} {StudioWorkspaceEngine.BuildTruncatedWriteBundleContinuationPrompt(salvagedManifestJson: null, hasLogicJs: false, isChinese: false)}";
+            }
+
             return false;
         }
 
@@ -1777,8 +1980,16 @@ public static partial class StudioToolTransport
             string? sampleDataJson = ExtractObjectOrJsonStringProperty(root, "sampleData", "sampleDataJson");
 
             var suggestions = ReadStringList(root, "suggestions", 3);
+            var rawPlanChecklist = ReadStringList(root, "planChecklist", 5);
+            if (rawPlanChecklist.Count == 0)
+            {
+                rawPlanChecklist = ReadStringList(root, "checklist", 5);
+            }
+            string? thoughtTitle = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(
+                GetOptionalString(root, "thoughtTitle") ?? GetOptionalString(root, "thought_title"));
             List<StudioClarifyQuestionSpec> clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(root, maxQuestions: 3);
             StudioBriefUpdateSpec? brief = ParseBriefUpdatesFromObject(root);
+            List<string> normalizedChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(rawPlanChecklist, brief);
             spec = new StudioFinishTurnSpec(
                 kind,
                 reply,
@@ -1788,9 +1999,67 @@ public static partial class StudioToolTransport
                 suggestions,
                 brief,
                 clarifyQuestions.Count > 0 ? clarifyQuestions : null,
-                limitationNote);
+                limitationNote,
+                normalizedChecklist.Count > 0 ? normalizedChecklist : null,
+                thoughtTitle);
             return true;
         }
+    }
+
+    public static string? TryExtractThoughtTitleFromToolArgs(string? argsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argsJson))
+        {
+            return null;
+        }
+
+        if (TryParseRootObject(argsJson, out JsonDocument? doc, out _) && doc is not null)
+        {
+            using (doc)
+            {
+                string? raw = GetOptionalString(doc.RootElement, "thoughtTitle")
+                    ?? GetOptionalString(doc.RootElement, "thought_title")
+                    ?? GetOptionalString(doc.RootElement, "intentSummary");
+                return DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(raw);
+            }
+        }
+
+        int headLen = Math.Min(argsJson.Length, 1024);
+        string? title = TryMatchEncodedThoughtTitle(argsJson.AsSpan(0, headLen));
+        if (title is null && argsJson.Length > 1024)
+        {
+            int tailStart = Math.Max(0, argsJson.Length - 1024);
+            title = TryMatchEncodedThoughtTitle(argsJson.AsSpan(tailStart));
+        }
+
+        return title;
+    }
+
+    private static string? TryMatchEncodedThoughtTitle(ReadOnlySpan<char> slice)
+    {
+        string text = slice.ToString();
+        Match regexMatch = EncodedThoughtTitleRegex().Match(text);
+        if (!regexMatch.Success)
+        {
+            return null;
+        }
+
+        string rawLiteral = regexMatch.Groups["title"].Value;
+        string decoded = rawLiteral;
+        try
+        {
+            using var parsed = JsonDocument.Parse($"\"{rawLiteral}\"");
+            if (parsed.RootElement.ValueKind == JsonValueKind.String)
+            {
+                decoded = parsed.RootElement.GetString() ?? rawLiteral;
+            }
+        }
+        catch
+        {
+            decoded = rawLiteral.Replace("\\\"", "\"", StringComparison.Ordinal);
+        }
+
+        return DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(decoded);
     }
 
     internal static string? NormalizeOptionalLimitationNote(string? raw)
@@ -1986,7 +2255,7 @@ public static partial class StudioToolTransport
                 "inspectcapabilities" or "inspect_capabilities" => ToolInspectCapabilities,
                 "probehttp" or "probe_http" => ToolProbeHttp,
                 "readworkspace" or "read_workspace" => ToolReadWorkspace,
-                "editmanifest" or "edit_manifest" => ToolEditManifest,
+                "editmanifest" or "edit_manifest" or "patchmanifest" or "patch_manifest" => ToolEditManifest,
                 "patchscript" or "patch_script" => ToolPatchScript,
                 "writebundle" or "write_bundle" => ToolWriteBundle,
                 "finishturn" or "finish_turn" => ToolFinishTurn,

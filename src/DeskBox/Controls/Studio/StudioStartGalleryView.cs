@@ -468,7 +468,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             maxTextHeight: 210,
             compactToolbar: false,
             includeCodeToolInMore: true,
-            onTextEdited: text => _session.StartDraftIdea = text.Trim(),
+            onTextEdited: text => _session.StartDraftIdea = text,
             out TextBox ideaBox);
         _shell.ComposerBuilder.StartIdeaTextBox = ideaBox;
         composer.Margin = new Thickness(0, 18, 0, 0);
@@ -511,6 +511,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             chip.Click += (_, _) =>
             {
                 _session.SelectedEmoji = capturedEmoji;
+                _session.SelectedStarterPromptText = prompt.Trim();
                 _shell.ComposerBuilder.RefreshStartEmojiBadge();
                 string existing = (ideaBox.Text ?? string.Empty).Trim();
                 if (string.IsNullOrEmpty(existing) || starterChips.Any(sc => string.Equals(existing, _loc.T(sc.PromptKey).Trim(), StringComparison.Ordinal)))

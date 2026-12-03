@@ -401,6 +401,42 @@ public sealed class SettingsIpcMethodRouter
                     observedApps,
                     SettingsIpcJsonContext.Default.ListClipboardObservedApp), null);
 
+            case SettingsIpcMethods.DataAppDataOverview:
+                if (_data is null) return unavailable(method);
+                AppDataStorageOverviewSnapshot? appDataOverview = await _data.GetAppDataStorageOverviewAsync();
+                return (true, SerializeNullable(appDataOverview,
+                    SettingsIpcJsonContext.Default.AppDataStorageOverviewSnapshot), null);
+
+            case SettingsIpcMethods.DataAppDataPreview:
+                if (_data is null) return unavailable(method);
+                SettingsIpcAppDataPreviewRequest? previewReq = SettingsIpcPayload.Decode(
+                    payload,
+                    SettingsIpcJsonContext.Default.SettingsIpcAppDataPreviewRequest);
+                if (previewReq is null) return (false, null, "invalid-payload");
+                AppDataRootTargetPreview? appDataPreview = await _data.PreviewAppDataRootChangeAsync(
+                    previewReq.CandidatePath,
+                    previewReq.IsResetToDefault);
+                return (true, SerializeNullable(appDataPreview,
+                    SettingsIpcJsonContext.Default.AppDataRootTargetPreview), null);
+
+            case SettingsIpcMethods.DataAppDataCommit:
+                if (_data is null) return unavailable(method);
+                AppDataRootCommitRequest? commitReq = SettingsIpcPayload.Decode(
+                    payload,
+                    SettingsIpcJsonContext.Default.AppDataRootCommitRequest);
+                if (commitReq is null) return (false, null, "invalid-payload");
+                AppDataRootCommitResult commitRes = await _data.CommitAppDataRootChangeAsync(commitReq);
+                return (true, SettingsIpcPayload.Encode(
+                    commitRes,
+                    SettingsIpcJsonContext.Default.AppDataRootCommitResult), null);
+
+            case SettingsIpcMethods.DataAppDataCleanupLegacy:
+                if (_data is null) return unavailable(method);
+                AppDataLegacyCopyCleanupResult cleanupRes = await _data.CleanupLegacyAppDataCopyAsync();
+                return (true, SettingsIpcPayload.Encode(
+                    cleanupRes,
+                    SettingsIpcJsonContext.Default.AppDataLegacyCopyCleanupResult), null);
+
             // ── Restore facade (batch 3c-2) ──────────────────────────
 
             case SettingsIpcMethods.RestorePrepare:
@@ -971,7 +1007,20 @@ public sealed class SettingsIpcMethodRouter
 
             case SettingsIpcMethods.AppExportDiagnostics:
                 if (_appActions is null) return unavailable(method);
-                return (true, await _appActions.ExportDiagnosticBundleAsync(payload ?? string.Empty), null);
+                if (!string.IsNullOrWhiteSpace(payload) &&
+                    payload.TrimStart().StartsWith('{') &&
+                    SettingsIpcPayload.Decode(
+                        payload,
+                        SettingsIpcJsonContext.Default.SettingsIpcExportDiagnostics) is { } exportReq)
+                {
+                    return (true, await _appActions.ExportDiagnosticBundleAsync(
+                        exportReq.DestinationDirectory,
+                        exportReq.IncludeStudioRecentContext), null);
+                }
+
+                return (true, await _appActions.ExportDiagnosticBundleAsync(
+                    payload ?? string.Empty,
+                    includeStudioRecentContext: true), null);
 
             case SettingsIpcMethods.AppUploadDiagnostics:
                 if (_appActions is null) return unavailable(method);
@@ -1262,7 +1311,7 @@ public sealed class SettingsIpcMethodRouter
                     return (false, null, "missing payload");
                 }
 
-                AppUpdateDownloadResult downloadResult = AppDistributionService.Current.IsPackaged
+                AppUpdateDownloadResult downloadResult = AppDistributionService.Current.IsStorePackageIdentity
                     ? await DeskBox.Platform.UiDispatch.RunAsync(() =>
                         _appUpdate.DownloadUpdateAsync(
                             downloadManifest,
@@ -1308,10 +1357,11 @@ public sealed class SettingsIpcMethodRouter
             case SettingsIpcMethods.SearchEverythingRefresh:
             {
                 if (_everythingClient is null && _everythingClientProvider is null) return unavailable(method);
-                bool allowProbe = SettingsIpcPayload.Decode(
-                    payload, SettingsIpcJsonContext.Default.SettingsIpcEverythingRefresh)
-                    ?.AllowIpcProbe ?? true;
-                // The refresh touches the Everything process and file system;
+                SettingsIpcEverythingRefresh? refreshArgs = SettingsIpcPayload.Decode(
+                    payload, SettingsIpcJsonContext.Default.SettingsIpcEverythingRefresh);
+                bool allowProbe = refreshArgs?.AllowIpcProbe ?? true;
+                string? providerOverride = refreshArgs?.FileIndexProvider;
+                // The refresh touches the Everything / Lertaro process and file system;
                 // run it marshalled like every other settings-side chain.
                 DeskBox.Contracts.EverythingConnectionSnapshot? refreshed =
                     await DeskBox.Platform.UiDispatch.RunAsync(async () =>
@@ -1319,7 +1369,7 @@ public sealed class SettingsIpcMethodRouter
                         DeskBox.Contracts.ISearchConnectionClient? client = _everythingClientProvider?.Invoke() ?? _everythingClient;
                         return client is null
                             ? null
-                            : await client.RefreshConnectionAsync(allowProbe, cancellationToken);
+                            : await client.RefreshConnectionAsync(allowProbe, providerOverride, cancellationToken);
                     });
                 if (refreshed is null) return unavailable(method);
                 return (true, SettingsIpcPayload.Encode(

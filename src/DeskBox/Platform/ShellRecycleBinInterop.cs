@@ -563,22 +563,24 @@ internal static class ShellRecycleBinInterop
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static IntPtr NotifyWndProc(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam)
     {
-        if (msg == NotifyWindowMessage)
+        try
         {
-            if (s_notifyCallbacks.TryGetValue(hWnd, out Action? cb))
+            if (msg == NotifyWindowMessage)
             {
-                try
+                if (s_notifyCallbacks.TryGetValue(hWnd, out Action? cb))
                 {
                     cb();
                 }
-                catch
-                {
-                }
+
+                return IntPtr.Zero;
             }
+
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
+        }
+        catch
+        {
             return IntPtr.Zero;
         }
-
-        return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
     internal static void OpenRecycleBinInExplorer()

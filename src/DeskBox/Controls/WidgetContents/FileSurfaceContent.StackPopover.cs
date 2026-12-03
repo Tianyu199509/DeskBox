@@ -1294,12 +1294,19 @@ public sealed partial class FileSurfaceContent
 
     private async void StackPopoverHost_UndoRequested()
     {
-        if (_isDisposed || !_stackPopoverPopupOpen)
+        try
         {
-            return;
-        }
+            if (_isDisposed || !_stackPopoverPopupOpen)
+            {
+                return;
+            }
 
-        await ExecuteUndoLatestMoveAsync();
+            await ExecuteUndoLatestMoveAsync();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FileSurface] StackPopoverHost_UndoRequested failed: {ex.Message}");
+        }
     }
 
     private void StackPopoverHost_EscapeRequested()
@@ -1407,7 +1414,7 @@ public sealed partial class FileSurfaceContent
         ScrollViewer.SetVerticalScrollBarVisibility(
             view,
             layout.HasVerticalOverflow
-                ? ScrollBarVisibility.Auto
+                ? ResolveStackPopoverOverflowScrollBarVisibility()
                 : ScrollBarVisibility.Disabled);
         ScrollViewer.SetHorizontalScrollBarVisibility(
             view,
@@ -2352,7 +2359,7 @@ public sealed partial class FileSurfaceContent
         ScrollViewer.SetVerticalScrollBarVisibility(
             view,
             visibleItemCount > visibleCapacity
-                ? ScrollBarVisibility.Auto
+                ? ResolveStackPopoverOverflowScrollBarVisibility()
                 : ScrollBarVisibility.Disabled);
     }
 
@@ -2835,6 +2842,7 @@ public sealed partial class FileSurfaceContent
 
         if (_stackPopoverSelectionHost is { } selectionHost)
         {
+            NotifyStackPopoverContentTreeDetaching(selectionHost);
             if (_stackPopoverSelectionPointerPressedHandler is not null)
             {
                 selectionHost.RemoveHandler(
@@ -3438,13 +3446,9 @@ public sealed partial class FileSurfaceContent
         e.Handled = true;
         MarkStackPopoverXamlDropClaimed(e.DataView);
         _activeDragHandledAsStackMembership = true;
-        int insertionIndex = ResolveStackPopoverMemberInsertionIndex(
-            view,
-            e.GetPosition(view));
-        bool reordered = ReorderStackPopoverMembers(
-            sourceStack,
-            items,
-            insertionIndex);
+        int insertionIndex = ResolveStackPopoverMemberInsertionIndex(view, e.GetPosition(view));
+        bool reordered = CommitSameStackReorderTransaction(() =>
+            ReorderStackPopoverMembers(sourceStack, items, insertionIndex));
         e.AcceptedOperation = ResolveInternalArrangementCompletionOperation(
             e.AllowedOperations,
             DataPackageOperation.None);
@@ -3452,6 +3456,7 @@ public sealed partial class FileSurfaceContent
         PersistSurfaceReorder();
         ResetExternalDropPreview();
         ResetDragPayloadCache();
+        NotifyHostWidgetShellDropCompleted();
         if (!reordered)
         {
             QueueStackPopoverReconciliation();
@@ -3867,18 +3872,12 @@ public sealed partial class FileSurfaceContent
         {
             int left = hostBounds.Left + (int)Math.Round(position.Left * scale);
             int top = hostBounds.Top + (int)Math.Round(position.Top * scale);
-            int probeX = left + (int)Math.Round((layout.Width * scale) / 2);
-            int probeY = top + (int)Math.Round((layout.Height * scale) / 2);
-            double targetScale = Math.Max(0.5, Win32Helper.GetDpiScaleForPoint(probeX, probeY));
-            var bounds = new Windows.Graphics.RectInt32(
+            Windows.Graphics.RectInt32 bounds = ResolveClampedStackPopoverBounds(
                 left,
                 top,
-                StackPopoverPixelCalculator.ToCoveringPhysicalPixels(
-                    layout.Width,
-                    targetScale),
-                StackPopoverPixelCalculator.ToCoveringPhysicalPixels(
-                    layout.Height,
-                    targetScale));
+                layout.Width,
+                layout.Height,
+                scale);
             _stackPopoverScreenBounds = bounds;
             _stackPopoverHostWindow.UpdateBounds(bounds);
         }
@@ -5402,9 +5401,7 @@ public sealed partial class FileSurfaceContent
                 screenY: screenY,
                 allowedEffects: allowedEffects,
                 itemOrigins: itemOrigins,
-                preferredStackMemberIndex: ReferenceEquals(effectiveTargetItem, targetStack)
-                    ? preferredMemberIndex
-                    : null,
+                preferredStackMemberIndex: ReferenceEquals(effectiveTargetItem, targetStack) ? preferredMemberIndex : null,
                 preMaterializationSkippedCount: materializationSkippedCount,
                 capturedSelfDrag: pendingDrop.CapturedSelfDrag);
             if (closeAfterSpringDrop && _stackPopoverPopupOpen)
@@ -5417,6 +5414,7 @@ public sealed partial class FileSurfaceContent
             {
                 activeHost.ActivateInput(_stackPopoverItemsView);
             }
+            NotifyHostWidgetShellDropCompleted();
 
             return imported;
         }

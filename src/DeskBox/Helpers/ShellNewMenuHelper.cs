@@ -157,16 +157,16 @@ public static class ShellNewMenuHelper
                 continue;
             }
 
-            // One row per file type, like the native menu; the first usable
-            // shape for an extension wins.
-            if (!seenExtensions.Add(data.Extension))
+            string? displayName =
+                string.IsNullOrWhiteSpace(data.MenuText) ? data.TypeName : data.MenuText;
+            if (string.IsNullOrWhiteSpace(displayName))
             {
                 continue;
             }
 
-            string? displayName =
-                string.IsNullOrWhiteSpace(data.MenuText) ? data.TypeName : data.MenuText;
-            if (string.IsNullOrWhiteSpace(displayName))
+            // One row per file type, like the native menu; the first usable
+            // shape for an extension wins.
+            if (!seenExtensions.Add(data.Extension))
             {
                 continue;
             }
@@ -179,10 +179,30 @@ public static class ShellNewMenuHelper
                 string.IsNullOrWhiteSpace(data.ItemName) ? null : data.ItemName));
         }
 
-        return entries
+        List<ShellNewEntry> ordered = entries
             .OrderBy(entry => entry.Extension, StringComparer.OrdinalIgnoreCase)
-            .Take(MaxEntries)
             .ToList();
+        if (ordered.Count <= MaxEntries)
+        {
+            return ordered;
+        }
+
+        List<ShellNewEntry> capped = ordered.Take(MaxEntries).ToList();
+        // Explorer registers dozens of third-party file types (.3ds, .ai, .bmp,
+        // .docx, ...); ensure the ubiquitous .txt Text Document entry is never
+        // pushed out past slot #32 while keeping extension-order sorting (FB#1421).
+        if (!capped.Any(e => string.Equals(e.Extension, ".txt", StringComparison.OrdinalIgnoreCase)))
+        {
+            int txtIndex = ordered.FindIndex(
+                e => string.Equals(e.Extension, ".txt", StringComparison.OrdinalIgnoreCase));
+            if (txtIndex >= 0)
+            {
+                capped[MaxEntries - 1] = ordered[txtIndex];
+                capped.Sort((a, b) => string.Compare(a.Extension, b.Extension, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        return capped;
     }
 
     /// <summary>
@@ -503,7 +523,9 @@ public static class ShellNewMenuHelper
             data.FileName is not null &&
             data.TemplateFullPath is not null &&
             File.Exists(data.TemplateFullPath);
-        if (!createsEmptyFile && !carriesData && !copiesTemplate)
+        bool hasDisplayName = !string.IsNullOrWhiteSpace(
+            StripMenuMnemonic(data.MenuText) ?? data.TypeName);
+        if (!hasDisplayName || (!createsEmptyFile && !carriesData && !copiesTemplate))
         {
             return;
         }

@@ -11,7 +11,7 @@
   6. 对外协议文本不再承诺「保存文件即热重载到桌面」；
   7. 重复提交同一 stageId 必须幂等（Bridge 返回 idempotent，SKILL.md 有说明）；
   8. 每个暂存 op 都有工坊侧消费入口，且暂存文案真的被界面引用；
-  9. 13 语用户文案不再宣称「桌面自动实时刷新 / 热重载到桌面」；
+  9. 14 语用户文案不再宣称「桌面自动实时刷新 / 热重载到桌面」；
   10. 统一使用纯 schemaVersion: 1 Flat Element Graph（root + elements）与 edit_manifest / upsertElements（移除 manifestOps、patch_manifest 与 flattener）；
   11. 远程 Prompt Pack 是否仍为空占位（提示，不阻塞）。
 
@@ -250,7 +250,7 @@ def main() -> int:
         fail(problems, "SKILL.md 未说明重复提交的幂等语义，Agent 会把重试当成失败")
 
     # 协议已改为「先暂存、确认后写桌面」，但用户看到的是 Strings 里的文案。
-    # 之前只扫 Templates/Connector，导致 13 语仍在承诺「桌面自动实时刷新」而门禁是绿的。
+    # 之前只扫 Templates/Connector，导致 14 语仍在承诺「桌面自动实时刷新」而门禁是绿的。
     string_forbidden = {
         "zh-hans": ("桌面热重载", "桌面会自动实时刷新", "桌面将自动实时更新", "桌面 200ms 内实时刷新",
                     "直接创建、校验、热更新格子"),

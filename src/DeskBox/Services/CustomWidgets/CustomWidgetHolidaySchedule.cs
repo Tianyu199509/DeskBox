@@ -34,9 +34,8 @@ public sealed record CustomWidgetHolidayEntry(
 
 /// <summary>
 /// Zero-network, zero-reflection static lookup table of China's statutory holiday
-/// arrangements published by the State Council General Office (2025 &amp; 2026 official
-/// notices) plus a conservative provisional 2027 layer (law-fixed statutory dates only,
-/// no swap-workday claims while the 2027 notice is unpublished).
+/// arrangements published by the State Council General Office (2025, 2026, and
+/// 2027 official notices), with algorithmic statutory fallback for 2028..2099.
 /// Shared by the <c>deskbox.countdown</c> widget (task ③) and future schedule
 /// templates (task ⑥) — keep this API surface clean and allocation-free on the hot path.
 /// </summary>
@@ -61,8 +60,7 @@ public static class CustomWidgetHolidaySchedule
 
     public const string Provenance2025 = "official:国办发明电〔2024〕7号";
     public const string Provenance2026 = "official:国办发明电〔2025〕7号";
-    public const string Provenance2027Provisional =
-        "provisional:《全国年节及纪念日放假办法》法定日期推算，2027 年调休安排尚未发布";
+    public const string Provenance2027 = "official:国办发明电〔2026〕10号";
 
     private static readonly DateOnly[] NoSwapDays = [];
 
@@ -102,21 +100,21 @@ public static class CustomWidgetHolidaySchedule
     ];
 
     /// <summary>
-    /// 2027 conservative provisional layer — the annual State Council notice is NOT yet
-    /// published (checked 2026-11-04). Only law-fixed statutory days from
-    /// 《全国年节及纪念日放假办法》(2024 revision: 除夕、5月2日 added) are listed:
-    /// 元旦 1/1；春节(除夕+初一~初三) 2/5-2/8；清明 4/5；劳动节 5/1-5/2；
-    /// 端午 6/9；中秋 9/15；国庆 10/1-10/3. No swap-workday data — UI must not claim any 调休.
+    /// 2027 official arrangement (国办发明电〔2026〕10号, published 2026-11-05):
+    /// 元旦 1/1-1/3；春节 2/5-2/13（补班 1/31、2/14）；清明 4/3-4/5；
+    /// 劳动节 5/1-5/5（补班 5/8）；端午 6/9；中秋 9/15；国庆 10/1-10/7（补班 9/26、10/9）。
     /// </summary>
     private static readonly CustomWidgetHolidayEntry[] Entries2027 =
     [
-        new(2027, new(2027, 1, 1), new(2027, 1, 1), NameKeyNewYear, NoSwapDays, true, Provenance2027Provisional),
-        new(2027, new(2027, 2, 5), new(2027, 2, 8), NameKeySpringFestival, NoSwapDays, true, Provenance2027Provisional),
-        new(2027, new(2027, 4, 5), new(2027, 4, 5), NameKeyQingming, NoSwapDays, true, Provenance2027Provisional),
-        new(2027, new(2027, 5, 1), new(2027, 5, 2), NameKeyLabourDay, NoSwapDays, true, Provenance2027Provisional),
-        new(2027, new(2027, 6, 9), new(2027, 6, 9), NameKeyDragonBoat, NoSwapDays, true, Provenance2027Provisional),
-        new(2027, new(2027, 9, 15), new(2027, 9, 15), NameKeyMidAutumn, NoSwapDays, true, Provenance2027Provisional),
-        new(2027, new(2027, 10, 1), new(2027, 10, 3), NameKeyNationalDay, NoSwapDays, true, Provenance2027Provisional)
+        new(2027, new(2027, 1, 1), new(2027, 1, 3), NameKeyNewYear, NoSwapDays, false, Provenance2027),
+        new(2027, new(2027, 2, 5), new(2027, 2, 13), NameKeySpringFestival,
+            [new(2027, 1, 31), new(2027, 2, 14)], false, Provenance2027),
+        new(2027, new(2027, 4, 3), new(2027, 4, 5), NameKeyQingming, NoSwapDays, false, Provenance2027),
+        new(2027, new(2027, 5, 1), new(2027, 5, 5), NameKeyLabourDay, [new(2027, 5, 8)], false, Provenance2027),
+        new(2027, new(2027, 6, 9), new(2027, 6, 9), NameKeyDragonBoat, NoSwapDays, false, Provenance2027),
+        new(2027, new(2027, 9, 15), new(2027, 9, 15), NameKeyMidAutumn, NoSwapDays, false, Provenance2027),
+        new(2027, new(2027, 10, 1), new(2027, 10, 7), NameKeyNationalDay,
+            [new(2027, 9, 26), new(2027, 10, 9)], false, Provenance2027)
     ];
 
     private static readonly CustomWidgetHolidayEntry[][] EntriesByYear =
@@ -127,16 +125,16 @@ public static class CustomWidgetHolidaySchedule
     ];
 
     /// <summary>Returns true when the year has an official (non-provisional) published arrangement.</summary>
-    public static bool IsYearOfficial(int year) => year is >= FirstSupportedYear and <= 2026;
+    public static bool IsYearOfficial(int year) => year is >= FirstSupportedYear and <= 2027;
 
     /// <summary>Returns true when the year only carries the conservative provisional statutory-date layer.</summary>
-    public static bool IsYearProvisional(int year) => year == 2027;
+    public static bool IsYearProvisional(int year) => false;
 
     public static string GetProvenance(int year) => year switch
     {
         2025 => Provenance2025,
         2026 => Provenance2026,
-        2027 => Provenance2027Provisional,
+        2027 => Provenance2027,
         >= 2028 and <= MaxAlgorithmicYear => ProvenanceAlgorithmic,
         _ => "unsupported"
     };

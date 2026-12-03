@@ -21,26 +21,32 @@ public partial class App
 
     public async Task<DeskBoxDiagnosticSnapshot> CreateDiagnosticSnapshotSafeAsync(TimeSpan uiTimeout)
     {
+        DeskBoxCodeIntegrityDiagnostic codeIntegrity = await Task
+            .Run(static () => DeskBoxDiagnosticsBundleService.CaptureCodeIntegrityDiagnosticSafe())
+            .ConfigureAwait(false);
+
         if (Platform.UiDispatch.HasAccess)
         {
-            return CreateDiagnosticSnapshotCore(includeUiState: true);
+            return CreateDiagnosticSnapshotCore(includeUiState: true, codeIntegrity);
         }
 
         try
         {
             return await Platform.UiDispatch
-                .RunAsync(() => Task.FromResult(CreateDiagnosticSnapshotCore(includeUiState: true)))
+                .RunAsync(() => Task.FromResult(CreateDiagnosticSnapshotCore(includeUiState: true, codeIntegrity)))
                 .WaitAsync(uiTimeout)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or InvalidOperationException)
         {
             Log($"[Diagnostics] UI thread did not respond within {uiTimeout.TotalMilliseconds:0}ms; capturing UI-free diagnostic snapshot.");
-            return CreateDiagnosticSnapshotCore(includeUiState: false);
+            return CreateDiagnosticSnapshotCore(includeUiState: false, codeIntegrity);
         }
     }
 
-    private DeskBoxDiagnosticSnapshot CreateDiagnosticSnapshotCore(bool includeUiState)
+    private DeskBoxDiagnosticSnapshot CreateDiagnosticSnapshotCore(
+        bool includeUiState,
+        DeskBoxCodeIntegrityDiagnostic? precomputedCodeIntegrity = null)
     {
         AppRuntimeHealthSnapshot? runtimeHealth = DiagnosticsService?.GetRuntimeHealthSnapshot(
             EverythingSearchService,
@@ -71,9 +77,21 @@ public partial class App
             recoveryOfferMarker?.SnapshotAppVersion,
             recoveryOfferMarker?.SnapshotWidgetCount ?? 0,
             _lastRecoveryOfferOutcome.ToString());
+        var (hoverScrollEnabled, mouseWheelRoutingRaw, wheelScrollLines, wheelScrollChars) =
+            Win32Helper.QuerySystemMouseWheelParameters();
+        var mouseInput = new DeskBoxMouseInputDiagnostic(
+            HoverInactiveWindowScrollEnabled: hoverScrollEnabled,
+            MouseWheelRoutingRaw: mouseWheelRoutingRaw,
+            WheelScrollLines: wheelScrollLines,
+            WheelScrollChars: wheelScrollChars,
+            IsProcessElevated: ShellUnelevatedLaunch.IsCurrentProcessElevated(),
+            IsExplorerElevated: ShellUnelevatedLaunch.IsShellWindowElevated() ?? _startupElevationAssessment.IsExplorerElevated,
+            IsUacEnabled: !_startupElevationAssessment.IsUacDisabled);
+        DeskBoxCodeIntegrityDiagnostic codeIntegrity =
+            precomputedCodeIntegrity ?? DeskBoxDiagnosticsBundleService.CaptureCodeIntegrityDiagnosticSafe();
 
         return new DeskBoxDiagnosticSnapshot(
-            SchemaVersion: 10,
+            SchemaVersion: DeskBoxDiagnosticsBundleService.CurrentSchemaVersion,
             GeneratedAtUtc: DateTimeOffset.UtcNow,
             AppVersion: GetDiagnosticVersion(),
             DistributionChannel: DistributionService.ChannelName,
@@ -104,7 +122,9 @@ public partial class App
             StorageMigration: WidgetManager?.StorageMigrationDiagnostic,
             StartupLedger: startupLedger,
             CallbackRadar: callbackRadar,
-            RecentInteractionBreadcrumbs: Platform.InteractionBreadcrumbRecorder.Snapshot());
+            RecentInteractionBreadcrumbs: Platform.InteractionBreadcrumbRecorder.Snapshot(),
+            MouseInput: mouseInput,
+            CodeIntegrity: codeIntegrity);
     }
 
     internal DeskBoxHotkeyDiagnostic BuildHotkeyDiagnostics()
@@ -150,7 +170,30 @@ public partial class App
             ClipboardInvocationCount: ClipboardHotkeyService?.InvocationCount ?? 0,
             ClipboardDispatchFailureCount: ClipboardHotkeyService?.DispatchFailureCount ?? 0,
             ClipboardUsesReservedHook: ClipboardHotkeyService?.UsesReservedHook == true,
-            ClipboardRegistrationFailed: !string.IsNullOrWhiteSpace(ClipboardHotkeyService?.LastError));
+            ClipboardRegistrationFailed: !string.IsNullOrWhiteSpace(ClipboardHotkeyService?.LastError),
+            UsesUIAccessRelay: UsesAnyUIAccessRelaySlot(),
+            IsUIAccessActive: UIAccessRelayService.IsRelayActive,
+            LastRelayFailureReason: FormatRelayFailureReasonForDiagnostics(UIAccessRelayService.Current?.LastFailureReason));
+    }
+
+    private bool UsesAnyUIAccessRelaySlot() =>
+        UIAccessRelayService.Current is { IsActive: true } relay &&
+        (relay.IsSlotRegistered(UIAccessHotkeySlot.Main) ||
+         relay.IsSlotRegistered(UIAccessHotkeySlot.Search) ||
+         relay.IsSlotRegistered(UIAccessHotkeySlot.Clipboard));
+
+    // diagnostics.json is not passed through SanitizeLog (structured values must survive),
+    // so the one free-text relay field is bounded and scrubbed here instead.
+    private static string? FormatRelayFailureReasonForDiagnostics(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return null;
+        }
+
+        const int MaxLength = 256;
+        string sanitized = DeskBoxDiagnosticsBundleService.SanitizeDiagnosticsValue(reason.Trim());
+        return sanitized.Length <= MaxLength ? sanitized : sanitized[..MaxLength];
     }
 
     private static IReadOnlyList<DeskBoxDisplayDiagnostic> GetDisplayDiagnostics()
@@ -194,14 +237,54 @@ public partial class App
     private static string GetAppCompatReport()
     {
         string exePath = Path.Combine(AppContext.BaseDirectory, "DeskBox.exe");
-        string? currentUser = GetAppCompatLayerValue(Registry.CurrentUser, exePath);
+        string? currentUser = GetPerUserAppCompatLayerValue(exePath);
         string? localMachine = GetAppCompatLayerValue(Registry.LocalMachine, exePath);
+        string aliasReport = string.Empty;
+        if (AppDistributionService.Current.IsPackaged)
+        {
+            var aliasFlags = new List<string>();
+            foreach (string aliasCandidate in DragDropPermissionService.GetPackagedExecutionAliasCandidates(
+                         AppDistributionService.Current.TryGetPackagedAppUserModelId()))
+            {
+                string? hkcuAlias = GetPerUserAppCompatLayerValue(aliasCandidate);
+                string? hklmAlias = GetAppCompatLayerValue(Registry.LocalMachine, aliasCandidate);
+                if (!string.IsNullOrWhiteSpace(hkcuAlias) || !string.IsNullOrWhiteSpace(hklmAlias))
+                {
+                    aliasFlags.Add($"'{aliasCandidate}'(hkcu={hkcuAlias ?? "none"},hklm={hklmAlias ?? "none"})");
+                }
+            }
+
+            if (aliasFlags.Count > 0)
+            {
+                aliasReport = " alias=[" + string.Join("; ", aliasFlags) + "]";
+            }
+        }
 
         return $"exe='{exePath}' hkcu={(string.IsNullOrWhiteSpace(currentUser) ? "none" : currentUser)} " +
-               $"hklm={(string.IsNullOrWhiteSpace(localMachine) ? "none" : localMachine)}";
+               $"hklm={(string.IsNullOrWhiteSpace(localMachine) ? "none" : localMachine)}{aliasReport}";
     }
 
-    private static string GetUacPolicyReport()
+    private static string? GetPerUserAppCompatLayerValue(string exePath)
+    {
+        try
+        {
+            using RegistryKey? directPerUserKey = DragDropPermissionService.OpenPerUserAppCompatLayersReadOnly();
+            if (directPerUserKey is not null)
+            {
+                return directPerUserKey.GetValue(exePath) is string directVal && !string.IsNullOrWhiteSpace(directVal)
+                    ? directVal
+                    : null;
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"error:{ex.Message}";
+        }
+
+        return GetAppCompatLayerValue(Registry.CurrentUser, exePath);
+    }
+
+    internal static string GetUacPolicyReport()
     {
         try
         {
@@ -210,11 +293,15 @@ public partial class App
             object? consentPrompt = key?.GetValue("ConsentPromptBehaviorAdmin");
             object? promptOnSecureDesktop = key?.GetValue("PromptOnSecureDesktop");
             object? validateAdminCodeSignatures = key?.GetValue("ValidateAdminCodeSignatures");
+            DeskBoxCodeIntegrityDiagnostic codeIntegrity =
+                DeskBoxDiagnosticsBundleService.CaptureCodeIntegrityDiagnosticSafe();
 
             return $"EnableLUA={FormatRegistryValue(enableLua)} " +
                    $"ConsentPromptBehaviorAdmin={FormatRegistryValue(consentPrompt)} " +
                    $"PromptOnSecureDesktop={FormatRegistryValue(promptOnSecureDesktop)} " +
-                   $"ValidateAdminCodeSignatures={FormatRegistryValue(validateAdminCodeSignatures)}";
+                   $"ValidateAdminCodeSignatures={FormatRegistryValue(validateAdminCodeSignatures)} " +
+                   $"SmartAppControl={codeIntegrity.SmartAppControlState} " +
+                   $"ExecutableSignature={DeskBoxDiagnosticsBundleService.FormatExecutableSignatureSummary(codeIntegrity)}";
         }
         catch (Exception ex)
         {

@@ -28,10 +28,18 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
     private readonly Win32Helper.SubclassProc _subclassProc;
     private readonly ReservedHotkeyHookService _reservedHotkeyHook = new();
     private readonly DoubleTapChordGate _doubleTapChordGate = new();
+    // Captured on Attach (the UI thread) for the relayed-hotkey callback, which lands on
+    // the pipe reader thread where GetForCurrentThread() returns null. Same field as
+    // GlobalHotkeyService; reaching for the App global is budgeted by ModuleBoundary.
+    private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcherQueue;
     private IntPtr _windowHandle;
     private bool _isSubclassInstalled;
     private bool _isRegistered;
     private bool _usesReservedHook;
+    private bool _usesUIAccessRelay;
+    private GlobalHotkeyActivation? _lastRelayedActivation;
+    private GlobalHotkeyActivation? _registeredActivation;
+    private IntPtr _registeredWindowHandle;
     private bool _isInvoking;
     private volatile bool _pendingInvoke;
     private bool _suspendedForRecording;
@@ -57,7 +65,9 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
     public event Action? RegistrationChanged;
 
     public bool IsRegistered => _isRegistered &&
-        (!_usesReservedHook || _reservedHotkeyHook.IsActive);
+        (_usesUIAccessRelay
+            ? UIAccessRelayService.IsRelayActive
+            : (!_usesReservedHook || _reservedHotkeyHook.IsActive));
 
     public bool UsesReservedHook => _usesReservedHook && IsRegistered;
 
@@ -88,6 +98,7 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
         }
 
         Detach();
+        _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         _windowHandle = windowHandle;
         RefreshRegistration();
     }
@@ -101,11 +112,51 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
 
     public void RefreshRegistration()
     {
+        // Same guard as GlobalHotkeyService.RefreshRegistration: a registration refresh is
+        // also the moment to ask an idle relay to come back. It must live here, not in
+        // RefreshRegistrationCore, which the watchdog heartbeat calls directly.
+        if (_windowHandle != IntPtr.Zero && !_suspendedForRecording)
+        {
+            UIAccessRelayService.Current?.OnLifecycleRecoveryRequested();
+        }
+
         RefreshRegistrationCore(quiet: false, allowWhileSuspended: false);
     }
 
+    private bool TryEnqueueOnUiDispatcher(Action callback) =>
+        _dispatcherQueue is { } dispatcher && dispatcher.TryEnqueue(() => callback());
+
     private void RefreshRegistrationCore(bool quiet, bool allowWhileSuspended = false)
     {
+        if (!quiet &&
+            !_suspendedForRecording &&
+            _windowHandle != IntPtr.Zero &&
+            _settingsService.Settings.Clipboard.ClipboardHotkeyEnabled &&
+            IsRegistered)
+        {
+            GlobalHotkeyActivation candidate = CurrentActivation;
+            if (GlobalHotkeyService.IsValidActivation(candidate) &&
+                !TryGetDeskBoxHotkeyConflict(_settingsService.Settings, candidate, _localizationService, out _))
+            {
+                if (_usesUIAccessRelay)
+                {
+                    if (UIAccessRelayService.Current is { IsActive: true } activeRelay &&
+                        activeRelay.IsSlotRegistered(UIAccessHotkeySlot.Clipboard) &&
+                        _lastRelayedActivation == candidate)
+                    {
+                        return;
+                    }
+                }
+                else if (UIAccessRelayService.Current is not { IsActive: true } &&
+                         _isSubclassInstalled &&
+                         _registeredWindowHandle == _windowHandle &&
+                         _registeredActivation == candidate)
+                {
+                    return;
+                }
+            }
+        }
+
         bool wasRegistered = IsRegistered;
         Unregister();
         LastError = null;
@@ -172,9 +223,47 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
             return;
         }
 
+        if (UIAccessRelayService.Current is { IsActive: true } chordRelay)
+        {
+            if (chordRelay.TryRegisterChord(
+                    UIAccessHotkeySlot.Clipboard,
+                    activation.Gesture,
+                    OnRelayedHotkeyFired,
+                    out int relayErr))
+            {
+                _isRegistered = true;
+                _usesUIAccessRelay = true;
+                _lastRelayedActivation = activation;
+                if (!quiet)
+                {
+                    App.Log($"[ClipboardHotkey] Registered gesture={CurrentGestureText} mode=uiaccess-relay");
+                    if (!wasRegistered)
+                    {
+                        RegistrationChanged?.Invoke();
+                    }
+                }
+
+                return;
+            }
+
+            if (chordRelay.IsActive)
+            {
+                LastError = _localizationService.T("Settings.GlobalHotkey.Status.Conflict");
+                App.Log($"[ClipboardHotkey] UIAccess RegisterHotKey failed gesture={CurrentGestureText} error={relayErr}");
+                if (!quiet && wasRegistered)
+                {
+                    RegistrationChanged?.Invoke();
+                }
+
+                return;
+            }
+        }
+
         if (Register(_windowHandle, activation.Gesture))
         {
             _isRegistered = true;
+            _registeredActivation = activation;
+            _registeredWindowHandle = _windowHandle;
             if (!quiet)
             {
                 App.Log($"[ClipboardHotkey] Registered gesture={CurrentGestureText}");
@@ -253,6 +342,34 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
             return;
         }
 
+        if (UIAccessRelayService.Current is { IsActive: true } reservedRelay)
+        {
+            if (reservedRelay.TryRegisterReserved(
+                    UIAccessHotkeySlot.Clipboard,
+                    reservedMode,
+                    OnRelayedHotkeyFired,
+                    out int relayHookErr))
+            {
+                _isRegistered = true;
+                _usesReservedHook = true;
+                _usesUIAccessRelay = true;
+                _lastRelayedActivation = CurrentActivation;
+                if (!quiet)
+                {
+                    App.Log($"[ClipboardHotkey] Registered reserved gesture={CurrentGestureText} mode=uiaccess-relay");
+                }
+
+                return;
+            }
+
+            if (reservedRelay.IsActive)
+            {
+                LastError = _localizationService.T("Settings.GlobalHotkey.Status.Unavailable");
+                App.Log($"[ClipboardHotkey] UIAccess reserved hook registration failed error={relayHookErr}");
+                return;
+            }
+        }
+
         bool hookStarted;
         int hookError;
         try
@@ -274,6 +391,8 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
         {
             _isRegistered = true;
             _usesReservedHook = true;
+            _registeredActivation = CurrentActivation;
+            _registeredWindowHandle = _windowHandle;
             if (!quiet)
             {
                 App.Log($"[ClipboardHotkey] Registered reserved gesture={CurrentGestureText} mode=hook");
@@ -390,7 +509,7 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
 
     string IHookHealthProbeTarget.ProbeName => "clipboard-hotkey";
 
-    bool IHookHealthProbeTarget.HookProbeWanted => _usesReservedHook && _isRegistered;
+    bool IHookHealthProbeTarget.HookProbeWanted => !_usesUIAccessRelay && _usesReservedHook && _isRegistered;
 
     bool IHookHealthProbeTarget.HookConfirmedDead => !_reservedHotkeyHook.IsActive;
 
@@ -404,6 +523,7 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
     string IHookRegistrationMaintenanceTarget.MaintenanceName => "clipboard-hotkey-registration";
 
     bool IHookRegistrationMaintenanceTarget.RegistrationMaintenanceWanted =>
+        !(_usesUIAccessRelay && UIAccessRelayService.IsRelayActive) &&
         !_suspendedForRecording &&
         _windowHandle != IntPtr.Zero &&
         _settingsService.Settings.Clipboard.ClipboardHotkeyEnabled &&
@@ -443,6 +563,51 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
         }
 
         return Win32Helper.DefSubclassProc(hWnd, message, wParam, lParam);
+    }
+
+    // Runs on the relay's pipe reader thread. DoubleTapChordGate is UI-thread-affine, so
+    // mirror GlobalHotkeyService.OnRelayedHotkeyFiredCore: capture the press tick here (the
+    // double-tap window must not absorb dispatcher queue latency), then do the gate →
+    // modifier release → hand-off sequence on the dispatcher. The three steps move together
+    // because a gate rejection must not release modifiers the user is still holding.
+    private void OnRelayedHotkeyFired(bool isReservedHook) =>
+        OnRelayedHotkeyFiredCore(isReservedHook, Environment.TickCount64);
+
+    private void OnRelayedHotkeyFiredCore(bool isReservedHook, long pressTick)
+    {
+        // The marshal step needs a bool result (PostAfterCallback is void) so a rejected
+        // enqueue is still counted.
+        if (TryEnqueueOnUiDispatcher(
+                () => ProcessRelayedHotkeyOnUiThread(releaseStandardModifiers: !isReservedHook, pressTick)))
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _dispatchFailureSequence);
+        App.Log("[ClipboardHotkey] UI dispatch rejected source=uiaccess-relay");
+    }
+
+    private void ProcessRelayedHotkeyOnUiThread(bool releaseStandardModifiers, long pressTick)
+    {
+        Interlocked.Increment(ref _receivedSequence);
+
+        if (!GlobalHotkeyService.ShouldPassDoubleTapChordGate(
+                CurrentActivation,
+                _doubleTapChordGate,
+                pressTick))
+        {
+            return;
+        }
+
+        if (releaseStandardModifiers)
+        {
+            Win32Helper.ReleaseAllModifiers();
+        }
+
+        // Same hand-off as the local path: a dispatcher post keeps ShowPopupAsync's
+        // SetWindowPos out of the callback that is running now (one extra hop in relay
+        // mode only).
+        UiDispatch.PostAfterCallback(() => _ = InvokeAsync());
     }
 
     private void QueueHotkeyInvocation(bool releaseStandardModifiers)
@@ -501,6 +666,18 @@ public sealed class ClipboardHotkeyService : IDisposable, IHookHealthProbeTarget
     private void Unregister()
     {
         _doubleTapChordGate.Reset();
+        _lastRelayedActivation = null;
+        _registeredActivation = null;
+        _registeredWindowHandle = IntPtr.Zero;
+
+        if (_usesUIAccessRelay)
+        {
+            _usesUIAccessRelay = false;
+            UIAccessRelayService.Current?.UnregisterSlot(UIAccessHotkeySlot.Clipboard);
+            _isRegistered = false;
+            _usesReservedHook = false;
+            return;
+        }
 
         if (_usesReservedHook || _reservedHotkeyHook.IsActive)
         {

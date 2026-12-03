@@ -13,6 +13,7 @@
   "curKRW": "₩ KRW · Korean Won",
   "curRUB": "₽ RUB · Russian Ruble",
   "curSAR": "﷼ SAR · Saudi Riyal",
+  "curTRY": "₺ TRY · Turkish Lira",
   "curTWD": "NT$ TWD · New Taiwan Dollar",
   "curUSD": "$ USD · US Dollar",
   "descWalletTarget": "Optimal reference balance for prepaid API wallets such as DeepSeek, SiliconFlow, Kimi, or OneAPI (default 100)",

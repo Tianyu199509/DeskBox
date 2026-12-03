@@ -33,10 +33,71 @@ public sealed record CustomWidgetScriptRuntimeError(
     string? Arg = null,
     long TimestampUtcTicks = 0);
 
+public sealed record CustomWidgetWindowResizeRequest(
+    double? WidthDip = null,
+    double? HeightDip = null,
+    bool FitHeightToContent = false,
+    bool ClearAutoSizePause = false,
+    bool IsDeclarativeAutoSizePass = false);
+
 public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposable
 {
     public const string TemplateMetadataKey = "custom.templateId";
+    public const string AutoSizeHeightPausedMetadataKey = "custom.autoSizeHeightPaused";
     internal const string TrustedExternalTargetsSettingKey = "__trustedTargets";
+
+    public event Action<CustomWidgetWindowResizeRequest>? WindowResizeRequested;
+
+    public bool IsAutoSizeHeightPaused =>
+        Config.Metadata.TryGetValue(AutoSizeHeightPausedMetadataKey, out string? raw) &&
+        string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+    public void SetAutoSizeHeightPaused(bool paused, bool persist = true)
+    {
+        bool changed;
+        if (paused)
+        {
+            changed = !IsAutoSizeHeightPaused;
+            Config.Metadata[AutoSizeHeightPausedMetadataKey] = "true";
+        }
+        else
+        {
+            changed = Config.Metadata.Remove(AutoSizeHeightPausedMetadataKey);
+        }
+
+        if (changed && persist && !_isPreviewOnly && _settingsService is not null)
+        {
+            _settingsService.UpdateWidget(Config, notifySubscribers: false);
+            _settingsService.SaveDebounced(notifySubscribers: false);
+        }
+    }
+
+    public void RequestWindowResize(CustomWidgetWindowResizeRequest request)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        if (request.ClearAutoSizePause)
+        {
+            SetAutoSizeHeightPaused(false, persist: true);
+        }
+
+        if (_dispatcherQueue is { } dq && !dq.HasThreadAccess)
+        {
+            dq.TryEnqueue(() =>
+            {
+                if (!_isDisposed)
+                {
+                    WindowResizeRequested?.Invoke(request);
+                }
+            });
+            return;
+        }
+
+        WindowResizeRequested?.Invoke(request);
+    }
 
     private readonly CustomWidgetDataStore _store;
     private readonly LocalizationService _localizationService;
@@ -97,11 +158,14 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     private long _notifiedLiveStateVersion;
     private long _collectionsMutationVersion = 1;
     private long _computedMutationVersion = 1;
+    private long _settingsMutationVersion = 1;
     internal long CollectionsMutationVersion => Volatile.Read(ref _collectionsMutationVersion);
     internal void BumpCollectionsVersion() => Interlocked.Increment(ref _collectionsMutationVersion);
     internal long StateMutationVersion => _state.MutationVersion;
     internal long ComputedMutationVersion => Volatile.Read(ref _computedMutationVersion);
     internal void BumpComputedVersion() => Interlocked.Increment(ref _computedMutationVersion);
+    internal long SettingsMutationVersion => Volatile.Read(ref _settingsMutationVersion);
+    internal void BumpSettingsVersion() => Interlocked.Increment(ref _settingsMutationVersion);
     internal bool IsAmbientAudioPlaying =>
         CustomWidgetAudioService.Shared.IsTrackPlaying($"{Config.Id}:ambient") ||
         _audioService.IsTrackPlaying("ambient");
@@ -1370,6 +1434,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         string? weatherCityBefore = ManifestUsesWeather() ? ResolveEffectiveWeatherCity() : null;
 
         _settings[key] = value;
+        BumpSettingsVersion();
         CustomWidgetPomodoroEngine.SyncIdleDurationWithSettings(_state, _settings, key);
         TryRunScriptLifecycleHook("onInit", CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs, persistIfMutated: false);
         if (_scriptRuntime.CompiledScript?.ExportedFunctions.Contains("onSettingsChange") == true)
@@ -1448,7 +1513,10 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             _secrets[normKey] = normVal;
         }
 
-        _settings.Remove(normKey);
+        if (_settings.Remove(normKey))
+        {
+            BumpSettingsVersion();
+        }
         if (!_isPreviewOnly)
         {
             _secretStore.SetSecret(Config.Id, normKey, normVal);
@@ -1753,6 +1821,13 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
 
         if (!incompatibleVersion && _loadedLocales is { HasAnyLocale: true })
         {
+            if (!_isPreviewOnly)
+            {
+                _loadedLocales = _loadedLocales.PruneToActiveCultures(
+                    ActiveCultureName,
+                    _loadedLocales.Meta?.BaseLocale);
+            }
+
             _manifest = _manifest.WithLocales(_loadedLocales);
         }
 
@@ -1806,6 +1881,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
             _settings[k] = v;
         }
+        BumpSettingsVersion();
 
         _stateJson.Clear();
         CustomWidgetEvaluationContext? coldStartEvalCtx = null;
@@ -2721,14 +2797,37 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         IReadOnlyList<string> filePaths,
         IReadOnlyList<CustomWidgetActionSpec> nodeDropActions,
         bool forceCopyToPortableStore = false,
-        string? nodeDropMode = null) =>
-        _dropZoneCoordinator.HandleDropZoneFilesAsync(filePaths, nodeDropActions, forceCopyToPortableStore, nodeDropMode);
+        string? nodeDropMode = null,
+        string? nodeAcceptSpec = null) =>
+        _dropZoneCoordinator.HandleDropZoneFilesAsync(filePaths, nodeDropActions, forceCopyToPortableStore, nodeDropMode, nodeAcceptSpec);
     public Task<bool> HandleStructuredDropAsync(
         CustomWidgetStructuredDropPayload payload,
         IReadOnlyList<CustomWidgetActionSpec>? nodeDropActions = null,
         string? nodeDropMode = null,
         string? nodeAcceptSpec = null) =>
         _dropZoneCoordinator.HandleStructuredDropAsync(payload, nodeDropActions, nodeDropMode, nodeAcceptSpec);
+    internal bool CanAcceptExternalDataPackage(
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView,
+        Windows.ApplicationModel.DataTransfer.DataPackageOperation allowedOperations,
+        out Windows.ApplicationModel.DataTransfer.DataPackageOperation negotiatedOperation) =>
+        _dropZoneCoordinator.CanAcceptExternalDataPackage(dataView, allowedOperations, out negotiatedOperation);
+    internal Task<(bool Handled, bool WasFileDrop)> ImportExternalDataPackageAsync(
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView) =>
+        _dropZoneCoordinator.ImportExternalDataPackageAsync(dataView);
+    internal bool AllowsAnyTextDrop() => _dropZoneCoordinator.AllowsAnyTextDrop();
+    internal Task<bool> ImportDefaultDroppedTextAsync(string text, bool isUrl) =>
+        _dropZoneCoordinator.ImportDefaultDroppedTextAsync(text, isUrl);
+    internal static bool CanManifestAcceptDataPackage(
+        CustomWidgetManifest? manifest,
+        Windows.ApplicationModel.DataTransfer.DataPackageView dataView,
+        Windows.ApplicationModel.DataTransfer.DataPackageOperation allowedOperations,
+        out Windows.ApplicationModel.DataTransfer.DataPackageOperation negotiatedOperation) =>
+        CustomWidgetDropZoneCoordinator.CanManifestAcceptDataPackage(
+            manifest,
+            dataView,
+            allowedOperations,
+            string.Equals(manifest?.OnDrop?.Mode, "link", StringComparison.OrdinalIgnoreCase),
+            out negotiatedOperation);
     internal static bool DoesManifestAcceptFileDrops(CustomWidgetManifest? manifest) =>
         CustomWidgetDropZoneCoordinator.DoesManifestAcceptFileDrops(manifest);
     internal static bool DoesManifestJsonAcceptFileDrops(string? rawJson) =>

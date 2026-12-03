@@ -102,7 +102,7 @@ public sealed class WidgetShellContentHost
         ArgumentNullException.ThrowIfNull(content);
         if (cancellationToken.IsCancellationRequested)
         {
-            DisposeContentOnce(content);
+            RetainReadyContentOrDispose(content);
             cancellationToken.ThrowIfCancellationRequested();
         }
 
@@ -150,9 +150,8 @@ public sealed class WidgetShellContentHost
             if (supportsCancellableInitialization)
             {
                 // A cancellable file surface can stop its watcher/enumeration
-                // work. Do not retain an obsolete view until slow shell work
-                // eventually completes.
-                DisposeContentOnce(content);
+                // work. Retain already-warm reusable members; dispose cold ones.
+                RetainReadyContentOrDispose(content);
             }
             if (initializationTask is { IsCompleted: false })
             {
@@ -160,7 +159,7 @@ public sealed class WidgetShellContentHost
             }
             else if (!supportsCancellableInitialization)
             {
-                DisposeContentOnce(content);
+                RetainReadyContentOrDispose(content);
             }
 
             throw;
@@ -175,7 +174,7 @@ public sealed class WidgetShellContentHost
         ClearPendingContent(content, initializationTask);
         if (_isDisposed || contentVersion != _contentVersion)
         {
-            DisposeContentOnce(content);
+            RetainReadyContentOrDispose(content);
             return null;
         }
 
@@ -522,7 +521,7 @@ public sealed class WidgetShellContentHost
             CurrentContent = null;
         }
 
-        DisposeContentOnce(incomingContent);
+        RetainReadyContentOrDispose(incomingContent);
         transition.MarkCompleted();
     }
 
@@ -536,7 +535,7 @@ public sealed class WidgetShellContentHost
         _preparedContent = null;
         _contentVersion++;
         prepared.MarkConsumed();
-        DisposeContentOnce(prepared.Content);
+        RetainReadyContentOrDispose(prepared.Content);
     }
 
     private void ClearPendingContent(
@@ -588,6 +587,18 @@ public sealed class WidgetShellContentHost
         }
 
         disposable.Dispose();
+    }
+
+    private void RetainReadyContentOrDispose(IWidgetContent content)
+    {
+        if (!_isDisposed &&
+            content is IWidgetGroupContentCacheable { IsReadyForReuse: true } &&
+            TryRetainContent(content))
+        {
+            return;
+        }
+
+        DisposeContentOnce(content);
     }
 
     private bool TryRetainContent(IWidgetContent content)

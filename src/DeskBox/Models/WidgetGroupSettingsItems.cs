@@ -25,7 +25,7 @@ public sealed partial record WidgetGroupSettingsItem(
     IReadOnlyList<SettingsOption> CollapseOptions,
     string ChromeMode,
     IReadOnlyList<SettingsOption> ChromeOptions,
-    IReadOnlyList<WidgetGroupMemberSettingsItem> Members,
+    object[] Members,
     string RawName,
     bool IsHoverSwitchApplicable);
 

@@ -13,15 +13,32 @@ public sealed class InProcessSettingsDataActions : ISettingsDataActions
     private readonly QuickCaptureService _quickCaptureService;
     private readonly LocalizationService _localizationService;
     private readonly Func<ClipboardHistoryService?>? _clipboardServiceProvider;
+    private readonly AppDataRootMigrationService? _appDataRootMigrationService;
 
     public InProcessSettingsDataActions(
         QuickCaptureService quickCaptureService,
         LocalizationService localizationService,
-        Func<ClipboardHistoryService?>? clipboardServiceProvider = null)
+        Func<ClipboardHistoryService?>? clipboardServiceProvider = null,
+        SettingsService? settingsService = null,
+        DeskBoxDataBackupService? backupService = null,
+        Func<Task>? quiesceBeforeDataRootCommitAsync = null)
     {
         _quickCaptureService = quickCaptureService;
         _localizationService = localizationService;
         _clipboardServiceProvider = clipboardServiceProvider;
+        if (settingsService is not null)
+        {
+            _appDataRootMigrationService = new AppDataRootMigrationService(
+                activeSlotsProvider: () => new StoragePathSlotSnapshot(
+                    FileWidgetStorageRoot: SettingsService.NormalizeManagedStorageRootPath(
+                        settingsService.Settings.FileWidget.DefaultManagedStorageRootPath),
+                    AppDataRoot: DeskBoxDataPathService.Current.RootPath,
+                    AutomaticBackupRoot: backupService?.EffectiveAutomaticSnapshotDirectory
+                                         ?? DeskBoxDataPathService.Current.RecoveryDirectory,
+                    CustomWidgetExportRoot: SettingsService.NormalizeCustomWidgetExportRootPath(
+                        settingsService.Settings.FileWidget.CustomWidgetExportRootPath)),
+                quiesceBeforeCommitAsync: quiesceBeforeDataRootCommitAsync);
+        }
     }
 
     public Task<(int ActiveCount, int RecentCount)> GetQuickCaptureCountsAsync() =>
@@ -76,5 +93,35 @@ public sealed class InProcessSettingsDataActions : ISettingsDataActions
 
         ClipboardStorageStats stats = await ClipboardStore.CalculateDiskStorageStatsAsync();
         return stats.ObservedApps;
+    }
+
+    public async Task<AppDataStorageOverviewSnapshot?> GetAppDataStorageOverviewAsync()
+    {
+        return _appDataRootMigrationService is not null
+            ? await _appDataRootMigrationService.GetOverviewAsync()
+            : null;
+    }
+
+    public async Task<AppDataRootTargetPreview?> PreviewAppDataRootChangeAsync(
+        string? candidatePath,
+        bool isResetToDefault = false)
+    {
+        return _appDataRootMigrationService is not null
+            ? await _appDataRootMigrationService.PreviewTargetAsync(candidatePath, isResetToDefault)
+            : null;
+    }
+
+    public Task<AppDataRootCommitResult> CommitAppDataRootChangeAsync(AppDataRootCommitRequest request)
+    {
+        return _appDataRootMigrationService is not null
+            ? _appDataRootMigrationService.CommitChangeAsync(request)
+            : Task.FromResult(new AppDataRootCommitResult(false, string.Empty, 0, 0, "Unavailable", null));
+    }
+
+    public Task<AppDataLegacyCopyCleanupResult> CleanupLegacyAppDataCopyAsync()
+    {
+        return _appDataRootMigrationService is not null
+            ? _appDataRootMigrationService.CleanupLegacyCopyAsync()
+            : Task.FromResult(new AppDataLegacyCopyCleanupResult(false, 0L, 0));
     }
 }

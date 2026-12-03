@@ -255,6 +255,13 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
             MultipleInstallationsFooter=Footer
             UpgradeDirectoryMismatch=%1 vs %2
             PerUserUpgradeScopeMismatch=%1
+            PerUserMigrateTitle=Migrate
+            PerUserMigratePrompt=%1
+            PerUserMigrateToAllUsersButton=Yes
+            PerUserKeepInPlaceButton=No
+            PerUserMigrateConfirmBody=%1
+            PerUserMigrateElevationCancelled=Cancelled
+            PerUserMigrateCleanupFailed=%1
             ArchitectureMismatchBody=%1
 
             #include "{{installationScript}}"

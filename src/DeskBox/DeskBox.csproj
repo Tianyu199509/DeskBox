@@ -22,7 +22,12 @@
          across incompatible native dependency policies. -->
     <DeskBoxRustCrtLinkage Condition="'$(DeskBoxRustCrtLinkage)' == ''">Static</DeskBoxRustCrtLinkage>
     <DeskBoxShellThumbnailProxy Condition="'$(DeskBoxShellThumbnailProxy)' == ''">true</DeskBoxShellThumbnailProxy>
+    <DeskBoxShellExtension Condition="'$(DeskBoxShellExtension)' == ''">true</DeskBoxShellExtension>
+    <DeskBoxDirectSparseMsix Condition="'$(DeskBoxDirectSparseMsix)' == '' and '$(DeskBoxDistribution)' != 'Store'">true</DeskBoxDirectSparseMsix>
+    <DeskBoxDirectSparseMsix Condition="'$(DeskBoxDistribution)' == 'Store'">false</DeskBoxDirectSparseMsix>
     <DeskBoxQjsNative Condition="'$(DeskBoxQjsNative)' == ''">true</DeskBoxQjsNative>
+    <DeskBoxUIAccessHelper Condition="'$(DeskBoxUIAccessHelper)' == '' and '$(DeskBoxDistribution)' != 'Store'">true</DeskBoxUIAccessHelper>
+    <DeskBoxUIAccessHelper Condition="'$(DeskBoxDistribution)' == 'Store'">false</DeskBoxUIAccessHelper>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <DefineConstants Condition="'$(DeskBoxDistribution)' == 'Store'">$(DefineConstants);DESKBOX_STORE</DefineConstants>
     <DefineConstants Condition="'$(DeskBoxPgoInstrumentation)' == 'true'">$(DefineConstants);DESKBOX_PGO_INSTRUMENTATION</DefineConstants>
@@ -31,7 +36,7 @@
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
     <ApplicationIcon>Assets\deskbox.ico</ApplicationIcon>
-    <DefaultItemExcludes>$(DefaultItemExcludes);**\.mimosa\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**\.mimosa\**;ShellExtension\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -227,7 +232,86 @@
     <DeskBoxQjsInput Include="$(MSBuildProjectDirectory)\..\..\scripts\rust-arm64-msvc-environment.ps1" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(DeskBoxUIAccessHelper)' == 'true' and '$(DeskBoxDistribution)' != 'Store'">
+    <DeskBoxUIAccessPlatform Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</DeskBoxUIAccessPlatform>
+    <DeskBoxUIAccessPlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">ARM64</DeskBoxUIAccessPlatform>
+    <DeskBoxUIAccessPlatform Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">ARM64</DeskBoxUIAccessPlatform>
+    <DeskBoxUIAccessPlatform Condition="'$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU' or '$(Platform)' == '')">x64</DeskBoxUIAccessPlatform>
+    <DeskBoxUIAccessBuildPlatform Condition="'$(Platform)' != ''">$(Platform)</DeskBoxUIAccessBuildPlatform>
+    <DeskBoxUIAccessBuildPlatform Condition="'$(Platform)' == ''">AnyCPU</DeskBoxUIAccessBuildPlatform>
+    <DeskBoxUIAccessRuntimeSegment Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</DeskBoxUIAccessRuntimeSegment>
+    <DeskBoxUIAccessRuntimeSegment Condition="'$(RuntimeIdentifier)' == ''">no-rid</DeskBoxUIAccessRuntimeSegment>
+    <DeskBoxUIAccessIntermediateDir Condition="'$(DeskBoxUIAccessIntermediateDir)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'rust-uiaccess', '$(Configuration)', '$(DeskBoxUIAccessBuildPlatform)', '$(DeskBoxUIAccessRuntimeSegment)', '$(DeskBoxRustCrtLinkage)'))</DeskBoxUIAccessIntermediateDir>
+    <DeskBoxUIAccessCargoTargetDir Condition="'$(DeskBoxUIAccessCargoTargetDir)' == ''">$(DeskBoxUIAccessIntermediateDir)\cargo-target</DeskBoxUIAccessCargoTargetDir>
+    <DeskBoxUIAccessExe>$(DeskBoxUIAccessIntermediateDir)\DeskBox.UIAccess.exe</DeskBoxUIAccessExe>
+    <DeskBoxUIAccessPdb>$(DeskBoxUIAccessIntermediateDir)\DeskBox.UIAccess.pdb</DeskBoxUIAccessPdb>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DeskBoxUIAccessHelper)' == 'true' and '$(DeskBoxDistribution)' != 'Store'">
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\rust-toolchain.toml" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\native\Cargo.toml" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\native\Cargo.lock" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-uiaccess\Cargo.toml" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-uiaccess\build.rs" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-uiaccess\DeskBox.UIAccess.manifest" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-uiaccess\src\**\*" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\scripts\build-rust-uiaccess.ps1" />
+    <DeskBoxUIAccessInput Include="$(MSBuildProjectDirectory)\..\..\scripts\rust-arm64-msvc-environment.ps1" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(DeskBoxShellExtension)' == 'true'">
+    <DeskBoxShellExtPlatform Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</DeskBoxShellExtPlatform>
+    <DeskBoxShellExtPlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">ARM64</DeskBoxShellExtPlatform>
+    <DeskBoxShellExtPlatform Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">ARM64</DeskBoxShellExtPlatform>
+    <DeskBoxShellExtPlatform Condition="'$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU' or '$(Platform)' == '')">x64</DeskBoxShellExtPlatform>
+    <DeskBoxShellExtBuildPlatform Condition="'$(Platform)' != ''">$(Platform)</DeskBoxShellExtBuildPlatform>
+    <DeskBoxShellExtBuildPlatform Condition="'$(Platform)' == ''">AnyCPU</DeskBoxShellExtBuildPlatform>
+    <DeskBoxShellExtRuntimeSegment Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</DeskBoxShellExtRuntimeSegment>
+    <DeskBoxShellExtRuntimeSegment Condition="'$(RuntimeIdentifier)' == ''">no-rid</DeskBoxShellExtRuntimeSegment>
+    <DeskBoxShellExtIntermediateDir Condition="'$(DeskBoxShellExtIntermediateDir)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'rust-shell-ext', '$(Configuration)', '$(DeskBoxShellExtBuildPlatform)', '$(DeskBoxShellExtRuntimeSegment)', '$(DeskBoxRustCrtLinkage)'))</DeskBoxShellExtIntermediateDir>
+    <DeskBoxShellExtCargoTargetDir Condition="'$(DeskBoxShellExtCargoTargetDir)' == ''">$(DeskBoxShellExtIntermediateDir)\cargo-target</DeskBoxShellExtCargoTargetDir>
+    <DeskBoxShellExtDll>$(DeskBoxShellExtIntermediateDir)\deskbox_shell_ext.dll</DeskBoxShellExtDll>
+    <DeskBoxShellExtPdb>$(DeskBoxShellExtIntermediateDir)\deskbox_shell_ext.pdb</DeskBoxShellExtPdb>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DeskBoxShellExtension)' == 'true'">
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\rust-toolchain.toml" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\native\Cargo.toml" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\native\Cargo.lock" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-shell-ext\Cargo.toml" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-shell-ext\build.rs" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-shell-ext\deskbox_shell_ext.def" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\native\deskbox-shell-ext\src\**\*" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\scripts\build-rust-shell-ext.ps1" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\scripts\native-pe-contract.ps1" />
+    <DeskBoxShellExtInput Include="$(MSBuildProjectDirectory)\..\..\scripts\rust-arm64-msvc-environment.ps1" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(DeskBoxDirectSparseMsix)' == 'true' and '$(DeskBoxDistribution)' != 'Store'">
+    <DeskBoxSparseMsixPlatform Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</DeskBoxSparseMsixPlatform>
+    <DeskBoxSparseMsixPlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">ARM64</DeskBoxSparseMsixPlatform>
+    <DeskBoxSparseMsixPlatform Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">ARM64</DeskBoxSparseMsixPlatform>
+    <DeskBoxSparseMsixPlatform Condition="'$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU' or '$(Platform)' == '')">x64</DeskBoxSparseMsixPlatform>
+    <DeskBoxSparseMsixBuildPlatform Condition="'$(Platform)' != ''">$(Platform)</DeskBoxSparseMsixBuildPlatform>
+    <DeskBoxSparseMsixBuildPlatform Condition="'$(Platform)' == ''">AnyCPU</DeskBoxSparseMsixBuildPlatform>
+    <DeskBoxSparseMsixRuntimeSegment Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</DeskBoxSparseMsixRuntimeSegment>
+    <DeskBoxSparseMsixRuntimeSegment Condition="'$(RuntimeIdentifier)' == ''">no-rid</DeskBoxSparseMsixRuntimeSegment>
+    <DeskBoxSparseMsixIntermediateDir Condition="'$(DeskBoxSparseMsixIntermediateDir)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'direct-sparse-msix', '$(Configuration)', '$(DeskBoxSparseMsixBuildPlatform)', '$(DeskBoxSparseMsixRuntimeSegment)'))</DeskBoxSparseMsixIntermediateDir>
+    <DeskBoxSparseMsixFile>$(DeskBoxSparseMsixIntermediateDir)\DeskBox.Shell.msix</DeskBoxSparseMsixFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DeskBoxDirectSparseMsix)' == 'true' and '$(DeskBoxDistribution)' != 'Store'">
+    <DeskBoxSparseMsixInput Include="$(MSBuildProjectDirectory)\..\Directory.Build.props" />
+    <DeskBoxSparseMsixInput Include="$(MSBuildProjectDirectory)\ShellExtension\SparseAppxManifest.template.xml" />
+    <DeskBoxSparseMsixInput Include="$(MSBuildProjectDirectory)\Assets\Store\StoreLogo.png" />
+    <DeskBoxSparseMsixInput Include="$(MSBuildProjectDirectory)\Assets\Store\Square44x44Logo.png" />
+    <DeskBoxSparseMsixInput Include="$(MSBuildProjectDirectory)\Assets\Store\Square150x150Logo.png" />
+    <DeskBoxSparseMsixInput Include="$(MSBuildProjectDirectory)\..\..\scripts\build-direct-shell-sparse-msix.ps1" />
+  </ItemGroup>
+
   <PropertyGroup Condition="'$(DeskBoxDistribution)' == 'Store'">
+    <DeskBoxUIAccessHelper>false</DeskBoxUIAccessHelper>
+    <DeskBoxDirectSparseMsix>false</DeskBoxDirectSparseMsix>
     <WindowsPackageType>MSIX</WindowsPackageType>
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <DefaultLanguage>zh-CN</DefaultLanguage>
@@ -628,6 +712,165 @@
         <TargetPath>deskbox_qjs.pdb</TargetPath>
       </AppxPackagePayload>
     </ItemGroup>
+  </Target>
+
+  <!--
+    DeskBox.UIAccess.exe is strictly Direct-distribution only. Never package it
+    into Microsoft Store MSIX payloads (Store forbids uiAccess="true" without
+    restricted accessibility capabilities).
+  -->
+  <Target
+    Name="BuildDeskBoxUIAccessHelper"
+    BeforeTargets="CoreCompile"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' != 'Store' and '$(DeskBoxUIAccessHelper)' == 'true'"
+    Inputs="$(MSBuildAllProjects);@(DeskBoxUIAccessInput)"
+    Outputs="$(DeskBoxUIAccessExe);$(DeskBoxUIAccessPdb)">
+    <Error
+      Condition="'$(DeskBoxUIAccessPlatform)' == ''"
+      Text="DeskBox UIAccess helper could not resolve an x64 or ARM64 target." />
+    <Exec
+      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\build-rust-uiaccess.ps1&quot; -Platform $(DeskBoxUIAccessPlatform) -Configuration $(Configuration) -CrtLinkage $(DeskBoxRustCrtLinkage) -OutputDirectory &quot;$(DeskBoxUIAccessIntermediateDir)&quot; -CargoTargetDirectory &quot;$(DeskBoxUIAccessCargoTargetDir)&quot;" />
+  </Target>
+
+  <Target
+    Name="CopyDeskBoxUIAccessHelperToOutput"
+    AfterTargets="Build"
+    DependsOnTargets="BuildDeskBoxUIAccessHelper"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' != 'Store' and '$(DeskBoxUIAccessHelper)' == 'true'">
+    <Copy
+      SourceFiles="$(DeskBoxUIAccessExe)"
+      DestinationFolder="$(TargetDir)"
+      SkipUnchangedFiles="true">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+    <Copy
+      SourceFiles="$(DeskBoxUIAccessPdb)"
+      DestinationFolder="$(TargetDir)"
+      SkipUnchangedFiles="true"
+      Condition="Exists('$(DeskBoxUIAccessPdb)')">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
+
+  <Target
+    Name="CopyDeskBoxUIAccessHelperToPublish"
+    AfterTargets="Publish"
+    DependsOnTargets="BuildDeskBoxUIAccessHelper"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' != 'Store' and '$(DeskBoxUIAccessHelper)' == 'true'">
+    <Copy
+      SourceFiles="$(DeskBoxUIAccessExe)"
+      DestinationFolder="$(PublishDir)"
+      SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="$(DeskBoxUIAccessPdb)"
+      DestinationFolder="$(PublishDir)"
+      SkipUnchangedFiles="true"
+      Condition="Exists('$(DeskBoxUIAccessPdb)')" />
+  </Target>
+
+  <!--
+    deskbox_shell_ext.dll ships in BOTH Direct and Store editions (hosted out-of-process
+    in dllhost.exe via SurrogateServer). DeskBox.Shell.msix is strictly Direct-only.
+  -->
+  <Target
+    Name="BuildDeskBoxShellExt"
+    BeforeTargets="CoreCompile"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxShellExtension)' == 'true'"
+    Inputs="$(MSBuildAllProjects);@(DeskBoxShellExtInput)"
+    Outputs="$(DeskBoxShellExtDll);$(DeskBoxShellExtPdb)">
+    <Error
+      Condition="'$(DeskBoxShellExtPlatform)' == ''"
+      Text="DeskBox shell extension could not resolve an x64 or ARM64 target." />
+    <Exec
+      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\build-rust-shell-ext.ps1&quot; -Platform $(DeskBoxShellExtPlatform) -Configuration $(Configuration) -CrtLinkage $(DeskBoxRustCrtLinkage) -OutputDirectory &quot;$(DeskBoxShellExtIntermediateDir)&quot; -CargoTargetDirectory &quot;$(DeskBoxShellExtCargoTargetDir)&quot;" />
+  </Target>
+
+  <Target
+    Name="CopyDeskBoxShellExtToOutput"
+    AfterTargets="Build"
+    DependsOnTargets="BuildDeskBoxShellExt"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxShellExtension)' == 'true'">
+    <Copy
+      SourceFiles="$(DeskBoxShellExtDll)"
+      DestinationFolder="$(TargetDir)"
+      SkipUnchangedFiles="true">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+    <Copy
+      SourceFiles="$(DeskBoxShellExtPdb)"
+      DestinationFolder="$(TargetDir)"
+      SkipUnchangedFiles="true"
+      Condition="Exists('$(DeskBoxShellExtPdb)')">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
+
+  <Target
+    Name="CopyDeskBoxShellExtToPublish"
+    AfterTargets="Publish"
+    DependsOnTargets="BuildDeskBoxShellExt"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxShellExtension)' == 'true'">
+    <Copy
+      SourceFiles="$(DeskBoxShellExtDll)"
+      DestinationFolder="$(PublishDir)"
+      SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="$(DeskBoxShellExtPdb)"
+      DestinationFolder="$(PublishDir)"
+      SkipUnchangedFiles="true"
+      Condition="Exists('$(DeskBoxShellExtPdb)')" />
+  </Target>
+
+  <Target
+    Name="PrepareDeskBoxStoreShellExtPayload"
+    BeforeTargets="_ComputeAppxPackagePayload"
+    DependsOnTargets="BuildDeskBoxShellExt"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' == 'Store' and '$(DeskBoxShellExtension)' == 'true'">
+    <ItemGroup>
+      <AppxPackagePayload Include="$(DeskBoxShellExtDll)">
+        <TargetPath>deskbox_shell_ext.dll</TargetPath>
+      </AppxPackagePayload>
+      <AppxPackagePayload Include="$(DeskBoxShellExtPdb)" Condition="Exists('$(DeskBoxShellExtPdb)') and ('$(UapAppxPackageBuildMode)' == 'StoreUpload' or '$(AppxSymbolPackageEnabled)' == 'true')">
+        <TargetPath>deskbox_shell_ext.pdb</TargetPath>
+      </AppxPackagePayload>
+    </ItemGroup>
+  </Target>
+
+  <Target
+    Name="BuildDeskBoxDirectSparseMsix"
+    BeforeTargets="CoreCompile"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' != 'Store' and '$(DeskBoxDirectSparseMsix)' == 'true'"
+    Inputs="$(MSBuildAllProjects);@(DeskBoxSparseMsixInput)"
+    Outputs="$(DeskBoxSparseMsixFile)">
+    <Error
+      Condition="'$(DeskBoxSparseMsixPlatform)' == ''"
+      Text="DeskBox Direct Sparse MSIX could not resolve an x64 or ARM64 target." />
+    <Exec
+      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\build-direct-shell-sparse-msix.ps1&quot; -Platform $(DeskBoxSparseMsixPlatform) -Version $(FileVersion) -OutputDirectory &quot;$(DeskBoxSparseMsixIntermediateDir)&quot;" />
+  </Target>
+
+  <Target
+    Name="CopyDeskBoxDirectSparseMsixToOutput"
+    AfterTargets="Build"
+    DependsOnTargets="BuildDeskBoxDirectSparseMsix"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' != 'Store' and '$(DeskBoxDirectSparseMsix)' == 'true'">
+    <Copy
+      SourceFiles="$(DeskBoxSparseMsixFile)"
+      DestinationFolder="$(TargetDir)"
+      SkipUnchangedFiles="true">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
+
+  <Target
+    Name="CopyDeskBoxDirectSparseMsixToPublish"
+    AfterTargets="Publish"
+    DependsOnTargets="BuildDeskBoxDirectSparseMsix"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxDistribution)' != 'Store' and '$(DeskBoxDirectSparseMsix)' == 'true'">
+    <Copy
+      SourceFiles="$(DeskBoxSparseMsixFile)"
+      DestinationFolder="$(PublishDir)"
+      SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

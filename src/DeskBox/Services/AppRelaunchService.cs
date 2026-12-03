@@ -14,7 +14,7 @@ public static class AppRelaunchService
     public static AppRelaunchScheduleResult ScheduleAfterCurrentProcessExit()
     {
         if (AppDistributionService.Current.IsMicrosoftStore ||
-            AppDistributionService.Current.IsPackaged)
+            AppDistributionService.Current.IsStorePackageIdentity)
         {
             PendingOsRestartOnShutdown = true;
             return AppRelaunchScheduleResult.StartedSuccessfully;

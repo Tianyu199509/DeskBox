@@ -234,6 +234,7 @@ public sealed partial class FileService
 
             bool isElevated = DragDropPermissionService.IsCurrentProcessElevatedCached();
             bool isPackaged = AppDistributionService.Current.IsPackaged;
+            bool isRedirectionTrustEnforced = Win32Helper.IsCurrentProcessRedirectionTrustEnforced();
 
             // The probe only ran for real .lnk paths, so a shortcut flag
             // without a .lnk keeps the legacy pipeline untouched.
@@ -242,7 +243,8 @@ public sealed partial class FileService
                 shortcutProbe.Kind,
                 pathToOpen,
                 isElevated,
-                isPackaged);
+                isPackaged,
+                isRedirectionTrustEnforced);
             if (dispatchMode == OpenItemDispatchMode.LocalDefaultVerb)
             {
                 // Desktop double-click semantics: a NULL verb resolves the
@@ -390,22 +392,30 @@ public sealed partial class FileService
         ShortcutTargetKind targetKind,
         string pathToOpen,
         bool isProcessElevated = false,
-        bool isPackagedProcess = false)
+        bool isPackagedProcess = false,
+        bool isRedirectionTrustEnforced = false)
     {
         if (TemplateDocumentVerbPolicy.IsTemplateDocument(pathToOpen))
         {
             return OpenItemDispatchMode.LocalDefaultVerb;
         }
 
+        // Packaged (MSIX) or RedirectionGuard-enforced hosts inherit child
+        // mitigation policies that reject junction/symlink launches with
+        // Win32 448 (ERROR_UNTRUSTED_MOUNT_POINT). Delegate to Explorer's
+        // desktop shell process so child processes run un-mitigated (GH#675).
         if (isShellLinkShortcut &&
             targetKind == ShortcutTargetKind.LocalFileSystem)
         {
-            return OpenItemDispatchMode.LocalDefaultVerb;
+            return (isPackagedProcess || isRedirectionTrustEnforced)
+                ? OpenItemDispatchMode.ShellDispatch
+                : OpenItemDispatchMode.LocalDefaultVerb;
         }
 
         if (!isShellLinkShortcut &&
             !isProcessElevated &&
             !isPackagedProcess &&
+            !isRedirectionTrustEnforced &&
             ShortcutTargetProbe.Classify(pathToOpen) == ShortcutTargetKind.LocalFileSystem &&
             IsDirectLocalExecutablePath(pathToOpen))
         {

@@ -23,6 +23,8 @@ public sealed partial class FileSurfaceContent
 
     private bool _selectionPointerPressed;
     private bool _isBoxSelecting;
+
+    internal bool IsBoxSelectingActive => _isBoxSelecting;
     private bool _selectionStartedWithRightButton;
     private bool _selectionPressOnRowBlank;
     private bool _suppressNextRightTap;
@@ -66,6 +68,14 @@ public sealed partial class FileSurfaceContent
         // space sweeps a selection, and the release opens the context menu
         // for whatever it caught (blank-area menu when it caught nothing).
         _selectionStartedWithRightButton = isRightButtonPressed;
+        if (isLeftButtonPressed && !ReferenceEquals(listView, _stackPopoverItemsView))
+        {
+            DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+                this,
+                "file-surface-pointer",
+                expectTextInput: false);
+        }
+
         if (ReferenceEquals(listView, _stackPopoverItemsView))
         {
             listView.Focus(FocusState.Programmatic);
@@ -176,6 +186,24 @@ public sealed partial class FileSurfaceContent
         {
             pointerSurface.ReleasePointerCapture(e.Pointer);
             e.Handled = true;
+            if (!completedRightMarquee)
+            {
+                if (!ReferenceEquals(listView, _stackPopoverItemsView) &&
+                    listView.SelectedItems.Count > 0)
+                {
+                    DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+                        this,
+                        "file-marquee-select",
+                        expectTextInput: false);
+                }
+
+                EnsureSurfaceKeyboardFocusIfUnfocused(listView);
+            }
+        }
+        else if (_pendingPostPointerActivationFocusHeal &&
+                 !ReferenceEquals(listView, _stackPopoverItemsView))
+        {
+            EnsureSurfaceKeyboardFocusIfUnfocused(listView);
         }
 
         if (completedRightMarquee)
@@ -681,11 +709,10 @@ public sealed partial class FileSurfaceContent
             return null;
         }
 
-        List<OpenWithHandlerEntry> apps;
+        IReadOnlyList<CachedOpenWithAppDescriptor> apps;
         try
         {
-            apps = ShellOpenWithHelper.GetRecommendedApps(item.Path)
-                .ToList();
+            apps = ShellOpenWithHelper.GetRecommendedAppDescriptors(item.Path);
         }
         catch
         {
@@ -693,13 +720,14 @@ public sealed partial class FileSurfaceContent
         }
 
         var items = new List<MenuFlyoutItemBase>();
-        foreach (OpenWithHandlerEntry app in apps)
+        foreach (CachedOpenWithAppDescriptor app in apps)
         {
-            OpenWithHandlerEntry captured = app;
-            var appItem = new MenuFlyoutItem { Text = captured.UiName };
+            string capturedAssocName = app.AssocName;
+            string capturedUiName = app.UiName;
+            var appItem = new MenuFlyoutItem { Text = capturedUiName };
             appItem.Click += (_, _) =>
             {
-                if (!captured.TryInvoke(item.Path))
+                if (!ShellOpenWithHelper.TryInvokeRecommendedApp(item.Path, capturedAssocName, capturedUiName))
                 {
                     ShowFeedback(new WidgetFeedbackRequest(
                         T("Widget.Error.OperationIncomplete"),
@@ -746,8 +774,6 @@ public sealed partial class FileSurfaceContent
         };
         items.Add(chooseApp);
 
-        // The Shell association handlers behind the entries must stay alive
-        // until the submenu round ends (idempotent for the two close paths).
         bool disposed = false;
 
         // Prefetch app icons in the background: extraction starts the moment
@@ -758,13 +784,14 @@ public sealed partial class FileSurfaceContent
         if (apps.Count > 0 &&
             Root.DispatcherQueue is { } iconDispatcher)
         {
-            var iconPairs = new List<(MenuFlyoutItem Item, OpenWithHandlerEntry App)>();
+            var iconPairs = new List<(MenuFlyoutItem Item, CachedOpenWithAppDescriptor App)>();
             int appIndex = 0;
             foreach (MenuFlyoutItemBase entry in items)
             {
                 if (entry is MenuFlyoutItem menuItem &&
                     appIndex < apps.Count &&
-                    apps[appIndex].IconSourcePath is not null)
+                    (!string.IsNullOrWhiteSpace(apps[appIndex].IconSourcePath) ||
+                     apps[appIndex].AssocName.Contains('!', StringComparison.Ordinal)))
                 {
                     iconPairs.Add((menuItem, apps[appIndex]));
                 }
@@ -777,9 +804,11 @@ public sealed partial class FileSurfaceContent
 
             if (iconPairs.Count > 0)
             {
+                double rasterScale = Root.XamlRoot?.RasterizationScale ?? 1.0;
+                int targetPixelSize = (int)Math.Clamp(Math.Round(20.0 * rasterScale), 20, 48);
                 _ = Task.Run(async () =>
                 {
-                    foreach ((MenuFlyoutItem item2, OpenWithHandlerEntry app)
+                    foreach ((MenuFlyoutItem item2, CachedOpenWithAppDescriptor app)
                              in iconPairs)
                     {
                         if (disposed)
@@ -787,11 +816,9 @@ public sealed partial class FileSurfaceContent
                             return;
                         }
 
-                        byte[]? png = await Task.Run(() =>
-                            IconHelper.GetIndexedIconPngBytes(
-                                app.IconSourcePath!,
-                                app.IconSourceIndex,
-                                20));
+                        byte[]? png = await ShellOpenWithHelper
+                            .ResolveDescriptorIconPngBytesAsync(app, targetPixelSize)
+                            .ConfigureAwait(false);
                         if (png is null || disposed)
                         {
                             continue;
@@ -801,7 +828,7 @@ public sealed partial class FileSurfaceContent
                             await IconHelper.CreateBitmapImageAsync(
                                 iconDispatcher,
                                 png,
-                                20);
+                                targetPixelSize);
                         if (image is null || disposed)
                         {
                             continue;
@@ -823,19 +850,7 @@ public sealed partial class FileSurfaceContent
 
         return new OpenWithMenuPayload(
             items,
-            () =>
-            {
-                if (disposed)
-                {
-                    return;
-                }
-
-                disposed = true;
-                foreach (OpenWithHandlerEntry app in apps)
-                {
-                    app.Dispose();
-                }
-            });
+            () => disposed = true);
     }
 
     private static bool CanExtractArchiveItem(WidgetItem item) =>
@@ -1139,9 +1154,11 @@ public sealed partial class FileSurfaceContent
         {
             (int screenX, int screenY) = GetContextMenuScreenPoint(item);
             _lastItemContextScreenPoint = null;
+            string menuSourcePath =
+                DeskBox.Services.DragDrop.StoreVirtualizedPathPolicy.ResolveOutboundShellSourcePath(item.Path);
             ShellContextMenuProxy.MenuResult result =
                 await ShellContextMenuProxy.ShowAsync(
-                    item.Path,
+                    menuSourcePath,
                     screenX,
                     screenY,
                     // The native proxy has no resources of its own; the host
@@ -1605,8 +1622,9 @@ public sealed partial class FileSurfaceContent
 
         await RunAsync(async () =>
         {
+            string activeFolderPath = await EnsureExistingCurrentFolderForWriteAsync(folderPath);
             string targetPath = FileService.GetAvailablePath(
-                Path.Combine(folderPath, baseName + ".lnk"));
+                Path.Combine(activeFolderPath, baseName + ".lnk"));
             if (!ShellLinkVtableInterop.TryCreateEmptyShortcut(targetPath))
             {
                 ShowFeedback(new WidgetFeedbackRequest(
@@ -1640,9 +1658,10 @@ public sealed partial class FileSurfaceContent
 
         await RunAsync(async () =>
         {
+            string activeFolderPath = await EnsureExistingCurrentFolderForWriteAsync(folderPath);
             string? createdPath = ShellNewMenuHelper.CreateFile(
                 entry,
-                folderPath,
+                activeFolderPath,
                 name => _localizationService.Format(
                     "Widget.NewFileName",
                     name));
@@ -1709,9 +1728,11 @@ public sealed partial class FileSurfaceContent
 
         await RunAsync(async () =>
         {
+            string activeFolderPath = await EnsureExistingCurrentFolderForWriteAsync(
+                ViewModel.CurrentFolderPath!);
             string folderPath = FileService.GetAvailablePath(
                 Path.Combine(
-                    ViewModel.CurrentFolderPath!,
+                    activeFolderPath,
                     T("Widget.NewFolderName")));
             Directory.CreateDirectory(folderPath);
             await ViewModel.RefreshFolderContentsAsync();
@@ -1721,6 +1742,32 @@ public sealed partial class FileSurfaceContent
                 await RenameItemAsync(newFolder);
             }
         });
+    }
+
+    private async Task<string> EnsureExistingCurrentFolderForWriteAsync(string requestedFolderPath)
+    {
+        string target = requestedFolderPath;
+        string? previousMappedPath = ViewModel.Config.MappedFolderPath ?? ViewModel.MappedFolderPath ?? target;
+        if (!Directory.Exists(target) &&
+            !string.IsNullOrWhiteSpace(previousMappedPath) &&
+            ViewModel.ExternalRootFolderSignalHandler is { } healHandler &&
+            await healHandler(previousMappedPath, null))
+        {
+            if (!string.IsNullOrWhiteSpace(ViewModel.Config.MappedFolderPath) &&
+                !string.Equals(ViewModel.MappedFolderPath, ViewModel.Config.MappedFolderPath, StringComparison.Ordinal))
+            {
+                await ViewModel.ApplyExternalRootRebaseAsync(previousMappedPath, ViewModel.Config.MappedFolderPath);
+            }
+
+            target = ViewModel.CurrentFolderPath ?? ViewModel.Config.MappedFolderPath ?? target;
+        }
+
+        if (!Directory.Exists(target))
+        {
+            throw new OrganizerService.MappedFolderUnavailableException(target);
+        }
+
+        return target;
     }
 
     private void TryJoinCreatedPathIntoOpenManualStackPopover(string createdPath)

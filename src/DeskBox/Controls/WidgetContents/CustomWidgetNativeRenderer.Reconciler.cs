@@ -137,6 +137,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
             if (current is Border border)
             {
+                ForgetMountedDropZone(border);
                 Enqueue(border.Child);
             }
             else if (current is ContentControl cc)
@@ -319,6 +320,21 @@ public sealed partial class CustomWidgetNativeRenderer
         }
 
         return null;
+    }
+
+    /// <summary>Reverse lookup (element → manifest element id) used by the Studio preview geometry probe.</summary>
+    internal Dictionary<FrameworkElement, string> SnapshotElementIdsByElement()
+    {
+        var map = new Dictionary<FrameworkElement, string>(_elementsById.Count, ReferenceEqualityComparer.Instance);
+        foreach ((string id, WeakReference<FrameworkElement> weakRef) in _elementsById)
+        {
+            if (weakRef.TryGetTarget(out FrameworkElement? target))
+            {
+                map[target] = id;
+            }
+        }
+
+        return map;
     }
 
     private void ResetReconcilerState()

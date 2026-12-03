@@ -21,7 +21,8 @@ public sealed partial class LocalizationResourceContractTests
         "ar-SA",
         "bn-BD",
         "ru-RU",
-        "ko-KR"
+        "ko-KR",
+        "tr-TR"
     ];
 
     [Fact]

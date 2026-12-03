@@ -6,6 +6,7 @@
     <RootNamespace>DeskBox.Updater</RootNamespace>
     <AssemblyName>DeskBox.Updater</AssemblyName>
     <ApplicationManifest>..\DeskBox\app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <!-- Switches the shared ShellUnelevatedLaunch source into this
          assembly's own namespace; see that file's header. -->
@@ -22,7 +23,9 @@
        self-contained (BCL + P/Invoke only) because the updater build
        compiles none of the app's other sources. -->
   <ItemGroup>
+    <Compile Include="..\DeskBox\Platform\AuthenticodeTrustVerifier.cs" Link="Platform\AuthenticodeTrustVerifier.cs" />
     <Compile Include="..\DeskBox\Platform\ShellUnelevatedLaunch.cs" Link="Platform\ShellUnelevatedLaunch.cs" />
+    <Compile Include="..\DeskBox\Platform\PackagedUnelevatedRelaunch.cs" Link="Platform\PackagedUnelevatedRelaunch.cs" />
   </ItemGroup>
 
 </Project>

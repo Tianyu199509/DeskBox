@@ -36,9 +36,42 @@ public sealed partial class FileSurfaceContent
     private InteractiveAutoScrollMode _autoScrollMode;
     private ListViewBase? _autoScrollTargetView;
     private bool _autoScrollTimerWired;
+    private bool _scrollBarSettingsSubscribed;
 
     private PointerEventHandler? _scrollBarActivityPointerHandler;
     private PointerEventHandler? _iconSizeWheelPointerHandler;
+
+    private bool IsScrollBarIndicatorEnabled() =>
+        _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
+
+    internal static bool ShouldDeferScrollBarAutoHide(
+        bool isDisposed,
+        bool isLoaded,
+        bool isIndicatorEnabled,
+        bool isAnyMouseButtonDown) =>
+        !isDisposed && isLoaded && isIndicatorEnabled && isAnyMouseButtonDown;
+
+    internal static ScrollBarVisibility ResolveOverflowScrollBarVisibility(
+        bool isIndicatorEnabled,
+        bool hasVerticalOverflow) =>
+        !hasVerticalOverflow
+            ? ScrollBarVisibility.Disabled
+            : isIndicatorEnabled
+                ? ScrollBarVisibility.Auto
+                : ScrollBarVisibility.Hidden;
+
+    private ScrollBarVisibility ResolveStackPopoverOverflowScrollBarVisibility()
+    {
+        ScrollBarVisibility visibility = ResolveOverflowScrollBarVisibility(
+            IsScrollBarIndicatorEnabled(),
+            hasVerticalOverflow: true);
+        if (visibility == ScrollBarVisibility.Auto)
+        {
+            RestartScrollBarHideTimer(Environment.TickCount64);
+        }
+
+        return visibility;
+    }
 
     private void RegisterScrollBarActivityTracking(ListViewBase itemsView)
     {
@@ -61,11 +94,48 @@ public sealed partial class FileSurfaceContent
             _iconSizeWheelPointerHandler,
             handledEventsToo: true);
 
+        if (!_scrollBarSettingsSubscribed)
+        {
+            _settingsService.SettingsChanged += ScrollBars_SettingsChanged;
+            _scrollBarSettingsSubscribed = true;
+        }
+
         if (!_scrollBarHideTimer.IsEnabled)
         {
             _scrollBarHideTimer.Tick -= ScrollBarHideTimer_Tick;
             _scrollBarHideTimer.Tick += ScrollBarHideTimer_Tick;
         }
+    }
+
+    private void ScrollBars_SettingsChanged()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        if (DispatcherQueue is not { } queue)
+        {
+            return;
+        }
+
+        if (!queue.HasThreadAccess)
+        {
+            queue.TryEnqueue(ApplyScrollBarVisibilitySetting);
+            return;
+        }
+
+        ApplyScrollBarVisibilitySetting();
+    }
+
+    private void ApplyScrollBarVisibilitySetting()
+    {
+        if (_isDisposed || IsScrollBarIndicatorEnabled())
+        {
+            return;
+        }
+
+        HideInactiveScrollBars();
     }
 
     private void UnregisterScrollBarActivityTracking(ListViewBase? itemsView)
@@ -104,6 +174,7 @@ public sealed partial class FileSurfaceContent
     }
 
     private long _lastScrollBarActivityTick64;
+    private bool _scrollBarsRevealed;
 
     private void ShowScrollBarTemporarily(ListViewBase? itemsView)
     {
@@ -112,7 +183,23 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        if (!IsScrollBarIndicatorEnabled())
+        {
+            if (_scrollBarsRevealed || _scrollBarHideTimer.IsEnabled)
+            {
+                HideInactiveScrollBars();
+            }
+            return;
+        }
+
         ListViewBase target = itemsView ?? GetActiveItemsView();
+        if (ReferenceEquals(target, _stackPopoverItemsView) &&
+            ScrollViewer.GetVerticalScrollBarVisibility(target) == ScrollBarVisibility.Disabled)
+        {
+            return;
+        }
+
+        _scrollBarsRevealed = true;
         SetVerticalScrollBarVisibility(
             target,
             ScrollBarVisibility.Auto);
@@ -120,23 +207,39 @@ public sealed partial class FileSurfaceContent
         if (!_scrollBarHideTimer.IsEnabled ||
             now - _lastScrollBarActivityTick64 >= 250)
         {
-            _lastScrollBarActivityTick64 = now;
-            _scrollBarHideTimer.Stop();
-            _scrollBarHideTimer.Start();
+            RestartScrollBarHideTimer(now);
         }
+    }
+
+    private void RestartScrollBarHideTimer(long nowTick64)
+    {
+        _lastScrollBarActivityTick64 = nowTick64;
+        _scrollBarHideTimer.Stop();
+        _scrollBarHideTimer.Start();
     }
 
     private void ScrollBarHideTimer_Tick(object? sender, object e)
     {
+        if (ShouldDeferScrollBarAutoHide(
+                _isDisposed,
+                IsLoaded,
+                IsScrollBarIndicatorEnabled(),
+                Win32Helper.IsAnyMouseButtonDown()))
+        {
+            return;
+        }
+
         HideInactiveScrollBars();
     }
 
     private void HideInactiveScrollBars()
     {
         StopScrollBarHideTimer();
+        _scrollBarsRevealed = false;
         SetVerticalScrollBarVisibility(ItemsGrid, ScrollBarVisibility.Hidden);
         SetVerticalScrollBarVisibility(ItemsList, ScrollBarVisibility.Hidden);
-        if (_stackPopoverItemsView is { } stackPopoverItemsView)
+        if (_stackPopoverItemsView is { } stackPopoverItemsView &&
+            ScrollViewer.GetVerticalScrollBarVisibility(stackPopoverItemsView) != ScrollBarVisibility.Disabled)
         {
             SetVerticalScrollBarVisibility(
                 stackPopoverItemsView,
@@ -416,6 +519,12 @@ public sealed partial class FileSurfaceContent
         {
             _interactiveAutoScrollTimer.Tick -= InteractiveAutoScrollTimer_Tick;
             _autoScrollTimerWired = false;
+        }
+
+        if (_scrollBarSettingsSubscribed)
+        {
+            _settingsService.SettingsChanged -= ScrollBars_SettingsChanged;
+            _scrollBarSettingsSubscribed = false;
         }
 
         StopScrollBarHideTimer();

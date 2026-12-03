@@ -96,6 +96,10 @@ public static class SettingsIpcMethods
     public const string DataClipboardStats = "data.clipboard-stats";
     public const string DataClipboardClearUnpinned = "data.clipboard-clear-unpinned";
     public const string DataClipboardObservedApps = "data.clipboard-observed-apps";
+    public const string DataAppDataOverview = "data.appdata-overview";
+    public const string DataAppDataPreview = "data.appdata-preview";
+    public const string DataAppDataCommit = "data.appdata-commit";
+    public const string DataAppDataCleanupLegacy = "data.appdata-cleanup-legacy";
 
     // ── Restore facade (batch 3c-2) ─────────────────────────────────
     public const string RestorePrepare = "restore.prepare";
@@ -415,9 +419,13 @@ public sealed record SettingsIpcUpdateCheck(string? CurrentVersion);
 
 public sealed record SettingsIpcStartInstaller(string InstallerPath, bool Silent, string? AppCultureName);
 
-public sealed record SettingsIpcEverythingRefresh(bool AllowIpcProbe);
+public sealed record SettingsIpcEverythingRefresh(bool AllowIpcProbe, string? FileIndexProvider = null);
 
 public sealed record SettingsIpcEverythingPath(string Path);
+
+public sealed record SettingsIpcExportDiagnostics(
+    string DestinationDirectory,
+    bool IncludeStudioRecentContext);
 
 /// <summary>Payload encode/decode helpers over the source-generated context.</summary>
 public static class SettingsIpcPayload
@@ -518,9 +526,16 @@ public static class SettingsIpcPayload
 [JsonSerializable(typeof(DeskBox.Contracts.EverythingConnectionSnapshot))]
 [JsonSerializable(typeof(SettingsIpcEverythingRefresh))]
 [JsonSerializable(typeof(SettingsIpcEverythingPath))]
+[JsonSerializable(typeof(SettingsIpcExportDiagnostics))]
 [JsonSerializable(typeof(ClipboardStorageStats))]
 [JsonSerializable(typeof(ClipboardObservedApp))]
 [JsonSerializable(typeof(List<ClipboardObservedApp>))]
+[JsonSerializable(typeof(SettingsIpcAppDataPreviewRequest))]
+[JsonSerializable(typeof(AppDataStorageOverviewSnapshot))]
+[JsonSerializable(typeof(AppDataRootTargetPreview))]
+[JsonSerializable(typeof(AppDataRootCommitRequest))]
+[JsonSerializable(typeof(AppDataRootCommitResult))]
+[JsonSerializable(typeof(AppDataLegacyCopyCleanupResult))]
 [JsonSerializable(typeof(ConnectedMcpClientInfo))]
 [JsonSerializable(typeof(Studio.StudioShowIntentPayload))]
 [JsonSerializable(typeof(Studio.StudioShowPreviewIntentPayload))]
@@ -538,3 +553,5 @@ public static class SettingsIpcPayload
 [JsonSerializable(typeof(Studio.StudioContextRequestPayload))]
 [JsonSerializable(typeof(Studio.StudioContextReportPayload))]
 internal sealed partial class SettingsIpcJsonContext : JsonSerializerContext;
+
+public sealed record SettingsIpcAppDataPreviewRequest(string? CandidatePath, bool IsResetToDefault);

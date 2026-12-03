@@ -120,12 +120,14 @@ try {
 
     $envBackup = @{
         DESKBOX_AOT_PREVIEW_DATA_ROOT = [Environment]::GetEnvironmentVariable("DESKBOX_AOT_PREVIEW_DATA_ROOT", "Process")
+        DESKBOX_PGO_INTERACTIVE_WARMUP = [Environment]::GetEnvironmentVariable("DESKBOX_PGO_INTERACTIVE_WARMUP", "Process")
         DOTNET_TieredPGO = [Environment]::GetEnvironmentVariable("DOTNET_TieredPGO", "Process")
         DOTNET_TC_QuickJitForLoops = [Environment]::GetEnvironmentVariable("DOTNET_TC_QuickJitForLoops", "Process")
         DOTNET_ReadyToRun = [Environment]::GetEnvironmentVariable("DOTNET_ReadyToRun", "Process")
     }
     try {
         [Environment]::SetEnvironmentVariable("DESKBOX_AOT_PREVIEW_DATA_ROOT", $previewDataRoot, "Process")
+        [Environment]::SetEnvironmentVariable("DESKBOX_PGO_INTERACTIVE_WARMUP", "1", "Process")
         [Environment]::SetEnvironmentVariable("DOTNET_TieredPGO", "1", "Process")
         [Environment]::SetEnvironmentVariable("DOTNET_TC_QuickJitForLoops", "1", "Process")
         [Environment]::SetEnvironmentVariable("DOTNET_ReadyToRun", "0", "Process")
@@ -207,7 +209,8 @@ try {
                 "DeskBox.Controls.WidgetContents.FileSurfaceContent",
                 "DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer",
                 "DeskBox.Controls.WidgetContents.TodoWidgetContent",
-                "DeskBox.Controls.WidgetContents.WeatherWidgetContent"
+                "DeskBox.Controls.WidgetContents.WeatherWidgetContent",
+                "DeskBox.Controls.WidgetContents.QuickCaptureSurfaceContent"
             )
             $missingHotTypes = @($requiredHotTypes | Where-Object { -not $typeNames.Contains($_) })
             if ($missingHotTypes.Count -gt 0) {

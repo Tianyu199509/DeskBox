@@ -15,8 +15,37 @@ namespace DeskBox.Views;
 public sealed partial class SearchPopupWindow
 {
     private bool _isManageTabsFlyoutOpen;
+    private bool _manageTabsRebuildQueued;
 
     private bool IsAnyPopupFlyoutOpen => _isCmdBarFlyoutOpen || _isManageTabsFlyoutOpen;
+
+    private void ScheduleRebuildManageTabsFlyoutList()
+    {
+        if (_manageTabsRebuildQueued || !_isManageTabsFlyoutOpen || _isWindowClosed)
+        {
+            return;
+        }
+
+        if (DispatcherQueue is { } dispatcher)
+        {
+            _manageTabsRebuildQueued = true;
+            if (!dispatcher.TryEnqueue(() =>
+                {
+                    _manageTabsRebuildQueued = false;
+                    if (_isManageTabsFlyoutOpen && !_isWindowClosed)
+                    {
+                        RebuildManageTabsFlyoutList();
+                    }
+                }))
+            {
+                _manageTabsRebuildQueued = false;
+            }
+
+            return;
+        }
+
+        RebuildManageTabsFlyoutList();
+    }
 
     private void ApplyLocalizedCategoryTabsStrings()
     {
@@ -54,9 +83,12 @@ public sealed partial class SearchPopupWindow
         }
     }
 
+    private string _renderedManageTabsSignature = string.Empty;
+
     private void ManageTabsFlyout_Opening(object sender, object e)
     {
         _isManageTabsFlyoutOpen = true;
+        _renderedManageTabsSignature = string.Empty;
         RebuildManageTabsFlyoutList();
     }
 
@@ -76,7 +108,7 @@ public sealed partial class SearchPopupWindow
     private void ManageTabsResetButton_Click(object sender, RoutedEventArgs e)
     {
         ApplyCategoryLayoutMutation(SearchSettingsSlice.DefaultCategoryLayout, rerunSearch: true);
-        RebuildManageTabsFlyoutList();
+        ScheduleRebuildManageTabsFlyoutList();
     }
 
     private void ManageTabsOpenSettingsButton_Click(object sender, RoutedEventArgs e)
@@ -102,7 +134,43 @@ public sealed partial class SearchPopupWindow
         string currentLayout = _settingsService.Settings.Search.SearchCategoryLayout;
         string updatedLayout = SearchSettingsSlice.ReorderCategories(currentLayout, orderedIds);
         ApplyCategoryLayoutMutation(updatedLayout, rerunSearch: false);
-        RebuildManageTabsFlyoutList();
+        bool allowDragReorder = !DragDropPermissionService.IsCurrentProcessElevatedCached();
+        _renderedManageTabsSignature = BuildManageTabsRenderSignature(
+            _settingsService.Settings,
+            updatedLayout,
+            allowDragReorder);
+        ManageTabsResetButton.IsEnabled = !SearchSettingsSlice.IsDefaultCategoryLayout(updatedLayout);
+        RefreshManageTabsMoveButtonsInPlace();
+        ScheduleRebuildManageTabsFlyoutList();
+    }
+
+    private void RefreshManageTabsMoveButtonsInPlace()
+    {
+        int count = ManageTabsListView.Items.Count;
+        for (int index = 0; index < count; index++)
+        {
+            if (ManageTabsListView.Items[index] is not ListViewItem { Content: Grid rowGrid } ||
+                rowGrid.Children.Count <= 3 ||
+                rowGrid.Children[3] is not StackPanel movePanel ||
+                movePanel.Children.Count < 2)
+            {
+                continue;
+            }
+
+            if (movePanel.Children[0] is Button upBtn)
+            {
+                bool canMoveUp = index > 0;
+                upBtn.IsEnabled = canMoveUp;
+                upBtn.Opacity = canMoveUp ? 0.78 : 0.25;
+            }
+
+            if (movePanel.Children[1] is Button downBtn)
+            {
+                bool canMoveDown = index < count - 1;
+                downBtn.IsEnabled = canMoveDown;
+                downBtn.Opacity = canMoveDown ? 0.78 : 0.25;
+            }
+        }
     }
 
     private void ApplyCategoryLayoutMutation(string updatedLayout, bool rerunSearch)
@@ -147,6 +215,13 @@ public sealed partial class SearchPopupWindow
         ManageTabsResetButton.IsEnabled = !SearchSettingsSlice.IsDefaultCategoryLayout(currentLayout);
 
         bool allowDragReorder = !DragDropPermissionService.IsCurrentProcessElevatedCached();
+        string renderSignature = BuildManageTabsRenderSignature(appSettings, currentLayout, allowDragReorder);
+        if (string.Equals(_renderedManageTabsSignature, renderSignature, StringComparison.Ordinal) &&
+            ManageTabsListView.Items.Count == entries.Count)
+        {
+            return;
+        }
+
         ManageTabsListView.AllowDrop = allowDragReorder;
         ManageTabsListView.CanDragItems = allowDragReorder;
         ManageTabsListView.CanReorderItems = allowDragReorder;
@@ -283,7 +358,7 @@ public sealed partial class SearchPopupWindow
                 string latest = _settingsService.Settings.Search.SearchCategoryLayout;
                 string next = SearchSettingsSlice.SetCategorySearchEnabled(latest, categoryId, !effectiveSearchOn);
                 ApplyCategoryLayoutMutation(next, rerunSearch: true);
-                RebuildManageTabsFlyoutList();
+                ScheduleRebuildManageTabsFlyoutList();
             };
 
             var tabChip = CreateCompactStateChipButton(
@@ -305,7 +380,7 @@ public sealed partial class SearchPopupWindow
                 bool wasSearchOff = !effectiveSearchOn && targetTabShown;
                 string next = SearchSettingsSlice.SetCategoryTabShown(latest, categoryId, targetTabShown);
                 ApplyCategoryLayoutMutation(next, rerunSearch: wasSearchOff);
-                RebuildManageTabsFlyoutList();
+                ScheduleRebuildManageTabsFlyoutList();
             };
 
             chipsPanel.Children.Add(searchChip);
@@ -327,6 +402,17 @@ public sealed partial class SearchPopupWindow
                 IsTabStop = false
             });
         }
+
+        _renderedManageTabsSignature = renderSignature;
+    }
+
+    private string BuildManageTabsRenderSignature(
+        AppSettings appSettings,
+        string layout,
+        bool allowDragReorder)
+    {
+        string normalized = SearchSettingsSlice.NormalizeCategoryLayout(layout);
+        return $"{normalized}|t={(SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, SearchSettingsSlice.CategoryTodo) ? 1 : 0)}|q={(SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, SearchSettingsSlice.CategoryNote) ? 1 : 0)}|c={(SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, SearchSettingsSlice.CategoryClipboard) ? 1 : 0)}|d={(allowDragReorder ? 1 : 0)}|th={(int)RootGrid.ActualTheme}|loc={_localizationService.CurrentCultureName}";
     }
 
     private FrameworkElement CreateCategoryIconElement(string categoryId, double opacity)
@@ -378,7 +464,7 @@ public sealed partial class SearchPopupWindow
             string latest = _settingsService.Settings.Search.SearchCategoryLayout;
             string next = SearchSettingsSlice.MoveCategory(latest, categoryId, delta);
             ApplyCategoryLayoutMutation(next, rerunSearch: false);
-            RebuildManageTabsFlyoutList();
+            ScheduleRebuildManageTabsFlyoutList();
         };
         return btn;
     }

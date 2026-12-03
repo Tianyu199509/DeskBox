@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -50,7 +51,9 @@ public sealed partial class StudioWorkspaceEngine
         string? targetNodePath = null,
         string? userInstruction = null,
         bool forceExpanded = false,
-        AiContextBudget? contextBudget = null)
+        AiContextBudget? contextBudget = null,
+        IReadOnlyList<CustomWidgetValidationDiagnostic>? activeDiagnostics = null,
+        CustomWidgetHealthReport? healthReport = null)
     {
         if (string.IsNullOrWhiteSpace(manifestJson))
         {
@@ -60,6 +63,7 @@ public sealed partial class StudioWorkspaceEngine
         string trimmed = manifestJson.Trim();
         if (forceExpanded || !ShouldFoldManifest(trimmed, targetNodePath, contextBudget))
         {
+            StudioPromptVisibilityRegistry.Record(trimmed, new StudioPromptVisibility(true, FrozenSet<string>.Empty));
             string heading = isChinese
                 ? "## 当前 `manifest.json`（唯一基准真值）"
                 : "## Current `manifest.json` (Source of Truth)";
@@ -69,22 +73,54 @@ public sealed partial class StudioWorkspaceEngine
         JsonObject? root = ParseManifestObject(trimmed);
         if (root is null)
         {
+            StudioPromptVisibilityRegistry.Record(trimmed, new StudioPromptVisibility(true, FrozenSet<string>.Empty));
             string heading = isChinese
                 ? "## 当前 `manifest.json`（唯一基准真值）"
                 : "## Current `manifest.json` (Source of Truth)";
             return $"{heading}\n```json\n{trimmed}\n```";
         }
 
+        var fullyVisibleIds = new HashSet<string>(StringComparer.Ordinal);
         int lineCount = CountLines(trimmed);
         var sb = new StringBuilder(2048);
         sb.AppendLine(isChinese
-            ? $"## 当前 `manifest.json`（唯一基准真值 — 已折叠 {lineCount} 行 / {trimmed.Length} 字符大纲）"
+            ? $"## 当前 `manifest.json`（唯一基准真值 — 已折叠 {lineCount} 行 / {trimmed.Length} 字符拓扑大纲）"
             : $"## Current `manifest.json` (Source of Truth — Folded {lineCount} lines / {trimmed.Length} chars)");
         sb.AppendLine(isChinese
-            ? "> 为节省上下文并支持局部精确编辑，大组件已自动折叠为架构大纲；请优先使用 `edit_manifest` / `read_workspace`，避免全量重生成。"
-            : "> Large manifest automatically folded into a structural skeleton. Use `read_workspace` to inspect details and `edit_manifest` for targeted edits.");
+            ? "> 大组件已保留完整容器拓扑（`type`/`children`/`rows`/`columns`/`row`/`column`/`columnSpan`）并折叠叶子文案与样式细节；局部修改请用 `edit_manifest(upsertElements)` 默认浅合并（仅修改你传入的属性），如需完整替换某折叠元素请先 `read_workspace` 读取其完整 JSON。"
+            : "> Large manifest folded into a topology-preserving skeleton (`type`/`children`/`rows`/`columns`/`row`/`column`/`columnSpan` preserved; leaf text/style/action props folded). Use `edit_manifest(upsertElements)` shallow merge for partial updates, or `read_workspace` before `$replace: true`.");
 
-        AppendManifestOverviewSkeleton(sb, root);
+        AppendManifestOverviewSkeleton(sb, root, fullyVisibleIds);
+
+        IReadOnlyList<string> diagElemIds = CollectActiveDiagnosticElementIds(
+            root,
+            trimmed,
+            activeDiagnostics,
+            healthReport,
+            userInstruction);
+        if (diagElemIds.Count > 0 && root["elements"] is JsonObject diagElemsMap)
+        {
+            var diagExpandedObj = new JsonObject();
+            foreach (string diagId in diagElemIds)
+            {
+                if (diagElemsMap[diagId] is JsonObject diagElem)
+                {
+                    diagExpandedObj[diagId] = diagElem.DeepClone();
+                    fullyVisibleIds.Add(diagId);
+                }
+            }
+
+            if (diagExpandedObj.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine(isChinese
+                    ? "### 自动展开的诊断关联元素（完整 JSON）"
+                    : "### Auto-Expanded Diagnostic Elements (Full JSON)");
+                sb.AppendLine("```json");
+                sb.AppendLine(SerializeNode(diagExpandedObj, indented: true));
+                sb.AppendLine("```");
+            }
+        }
 
         string? cleanSelector = ExtractCleanNodeSelector(targetNodePath);
         if (!string.IsNullOrWhiteSpace(cleanSelector) &&
@@ -99,6 +135,7 @@ public sealed partial class StudioWorkspaceEngine
             sb.AppendLine("```json");
             sb.AppendLine(SerializeNode(pruned, indented: true));
             sb.AppendLine("```");
+            TryRecordWholeElementVisibleIfUnpruned(resolvedPath, targetNode, pruned, fullyVisibleIds);
 
             if (TryFindEnclosingContainer(root, resolvedPath, out string enclosingPath, out JsonObject? enclosingObj) &&
                 enclosingObj is not null)
@@ -111,6 +148,7 @@ public sealed partial class StudioWorkspaceEngine
                 sb.AppendLine("```json");
                 sb.AppendLine(SerializeNode(prunedParent, indented: true));
                 sb.AppendLine("```");
+                TryRecordWholeElementVisibleIfUnpruned(enclosingPath, enclosingObj, prunedParent, fullyVisibleIds);
             }
         }
         else if (!string.IsNullOrWhiteSpace(userInstruction) &&
@@ -126,9 +164,27 @@ public sealed partial class StudioWorkspaceEngine
             sb.AppendLine("```json");
             sb.AppendLine(SerializeNode(pruned, indented: true));
             sb.AppendLine("```");
+            TryRecordWholeElementVisibleIfUnpruned(matchedPath, matchedNode, pruned, fullyVisibleIds);
         }
 
+        StudioPromptVisibilityRegistry.Record(
+            trimmed,
+            new StudioPromptVisibility(false, fullyVisibleIds.ToFrozenSet(StringComparer.Ordinal)));
         return sb.ToString().TrimEnd();
+    }
+
+    private static void TryRecordWholeElementVisibleIfUnpruned(
+        string resolvedPath,
+        JsonNode originalNode,
+        JsonNode displayedNode,
+        HashSet<string> fullyVisibleIds)
+    {
+        Match m = WholeElementPathRegex().Match(resolvedPath);
+        if (m.Success &&
+            string.Equals(SerializeNode(originalNode, indented: false), SerializeNode(displayedNode, indented: false), StringComparison.Ordinal))
+        {
+            fullyVisibleIds.Add(m.Groups["id"].Value);
+        }
     }
 
     public static string BuildScriptPromptSection(
@@ -707,12 +763,13 @@ public sealed partial class StudioWorkspaceEngine
         string defaultPath = _manifestRoot["root"]?.GetValue<string?>() is { Length: > 0 } rootElemId
             ? $"#{rootElemId.Trim()}"
             : (_manifestRoot["elements"] is JsonObject ? "$.elements" : "$");
-        string effectivePath = ExtractCleanNodeSelector(nodePath)
-            ?? (string.IsNullOrWhiteSpace(nodePath) ? defaultPath : nodePath.Trim());
+        string effectivePath = NormalizeEditPath(
+            ExtractCleanNodeSelector(nodePath)
+            ?? (string.IsNullOrWhiteSpace(nodePath) ? defaultPath : nodePath.Trim()));
         if (!TryResolveNode(_manifestRoot, effectivePath, out JsonNode? target, out string lastValidPath, out JsonNode? lastValidNode, out string resolvedPath, out string failureReason) ||
             target is null)
         {
-            return FormatReadPathFailure(effectivePath, lastValidPath, lastValidNode, failureReason);
+            return FormatReadPathFailure(effectivePath, lastValidPath, lastValidNode, failureReason, _manifestRoot);
         }
 
         JsonNode pruned = PruneNodeForDisplay(target, maxDepth);
@@ -721,7 +778,27 @@ public sealed partial class StudioWorkspaceEngine
         sb.AppendLine("```json");
         sb.AppendLine(SerializeNode(pruned, indented: true));
         sb.Append("```");
-        return ClampOutput(sb.ToString(), 6000);
+        string fullText = sb.ToString();
+        if (fullText.Length <= 6000)
+        {
+            bool isExact = string.Equals(
+                SerializeNode(pruned, indented: false),
+                SerializeNode(target, indented: false),
+                StringComparison.Ordinal);
+            if (isExact)
+            {
+                if (WholeElementPathRegex().Match(resolvedPath) is { Success: true } elemMatch)
+                {
+                    _elementsSeenInFull.Add(elemMatch.Groups["id"].Value);
+                }
+                else if (resolvedPath is "$" or "$.elements")
+                {
+                    MarkAllElementsSeenInFull();
+                }
+            }
+        }
+
+        return ClampOutput(fullText, 6000);
     }
 
     private string ReadManifestSection(string? sectionPath, int maxDepth, int? startLine, int? endLine)
@@ -743,7 +820,13 @@ public sealed partial class StudioWorkspaceEngine
             return ReadNodeSection(sectionPath, maxDepth);
         }
 
-        return ClampOutput(SerializeNode(_manifestRoot, indented: true), 6000);
+        string fullManifest = SerializeNode(_manifestRoot, indented: true);
+        if (fullManifest.Length <= 6000)
+        {
+            MarkAllElementsSeenInFull();
+        }
+
+        return ClampOutput(fullManifest, 6000);
     }
 
     private string ReadScriptSection(string? symbol, int? startLine, int? endLine)
@@ -834,7 +917,10 @@ public sealed partial class StudioWorkspaceEngine
         return ClampOutput(sb.ToString(), 5000);
     }
 
-    private static void AppendManifestOverviewSkeleton(StringBuilder sb, JsonObject root)
+    private static void AppendManifestOverviewSkeleton(
+        StringBuilder sb,
+        JsonObject root,
+        HashSet<string>? fullyVisibleIds = null)
     {
         string id = root["id"]?.GetValue<string?>() ?? string.Empty;
         string name = root["name"]?.GetValue<string?>() ?? string.Empty;
@@ -912,11 +998,19 @@ public sealed partial class StudioWorkspaceEngine
         }
 
         if (root["elements"] is JsonObject flatElems &&
-            root["root"]?.GetValue<string?>() is { Length: > 0 } flatRootId)
+            root["root"]?.GetValue<string?>() is { Length: > 0 })
         {
-            sb.AppendLine($"Elements graph outline (root=#{flatRootId.Trim()}, total={flatElems.Count}):");
-            int emittedLines = 0;
-            AppendFlatGraphOutline(sb, flatElems, flatRootId.Trim(), depth: 0, maxDepth: 4, maxLines: 80, ref emittedLines, new HashSet<string>(StringComparer.Ordinal));
+            AppendTopologyPreservingManifestSkeleton(
+                sb,
+                root,
+                fullyVisibleIds ?? new HashSet<string>(StringComparer.Ordinal));
+        }
+        else if (root["elements"] is JsonObject fallbackElems && fallbackElems.Count > 0)
+        {
+            AppendTopologyPreservingManifestSkeleton(
+                sb,
+                root,
+                fullyVisibleIds ?? new HashSet<string>(StringComparer.Ordinal));
         }
     }
 
@@ -1129,13 +1223,14 @@ public sealed partial class StudioWorkspaceEngine
 
         if (node is JsonArray arr)
         {
-            if (currentDepth >= maxDepth)
+            bool isScalarIdArray = arr.All(static item => item is JsonValue v && v.TryGetValue(out string? _));
+            if (!isScalarIdArray && currentDepth >= maxDepth)
             {
                 return JsonValue.Create($"[... {arr.Count} item(s) folded]")!;
             }
 
             var clonedArr = new JsonArray();
-            int limit = Math.Min(arr.Count, 12);
+            int limit = isScalarIdArray ? arr.Count : Math.Min(arr.Count, 12);
             for (int i = 0; i < limit; i++)
             {
                 clonedArr.Add(arr[i] is null ? null : PruneNodeForDisplay(arr[i]!, maxDepth, currentDepth + 1));
@@ -1157,7 +1252,10 @@ public sealed partial class StudioWorkspaceEngine
                     continue;
                 }
 
-                if (currentDepth >= maxDepth && ChildContainerKeys.Contains(kv.Key))
+                bool isFlatElementIdRef =
+                    kv.Value is JsonValue ||
+                    (kv.Value is JsonArray refArr && refArr.All(static x => x is JsonValue xv && xv.TryGetValue(out string? _)));
+                if (!isFlatElementIdRef && currentDepth >= maxDepth && ChildContainerKeys.Contains(kv.Key))
                 {
                     int childCount = kv.Value is JsonArray cArr ? cArr.Count : 1;
                     clonedObj[kv.Key] = JsonValue.Create($"[... {childCount} node(s) folded]");
@@ -1640,7 +1738,8 @@ public sealed partial class StudioWorkspaceEngine
         string requestedPath,
         string lastValidPath,
         JsonNode? lastValidNode,
-        string failureReason)
+        string failureReason,
+        JsonObject? manifestRoot = null)
     {
         var sb = new StringBuilder(512);
         sb.Append($"read_workspace failed on path '{requestedPath}': {failureReason}");
@@ -1648,6 +1747,7 @@ public sealed partial class StudioWorkspaceEngine
         {
             sb.Append($" Nearest valid path: '{lastValidPath}'.");
         }
+        sb.Append(BuildIdAddressingHint(manifestRoot, lastValidPath));
 
         if (lastValidNode is not null)
         {
@@ -1964,12 +2064,51 @@ public sealed partial class StudioWorkspaceEngine
                     return false;
                 }
 
+                // Resolve legacy $.view against canonical flat element graph (root + elements[root]).
+                if (ReferenceEquals(obj, root) &&
+                    string.Equals(prop, "view", StringComparison.OrdinalIgnoreCase) &&
+                    !obj.ContainsKey("view") &&
+                    root["root"]?.GetValue<string?>() is { Length: > 0 } legacyRootId &&
+                    root["elements"] is JsonObject legacyElems &&
+                    TryGetObjectPropertyExactOrFolded(legacyElems, legacyRootId.Trim(), out string matchedRootKey, out JsonNode? rootElemNode) &&
+                    rootElemNode is JsonObject)
+                {
+                    parentObj = legacyElems;
+                    parentProp = matchedRootKey;
+                    parentArr = null;
+                    current = rootElemNode;
+                    currentPath.Clear().Append("$.elements.").Append(matchedRootKey);
+                    lastValidPath = currentPath.ToString();
+                    lastValidNode = current;
+                    continue;
+                }
+
                 if (!TryGetObjectPropertyExactOrFolded(obj, prop, out string actualProp, out JsonNode? next))
                 {
                     target = null;
                     string availableKeys = string.Join(", ", obj.Select(static kv => kv.Key).Take(12));
                     failureReason = $"Property '{prop}' does not exist on '{currentPath}'. Available keys: [{availableKeys}].";
                     return false;
+                }
+
+                // When traversing past a flat scalar element reference (itemTemplate/pane/actionButton/child), dereference into elements.
+                if (i < tokens.Count - 1 &&
+                    actualProp is "itemTemplate" or "pane" or "actionButton" or "child" &&
+                    next is JsonValue scalarRefVal &&
+                    scalarRefVal.TryGetValue(out string? scalarRefId) &&
+                    !string.IsNullOrWhiteSpace(scalarRefId) &&
+                    root["elements"] is JsonObject elemsForScalar &&
+                    TryGetObjectPropertyExactOrFolded(elemsForScalar, scalarRefId.Trim(), out string matchedScalarKey, out JsonNode? derefScalar) &&
+                    derefScalar is JsonObject)
+                {
+                    parentObj = elemsForScalar;
+                    parentProp = matchedScalarKey;
+                    parentArr = null;
+                    current = derefScalar;
+                    currentPath.Clear().Append("$.elements.").Append(matchedScalarKey);
+                    lastValidPath = currentPath.ToString();
+                    lastValidNode = current;
+                    continue;
                 }
 
                 parentObj = obj;
@@ -1984,6 +2123,17 @@ public sealed partial class StudioWorkspaceEngine
 
             if (token.Kind == SelectorTokenKind.ArrayIndex)
             {
+                if (current is JsonObject elemWithChildren &&
+                    elemWithChildren["children"] is JsonArray implicitChildrenArr &&
+                    root["elements"] is JsonObject elemsImplicit &&
+                    ReferenceEquals(elemWithChildren.Parent, elemsImplicit))
+                {
+                    parentObj = elemWithChildren;
+                    parentProp = "children";
+                    current = implicitChildrenArr;
+                    currentPath.Append(".children");
+                }
+
                 if (current is not JsonArray arr)
                 {
                     target = null;
@@ -1991,12 +2141,52 @@ public sealed partial class StudioWorkspaceEngine
                     return false;
                 }
 
+                bool isElementRefArray =
+                    root["elements"] is JsonObject elemsForArr &&
+                    ReferenceEquals(arr.Parent?.Parent, elemsForArr) &&
+                    parentProp is "children" or "hoverActions" or "tabs";
+
                 int idx = token.Index < 0 ? arr.Count + token.Index : token.Index;
                 if (idx < 0 || idx >= arr.Count)
                 {
+                    if (isElementRefArray && arr.Count > 0)
+                    {
+                        string? nearestChildId = (token.Index >= arr.Count ? arr[^1] : arr[0]) is JsonValue nearVal && nearVal.TryGetValue(out string? ns)
+                            ? ns?.Trim()
+                            : null;
+                        if (!string.IsNullOrWhiteSpace(nearestChildId))
+                        {
+                            lastValidPath = $"$.elements.{nearestChildId}";
+                            lastValidNode = (root["elements"] as JsonObject)?[nearestChildId!];
+                        }
+
+                        string childIdList = string.Join(", ", arr.Select(static x => x is JsonValue xv && xv.TryGetValue(out string? s) ? $"#{s}" : "?"));
+                        target = null;
+                        failureReason = $"Array index [{token.Index}] out of bounds at '{currentPath}' (length={arr.Count}; available child IDs: [{childIdList}]).";
+                        return false;
+                    }
+
                     target = null;
                     failureReason = $"Array index [{token.Index}] out of bounds at '{currentPath}' (length={arr.Count}).";
                     return false;
+                }
+
+                if (isElementRefArray &&
+                    root["elements"] is JsonObject derefElems &&
+                    arr[idx] is JsonValue idSlotVal &&
+                    idSlotVal.TryGetValue(out string? childElemId) &&
+                    !string.IsNullOrWhiteSpace(childElemId) &&
+                    TryGetObjectPropertyExactOrFolded(derefElems, childElemId.Trim(), out string matchedChildKey, out JsonNode? childElemObj) &&
+                    childElemObj is JsonObject)
+                {
+                    parentObj = derefElems;
+                    parentProp = matchedChildKey;
+                    parentArr = arr;
+                    current = childElemObj;
+                    currentPath.Clear().Append("$.elements.").Append(matchedChildKey);
+                    lastValidPath = currentPath.ToString();
+                    lastValidNode = current;
+                    continue;
                 }
 
                 parentObj = null;
@@ -2018,7 +2208,14 @@ public sealed partial class StudioWorkspaceEngine
                     return false;
                 }
 
+                bool isElementRefArray =
+                    root["elements"] is JsonObject elemsForPred &&
+                    ReferenceEquals(arr.Parent?.Parent, elemsForPred) &&
+                    parentProp is "children" or "hoverActions" or "tabs";
+
                 int foundIdx = -1;
+                string? matchedFlatKey = null;
+                JsonNode? matchedFlatObj = null;
                 for (int j = 0; j < arr.Count; j++)
                 {
                     if (arr[j] is JsonObject itemObj &&
@@ -2028,6 +2225,28 @@ public sealed partial class StudioWorkspaceEngine
                         foundIdx = j;
                         break;
                     }
+
+                    if (isElementRefArray &&
+                        root["elements"] is JsonObject predElems &&
+                        arr[j] is JsonValue refIdVal &&
+                        refIdVal.TryGetValue(out string? refIdStr) &&
+                        !string.IsNullOrWhiteSpace(refIdStr) &&
+                        TryGetObjectPropertyExactOrFolded(predElems, refIdStr.Trim(), out string candKey, out JsonNode? candObj) &&
+                        candObj is JsonObject candJsonObj)
+                    {
+                        bool idMatches = string.Equals(token.Name, "id", StringComparison.OrdinalIgnoreCase) &&
+                                         string.Equals(candKey, token.Value!, StringComparison.OrdinalIgnoreCase);
+                        bool propMatches = !idMatches &&
+                                           TryGetObjectPropertyExactOrFolded(candJsonObj, token.Name!, out _, out JsonNode? candPropVal) &&
+                                           NodeScalarEquals(candPropVal, token.Value!);
+                        if (idMatches || propMatches)
+                        {
+                            foundIdx = j;
+                            matchedFlatKey = candKey;
+                            matchedFlatObj = candJsonObj;
+                            break;
+                        }
+                    }
                 }
 
                 if (foundIdx < 0)
@@ -2035,6 +2254,18 @@ public sealed partial class StudioWorkspaceEngine
                     target = null;
                     failureReason = $"No element in '{currentPath}' matched predicate [{token.Name}='{token.Value}'] (length={arr.Count}).";
                     return false;
+                }
+
+                if (matchedFlatKey is not null && matchedFlatObj is not null && root["elements"] is JsonObject flatOwner)
+                {
+                    parentObj = flatOwner;
+                    parentProp = matchedFlatKey;
+                    parentArr = arr;
+                    current = matchedFlatObj;
+                    currentPath.Clear().Append("$.elements.").Append(matchedFlatKey);
+                    lastValidPath = currentPath.ToString();
+                    lastValidNode = current;
+                    continue;
                 }
 
                 parentObj = null;

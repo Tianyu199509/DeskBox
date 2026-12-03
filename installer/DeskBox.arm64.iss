@@ -1,13 +1,13 @@
 ﻿; DeskBox ARM64 安装脚本
 ; 零售安装包由 scripts\build-stage-7c1-distribution.ps1 -Platform ARM64 产出（Full Native AOT 载荷）。
 ; 载荷必须由 ..\scripts\publish-aot-retail.ps1 -Platform ARM64 生成，
-; 以便同时生成 DeskBox.InstallManifest.txt。手动编译示例：
-; ISCC /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DMyAppReleaseDir=<publish 目录> DeskBox.arm64.iss
+; 以便同时生成 DeskBox.InstallManifest.txt。手动编译示例（产物未签名，仅限本机自测，不得分发）：
+; ISCC /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DDeskBoxAllowUnsignedOutput=1 /DMyAppReleaseDir=<publish 目录> DeskBox.arm64.iss
 
 #define MyAppName "DeskBox"
-#define MyAppVersion "1.6.2"
-#define MyAppVersionInfo "1.6.2.0"
-#define MyAppPublisher "朱天雨"
+#define MyAppVersion "1.6.3"
+#define MyAppVersionInfo "1.6.3.0"
+#define MyAppPublisher "Tianyu Zhu"
 #define MyAppExeName "DeskBox.exe"
 #define MyAppOutputBaseName "DeskBox_Setup"
 #define MyAppRuntimeArchitecture "ARM64"
@@ -24,6 +24,16 @@
 #endif
 #ifndef MyAppReleaseDir
 #define MyAppReleaseDir "..\artifacts\publish\DeskBox\arm64"
+#endif
+
+; 零售安装器必须签名。有意产出未签名产物的构建（CI 审计包、真编译本脚本的契约测试、
+; 本机自测）必须显式声明 /DDeskBoxAllowUnsignedOutput=1，其产物不得分发。
+; 发布走 scripts\build-stage-7c1-distribution.ps1 -Platform ARM64 -SignThumbprint 或
+; scripts\Repackage-SignedDirectInstaller.ps1，它们会传入 DeskBoxUseSignTool。
+#ifndef DeskBoxUseSignTool
+  #ifndef DeskBoxAllowUnsignedOutput
+    #error Compiling a retail installer without signing. Use /DDeskBoxUseSignTool=1 with /Sdeskboxsign for release builds (build-stage-7c1-distribution.ps1 -SignThumbprint or Repackage-SignedDirectInstaller.ps1), or /DDeskBoxAllowUnsignedOutput=1 for CI audit, contract-test and local-test builds whose output is never distributed.
+  #endif
 #endif
 
 [Setup]
@@ -64,7 +74,7 @@ UsePreviousPrivileges=yes
 CloseApplications=force
 ; The short-lived thumbnail proxy batches can outlive a killed host when a
 ; shell handler hangs, so Restart Manager must cover it as well.
-CloseApplicationsFilter={#MyAppExeName},DeskBox.Settings.exe,DeskBox.ThumbnailProxy.exe
+CloseApplicationsFilter={#MyAppExeName},DeskBox.Settings.exe,DeskBox.ThumbnailProxy.exe,DeskBox.UIAccess.exe,deskbox_shell_ext.dll
 RestartApplications=no
 SetupLogging=yes
 UninstallLogging=yes
@@ -111,6 +121,7 @@ Name: "arabic"; MessagesFile: "Languages\Arabic.isl"
 Name: "bengali"; MessagesFile: "Languages\Bengali.islu"
 Name: "russian"; MessagesFile: "Languages\Russian.isl"
 Name: "korean"; MessagesFile: "Languages\Korean.islu"
+Name: "turkish"; MessagesFile: "Languages\Turkish.isl"
 
 [Messages]
 #include "DeskBox.HindiBengaliMessages.iss"
@@ -255,6 +266,7 @@ brazilianportuguese.DependencyVerificationFailed=O ambiente de execução necess
 
 #include "DeskBox.NewLanguageCustomMessages.iss"
 #include "DeskBox.UninstallCustomMessages.iss"
+#include "DeskBox.MigrationCustomMessages.iss"
 #include "DeskBox.DependencyCustomMessages.iss"
 
 [Tasks]
@@ -330,6 +342,7 @@ begin
   else if ActiveLanguage = 'bengali' then Result := 'bn-BD'
   else if ActiveLanguage = 'russian' then Result := 'ru-RU'
   else if ActiveLanguage = 'korean' then Result := 'ko-KR'
+  else if ActiveLanguage = 'turkish' then Result := 'tr-TR'
   else if ActiveLanguage = 'chinesesimplified' then Result := 'zh-CN'
   else if ActiveLanguage = 'chinesetraditional' then Result := 'zh-TW'
   else Result := 'en-US';
@@ -346,4 +359,7 @@ begin
       'Software\DeskBox',
       'InstallLanguage',
       InstallLanguageCode(''));
+
+  if CurStep = ssPostInstall then
+    RestoreMigratedPerUserAutoStart(WizardDirValue);
 end;

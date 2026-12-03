@@ -54,6 +54,7 @@ internal static class TransientInputFocusGuard
 
         if (Win32Helper.GetForegroundWindow() != windowHandle)
         {
+            _ = DeskBox.Services.UIAccessRelayService.TryTransferForegroundIfHigherIntegrity(windowHandle);
             _ = Win32Helper.AllowSetForegroundWindow((uint)Environment.ProcessId);
             _ = Win32Helper.SetForegroundWindow(windowHandle);
             _ = SetActiveWindow(windowHandle);
@@ -120,6 +121,7 @@ internal static class TransientInputFocusGuard
 
     internal static IntPtr ResolveContentIslandChild(IntPtr windowHandle)
     {
+        IntPtr preferredBridgeFallback = IntPtr.Zero;
         IntPtr fallback = IntPtr.Zero;
         Span<char> classBuf = stackalloc char[96];
         Span<char> nestedBuf = stackalloc char[96];
@@ -148,16 +150,18 @@ internal static class TransientInputFocusGuard
                     }
                 }
 
-                return cur;
+                if (preferredBridgeFallback == IntPtr.Zero)
+                {
+                    preferredBridgeFallback = cur;
+                }
             }
-
-            if (fallback == IntPtr.Zero && !IsCompositionBackdropBridgeClass(className))
+            else if (fallback == IntPtr.Zero && !IsCompositionBackdropBridgeClass(className))
             {
                 fallback = cur;
             }
         }
 
-        return fallback;
+        return preferredBridgeFallback != IntPtr.Zero ? preferredBridgeFallback : fallback;
     }
 
     internal static bool IsInputSiteWindowClass(ReadOnlySpan<char> className) =>
@@ -204,6 +208,55 @@ internal static class TransientInputFocusGuard
         }
 
         return false;
+    }
+
+    public static bool IsVisualDescendantOf(DependencyObject? element, DependencyObject? ancestor)
+    {
+        if (element is null || ancestor is null)
+        {
+            return false;
+        }
+
+        for (DependencyObject? cur = element; cur is not null; cur = SafeGetParent(cur))
+        {
+            if (ReferenceEquals(cur, ancestor))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static void EnsureControlFocusIfOutsideScope(
+        FrameworkElement? scope,
+        Control? focusTarget)
+    {
+        if (scope is null ||
+            focusTarget is null ||
+            !scope.IsLoaded ||
+            !focusTarget.IsLoaded ||
+            scope.XamlRoot is not { } xamlRoot ||
+            !DeskBox.Views.WidgetWindowBase.IsOwnerWindowKeyboardFocused(scope))
+        {
+            return;
+        }
+
+        try
+        {
+            DependencyObject? focused =
+                Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+            if (focused is not null && IsVisualDescendantOf(focused, scope))
+            {
+                return;
+            }
+        }
+        catch
+        {
+            return;
+        }
+
+        focusTarget.Focus(FocusState.Programmatic);
     }
 
     public static bool IsHostingShellEditingTitle(DependencyObject? source)

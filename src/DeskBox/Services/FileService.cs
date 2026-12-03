@@ -86,7 +86,9 @@ public sealed partial class FileService
         DateTime? CreatedAt,
         DateTime? LastModified,
         int? FolderItemCount,
-        bool IsFiltered = false);
+        bool IsFiltered = false,
+        long LastWriteTimeUtcTicks = 0,
+        bool IsCloudUnhydrated = false);
 
     /// <summary>
     /// A source file that a directory move copied to the destination, with
@@ -521,7 +523,10 @@ public sealed partial class FileService
                         entry.CreationTimeUtc.LocalDateTime,
                         entry.LastWriteTimeUtc.LocalDateTime,
                         null,
-                        isFiltered);
+                        isFiltered,
+                        LastWriteTimeUtcTicks: isFolder ? 0 : entry.LastWriteTimeUtc.UtcTicks,
+                        IsCloudUnhydrated: !isFolder &&
+                            DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)entry.Attributes));
                 },
                 new EnumerationOptions
                 {
@@ -808,6 +813,8 @@ public sealed partial class FileService
             FileSize = entry.FileSize ?? 0,
             CreatedAt = entry.CreatedAt ?? default,
             LastModified = entry.LastModified ?? default,
+            LastWriteTimeUtcTicks = entry.LastWriteTimeUtcTicks,
+            IsCloudUnhydrated = entry.IsCloudUnhydrated,
             FolderItemCount = entry.FolderItemCount ?? 0,
             IsFolderItemCountLoaded = !entry.IsFolder || entry.FolderItemCount.HasValue,
             TargetPath = entry.IsShortcut ? string.Empty : entry.Path
@@ -820,10 +827,13 @@ public sealed partial class FileService
 
         if (loadIcon)
         {
-            item.Icon = await GetIconAsync(
+            IconHelper.ResolvedWidgetIconResult resolvedIcon = await GetIconDetailedAsync(
                 entry.Path,
                 hideShortcutArrowOverlay,
                 showImageFilesAsIcons);
+            item.Icon = resolvedIcon.Icon;
+            item.IsSharedTypeIcon = resolvedIcon.IsSharedTypeIcon;
+            item.IsProvisionalIcon = false;
             if (item.Icon is not null)
             {
                 item.HydratedIconFileSize = item.FileSize;
@@ -927,6 +937,8 @@ public sealed partial class FileService
         DateTime? createdAt = null;
         DateTime? lastModified = null;
         int? folderItemCount = null;
+        long lastWriteTimeUtcTicks = 0;
+        bool isCloudUnhydrated = false;
 
         if (!isFolder && File.Exists(path))
         {
@@ -936,6 +948,9 @@ public sealed partial class FileService
                 fileSize = fileInfo.Length;
                 createdAt = fileInfo.CreationTime;
                 lastModified = fileInfo.LastWriteTime;
+                lastWriteTimeUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
+                isCloudUnhydrated = DriveMediaInterop.HasUnhydratedCloudFileAttributes(
+                    (uint)fileInfo.Attributes);
             }
             catch
             {
@@ -969,7 +984,9 @@ public sealed partial class FileService
             fileSize,
             createdAt,
             lastModified,
-            folderItemCount);
+            folderItemCount,
+            LastWriteTimeUtcTicks: lastWriteTimeUtcTicks,
+            IsCloudUnhydrated: isCloudUnhydrated);
     }
 
     public static string GetDisplayName(
@@ -991,58 +1008,6 @@ public sealed partial class FileService
         return string.IsNullOrWhiteSpace(nameWithoutExtension)
             ? Path.GetFileName(path)
             : nameWithoutExtension;
-    }
-
-    public async Task<BitmapImage?> GetIconAsync(
-        string path,
-        bool hideShortcutArrowOverlay = false,
-        bool showImageFilesAsIcons = false,
-        int decodePixelWidth = 0)
-    {
-        // Traversal resolution touches the disk once per path segment
-        // (junction/reparse correctness for mapped folders). Hydration
-        // batches call this synchronously up to the first await, so the
-        // resolution used to run on the UI thread — a network round trip
-        // per segment on UNC volumes. Keep it on the thread pool.
-        string iconPath = await Task.Run(() =>
-        {
-            if (!ShortcutHelper.IsShortcutPath(path) &&
-                TryResolveExistingPathForTraversal(path, out string resolvedPath))
-            {
-                return resolvedPath;
-            }
-
-            return path;
-        }).ConfigureAwait(false);
-
-        return await IconHelper.GetIconAsync(
-            iconPath,
-            hideShortcutArrowOverlay,
-            showImageFilesAsIcons,
-            decodePixelWidth).ConfigureAwait(false);
-    }
-
-    public void ClearIconCache(
-        string path,
-        bool hideShortcutArrowOverlay = false,
-        bool showImageFilesAsIcons = false,
-        bool resetTransientFailures = true)
-    {
-        IconHelper.ClearIconCache(
-            path,
-            hideShortcutArrowOverlay,
-            showImageFilesAsIcons,
-            resetTransientFailures);
-        if (!ShortcutHelper.IsShortcutPath(path) &&
-            TryResolveExistingPathForTraversal(path, out string resolvedPath) &&
-            !string.Equals(path, resolvedPath, StringComparison.OrdinalIgnoreCase))
-        {
-            IconHelper.ClearIconCache(
-                resolvedPath,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons,
-                resetTransientFailures);
-        }
     }
 
     /// <summary>
@@ -1652,33 +1617,31 @@ public sealed partial class FileService
 
             if (useShellProgress && onItemError is null)
             {
-                // Interactive imports use the modern Windows Shell operation on a
-                // dedicated STA thread with the 45 s inactivity watchdog. It owns
-                // enumeration, conflicts, errors, cancellation and the native
-                // progress window for both copy and move operations, on every
-                // build channel and volume relationship. The legacy
-                // SHFileOperation bridge for AOT same-volume moves was retired
-                // (2026-10-13): it ran on an unpumped MTA thread-pool thread with
-                // no watchdog, which could hang a same-volume paste forever.
-                // User-cancelled shell transfers surface as
-                // FileTransferCanceledException carrying the completed set —
-                // callers turn that into the same partial-count feedback the
-                // legacy silent return used to produce. A caller that asked for
-                // per-item error decisions must stay on the managed engine —
-                // Shell transfers cannot surface them.
-                leaseOwnedByShellWorker = true;
-                return await ExecuteModernShellTransferPlanAsync(
-                    operations,
-                    move,
-                    ownerWindowHandle,
-                    progress,
-                    cancellationToken,
-                    showElevationPrompt: ownerWindowHandle != IntPtr.Zero,
-                    activeSessionLease: transferSession);
+                // Keep Shell UI for conflicts, directories, cloud placeholders, locked
+                // files, or ACL-protected sources like Public Desktop (#138); route
+                // clean writable regular files/shortcuts to the managed engine (#1443).
+                bool bypassShell = ownerWindowHandle != IntPtr.Zero &&
+                    await Task.Run(
+                        () => CanBypassShellForInteractiveTransfer(operations, move, cancellationToken),
+                        cancellationToken);
+                if (!bypassShell)
+                {
+                    leaseOwnedByShellWorker = true;
+                    return await ExecuteModernShellTransferPlanAsync(
+                        operations,
+                        move,
+                        ownerWindowHandle,
+                        progress,
+                        cancellationToken,
+                        showElevationPrompt: ownerWindowHandle != IntPtr.Zero,
+                        activeSessionLease: transferSession);
+                }
+
+                App.Log($"[FileTransfer] Interactive fast-path routed to managed engine count={operations.Count} move={move}");
             }
 
-            if (progress is not null || cancellationToken.CanBeCanceled ||
-                onItemError is not null)
+            if (useShellProgress || progress is not null ||
+                cancellationToken.CanBeCanceled || onItemError is not null)
             {
                 // Keep synchronous filesystem probes, partial-file cleanup and
                 // rollback off the caller's synchronization context. In the UI the

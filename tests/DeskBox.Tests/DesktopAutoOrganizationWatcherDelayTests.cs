@@ -48,8 +48,10 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
 
         var interval = TimeSpan.FromSeconds(delaySeconds);
         await WaitUntilAsync(() => harness.RequestedDelays.Any(d => d >= interval));
+        // Let any synchronous OS FileSystemWatcher Changed follow-up settle at T0 before advancing virtual clock.
+        await Task.Delay(80);
         harness.Clock.Advance(interval - TimeSpan.FromSeconds(1));
-        await Task.Delay(300);
+        await Task.Delay(120);
         Assert.True(File.Exists(desktopFile));
 
         harness.Clock.Advance(TimeSpan.FromSeconds(30));
@@ -259,7 +261,7 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
                 (delay, cancellationToken) =>
                 {
                     requestedDelays.Enqueue(delay);
-                    return Task.Delay(1, cancellationToken);
+                    return clock.WaitAsync(delay, cancellationToken);
                 },
                 isDesktopRenameActive);
             watcher.ItemOrganized += completed.Enqueue;
@@ -280,6 +282,7 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
     private sealed class ManualClock
     {
         private readonly object _gate = new();
+        private readonly List<(DateTimeOffset DueTime, TaskCompletionSource<bool> Tcs)> _waiters = [];
         private DateTimeOffset _now;
 
         public ManualClock(DateTimeOffset start)
@@ -298,11 +301,62 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
             }
         }
 
+        public Task WaitAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled(cancellationToken);
+            }
+
+            if (delay <= TimeSpan.Zero)
+            {
+                return Task.CompletedTask;
+            }
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                DateTimeOffset due = _now + delay;
+                if (_now >= due)
+                {
+                    return Task.CompletedTask;
+                }
+
+                _waiters.Add((due, tcs));
+            }
+
+            CancellationTokenRegistration reg = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+            _ = tcs.Task.ContinueWith(static (_, state) => ((CancellationTokenRegistration)state!).Dispose(), reg,
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return tcs.Task;
+        }
+
         public void Advance(TimeSpan span)
         {
+            List<TaskCompletionSource<bool>>? ready = null;
             lock (_gate)
             {
                 _now += span;
+                for (int i = _waiters.Count - 1; i >= 0; i--)
+                {
+                    if (_waiters[i].DueTime <= _now || _waiters[i].Tcs.Task.IsCompleted)
+                    {
+                        if (!_waiters[i].Tcs.Task.IsCompleted)
+                        {
+                            ready ??= [];
+                            ready.Add(_waiters[i].Tcs);
+                        }
+                        _waiters.RemoveAt(i);
+                    }
+                }
+            }
+
+            if (ready is not null)
+            {
+                foreach (TaskCompletionSource<bool> tcs in ready)
+                {
+                    tcs.TrySetResult(true);
+                }
             }
         }
     }

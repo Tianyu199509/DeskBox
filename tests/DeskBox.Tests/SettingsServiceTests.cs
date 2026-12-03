@@ -202,7 +202,7 @@ public sealed class SettingsServiceTests : IDisposable
 
         Assert.Equal(SettingsLoadRecoveryState.Primary, service.LastLoadRecoveryState);
         Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, service.Settings.SchemaVersion);
-        Assert.Equal(19, service.Settings.SchemaVersion);
+        Assert.Equal(21, service.Settings.SchemaVersion);
 
         // Widgets survive the chain (and the layout-store adoption): both
         // instances keep their identity, kind, and legacy geometry — the 5→6
@@ -263,7 +263,7 @@ public sealed class SettingsServiceTests : IDisposable
         // The migrated profile is persisted back at the current schema.
         using JsonDocument persisted = JsonDocument.Parse(
             await File.ReadAllTextAsync(settingsPath));
-        Assert.Equal(19, persisted.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, persisted.RootElement.GetProperty("schemaVersion").GetInt32());
         Assert.True(persisted.RootElement.GetProperty("fileStacksEnabled").GetBoolean());
         Assert.False(persisted.RootElement.GetProperty("fileStackAutoStacking").GetBoolean());
 
@@ -272,7 +272,7 @@ public sealed class SettingsServiceTests : IDisposable
         var reloaded = new SettingsService(_settingsRoot);
         await reloaded.LoadAsync();
         Assert.Equal(SettingsLoadRecoveryState.Primary, reloaded.LastLoadRecoveryState);
-        Assert.Equal(19, reloaded.Settings.SchemaVersion);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, reloaded.Settings.SchemaVersion);
         Assert.True(reloaded.Settings.FileStacksEnabled);
         Assert.False(reloaded.Settings.FileStackAutoStacking);
         Assert.Equal(2, reloaded.Settings.Widgets.Count);
@@ -1398,6 +1398,7 @@ public sealed class SettingsServiceTests : IDisposable
             GlobalHotkeyModifiers = (int)HotkeyModifierKeys.Control,
             GlobalHotkeyKey = (int)Windows.System.VirtualKey.A,
             ShowFileItemPathTooltips = false,
+            ShowFileWidgetScrollBar = false,
             WidgetHoverButtonActions = SettingsService.WidgetHoverActionAdd
         };
 
@@ -1484,6 +1485,7 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(newUserDefaults.GlobalHotkeyModifiers, restoredDefaults.GlobalHotkeyModifiers);
         Assert.Equal(newUserDefaults.GlobalHotkeyKey, restoredDefaults.GlobalHotkeyKey);
         Assert.Equal(newUserDefaults.ShowFileItemPathTooltips, restoredDefaults.ShowFileItemPathTooltips);
+        Assert.Equal(newUserDefaults.ShowFileWidgetScrollBar, restoredDefaults.ShowFileWidgetScrollBar);
         Assert.Equal(SettingsService.DefaultWidgetHoverButtonActions, newUserDefaults.WidgetHoverButtonActions);
         Assert.Equal(newUserDefaults.WidgetHoverButtonActions, restoredDefaults.WidgetHoverButtonActions);
         Assert.Equal(SettingsService.WeatherSkinStandard, newUserDefaults.WeatherSkin);

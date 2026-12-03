@@ -486,6 +486,10 @@ public sealed partial class ThemedMenuAcrylicBackdrop : SystemBackdrop
                     if (_ownedBridges.Contains(hwnd))
                     {
                         Win32Helper.SetWindowTheme(hwnd, isDark);
+                        if (Services.DragDropPermissionService.IsCurrentProcessElevatedCached())
+                        {
+                            Win32Helper.AllowMouseWheelMessagesForWindowTree(hwnd);
+                        }
                     }
                 }
             }

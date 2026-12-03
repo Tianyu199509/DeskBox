@@ -3,6 +3,8 @@ members = [
     "deskbox-native",
     "deskbox-audio-session-fixture",
     "deskbox-thumbnail-proxy",
+    "deskbox-shell-ext",
+    "deskbox-uiaccess",
 ]
 resolver = "3"
 

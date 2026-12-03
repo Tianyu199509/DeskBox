@@ -124,27 +124,70 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
     protected override bool IsCompactExpansionWarmupContentReady =>
         _contentHost.CurrentContent is not null;
 
+    private bool DoesWindowOwnActiveInlineInput()
+    {
+        if (HWnd == IntPtr.Zero || IsClosing)
+        {
+            return false;
+        }
+
+        IntPtr fg = Win32Helper.GetForegroundWindow();
+        if (fg == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        return fg == HWnd ||
+               WidgetEditorPopoverWindow.IsPopoverOwnedBy(fg, HWnd) ||
+               TransientInputFocusGuard.IsWindowsTextInputExperienceWindow(fg) ||
+               TransientInputFocusGuard.IsCurrentProcessPopupBridge(fg);
+    }
+
     protected override bool HasBlockingFlyoutOpen() =>
         base.HasBlockingFlyoutOpen() ||
         CurrentContent is FileWidgetContentAdapter
         {
             IsStackPopoverBlockingSurfaceOpen: true
         } ||
-        CurrentContent is FileWidgetContentAdapter
+        (CurrentContent is FileWidgetContentAdapter
         {
             HasActiveInlineRename: true
-        } ||
+        } && DoesWindowOwnActiveInlineInput()) ||
         CurrentContent is FileWidgetContentAdapter
         {
             HasActiveSystemContextMenu: true
         } ||
-        CurrentContent is TodoWidgetContentAdapter
+        CurrentContent is FileWidgetContentAdapter
+        {
+            HasActiveInternalPointerInteraction: true
+        } ||
+        (CurrentContent is TodoWidgetContentAdapter
         {
             HasActiveInlineEdit: true
+        } && DoesWindowOwnActiveInlineInput()) ||
+        (CurrentContent is TodoWidgetContentAdapter
+        {
+            HasActiveInlineOverlay: true
+        } && DoesWindowOwnActiveInlineInput()) ||
+        CurrentContent is TodoWidgetContentAdapter
+        {
+            HasActiveReorderDrag: true
         } ||
         CurrentContent is TodoWidgetContentAdapter
         {
+            HasActiveInternalPointerInteraction: true
+        } ||
+        CurrentContent is QuickCaptureWidgetContentAdapter
+        {
+            HasActiveReorderDrag: true
+        } ||
+        (CurrentContent is QuickCaptureWidgetContentAdapter
+        {
             HasActiveInlineOverlay: true
+        } && DoesWindowOwnActiveInlineInput()) ||
+        CurrentContent is MusicWidgetContentAdapter
+        {
+            HasActiveInternalPointerInteraction: true
         } ||
         CurrentContent is CustomWidgetContentAdapter
         {
@@ -165,26 +208,31 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         CurrentContent is TodoWidgetContentAdapter
         {
             HasActiveInlineOverlay: true
+        } ||
+        CurrentContent is QuickCaptureWidgetContentAdapter
+        {
+            HasActiveInlineOverlay: true
         };
+
+    private string _activeManualResizeDirection = string.Empty;
 
     protected override void OnCompactBoundsTransitionActiveChanged(bool isActive)
     {
         CurrentContent?.OnCompactBoundsTransitionActiveChanged(isActive);
+        if (!isActive &&
+            !IsCompactBoundsStateActive &&
+            CurrentContent is CustomWidgetContentAdapter customAdapter &&
+            customAdapter.ViewModel.Manifest.AutoSize.IsHeightAuto &&
+            !customAdapter.ViewModel.IsAutoSizeHeightPaused)
+        {
+            ScheduleCustomWidgetWindowResize(new CustomWidgetWindowResizeRequest(
+                FitHeightToContent: true,
+                IsDeclarativeAutoSizePass: true));
+        }
     }
 
     protected override SizeInt32 GetPhysicalMinimumWindowSize(int x, int y, int width, int height)
     {
-        if (CurrentContent is CustomWidgetContentAdapter customAdapter &&
-            customAdapter.ViewModel.Manifest.MinSize is { Width: > 0, Height: > 0 } minSize)
-        {
-            double minW = Math.Clamp(minSize.Width, SettingsService.MinWidgetWidth, 640);
-            double minH = Math.Clamp(minSize.Height, SettingsService.MinWidgetHeight, 640);
-            return WidgetPositioningService.GetPhysicalMinimumSizeForBounds(
-                new RectInt32(x, y, Math.Max(1, width), Math.Max(1, height)),
-                minW,
-                minH);
-        }
-
         if (Config.WidgetKind == WidgetKind.Search)
         {
             return WidgetPositioningService.GetPhysicalMinimumSizeForBounds(
@@ -198,6 +246,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
 
     protected override void OnResizeStart()
     {
+        _activeManualResizeDirection = ResizeDirection ?? string.Empty;
         if (CurrentContent is IWidgetInteractiveResizeContent resizeContent)
         {
             double titleHeight = Math.Max(0, ContentWidgetShell.ActualTitleBarHeight);
@@ -382,13 +431,24 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
 
         string summary = string.Join(" · ", summaryParts);
         bool hasText = !string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(summary);
+        bool hasShellCustomBackground = WidgetBackgroundCustomization.HasCustomBackground(_config);
         ImageSource? backgroundImage = viewModel.HasVisibleCurrentImage &&
+            !hasShellCustomBackground &&
             Visible &&
             (IsWidgetCollapsed || IsCompactTransitionActive)
 
             ? glance.GetCompactBackgroundImage(
                 ResolveGlanceCompactBackgroundDecodeWidth())
             : null;
+        double compactLogicalWidth = UsesAlignedCompactWidth()
+            ? Config.Width
+            : Config.CompactWidth ?? WidgetCompactBoundsCalculator.SummaryWidth;
+        bool? useLightForeground = viewModel.ResolveCompactUseLightForeground(
+            isHostDarkTheme: RootGrid.ActualTheme == ElementTheme.Dark,
+            hasShellCustomBackground: hasShellCustomBackground,
+            hasCompactBackgroundImage: backgroundImage is not null,
+            viewportWidth: Math.Max(120, compactLogicalWidth),
+            viewportHeight: 48);
         return new WidgetCompactPresentation(
             title,
             summary,
@@ -404,7 +464,13 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
                 viewModel.DateText,
                 viewModel.WeekdayText,
                 viewModel.TraditionalCalendarTitle,
-                viewModel.CurrentImagePath),
+                viewModel.CurrentImagePath,
+                viewModel.TextColorMode,
+                viewModel.HasExplicitWidgetForeground,
+                WidgetForegroundSettings.ResolveMode(Config, SettingsService.Settings),
+                useLightForeground,
+                viewModel.CompactForegroundRevision),
+            UseLightForeground: useLightForeground,
             FullBleedOverlayOpacity: hasText ? viewModel.ReadabilityStrengthOpacity : 0,
             UseUniformFullBleedOverlay: true,
             FullBleedBackgroundOpacity: viewModel.BackgroundImageOpacity);
@@ -765,7 +831,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         if (persist)
         {
             SettingsService.UpdateWidget(_config, notifySubscribers: false);
-            SettingsService.SaveDebounced();
+            SettingsService.SaveDebounced(notifySubscribers: false);
             SynchronizeWidgetGroupLayout();
         }
     }
@@ -981,8 +1047,24 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         _contentHost.ApplyAppearance(invalidate: invalidateContent);
     }
 
-    protected override void OnWidgetForegroundChanged() =>
+    protected override void OnRootElementThemeChanged()
+    {
+        base.OnRootElementThemeChanged();
+        QueueCompactPresentationRefresh();
+    }
+
+    protected override void OnWidgetForegroundChanged()
+    {
+        if (CurrentContent is GlanceWidgetContentAdapter glanceAdapter &&
+            WidgetForegroundSettings.GetModeOverride(Config) is not null &&
+            glanceAdapter.ViewModel.TextColorMode is GlanceTextColorMode.Light or GlanceTextColorMode.Dark)
+        {
+            _ = glanceAdapter.ViewModel.SetTextColorModeAsync(GlanceTextColorMode.FollowWidget);
+        }
+
         _contentHost.ApplyAppearance(invalidate: true);
+        QueueCompactPresentationRefresh();
+    }
 
     private bool _prepareAsSingleWidgetLifecycle;
 
@@ -1289,6 +1371,7 @@ IsHideAnimationRunning = true;
 
         HoldTemporaryTopMost();
         base.Activate();
+        _ = DeskBox.Services.UIAccessRelayService.TryTransferForegroundIfHigherIntegrity(HWnd);
         Win32Helper.SetForegroundWindow(HWnd);
         RootGrid.Focus(FocusState.Programmatic);
         _contentHost.OnActivated();
@@ -1652,6 +1735,9 @@ IsHideAnimationRunning = true;
                 nameof(GlanceWidgetViewModel.HasVisibleCurrentImage) or
                 nameof(GlanceWidgetViewModel.ReadabilityStrengthOpacity) or
                 nameof(GlanceWidgetViewModel.ReadabilityOpacity) or
+                nameof(GlanceWidgetViewModel.TextColorMode) or
+                nameof(GlanceWidgetViewModel.CompactForegroundRevision) or
+                nameof(GlanceWidgetViewModel.AppearanceRevision) or
                 nameof(GlanceWidgetViewModel.ShowTime) or
                 nameof(GlanceWidgetViewModel.ShowDate) or
                 nameof(GlanceWidgetViewModel.ShowWeekday),
@@ -1811,6 +1897,20 @@ IsHideAnimationRunning = true;
         ApplySettingsChanged(appearanceOnly);
     }
 
+    internal bool IsTitleEditorActive =>
+        _isCommittingTitleRename || ContentWidgetShell.TitleEditorContent is not null;
+
+    internal void RefreshTitlePresentation()
+    {
+        _titleViewModel.RefreshDisplayName();
+        if (CurrentContent is Controls.WidgetContents.FileWidgetContentAdapter fileContent)
+        {
+            ContentWidgetShell.TitleIconKind = fileContent.ViewModel.TitleIconKind;
+        }
+
+        ApplyCustomTitleIconAndGroupIdentity();
+    }
+
     private void ApplySettingsChanged(bool appearanceOnly)
     {
         if (appearanceOnly)
@@ -1825,6 +1925,7 @@ IsHideAnimationRunning = true;
         _titleViewModel.RefreshDisplayName();
         _titleViewModel.RefreshMetrics();
         ApplyAppearancePreview();
+        TrimDetachedInactiveGroupContentViewsForVisibleIdle();
     }
 
     // ── Drag handlers (delegate to base) ───────────────────────

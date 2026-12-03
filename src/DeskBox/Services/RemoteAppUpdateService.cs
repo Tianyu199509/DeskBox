@@ -10,11 +10,12 @@ namespace DeskBox.Services;
 /// DownloadProgressChanged events carry the same ticks the view models
 /// already subscribe to.
 /// </summary>
-public sealed class RemoteAppUpdateService : IAppUpdateService
+public sealed class RemoteAppUpdateService : IAppUpdateService, IDisposable
 {
     private readonly SettingsIpcClient _client;
     private readonly bool _useInProcessStoreService;
     private IAppUpdateService? _storeUpdateService;
+    private bool _disposed;
 
     private SettingsIpcUpdateState? _cachedState;
 
@@ -26,7 +27,7 @@ public sealed class RemoteAppUpdateService : IAppUpdateService
         _useInProcessStoreService =
             inProcessStoreUpdate is not null ||
             AppDistributionService.Current.IsMicrosoftStore ||
-            AppDistributionService.Current.IsPackaged;
+            AppDistributionService.Current.IsStorePackageIdentity;
         if (inProcessStoreUpdate is not null)
         {
             _storeUpdateService = AttachStoreService(inProcessStoreUpdate);
@@ -44,10 +45,33 @@ public sealed class RemoteAppUpdateService : IAppUpdateService
 
     private IAppUpdateService AttachStoreService(IAppUpdateService service)
     {
-        service.CheckCompleted += result => CheckCompleted?.Invoke(result);
-        service.DownloadProgressChanged += progress => DownloadProgressChanged?.Invoke(progress);
-        service.DownloadCompleted += result => DownloadCompleted?.Invoke(result);
+        service.CheckCompleted += OnStoreCheckCompleted;
+        service.DownloadProgressChanged += OnStoreDownloadProgressChanged;
+        service.DownloadCompleted += OnStoreDownloadCompleted;
         return service;
+    }
+
+    private void OnStoreCheckCompleted(AppUpdateCheckResult result) => CheckCompleted?.Invoke(result);
+
+    private void OnStoreDownloadProgressChanged(AppUpdateDownloadProgress progress) => DownloadProgressChanged?.Invoke(progress);
+
+    private void OnStoreDownloadCompleted(AppUpdateDownloadResult result) => DownloadCompleted?.Invoke(result);
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _client.EventReceived -= OnEventReceived;
+        if (_storeUpdateService is { } storeService)
+        {
+            storeService.CheckCompleted -= OnStoreCheckCompleted;
+            storeService.DownloadProgressChanged -= OnStoreDownloadProgressChanged;
+            storeService.DownloadCompleted -= OnStoreDownloadCompleted;
+        }
     }
 
     private async Task PrimeStateAsync()
@@ -230,6 +254,7 @@ public sealed class RemoteAppUpdateService : IAppUpdateService
             SettingsIpcPayload.Encode(
                 new SettingsIpcStartInstaller(installerPath, silent, appCultureName),
                 SettingsIpcJsonContext.Default.SettingsIpcStartInstaller));
+        _cachedState = null;
         if (!ok ||
             SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppUpdateInstallResult)
                 is not { } result)

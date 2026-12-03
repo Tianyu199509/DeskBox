@@ -510,7 +510,7 @@ public static class WidgetFileStackSettings
     {
         string oldRoot = NormalizeRootPath(oldRootPath);
         string newRoot = NormalizeRootPath(newRootPath);
-        if (string.Equals(oldRoot, newRoot, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(oldRoot, newRoot, StringComparison.Ordinal))
         {
             return false;
         }
@@ -582,7 +582,7 @@ public static class WidgetFileStackSettings
             rebasedAddedAt[RebasePath(path, oldRoot, newRoot)] = addedAt;
         }
 
-        bool membersChanged = !StringListMapsEqual(
+        bool membersChanged = !StringListMapsEqualOrdinal(
             currentMembers,
             rebasedMembers);
         bool orderChanged = !currentOrder.SequenceEqual(
@@ -598,8 +598,8 @@ public static class WidgetFileStackSettings
         bool subfolderItemOrdersChanged = !FolderScopedStringListMapsEqual(
             currentSubfolderItemOrders,
             rebasedSubfolderItemOrders,
-            StringComparer.OrdinalIgnoreCase);
-        bool addedAtChanged = !StringDateMapsEqual(
+            StringComparer.Ordinal);
+        bool addedAtChanged = !StringDateMapsEqualOrdinal(
             currentAddedAt,
             rebasedAddedAt);
         if (!membersChanged &&
@@ -1026,7 +1026,7 @@ public static class WidgetFileStackSettings
         Path.GetFullPath(path)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-    private static bool StringListMapsEqual(
+    private static bool StringListMapsEqualOrdinal(
         IReadOnlyDictionary<string, List<string>> left,
         IReadOnlyDictionary<string, List<string>> right)
     {
@@ -1037,10 +1037,10 @@ public static class WidgetFileStackSettings
 
         return left.All(entry =>
             right.TryGetValue(entry.Key, out List<string>? values) &&
-            entry.Value.SequenceEqual(values, StringComparer.OrdinalIgnoreCase));
+            entry.Value.SequenceEqual(values, StringComparer.Ordinal));
     }
 
-    private static bool StringDateMapsEqual(
+    private static bool StringDateMapsEqualOrdinal(
         IReadOnlyDictionary<string, DateTimeOffset> left,
         IReadOnlyDictionary<string, DateTimeOffset> right)
     {
@@ -1049,7 +1049,9 @@ public static class WidgetFileStackSettings
             return false;
         }
 
+        var rightKeysOrdinal = right.Keys.ToHashSet(StringComparer.Ordinal);
         return left.All(entry =>
+            rightKeysOrdinal.Contains(entry.Key) &&
             right.TryGetValue(entry.Key, out DateTimeOffset value) &&
             value == entry.Value);
     }

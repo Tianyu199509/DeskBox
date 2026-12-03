@@ -332,6 +332,7 @@ public partial class App
         }
 
         var clickPoint = new DrawingPoint(cursor.X, cursor.Y);
+        PrefetchHotModulesOnCommittedWake();
         // Tray notifications run inside NativeTrayIconHost's WndProc.
         // Building or showing the menu there re-enters win32k from a message
         // callback (the drag-freeze family), so capture the click anchor now
@@ -403,7 +404,8 @@ public partial class App
                         {
                             SafeFireAndForget(invoked.Action, $"tray-menu-{invoked.CommandId}");
                         }
-                    }))
+                    },
+                    LocalizationService?.CurrentCultureName))
             {
                 return;
             }
@@ -827,6 +829,8 @@ public partial class App
             return;
         }
 
+        PrefetchHotModulesOnCommittedWake();
+
         // The left-click notification runs inside NativeTrayIconHost's WndProc;
         // the toggle preamble (cancel animations, per-window restores) must not
         // run on that callback frame. One yield leaves the frame before any
@@ -1070,9 +1074,14 @@ public partial class App
 
         Log($"[WidgetMapping] outcome=conflict kind={kindToken} relation={relationToken}");
 
+        bool canRestoreManagedWidget =
+            conflict.Kind == FileWidgetPathConflictKind.ManagedStorageRoot &&
+            relation == FileWidgetPathRelation.CandidateInsideOther &&
+            widgetManager.CanAdoptUnclaimedManagedSubfolder(folderPath);
+
         FolderMappingConflictWindow window = ShowFolderMappingConflictWindow(
             body,
-            FolderMappingConflictWindow.PlanButtons(conflict.Kind, relation));
+            FolderMappingConflictWindow.PlanButtons(conflict.Kind, relation, canRestoreManagedWidget));
         switch (await window.Completion)
         {
             case FolderMappingConflictResult.OpenWidget when conflictingWidgetId is not null:
@@ -1083,6 +1092,18 @@ public partial class App
                 catch (Exception ex)
                 {
                     Log($"[WidgetMapping] Could not reveal the conflicting widget: {ex.Message}");
+                }
+
+                return false;
+
+            case FolderMappingConflictResult.RestoreManagedWidget:
+                try
+                {
+                    await widgetManager.AdoptUnclaimedManagedSubfolderAsync(folderPath);
+                }
+                catch (Exception ex)
+                {
+                    ShowFolderMappingFailure(ex.Message);
                 }
 
                 return false;
@@ -1360,7 +1381,8 @@ public partial class App
             : IsDarkThemeActive();
         TrayContextMenuWindow.WarmUpIfNeeded(
             EnsureXamlLoopLifelineIfNoOtherWindows,
-            isDarkMenuTheme);
+            isDarkMenuTheme,
+            LocalizationService?.CurrentCultureName);
     }
 
     public void UpdateTrayIcon()

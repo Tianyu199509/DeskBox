@@ -5,6 +5,7 @@
 
 #define DESKBOX_NATIVE_ABI_VERSION 2u
 #define DESKBOX_EXPLORER_SHELL_LAUNCH_STRUCT_VERSION_1 1u
+#define DESKBOX_INPUT_HOOK_STRUCT_VERSION_1 1u
 #define DESKBOX_QUICK_ACCESS_STRUCT_VERSION_1 1u
 #define DESKBOX_RECYCLE_BIN_STRUCT_VERSION_1 1u
 #define DESKBOX_MUSIC_VOLUME_STRUCT_VERSION_1 1u
@@ -20,6 +21,7 @@
 #define DESKBOX_NATIVE_CAPABILITY_EXPLORER_SHELL_LAUNCH_V1 (1ull << 6)
 #define DESKBOX_NATIVE_CAPABILITY_QUICK_ACCESS_V1 (1ull << 7)
 #define DESKBOX_NATIVE_CAPABILITY_RECYCLE_BIN_V1 (1ull << 8)
+#define DESKBOX_NATIVE_CAPABILITY_INPUT_HOOK_V1 (1ull << 9)
 #define DESKBOX_NATIVE_CAPABILITIES_STAGE_3C2 \
     (DESKBOX_NATIVE_CAPABILITY_SHORTCUT_READ_STORED_RAW_V2 | \
      DESKBOX_NATIVE_CAPABILITY_SHORTCUT_READ_EFFECTIVE_DIAGNOSTIC_V2 | \
@@ -38,7 +40,10 @@
 #define DESKBOX_NATIVE_CAPABILITIES_STAGE_5B4C1B1 \
     (DESKBOX_NATIVE_CAPABILITIES_STAGE_4D4B | \
      DESKBOX_NATIVE_CAPABILITY_RECYCLE_BIN_V1)
-#define DESKBOX_NATIVE_CAPABILITIES DESKBOX_NATIVE_CAPABILITIES_STAGE_5B4C1B1
+#define DESKBOX_NATIVE_CAPABILITIES_STAGE_5C \
+    (DESKBOX_NATIVE_CAPABILITIES_STAGE_5B4C1B1 | \
+     DESKBOX_NATIVE_CAPABILITY_INPUT_HOOK_V1)
+#define DESKBOX_NATIVE_CAPABILITIES DESKBOX_NATIVE_CAPABILITIES_STAGE_5C
 
 #define DESKBOX_NATIVE_STATUS_OK 0u
 #define DESKBOX_NATIVE_STATUS_INVALID_ARGUMENT 1u
@@ -134,6 +139,11 @@
 #define DESKBOX_RECYCLE_BIN_PHASE_PROPERTY (1u << 6)
 #define DESKBOX_RECYCLE_BIN_PHASE_INVOKE (1u << 7)
 
+#define DESKBOX_INPUT_HOOK_OPERATION_START_MOUSE_LL 1u
+#define DESKBOX_INPUT_HOOK_OPERATION_STOP_MOUSE_LL 2u
+#define DESKBOX_INPUT_HOOK_OPERATION_QUERY_AND_DRAIN_MOUSE_LL 3u
+#define DESKBOX_INPUT_HOOK_MAX_SAMPLE_CAPACITY 32u
+
 #define DESKBOX_SHORTCUT_DEFAULT_RESOLVE_TIMEOUT_MS 3000u
 #define DESKBOX_SHORTCUT_MAX_RESOLVE_TIMEOUT_MS 65535u
 #define DESKBOX_SHORTCUT_MAX_INPUT_PATH_CHARS 32767u
@@ -163,6 +173,9 @@
 #define DESKBOX_QUICK_ACCESS_RESULT_V1_SIZE_64 112u
 #define DESKBOX_RECYCLE_BIN_REQUEST_V1_SIZE_64 80u
 #define DESKBOX_RECYCLE_BIN_RESULT_V1_SIZE_64 104u
+#define DESKBOX_MOUSE_DOWN_SAMPLE_V1_SIZE_64 16u
+#define DESKBOX_INPUT_HOOK_REQUEST_V1_SIZE_64 64u
+#define DESKBOX_INPUT_HOOK_RESULT_V1_SIZE_64 80u
 
 #if defined(_WIN32)
 #define DESKBOX_NATIVE_API __declspec(dllimport)
@@ -424,6 +437,41 @@ typedef struct DeskBoxRecycleBinResultV1 {
     uint64_t reserved[4];
 } DeskBoxRecycleBinResultV1;
 
+typedef struct DeskBoxMouseDownSampleV1 {
+    int32_t pt_x;
+    int32_t pt_y;
+    uint32_t event_time;
+    uint32_t flags;
+} DeskBoxMouseDownSampleV1;
+
+typedef struct DeskBoxInputHookRequestV1 {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint32_t operation;
+    uint32_t flags;
+    uint64_t notify_event_handle;
+    DeskBoxMouseDownSampleV1* samples_buffer;
+    uint32_t sample_capacity;
+    uint32_t reserved0;
+    uint64_t reserved[3];
+} DeskBoxInputHookRequestV1;
+
+typedef struct DeskBoxInputHookResultV1 {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint32_t status;
+    int32_t operation_hresult;
+    uint32_t win32_error;
+    uint32_t is_active;
+    uint32_t thread_id;
+    uint32_t drained_sample_count;
+    uint64_t last_callback_ticks;
+    uint64_t mouse_down_count;
+    uint64_t injected_count;
+    uint64_t dropped_count;
+    uint64_t reserved[2];
+} DeskBoxInputHookResultV1;
+
 #if UINTPTR_MAX == UINT64_MAX
 #if defined(__cplusplus)
 static_assert(sizeof(DeskBoxNativeUtf16BufferV1) == DESKBOX_NATIVE_UTF16_BUFFER_V1_SIZE_64,
@@ -460,6 +508,12 @@ static_assert(sizeof(DeskBoxRecycleBinRequestV1) == DESKBOX_RECYCLE_BIN_REQUEST_
               "DeskBoxRecycleBinRequestV1 ABI size changed");
 static_assert(sizeof(DeskBoxRecycleBinResultV1) == DESKBOX_RECYCLE_BIN_RESULT_V1_SIZE_64,
               "DeskBoxRecycleBinResultV1 ABI size changed");
+static_assert(sizeof(DeskBoxMouseDownSampleV1) == DESKBOX_MOUSE_DOWN_SAMPLE_V1_SIZE_64,
+              "DeskBoxMouseDownSampleV1 ABI size changed");
+static_assert(sizeof(DeskBoxInputHookRequestV1) == DESKBOX_INPUT_HOOK_REQUEST_V1_SIZE_64,
+              "DeskBoxInputHookRequestV1 ABI size changed");
+static_assert(sizeof(DeskBoxInputHookResultV1) == DESKBOX_INPUT_HOOK_RESULT_V1_SIZE_64,
+              "DeskBoxInputHookResultV1 ABI size changed");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(DeskBoxNativeUtf16BufferV1) == DESKBOX_NATIVE_UTF16_BUFFER_V1_SIZE_64,
                "DeskBoxNativeUtf16BufferV1 ABI size changed");
@@ -495,6 +549,12 @@ _Static_assert(sizeof(DeskBoxRecycleBinRequestV1) == DESKBOX_RECYCLE_BIN_REQUEST
                "DeskBoxRecycleBinRequestV1 ABI size changed");
 _Static_assert(sizeof(DeskBoxRecycleBinResultV1) == DESKBOX_RECYCLE_BIN_RESULT_V1_SIZE_64,
                "DeskBoxRecycleBinResultV1 ABI size changed");
+_Static_assert(sizeof(DeskBoxMouseDownSampleV1) == DESKBOX_MOUSE_DOWN_SAMPLE_V1_SIZE_64,
+               "DeskBoxMouseDownSampleV1 ABI size changed");
+_Static_assert(sizeof(DeskBoxInputHookRequestV1) == DESKBOX_INPUT_HOOK_REQUEST_V1_SIZE_64,
+               "DeskBoxInputHookRequestV1 ABI size changed");
+_Static_assert(sizeof(DeskBoxInputHookResultV1) == DESKBOX_INPUT_HOOK_RESULT_V1_SIZE_64,
+               "DeskBoxInputHookResultV1 ABI size changed");
 #endif
 #endif
 
@@ -528,6 +588,9 @@ DESKBOX_NATIVE_API uint32_t DESKBOX_NATIVE_CALL deskbox_quick_access_v1(
 DESKBOX_NATIVE_API uint32_t DESKBOX_NATIVE_CALL deskbox_recycle_bin_v1(
     const DeskBoxRecycleBinRequestV1* request,
     DeskBoxRecycleBinResultV1* result);
+DESKBOX_NATIVE_API uint32_t DESKBOX_NATIVE_CALL deskbox_input_hook_v1(
+    const DeskBoxInputHookRequestV1* request,
+    DeskBoxInputHookResultV1* result);
 
 #ifdef __cplusplus
 }

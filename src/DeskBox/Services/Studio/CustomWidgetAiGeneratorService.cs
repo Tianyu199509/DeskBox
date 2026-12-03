@@ -62,6 +62,24 @@ public sealed class CustomWidgetAiGeneratorService
     public static string ToThinkingWireValue(AiThinkingMode mode) =>
         AiProviderCatalog.ToThinkingWireValue(mode);
 
+    public static AiVisionSupportMode ParseVisionSupportMode(string? raw) =>
+        DeskBoxAiService.ParseVisionSupportMode(raw);
+
+    public static string ToVisionSupportWireValue(AiVisionSupportMode mode) =>
+        DeskBoxAiService.ToVisionSupportWireValue(mode);
+
+    public AiVisionCapabilityResolution ResolveVisionCapability(
+        string providerId,
+        string? modelOverride = null,
+        string? endpointOverride = null) =>
+        _aiService.ResolveVisionCapability(providerId, modelOverride, endpointOverride);
+
+    public IReadOnlyList<AiVisionCapableModelOption> GetConfiguredVisionCapableOptions() =>
+        _aiService.GetConfiguredVisionCapableOptions();
+
+    public void SetModelVisionSupportOverride(string providerId, string model, bool supported) =>
+        _aiService.SetModelVisionSupportOverride(providerId, model, supported);
+
     public static CustomWidgetAiProviderPreset FindProviderPreset(string? providerId) =>
         AiProviderCatalog.FindProviderPreset(providerId);
 
@@ -151,7 +169,10 @@ public sealed class CustomWidgetAiGeneratorService
         string? existingSampleDataJson = null,
         AiThinkingMode? thinkingOverride = null,
         string? runtimeTraceSummary = null,
-        IReadOnlyList<string>? sessionCapabilityPackIds = null) =>
+        IReadOnlyList<string>? sessionCapabilityPackIds = null,
+        IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
+        bool requirePlanConfirmation = false,
+        IReadOnlyList<StudioStreamStepItem>? seedSteps = null) =>
         _turnOrchestrator.RunStudioTurnAsync(
             providerId,
             userMessage,
@@ -175,7 +196,10 @@ public sealed class CustomWidgetAiGeneratorService
             existingSampleDataJson,
             thinkingOverride,
             runtimeTraceSummary,
-            sessionCapabilityPackIds);
+            sessionCapabilityPackIds,
+            referenceImages,
+            requirePlanConfirmation,
+            seedSteps);
 
     public Task<WidgetIncrementalI18nBatchResult> RunIncrementalI18nQueueAsync(
         string providerId,

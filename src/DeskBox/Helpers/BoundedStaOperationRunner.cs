@@ -177,17 +177,18 @@ internal sealed class BoundedStaOperationRunner
             }
 
             started.PoolWorker.MarkAbandoned();
+            TimeSpan effectiveThreshold = watchdog.EffectiveTimeout;
             long count = Interlocked.Increment(ref s_abandonedOperations);
             App.Log(
                 $"[StaRunner] Watchdog abandoned worker={_threadName}: no Shell " +
                 $"progress for {(long)idleDuration.TotalMilliseconds}ms " +
-                $"(threshold={(long)watchdog.InactivityTimeout.TotalMilliseconds}ms). " +
+                $"(threshold={(long)effectiveThreshold.TotalMilliseconds}ms). " +
                 $"The STA thread cannot be aborted and now leaks by design; the " +
                 $"worker slot is released for a fresh thread. " +
                 $"processAbandonments={count}");
             throw new StaOperationAbandonedException(
                 idleDuration,
-                watchdog.InactivityTimeout,
+                effectiveThreshold,
                 count,
                 _threadName);
         }

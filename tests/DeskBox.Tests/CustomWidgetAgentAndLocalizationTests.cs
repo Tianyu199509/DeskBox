@@ -237,7 +237,7 @@ public sealed class CustomWidgetAgentAndLocalizationTests
             string templateDir = TestPaths.FromRepository($"src/DeskBox/Assets/CustomWidgets/Templates/{templateFolder}");
             string manifestJson = File.ReadAllText(Path.Combine(templateDir, "manifest.json"), Encoding.UTF8);
             CustomWidgetLocaleCatalog locales = CustomWidgetLocaleCatalog.LoadFromDirectory(Path.Combine(templateDir, "locales"));
-            Assert.Equal(13, locales.Locales.Count);
+            Assert.Equal(14, locales.Locales.Count);
 
             CustomWidgetParseResult parsed = CustomWidgetManifestParser.Parse(manifestJson);
             Assert.True(parsed.IsValid, string.Join("; ", parsed.Diagnostics.Select(static d => d.Message)));

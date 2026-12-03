@@ -102,14 +102,17 @@ public sealed record AiProviderCredentialEntry(
     string CustomModel = "",
     string ThinkingMode = "auto",
     IReadOnlyList<string>? FetchedModels = null,
-    string ContextWindowMode = "auto");
+    string ContextWindowMode = "auto",
+    string VisionSupportMode = "auto",
+    IReadOnlyList<string>? DiscoveredVisionModels = null,
+    IReadOnlyList<string>? UserEnabledVisionModels = null);
 
 /// <summary>
 /// Per-user Windows DPAPI (<c>CryptProtectData</c> / <c>CryptUnprotectData</c>) credential store
 /// for AI API keys. Stored in <c>%LOCALAPPDATA%\DeskBox\data\ai-credentials.json</c>, completely
 /// outside <c>manifest.json</c> and <c>store.json</c> so <c>.dbxwidget</c> exports never leak keys.
 /// </summary>
-public sealed class CustomWidgetAiCredentialStore
+public sealed class CustomWidgetAiCredentialStore : IDisposable
 {
     private static readonly Lazy<CustomWidgetAiCredentialStore> SharedInstance =
         new(() => new CustomWidgetAiCredentialStore(null, watchExternalChanges: true));
@@ -122,6 +125,9 @@ public sealed class CustomWidgetAiCredentialStore
     private byte[]? _lastLoadedContentHash;
     private FileSystemWatcher? _watcher;
     private Timer? _watcherDebounceTimer;
+    private FileSystemEventHandler? _watcherChangedHandler;
+    private RenamedEventHandler? _watcherRenamedHandler;
+    private int _disposed;
 
     public CustomWidgetAiCredentialStore(string? rootDataDirectory = null, bool watchExternalChanges = false)
     {
@@ -224,7 +230,11 @@ public sealed class CustomWidgetAiCredentialStore
             _cache![entry.ProviderId] = entry with
             {
                 Region = AiProviderCatalog.NormalizeRegion(entry.Region),
-                FetchedModels = NormalizeModelCatalog(entry.FetchedModels)
+                FetchedModels = NormalizeModelCatalog(entry.FetchedModels),
+                VisionSupportMode = DeskBoxAiService.ToVisionSupportWireValue(
+                    DeskBoxAiService.ParseVisionSupportMode(entry.VisionSupportMode)),
+                DiscoveredVisionModels = NormalizeModelCatalog(entry.DiscoveredVisionModels),
+                UserEnabledVisionModels = NormalizeModelCatalog(entry.UserEnabledVisionModels)
             };
             SaveNoLock();
         }
@@ -248,7 +258,8 @@ public sealed class CustomWidgetAiCredentialStore
                 _cache[providerId] = existing with
                 {
                     ApiKey = string.Empty,
-                    FetchedModels = null
+                    FetchedModels = null,
+                    DiscoveredVisionModels = null
                 };
                 SaveNoLock();
                 changed = true;
@@ -325,12 +336,12 @@ public sealed class CustomWidgetAiCredentialStore
                 IncludeSubdirectories = false,
                 EnableRaisingEvents = true
             };
-            FileSystemEventHandler schedule = (_, _) => ScheduleDebouncedExternalCheck();
-            RenamedEventHandler scheduleRename = (_, _) => ScheduleDebouncedExternalCheck();
-            watcher.Changed += schedule;
-            watcher.Created += schedule;
-            watcher.Deleted += schedule;
-            watcher.Renamed += scheduleRename;
+            _watcherChangedHandler = (_, _) => ScheduleDebouncedExternalCheck();
+            _watcherRenamedHandler = (_, _) => ScheduleDebouncedExternalCheck();
+            watcher.Changed += _watcherChangedHandler;
+            watcher.Created += _watcherChangedHandler;
+            watcher.Deleted += _watcherChangedHandler;
+            watcher.Renamed += _watcherRenamedHandler;
             _watcher = watcher;
         }
         catch
@@ -341,6 +352,11 @@ public sealed class CustomWidgetAiCredentialStore
 
     private void ScheduleDebouncedExternalCheck()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         try
         {
             _watcherDebounceTimer?.Change(120, Timeout.Infinite);
@@ -348,6 +364,41 @@ public sealed class CustomWidgetAiCredentialStore
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        FileSystemWatcher? watcher = Interlocked.Exchange(ref _watcher, null);
+        if (watcher is not null)
+        {
+            try
+            {
+                watcher.EnableRaisingEvents = false;
+                if (_watcherChangedHandler is not null)
+                {
+                    watcher.Changed -= _watcherChangedHandler;
+                    watcher.Created -= _watcherChangedHandler;
+                    watcher.Deleted -= _watcherChangedHandler;
+                }
+
+                if (_watcherRenamedHandler is not null)
+                {
+                    watcher.Renamed -= _watcherRenamedHandler;
+                }
+            }
+            catch
+            {
+            }
+
+            watcher.Dispose();
+        }
+
+        Interlocked.Exchange(ref _watcherDebounceTimer, null)?.Dispose();
     }
 
     private bool ShouldReloadFromExternalDiskChangeNoLock(long currentTicks)
@@ -428,8 +479,11 @@ public sealed class CustomWidgetAiCredentialStore
         {
             byte[] rawBytes = ReadCredentialBytesShared(_filePath);
             _lastLoadedContentHash = SHA256.HashData(rawBytes);
-            string raw = Encoding.UTF8.GetString(rawBytes);
-            using JsonDocument doc = JsonDocument.Parse(raw);
+            ReadOnlyMemory<byte> utf8Json =
+                rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF
+                    ? rawBytes.AsMemory(3)
+                    : rawBytes;
+            using JsonDocument doc = JsonDocument.Parse(utf8Json);
             if (!doc.RootElement.TryGetProperty("providers", out JsonElement provObj) ||
                 provObj.ValueKind != JsonValueKind.Object)
             {
@@ -466,15 +520,12 @@ public sealed class CustomWidgetAiCredentialStore
                 string contextWindowMode = prop.Value.TryGetProperty("contextWindowMode", out JsonElement cwEl) && cwEl.ValueKind == JsonValueKind.String
                     ? AiProviderCatalog.ToContextWindowWireValue(AiProviderCatalog.ParseContextWindowMode(cwEl.GetString()))
                     : "auto";
-                IReadOnlyList<string>? fetchedModels = null;
-                if (prop.Value.TryGetProperty("fetchedModels", out JsonElement fmEl) &&
-                    fmEl.ValueKind == JsonValueKind.Array)
-                {
-                    fetchedModels = NormalizeModelCatalog(
-                        fmEl.EnumerateArray()
-                            .Where(static el => el.ValueKind == JsonValueKind.String)
-                            .Select(static el => el.GetString() ?? string.Empty));
-                }
+                string visionSupportMode = prop.Value.TryGetProperty("visionSupportMode", out JsonElement vsEl) && vsEl.ValueKind == JsonValueKind.String
+                    ? DeskBoxAiService.ToVisionSupportWireValue(DeskBoxAiService.ParseVisionSupportMode(vsEl.GetString()))
+                    : "auto";
+                IReadOnlyList<string>? fetchedModels = ReadNormalizedModelArrayProperty(prop.Value, "fetchedModels");
+                IReadOnlyList<string>? discoveredVisionModels = ReadNormalizedModelArrayProperty(prop.Value, "discoveredVisionModels");
+                IReadOnlyList<string>? userEnabledVisionModels = ReadNormalizedModelArrayProperty(prop.Value, "userEnabledVisionModels");
 
                 string apiKey = string.IsNullOrWhiteSpace(cipher)
                     ? string.Empty
@@ -490,7 +541,10 @@ public sealed class CustomWidgetAiCredentialStore
                     CustomModel: customModel,
                     ThinkingMode: thinkingMode,
                     FetchedModels: fetchedModels,
-                    ContextWindowMode: contextWindowMode);
+                    ContextWindowMode: contextWindowMode,
+                    VisionSupportMode: visionSupportMode,
+                    DiscoveredVisionModels: discoveredVisionModels,
+                    UserEnabledVisionModels: userEnabledVisionModels);
             }
         }
         catch
@@ -499,10 +553,62 @@ public sealed class CustomWidgetAiCredentialStore
         }
     }
 
+    private static IReadOnlyList<string>? ReadNormalizedModelArrayProperty(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out JsonElement arrEl) ||
+            arrEl.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        return NormalizeModelCatalog(
+            arrEl.EnumerateArray()
+                .Where(static el => el.ValueKind == JsonValueKind.String)
+                .Select(static el => el.GetString() ?? string.Empty));
+    }
+
+    private static bool ModelCatalogEquals(IReadOnlyList<string>? left, IReadOnlyList<string>? right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left is not { Count: > 0 } && right is not { Count: > 0 })
+        {
+            return true;
+        }
+
+        if (left is not { Count: > 0 } || right is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        return left.SequenceEqual(right, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static void WriteModelArrayIfNonEmpty(Utf8JsonWriter writer, string propertyName, IReadOnlyList<string>? models)
+    {
+        IReadOnlyList<string>? normalized = NormalizeModelCatalog(models);
+        if (normalized is not { Count: > 0 })
+        {
+            return;
+        }
+
+        writer.WriteStartArray(propertyName);
+        foreach (string modelId in normalized)
+        {
+            writer.WriteStringValue(modelId);
+        }
+        writer.WriteEndArray();
+    }
+
     public void UpdateFetchedModels(
         string providerId,
         IReadOnlyList<string> fetchedModels,
-        string? preferredModel = null)
+        string? preferredModel = null,
+        IReadOnlyList<string>? discoveredVisionModels = null,
+        bool updateDiscoveredVisionModels = false)
     {
         if (string.IsNullOrWhiteSpace(providerId))
         {
@@ -557,8 +663,12 @@ public sealed class CustomWidgetAiCredentialStore
                     availableModels: normalized);
             }
 
-            bool catalogUnchanged = existing.FetchedModels is not null &&
-                                    existing.FetchedModels.SequenceEqual(normalized, StringComparer.OrdinalIgnoreCase) &&
+            IReadOnlyList<string>? effectiveDiscoveredVision = updateDiscoveredVisionModels || discoveredVisionModels is not null
+                ? NormalizeModelCatalog(discoveredVisionModels)
+                : existing.DiscoveredVisionModels;
+
+            bool catalogUnchanged = ModelCatalogEquals(existing.FetchedModels, normalized) &&
+                                    ModelCatalogEquals(existing.DiscoveredVisionModels, effectiveDiscoveredVision) &&
                                     string.Equals(existing.CustomModel, updatedModel, StringComparison.Ordinal) &&
                                     string.Equals(existing.ThinkingMode, updatedThinking, StringComparison.Ordinal);
             if (!catalogUnchanged)
@@ -566,6 +676,7 @@ public sealed class CustomWidgetAiCredentialStore
                 _cache[id] = existing with
                 {
                     FetchedModels = normalized,
+                    DiscoveredVisionModels = effectiveDiscoveredVision,
                     CustomModel = updatedModel,
                     ThinkingMode = updatedThinking
                 };
@@ -586,7 +697,8 @@ public sealed class CustomWidgetAiCredentialStore
         string? customModel = null,
         string? thinkingMode = null,
         IReadOnlyList<string>? fetchedModels = null,
-        string? contextWindowMode = null)
+        string? contextWindowMode = null,
+        string? visionSupportMode = null)
     {
         if (string.IsNullOrWhiteSpace(providerId))
         {
@@ -611,12 +723,18 @@ public sealed class CustomWidgetAiCredentialStore
             IReadOnlyList<string>? effectiveFetched = fetchedModels is not null
                 ? NormalizeModelCatalog(fetchedModels)
                 : (endpointChanged ? null : existing.FetchedModels);
+            IReadOnlyList<string>? effectiveDiscoveredVision = endpointChanged
+                ? null
+                : existing.DiscoveredVisionModels;
 
             string updatedModel = existing.CustomModel;
             string updatedThinking = existing.ThinkingMode;
             string updatedContextWindow = contextWindowMode is null
                 ? AiProviderCatalog.ToContextWindowWireValue(AiProviderCatalog.ParseContextWindowMode(existing.ContextWindowMode))
                 : AiProviderCatalog.ToContextWindowWireValue(AiProviderCatalog.ParseContextWindowMode(contextWindowMode));
+            string updatedVisionSupport = visionSupportMode is null
+                ? DeskBoxAiService.ToVisionSupportWireValue(DeskBoxAiService.ParseVisionSupportMode(existing.VisionSupportMode))
+                : DeskBoxAiService.ToVisionSupportWireValue(DeskBoxAiService.ParseVisionSupportMode(visionSupportMode));
             string fallbackDefaultModel = effectiveFetched is { Count: > 0 } ? effectiveFetched[0] : preset.DefaultModel;
 
             if (customModel is not null || thinkingMode is not null)
@@ -639,7 +757,9 @@ public sealed class CustomWidgetAiCredentialStore
                 CustomModel = updatedModel,
                 ThinkingMode = updatedThinking,
                 FetchedModels = effectiveFetched,
-                ContextWindowMode = updatedContextWindow
+                ContextWindowMode = updatedContextWindow,
+                VisionSupportMode = updatedVisionSupport,
+                DiscoveredVisionModels = effectiveDiscoveredVision
             };
             SaveNoLock();
         }
@@ -691,18 +811,15 @@ public sealed class CustomWidgetAiCredentialStore
                     {
                         writer.WriteString("contextWindowMode", entry.ContextWindowMode);
                     }
-                    if (entry.FetchedModels is { Count: > 0 })
+                    string normalizedVisionMode = DeskBoxAiService.ToVisionSupportWireValue(
+                        DeskBoxAiService.ParseVisionSupportMode(entry.VisionSupportMode));
+                    if (!string.Equals(normalizedVisionMode, "auto", StringComparison.Ordinal))
                     {
-                        writer.WriteStartArray("fetchedModels");
-                        foreach (string modelId in entry.FetchedModels)
-                        {
-                            if (!string.IsNullOrWhiteSpace(modelId))
-                            {
-                                writer.WriteStringValue(modelId.Trim());
-                            }
-                        }
-                        writer.WriteEndArray();
+                        writer.WriteString("visionSupportMode", normalizedVisionMode);
                     }
+                    WriteModelArrayIfNonEmpty(writer, "fetchedModels", entry.FetchedModels);
+                    WriteModelArrayIfNonEmpty(writer, "discoveredVisionModels", entry.DiscoveredVisionModels);
+                    WriteModelArrayIfNonEmpty(writer, "userEnabledVisionModels", entry.UserEnabledVisionModels);
                     writer.WriteEndObject();
                 }
             }
@@ -976,7 +1093,14 @@ public sealed class CustomWidgetAiMonitorPreferencesStore
             Region: region,
             PlanTier: planTier,
             Enabled: enabled,
-            CustomEndpoint: customEndpoint);
+            CustomEndpoint: customEndpoint,
+            CustomModel: global?.CustomModel ?? string.Empty,
+            ThinkingMode: global?.ThinkingMode ?? "auto",
+            FetchedModels: global?.FetchedModels,
+            ContextWindowMode: global?.ContextWindowMode ?? "auto",
+            VisionSupportMode: global?.VisionSupportMode ?? "auto",
+            DiscoveredVisionModels: global?.DiscoveredVisionModels,
+            UserEnabledVisionModels: global?.UserEnabledVisionModels);
     }
 
     private void EnsureLoadedNoLock()

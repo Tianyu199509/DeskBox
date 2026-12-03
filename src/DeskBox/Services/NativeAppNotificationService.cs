@@ -303,7 +303,7 @@ public sealed class NativeAppNotificationService : IDisposable
 
     private static void TrySyncStartMenuToastActivatorForUnpackaged()
     {
-        if (AppDistributionService.Current.IsPackaged)
+        if (AppDistributionService.Current.IsStorePackageIdentity)
         {
             return;
         }

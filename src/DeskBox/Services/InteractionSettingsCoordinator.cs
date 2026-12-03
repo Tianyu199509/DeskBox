@@ -49,7 +49,8 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
             shell.ShowHoverButtons,
             shell.WidgetHoverButtonActions,
             performance.IdleWorkingSetTrimEnabled,
-            performance.ImmediateHiddenWorkingSetTrimEnabled);
+            performance.ImmediateHiddenWorkingSetTrimEnabled,
+            core.EnableShellContextMenu);
     }
 
     public InteractionPresentationSettings ReadInteractionPresentation()
@@ -62,7 +63,8 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
             SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing),
             _settings.Settings.FileWidget.DoubleClickToOpen,
             shell.KeepWidgetsVisibleOnShowDesktop,
-            _settings.Settings.FileWidget.FileItemSystemContextMenuEnabled);
+            _settings.Settings.FileWidget.FileItemSystemContextMenuEnabled,
+            _settings.Settings.Core.EnableShellContextMenu);
     }
 
     public void SetAutoStart(bool value)
@@ -219,6 +221,15 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
         PerformanceSettingsSlice performance = _settings.Settings.Performance;
         if (performance.ImmediateHiddenWorkingSetTrimEnabled == value) return;
         performance.ImmediateHiddenWorkingSetTrimEnabled = value;
+        _settings.SaveDebounced();
+    }
+
+    public void SetEnableShellContextMenu(bool value)
+    {
+        ThrowIfStopped();
+        CoreSettingsSlice core = _settings.Settings.Core;
+        if (core.EnableShellContextMenu == value) return;
+        core.EnableShellContextMenu = value;
         _settings.SaveDebounced();
     }
 

@@ -180,7 +180,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         object sender,
         PointerRoutedEventArgs e)
     {
-        if (!e.GetCurrentPoint(SelectorButton).Properties.IsLeftButtonPressed)
+        if (!IsPrimaryPointerPressed(e.GetCurrentPoint(SelectorButton)))
         {
             return;
         }
@@ -194,7 +194,12 @@ public sealed partial class WidgetGroupTitleSwitcher
         object sender,
         PointerRoutedEventArgs e)
     {
-        _isSelectorPressed = false;
+        if (_detachLongPressPointerId is null ||
+            e.Pointer.PointerId == _detachLongPressPointerId)
+        {
+            _isSelectorPressed = false;
+        }
+
         GroupTitle_PointerReleased(sender, e);
         UpdateInteractionChrome();
     }

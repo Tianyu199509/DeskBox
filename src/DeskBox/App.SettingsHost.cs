@@ -187,6 +187,10 @@ public partial class App
 
             eventArgs.Handled = true;
         };
+        // Companion UI hosts must never be saved or relaunched across OS reboots/updates
+        // by Windows Winlogon RestartApps or Restart Manager.
+        OptOutCompanionProcessFromOsRestart();
+
         // Group the host window with the main app's taskbar button (without
         // touching the Start Menu shortcut — see RegisterProcessAppUserModelIdOnly).
         JumpListService.RegisterProcessAppUserModelIdOnly();
@@ -230,6 +234,13 @@ public partial class App
             {
                 Log("[SettingsHost] Missing main process id argument; exiting");
                 ExitSettingsHost();
+                return;
+            }
+
+            if (!ValidateLiveCompanionMainProcess(_settingsHostMainProcessId, out string mainPidRejectionReason))
+            {
+                Log($"[SettingsHost] Rejecting stale or mismatched mainPid={_settingsHostMainProcessId} ({mainPidRejectionReason}); exiting without showing window");
+                ExitSettingsHost(mainProcessExited: true);
                 return;
             }
 
@@ -314,6 +325,20 @@ public partial class App
         settings.AdoptExternalSnapshot(snapshotJson);
         Log("[SettingsHost] Settings adopted from main-process snapshot");
 
+        try
+        {
+            (bool hkOk, string? hkPayload, _) = await client.RequestAsync(SettingsIpcMethods.HotkeyState);
+            if (hkOk &&
+                SettingsIpcPayload.Decode(hkPayload, SettingsIpcJsonContext.Default.GlobalHotkeyRuntimeState)
+                    is { } bootHotkeyState)
+            {
+                InfoTip.SetElevatedHotkeyNoticeSuppressed(bootHotkeyState.IsUIAccessActive);
+            }
+        }
+        catch
+        {
+        }
+
         // Commit failures must reach the user, not just the host log: the
         // sink's refusal now raises PersistenceFailed (deep review R13, R12
         // debt ①), and the window banner keeps the user from editing a
@@ -323,6 +348,10 @@ public partial class App
         {
             Log($"[SettingsHost] Settings commit failed ({failure.Operation}): {failure.Message}");
             UiDispatcherQueue?.TryEnqueue(() => _settingsHostWindow?.ShowSaveFailedBanner());
+        };
+        settings.PersistenceSucceeded += () =>
+        {
+            UiDispatcherQueue?.TryEnqueue(() => _settingsHostWindow?.DismissSaveFailedBanner());
         };
         settings.LocalPersistCompleted += _ =>
         {
@@ -408,29 +437,36 @@ public partial class App
 
             UiDispatcherQueue.TryEnqueue(async () =>
             {
-                string beforeTheme = settings.Settings.Theme;
-                string beforeAccent = settings.Settings.AccentColorMode;
-                string beforeCustomAccent = settings.Settings.CustomAccentColor;
-                string beforeLanguage = settings.Settings.Language;
-                // Skip the reload while a debounced save is pending: the
-                // in-memory graph holds newer user edits, and a whole-graph
-                // reload would roll them back AND let the pending save
-                // persist the rollback (batch R7). Convergence comes from
-                // the pending commit itself (or the next push).
-                if (!settings.HasPendingSave &&
-                    await settings.TryReloadFromDiskAsync())
+                try
                 {
-                    if (!string.Equals(beforeTheme, settings.Settings.Theme, StringComparison.Ordinal) ||
-                        !string.Equals(beforeAccent, settings.Settings.AccentColorMode, StringComparison.Ordinal) ||
-                        !string.Equals(beforeCustomAccent, settings.Settings.CustomAccentColor, StringComparison.Ordinal))
+                    string beforeTheme = settings.Settings.Theme;
+                    string beforeAccent = settings.Settings.AccentColorMode;
+                    string beforeCustomAccent = settings.Settings.CustomAccentColor;
+                    string beforeLanguage = settings.Settings.Language;
+                    // Skip the reload while a debounced save is pending: the
+                    // in-memory graph holds newer user edits, and a whole-graph
+                    // reload would roll them back AND let the pending save
+                    // persist the rollback (batch R7). Convergence comes from
+                    // the pending commit itself (or the next push).
+                    if (!settings.HasPendingSave &&
+                        await settings.TryReloadFromDiskAsync())
                     {
-                        theme.RefreshAppearance();
-                    }
+                        if (!string.Equals(beforeTheme, settings.Settings.Theme, StringComparison.Ordinal) ||
+                            !string.Equals(beforeAccent, settings.Settings.AccentColorMode, StringComparison.Ordinal) ||
+                            !string.Equals(beforeCustomAccent, settings.Settings.CustomAccentColor, StringComparison.Ordinal))
+                        {
+                            theme.RefreshAppearance();
+                        }
 
-                    if (!string.Equals(beforeLanguage, settings.Settings.Language, StringComparison.Ordinal))
-                    {
-                        localization.NotifyExternalLanguageChange();
+                        if (!string.Equals(beforeLanguage, settings.Settings.Language, StringComparison.Ordinal))
+                        {
+                            localization.NotifyExternalLanguageChange();
+                        }
                     }
+                }
+                catch (Exception ex)
+                {
+                    Log($"[SettingsHost] SettingsReloaded dispatch failed: {ex.Message}");
                 }
             });
         };
@@ -913,5 +949,85 @@ public partial class App
         {
             return false;
         }
+    }
+
+    internal static void OptOutCompanionProcessFromOsRestart()
+    {
+        try
+        {
+            _ = DeskBox.Platform.Kernel32NativeMethods.RegisterApplicationRestart(
+                null,
+                DeskBox.Platform.Kernel32NativeMethods.RestartNoCrash |
+                DeskBox.Platform.Kernel32NativeMethods.RestartNoHang |
+                DeskBox.Platform.Kernel32NativeMethods.RestartNoPatch |
+                DeskBox.Platform.Kernel32NativeMethods.RestartNoReboot);
+        }
+        catch
+        {
+        }
+    }
+
+    internal static bool IsValidCompanionMainProcess(
+        int mainProcessId,
+        int currentProcessId,
+        bool isMainProcessAlive,
+        string? queriedMainExecutablePath,
+        int? primaryOwnerProcessId,
+        out string rejectionReason)
+    {
+        if (mainProcessId <= 0 || mainProcessId == currentProcessId)
+        {
+            rejectionReason = "invalid-pid";
+            return false;
+        }
+
+        if (!isMainProcessAlive)
+        {
+            rejectionReason = "main-process-not-alive";
+            return false;
+        }
+
+        if (primaryOwnerProcessId is > 0 && primaryOwnerProcessId.Value != mainProcessId)
+        {
+            rejectionReason = $"primary-owner-mismatch(owner={primaryOwnerProcessId.Value})";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(queriedMainExecutablePath))
+        {
+            string exeName = System.IO.Path.GetFileName(queriedMainExecutablePath.Trim());
+            if (!exeName.StartsWith("DeskBox", StringComparison.OrdinalIgnoreCase) &&
+                !exeName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                rejectionReason = $"recycled-pid-image({exeName})";
+                return false;
+            }
+        }
+
+        rejectionReason = string.Empty;
+        return true;
+    }
+
+    internal static bool ValidateLiveCompanionMainProcess(int mainProcessId, out string rejectionReason)
+    {
+        bool alive = IsMainProcessStillAlive(mainProcessId);
+        string? exePath = alive
+            ? DeskBox.Platform.SingleInstanceAndActivationInterop.TryQueryProcessExecutablePath(mainProcessId)
+            : null;
+        int? ownerPid = null;
+        if (!AppDistributionService.Current.IsStorePackageIdentity)
+        {
+            ownerPid = DeskBox.Services.Distribution.ChannelCoexistenceService
+                .TryReadPrimaryInstanceOwner(DeskBoxDataPathService.Current, null)
+                ?.ProcessId;
+        }
+
+        return IsValidCompanionMainProcess(
+            mainProcessId,
+            Environment.ProcessId,
+            alive,
+            exePath,
+            ownerPid,
+            out rejectionReason);
     }
 }

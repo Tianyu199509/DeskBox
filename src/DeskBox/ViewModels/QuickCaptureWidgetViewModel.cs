@@ -51,6 +51,9 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     private int _windowRefreshDirty;
     private int _visibleItemsRefreshGeneration;
     private QuickCaptureStoreData? _cachedData;
+    private QuickCaptureStoreData? _lastProjectedData;
+    private QuickCaptureViewMode? _lastProjectedView;
+    private string? _lastProjectedFilterSignature;
     private object[]? _cachedVisibleItemsSource;
     private readonly Dictionary<string, QuickCaptureItemViewModel> _itemViewModelCache = new(StringComparer.Ordinal);
 
@@ -566,6 +569,9 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     internal void ReleaseAttachmentThumbnails()
     {
         _cachedData = null;
+        _lastProjectedData = null;
+        _lastProjectedView = null;
+        _lastProjectedFilterSignature = null;
         HashSet<string> activeIds = Items
             .Select(item => item.Id)
             .ToHashSet(StringComparer.Ordinal);

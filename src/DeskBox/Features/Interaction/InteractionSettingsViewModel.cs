@@ -42,7 +42,8 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     private static readonly string[] ClickRaiseScopes =
     [
         DynamicClickRaiseScopes.Single,
-        DynamicClickRaiseScopes.Group
+        DynamicClickRaiseScopes.CurrentDisplay,
+        DynamicClickRaiseScopes.AllDisplays
     ];
     private const string ClickRaiseScopeKeyPrefix = "Settings.ClickRaiseScope.";
 
@@ -52,7 +53,7 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     private string[]? _cachedLayerModeNames;
     private string[]? _cachedClickRaiseScopeNames;
     private string _layerMode = WidgetLayerModes.Dynamic;
-    private string _clickRaiseScope = DynamicClickRaiseScopes.Group;
+    private string _clickRaiseScope = DynamicClickRaiseScopes.CurrentDisplay;
     private string _fileOpenMethod = FileOpenMethods.SingleClick;
     private string _showDesktopBehavior = ShowDesktopBehaviors.HideWithWindows;
     private bool _fileItemContextMenuEnabled;
@@ -285,6 +286,19 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool SnapEnabled { get; set; } = true;
 
+    [ObservableProperty]
+    public partial bool ShellContextMenuEnabled { get; set; } = true;
+
+    partial void OnShellContextMenuEnabledChanged(bool value)
+    {
+        if (_isSyncingPresentation)
+        {
+            return;
+        }
+
+        _settings.SetEnableShellContextMenu(value);
+    }
+
     partial void OnSnapEnabledChanged(bool value)
     {
         if (_isSyncingPresentation)
@@ -381,6 +395,7 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
                 ? ShowDesktopBehaviors.KeepVisible
                 : ShowDesktopBehaviors.HideWithWindows;
             FileItemContextMenuEnabled = snapshot.FileItemContextMenuEnabled;
+            ShellContextMenuEnabled = snapshot.ShellContextMenuEnabled;
         }
         finally
         {
@@ -468,4 +483,6 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
         _settings.SetIdleWorkingSetTrimEnabled(value);
     public void SetImmediateHiddenWorkingSetTrimEnabled(bool value) =>
         _settings.SetImmediateHiddenWorkingSetTrimEnabled(value);
+    public void SetEnableShellContextMenu(bool value) =>
+        _settings.SetEnableShellContextMenu(value);
 }

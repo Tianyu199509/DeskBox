@@ -8,8 +8,10 @@ public sealed class DeskBoxDataPathService
 {
     public const string DevelopmentRootEnvironmentVariable = "DESKBOX_DEV_DATA_ROOT";
     public const string AotPreviewRootEnvironmentVariable = "DESKBOX_AOT_PREVIEW_DATA_ROOT";
-    internal const string StoreDurableSubdirectoryName = ".appdata";
-    internal const string StoreDurableRecoverySubdirectoryName = ".appdata-recovery";
+    internal const string StoreDurableRootDirectoryName = ".deskbox";
+    internal const string StoreDurableRecoveryDirectoryName = ".deskbox-recovery";
+    internal const string LegacyStoreDurableSubdirectoryName = ".appdata";
+    internal const string LegacyStoreDurableRecoverySubdirectoryName = ".appdata-recovery";
     private const string ProductionInstanceScope = "7F3A9B2E";
 
     private static readonly object s_currentGate = new();
@@ -17,8 +19,12 @@ public sealed class DeskBoxDataPathService
     private static DeskBoxDataPathService? s_current;
 
     private readonly string _recoveryDirectory;
+    private readonly string _updatesDirectory;
+    private readonly string _updaterLogFilePath;
     private readonly string _legacyLocalAppDataRoot;
     private readonly string _legacyRecoveryRoot;
+    private readonly string _legacyStoreAppDataRoot;
+    private readonly string _legacyStoreRecoveryRoot;
     private readonly bool _isMicrosoftStore;
 
     /// <summary>
@@ -39,6 +45,14 @@ public sealed class DeskBoxDataPathService
         }
     }
 
+    internal static void ResetCurrentInstance()
+    {
+        lock (s_currentGate)
+        {
+            Volatile.Write(ref s_current, null);
+        }
+    }
+
     public static DeskBoxDataPathService Current
     {
         get
@@ -54,7 +68,11 @@ public sealed class DeskBoxDataPathService
                 existing = s_current;
                 if (existing is null)
                 {
-                    existing = new(ResolveConfiguredRoot(), deferStoreMigration: true);
+                    string? devOverride = ResolveConfiguredRoot();
+                    existing = new(
+                        devOverride,
+                        deferStoreMigration: true,
+                        useBootstrapStore: string.IsNullOrWhiteSpace(devOverride));
                     Volatile.Write(ref s_current, existing);
                 }
 
@@ -64,17 +82,19 @@ public sealed class DeskBoxDataPathService
     }
 
     public DeskBoxDataPathService(string? rootPath = null)
-        : this(rootPath, deferStoreMigration: false)
+        : this(rootPath, deferStoreMigration: false, useBootstrapStore: false)
     {
     }
 
-    private DeskBoxDataPathService(string? rootPath, bool deferStoreMigration)
+    private DeskBoxDataPathService(string? rootPath, bool deferStoreMigration, bool useBootstrapStore)
         : this(
             rootPath,
             AppDistributionService.Current.IsMicrosoftStore,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            deferStoreMigration)
+            deferStoreMigration,
+            useBootstrapStore,
+            allowRegistrySelfHeal: useBootstrapStore)
     {
     }
 
@@ -83,7 +103,9 @@ public sealed class DeskBoxDataPathService
         bool isMicrosoftStore,
         string localAppDataPath,
         string userProfilePath,
-        bool deferStoreMigration = false)
+        bool deferStoreMigration = false,
+        bool useBootstrapStore = false,
+        bool allowRegistrySelfHeal = false)
     {
         _isMicrosoftStore = isMicrosoftStore;
         string legacyLocalAppDataRoot = Path.GetFullPath(Path.Combine(
@@ -93,20 +115,52 @@ public sealed class DeskBoxDataPathService
         _legacyRecoveryRoot = Path.Combine(
             Path.GetDirectoryName(legacyLocalAppDataRoot) ?? legacyLocalAppDataRoot,
             "DeskBox-Recovery");
-        string storeDurableRoot = Path.GetFullPath(Path.Combine(
-            userProfilePath,
-            "DeskBox",
-            StoreDurableSubdirectoryName));
+        _legacyStoreAppDataRoot = !string.IsNullOrWhiteSpace(userProfilePath)
+            ? Path.GetFullPath(Path.Combine(userProfilePath, "DeskBox", LegacyStoreDurableSubdirectoryName))
+            : string.Empty;
+        _legacyStoreRecoveryRoot = !string.IsNullOrWhiteSpace(userProfilePath)
+            ? Path.GetFullPath(Path.Combine(userProfilePath, "DeskBox", LegacyStoreDurableRecoverySubdirectoryName))
+            : string.Empty;
+
+        string storeDurableRoot = !string.IsNullOrWhiteSpace(userProfilePath)
+            ? Path.GetFullPath(Path.Combine(userProfilePath, StoreDurableRootDirectoryName))
+            : legacyLocalAppDataRoot;
         string productionRoot = isMicrosoftStore && !string.IsNullOrWhiteSpace(userProfilePath)
             ? storeDurableRoot
             : legacyLocalAppDataRoot;
-        RootPath = string.IsNullOrWhiteSpace(rootPath)
-            ? productionRoot
-            : Path.GetFullPath(rootPath.Trim());
-        IsDevelopmentRoot = !string.Equals(
-            RootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            productionRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            StringComparison.OrdinalIgnoreCase);
+        DefaultProductionRootPath = productionRoot;
+
+        bool hasExplicitDevRoot = !string.IsNullOrWhiteSpace(rootPath);
+        if (hasExplicitDevRoot)
+        {
+            RootPath = Path.GetFullPath(rootPath!.Trim());
+            IsDevelopmentRoot = !string.Equals(
+                RootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                productionRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase);
+            IsCustomUserDataRoot = false;
+        }
+        else if (useBootstrapStore)
+        {
+            AppDataRootBootstrapResolution bootstrap = AppDataRootBootstrapStore.Resolve(
+                isMicrosoftStore,
+                localAppDataPath,
+                userProfilePath,
+                allowRegistrySelfHeal);
+            RootPath = bootstrap.EffectiveRootPath;
+            IsDevelopmentRoot = false;
+            IsCustomUserDataRoot = bootstrap.State == AppDataRootBootstrapState.CustomRootReady;
+            IsConfiguredCustomRootUnavailable = bootstrap.State == AppDataRootBootstrapState.CustomRootOfflineOrUnavailable;
+            UnavailableCustomRootPath = bootstrap.ConfiguredCustomRootPath;
+            LegacyDataCopyRootPath = bootstrap.LegacyCopyRootPath;
+        }
+        else
+        {
+            RootPath = productionRoot;
+            IsDevelopmentRoot = false;
+            IsCustomUserDataRoot = false;
+        }
+
         InstanceScope = IsDevelopmentRoot
             ? CreateInstanceScope(RootPath)
             : ProductionInstanceScope;
@@ -117,39 +171,51 @@ public sealed class DeskBoxDataPathService
             $"DeskBox_Studio_Ipc_{InstanceScope}_S{sessionId}";
         AgentBridgePipeName =
             $"DeskBox_Agent_Ipc_{InstanceScope}_S{sessionId}";
+        ShellIpcPipeName =
+            $"DeskBox_Shell_Ipc_{InstanceScope}_S{sessionId}";
         PrimaryOwnerMappingName =
             $"DeskBox_PrimaryOwner_{InstanceScope}_S{sessionId}";
 
         if (IsDevelopmentRoot)
         {
             _recoveryDirectory = $"{RootPath}-Recovery";
+            _updatesDirectory = Path.Combine(RootPath, "updates");
+            _updaterLogFilePath = Path.Combine(RootPath, "DeskBox.Updater.log");
         }
         else if (isMicrosoftStore && !string.IsNullOrWhiteSpace(userProfilePath))
         {
             _recoveryDirectory = Path.GetFullPath(Path.Combine(
                 userProfilePath,
-                "DeskBox",
-                StoreDurableRecoverySubdirectoryName));
-            if (!deferStoreMigration)
+                StoreDurableRecoveryDirectoryName));
+            _updatesDirectory = Path.Combine(RootPath, "updates");
+            _updaterLogFilePath = Path.Combine(RootPath, "DeskBox.Updater.log");
+            if (!deferStoreMigration && !IsConfiguredCustomRootUnavailable)
             {
                 EnsureStoreDurableRootInitialized();
             }
         }
         else
         {
+            // Keep default recovery and transient Direct updater staging anchored at
+            // %LOCALAPPDATA% so a custom user DataRoot never spawns an unexpected sibling
+            // -Recovery folder on another volume or diverges from DeskBox.Updater.exe's log path.
             _recoveryDirectory = Path.Combine(
-                Path.GetDirectoryName(RootPath) ?? RootPath,
+                Path.GetDirectoryName(productionRoot) ?? productionRoot,
                 "DeskBox-Recovery");
+            _updatesDirectory = Path.Combine(productionRoot, "updates");
+            _updaterLogFilePath = Path.Combine(productionRoot, "DeskBox.Updater.log");
         }
     }
 
     internal string LegacyLocalAppDataRoot => _legacyLocalAppDataRoot;
     internal string LegacyRecoveryRoot => _legacyRecoveryRoot;
+    internal string LegacyStoreAppDataRoot => _legacyStoreAppDataRoot;
+    internal string LegacyStoreRecoveryRoot => _legacyStoreRecoveryRoot;
     internal bool IsMicrosoftStoreRoot => _isMicrosoftStore;
 
     internal void EnsureStoreDurableRootInitialized()
     {
-        if (IsDevelopmentRoot || !_isMicrosoftStore)
+        if (IsDevelopmentRoot || !_isMicrosoftStore || IsConfiguredCustomRootUnavailable)
         {
             return;
         }
@@ -158,11 +224,18 @@ public sealed class DeskBoxDataPathService
             _legacyLocalAppDataRoot,
             RootPath,
             _legacyRecoveryRoot,
-            _recoveryDirectory);
+            _recoveryDirectory,
+            _legacyStoreAppDataRoot,
+            _legacyStoreRecoveryRoot);
     }
 
     public string RootPath { get; }
+    public string DefaultProductionRootPath { get; }
     public bool IsDevelopmentRoot { get; }
+    public bool IsCustomUserDataRoot { get; }
+    public bool IsConfiguredCustomRootUnavailable { get; }
+    public string? UnavailableCustomRootPath { get; }
+    public string? LegacyDataCopyRootPath { get; }
     public string InstanceScope { get; }
     public string ActivationEventName => $"DeskBox_Activate_Event_{InstanceScope}";
     public string SingleInstanceMutexName => $"DeskBox_SingleInstance_Mutex_{InstanceScope}";
@@ -180,13 +253,15 @@ public sealed class DeskBoxDataPathService
     public string SettingsIpcPipeName { get; }
     public string StudioIpcPipeName { get; }
     public string AgentBridgePipeName { get; }
+    public string ShellIpcPipeName { get; }
     public string DataDirectory => Path.Combine(RootPath, "data");
-    public string UpdatesDirectory => Path.Combine(RootPath, "updates");
+    public string UpdatesDirectory => _updatesDirectory;
     // Recovery snapshots intentionally live beside, rather than inside, the
     // app-data root. Direct install uses %LOCALAPPDATA%\DeskBox-Recovery;
-    // Store (MSIX) uses %USERPROFILE%\DeskBox\.appdata-recovery alongside
-    // %USERPROFILE%\DeskBox\.appdata so MSIX LocalCache resets/reinstalls
-    // never wipe automatic snapshots or user-owned attachments.
+    // Store (MSIX) uses %USERPROFILE%\.deskbox-recovery alongside
+    // %USERPROFILE%\.deskbox so MSIX LocalCache resets/reinstalls never wipe
+    // automatic snapshots or user-owned attachments, and %USERPROFILE%\DeskBox
+    // stays 100% clean for user file widgets.
     public string RecoveryDirectory => _recoveryDirectory;
     public string LogFilePath => Path.Combine(RootPath, "DeskBox.log");
 
@@ -197,7 +272,7 @@ public sealed class DeskBoxDataPathService
     /// </summary>
     public string SettingsHostLogFilePath => Path.Combine(RootPath, "DeskBox.Settings.log");
     public string StudioHostLogFilePath => Path.Combine(RootPath, "DeskBox.Studio.log");
-    public string UpdaterLogFilePath => Path.Combine(RootPath, "DeskBox.Updater.log");
+    public string UpdaterLogFilePath => _updaterLogFilePath;
 
     private static string? ResolveConfiguredRoot()
     {

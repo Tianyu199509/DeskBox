@@ -29,7 +29,15 @@ public sealed partial class ClipboardHistoryService : IDisposable
     private const uint ThumbnailMaxPixelSize = 320;
     private const int MaxObservedApps = 24;
     private const int MaxLivePasteQueueItems = 200;
-    private const long MaxBackgroundAutoOcrImageBytes = 8L * 1024L * 1024L;
+    internal const long MaxBackgroundAutoOcrImageBytes = 8L * 1024L * 1024L;
+
+    internal static bool IsEligibleForProgressiveSearchOcr(ClipboardHistoryItem item) =>
+        item is not null &&
+        !item.IsSensitive &&
+        !item.OcrAttempted &&
+        string.IsNullOrWhiteSpace(item.OcrText) &&
+        (item.Kind == ClipboardItemKind.Image || ClipboardClassifier.IsSinglePreviewableImageFile(item)) &&
+        (item.ByteSize <= 0 || item.ByteSize <= MaxBackgroundAutoOcrImageBytes);
     private static readonly TimeSpan CaptureDebounceDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan SaveDebounceDelay = TimeSpan.FromMilliseconds(350);
 
@@ -151,6 +159,16 @@ public sealed partial class ClipboardHistoryService : IDisposable
         }
 
         UiDispatch.RunOrDefer(() => _listenerSession?.CaptureCurrentExternalForeground());
+    }
+
+    internal void CaptureExternalForegroundWindow(IntPtr externalHwnd)
+    {
+        if (_isDisposed || externalHwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        UiDispatch.RunOrDefer(() => _listenerSession?.CaptureExternalForeground(externalHwnd));
     }
 
     public void StartMonitoring()
@@ -731,9 +749,18 @@ public sealed partial class ClipboardHistoryService : IDisposable
         return null;
     }
 
-    public async Task<string?> ExtractAndCacheOcrTextAsync(
+    public Task<string?> ExtractAndCacheOcrTextAsync(
         string itemId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExtractAndCacheOcrTextCoreAsync(
+            itemId,
+            raiseChangedImmediately: true,
+            cancellationToken);
+
+    private async Task<string?> ExtractAndCacheOcrTextCoreAsync(
+        string itemId,
+        bool raiseChangedImmediately,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(itemId))
         {
@@ -760,38 +787,46 @@ public sealed partial class ClipboardHistoryService : IDisposable
             return null;
         }
 
-        string? extracted = await ClipboardOcrService.ExtractTextFromImageFileAsync(imagePath, cancellationToken)
+        ClipboardOcrExtractionResult ocrResult = await ClipboardOcrService
+            .ExtractTextDetailedAsync(imagePath, cancellationToken)
             .ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(extracted))
+        if (ocrResult.Outcome is ClipboardOcrOutcome.EngineUnavailable or ClipboardOcrOutcome.TransientError)
         {
             return null;
         }
+
+        string? extracted = ocrResult.Text;
 
         await _storeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ClipboardStoreDocument doc = await EnsureLoadedLockedAsync().ConfigureAwait(false);
             ClipboardHistoryItem? target = doc.Items.FirstOrDefault(x => string.Equals(x.Id, itemId, StringComparison.Ordinal));
-            if (target is not null && !string.Equals(target.OcrText, extracted, StringComparison.Ordinal))
+            if (target is null)
             {
-                // OCR can surface secrets (API tokens, private keys) from screenshots that
-                // were not sensitive at capture; honor SecretProtectionSkip or encrypt at rest.
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(extracted))
+            {
+                if (!target.OcrAttempted)
+                {
+                    target.OcrAttempted = true;
+                    RefreshSnapshotsLocked(doc);
+                    ScheduleSave();
+                }
+
+                return null;
+            }
+
+            target.OcrAttempted = true;
+            if (!string.Equals(target.OcrText, extracted, StringComparison.Ordinal))
+            {
+                // OCR can surface secrets (API tokens, private keys) from already-captured
+                // screenshots; never retroactively delete user screenshots on lazy OCR,
+                // instead mark sensitive and encrypt media + metadata at rest.
                 if (!target.IsSensitive && ClipboardClassifier.IsHighConfidenceSecret(extracted))
                 {
-                    if (!target.IsPinned &&
-                        string.Equals(
-                            _settingsService.Settings.Clipboard.ClipboardSensitiveProtectionMode,
-                            ClipboardSettingsSlice.SecretProtectionSkip,
-                            StringComparison.Ordinal))
-                    {
-                        doc.Items.Remove(target);
-                        CleanupOrphanedMediaLocked(doc);
-                        await FlushSaveLockedAsync(doc).ConfigureAwait(false);
-                        RemoveFromPasteQueue([itemId]);
-                        RaiseHistoryChanged();
-                        return null;
-                    }
-
                     target.OcrText = extracted;
                     target.IsSensitive = true;
                     // Complete atomic media + metadata persistence without UI flyout cancellation aborting halfway.
@@ -803,7 +838,14 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
                 target.OcrText = extracted;
                 ScheduleSave();
-                RaiseHistoryChanged();
+                if (raiseChangedImmediately)
+                {
+                    RaiseHistoryChanged();
+                }
+                else
+                {
+                    RefreshSnapshotsLocked(doc);
+                }
             }
         }
         finally
@@ -976,6 +1018,14 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
     public async Task<(bool Copied, bool Pasted)> PasteNextFromQueueAsync(bool forcePlainText = false)
     {
+        (bool copied, ClipboardPasteOutcome outcome) = await PasteNextFromQueueWithOutcomeAsync(forcePlainText)
+            .ConfigureAwait(false);
+        return (copied, copied && outcome == ClipboardPasteOutcome.Pasted);
+    }
+
+    internal async Task<(bool Copied, ClipboardPasteOutcome Outcome)> PasteNextFromQueueWithOutcomeAsync(
+        bool forcePlainText = false)
+    {
         string? headId;
         lock (_pasteQueueGate)
         {
@@ -984,17 +1034,22 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
         if (string.IsNullOrEmpty(headId))
         {
-            return (false, false);
+            return (false, ClipboardPasteOutcome.CopiedFallback);
         }
 
-        (bool copied, bool pasted) = await PasteItemToExternalWindowAsync(headId, forcePlainText).ConfigureAwait(false);
+        (bool copied, ClipboardPasteOutcome outcome) = await PasteItemToExternalWindowWithOutcomeAsync(headId, forcePlainText)
+            .ConfigureAwait(false);
+        bool pasted = copied && outcome == ClipboardPasteOutcome.Pasted;
         if (copied)
         {
             await Task.Delay(65).ConfigureAwait(false);
-            await AdvancePasteQueueInternalAsync(stageNextToClipboard: true).ConfigureAwait(false);
+            // Only overwrite the clipboard with the next queued item when the current
+            // item was actually auto-pasted; if UIPI forced a copy fallback, keep the
+            // current item on the clipboard so the user's manual Ctrl+V pastes it.
+            await AdvancePasteQueueInternalAsync(stageNextToClipboard: pasted).ConfigureAwait(false);
         }
 
-        return (copied, pasted);
+        return (copied, outcome);
     }
 
     internal async Task<bool> AdvancePasteQueueForTestingAsync(bool stageNextToClipboard = false) =>
@@ -1461,17 +1516,25 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
     public async Task<(bool Copied, bool Pasted)> PasteItemToExternalWindowAsync(string itemId, bool forcePlainText = false)
     {
+        (bool copied, ClipboardPasteOutcome outcome) = await PasteItemToExternalWindowWithOutcomeAsync(itemId, forcePlainText)
+            .ConfigureAwait(false);
+        return (copied, copied && outcome == ClipboardPasteOutcome.Pasted);
+    }
+
+    internal async Task<(bool Copied, ClipboardPasteOutcome Outcome)> PasteItemToExternalWindowWithOutcomeAsync(
+        string itemId,
+        bool forcePlainText = false)
+    {
         IReadOnlyList<ClipboardHistoryItem> items = _itemsSnapshot.Count > 0
             ? _itemsSnapshot
             : await GetItemsAsync().ConfigureAwait(false);
         ClipboardHistoryItem? item = items.FirstOrDefault(x => string.Equals(x.Id, itemId, StringComparison.Ordinal));
         if (item is null)
         {
-            return (false, false);
+            return (false, ClipboardPasteOutcome.CopiedFallback);
         }
 
-        (bool copied, ClipboardPasteOutcome outcome) = await PasteItemToActiveWindowAsync(item, forcePlainText).ConfigureAwait(false);
-        return (copied, copied && outcome == ClipboardPasteOutcome.Pasted);
+        return await PasteItemToActiveWindowAsync(item, forcePlainText).ConfigureAwait(false);
     }
 
     internal async Task<(bool Copied, ClipboardPasteOutcome Outcome)> PasteItemToActiveWindowAsync(
@@ -2650,13 +2713,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                 SourceAppPath = effectiveSourceApp?.ExecutablePath
             };
 
-            ClipboardHistoryItem? ingested = await IngestItemAsync(imageItem, observedApp, fromExternalCapture: true).ConfigureAwait(false);
-            if (ingested is not null &&
-                pngBytes.LongLength <= MaxBackgroundAutoOcrImageBytes &&
-                string.IsNullOrWhiteSpace(ingested.OcrText))
-            {
-                _ = TryPopulateImageOcrInBackgroundAsync(ingested.Id);
-            }
+            _ = await IngestItemAsync(imageItem, observedApp, fromExternalCapture: true).ConfigureAwait(false);
         }
         finally
         {
@@ -3024,6 +3081,12 @@ public sealed partial class ClipboardHistoryService : IDisposable
         _ = PruneOnSettingsChangedAsync();
     }
 
+    public void RefreshChordObserverRegistration()
+    {
+        _chordObserver.Stop();
+        ReconcileChordObserver();
+    }
+
     private void ReconcileChordObserver()
     {
         if (_isDisposed || !_isMonitoring || _isPaused)
@@ -3222,30 +3285,98 @@ public sealed partial class ClipboardHistoryService : IDisposable
         }
     }
 
-    private async Task TryPopulateImageOcrInBackgroundAsync(string itemId)
+    public async Task<int> ScanPendingImagesForSearchAsync(
+        int maxImages = 14,
+        CancellationToken cancellationToken = default)
     {
+        if (_isDisposed || maxImages <= 0)
+        {
+            return 0;
+        }
+
+        IReadOnlyList<ClipboardHistoryItem> snapshot = _itemsSnapshot.Count > 0
+            ? _itemsSnapshot
+            : await GetItemsAsync().ConfigureAwait(false);
+        string[] candidateIds = snapshot
+            .Where(IsEligibleForProgressiveSearchOcr)
+            .Take(maxImages)
+            .Select(item => item.Id)
+            .ToArray();
+        if (candidateIds.Length == 0)
+        {
+            return 0;
+        }
+
+        int extractedCount = 0;
+        bool pendingBroadcast = false;
+        long lastBroadcastTick = Environment.TickCount64;
+
         try
         {
-            await _backgroundOcrGate.WaitAsync().ConfigureAwait(false);
+            await _backgroundOcrGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                if (_isDisposed)
+                foreach (string itemId in candidateIds)
                 {
-                    return;
-                }
+                    if (_isDisposed || cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
 
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                _ = await ExtractAndCacheOcrTextAsync(itemId, cts.Token).ConfigureAwait(false);
+                    using var perItemCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    perItemCts.CancelAfter(TimeSpan.FromSeconds(6));
+                    string? extracted = null;
+                    try
+                    {
+                        extracted = await ExtractAndCacheOcrTextCoreAsync(
+                                itemId,
+                                raiseChangedImmediately: false,
+                                perItemCts.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Single-item 6s OCR timeout: skip this item and continue scanning remaining candidates.
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(extracted))
+                    {
+                        extractedCount++;
+                        pendingBroadcast = true;
+                    }
+
+                    long now = Environment.TickCount64;
+                    if (pendingBroadcast && now - lastBroadcastTick >= 250)
+                    {
+                        pendingBroadcast = false;
+                        lastBroadcastTick = now;
+                        RaiseHistoryChanged();
+                        SearchEngineService.NotifyClipboardOcrUpdated();
+                    }
+                }
             }
             finally
             {
                 _backgroundOcrGate.Release();
             }
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch
         {
-            // Background OCR indexing is best-effort and silent.
+            // Progressive search OCR is best-effort and silent.
         }
+        finally
+        {
+            if (pendingBroadcast && !_isDisposed)
+            {
+                RaiseHistoryChanged();
+                SearchEngineService.NotifyClipboardOcrUpdated();
+            }
+        }
+
+        return extractedCount;
     }
 
     private async Task PruneOnSettingsChangedAsync()

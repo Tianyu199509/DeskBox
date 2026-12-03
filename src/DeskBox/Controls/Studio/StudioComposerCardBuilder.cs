@@ -48,9 +48,12 @@ internal sealed class StudioComposerCardBuilder
     }
 
     private readonly List<Action> _refreshActiveComposerCapabilityCallbacks = [];
+    private readonly List<Action> _refreshActiveComposerImagesCallbacks = [];
+    private readonly List<Action> _pulseActiveComposerVisionGuidanceCallbacks = [];
     private readonly List<Action> _refreshApiDocsToggleCallbacks = [];
     private TextBox? _startIdeaTextBox;
     private Button? _activeCapabilityPickerButton;
+    private Button? _activeImagePickerButton;
     private Button? _activeComposerSubmitButton;
     private readonly List<Action> _refreshStartEmojiBadgeCallbacks = [];
     private readonly List<Action> _refreshComposerAsyncStatusCallbacks = [];
@@ -58,6 +61,7 @@ internal sealed class StudioComposerCardBuilder
 
     internal TextBox? StartIdeaTextBox { get => _startIdeaTextBox; set => _startIdeaTextBox = value; }
     internal Button? ActiveCapabilityPickerButton { get => _activeCapabilityPickerButton; set => _activeCapabilityPickerButton = value; }
+    internal Button? ActiveImagePickerButton { get => _activeImagePickerButton; set => _activeImagePickerButton = value; }
     internal Button? ActiveComposerSubmitButton { get => _activeComposerSubmitButton; set => _activeComposerSubmitButton = value; }
 
     private static void InvokeLifecycleCallbacks(List<Action> callbacks)
@@ -68,8 +72,17 @@ internal sealed class StudioComposerCardBuilder
         }
     }
 
-    internal void RefreshActiveComposerCapabilityChrome() =>
+    internal void RefreshActiveComposerCapabilityChrome()
+    {
         InvokeLifecycleCallbacks(_refreshActiveComposerCapabilityCallbacks);
+        InvokeLifecycleCallbacks(_refreshActiveComposerImagesCallbacks);
+    }
+
+    internal void RefreshActiveComposerImagesChrome() =>
+        InvokeLifecycleCallbacks(_refreshActiveComposerImagesCallbacks);
+
+    internal void PulseActiveComposerVisionGuidance() =>
+        InvokeLifecycleCallbacks(_pulseActiveComposerVisionGuidanceCallbacks);
 
     internal void RefreshApiDocsToggleButtons() =>
         InvokeLifecycleCallbacks(_refreshApiDocsToggleCallbacks);
@@ -86,6 +99,8 @@ internal sealed class StudioComposerCardBuilder
     internal void ClearPageLifecycleCallbacks()
     {
         _refreshActiveComposerCapabilityCallbacks.Clear();
+        _refreshActiveComposerImagesCallbacks.Clear();
+        _pulseActiveComposerVisionGuidanceCallbacks.Clear();
         _refreshApiDocsToggleCallbacks.Clear();
         _refreshStartEmojiBadgeCallbacks.Clear();
         _refreshComposerAsyncStatusCallbacks.Clear();
@@ -159,7 +174,12 @@ internal sealed class StudioComposerCardBuilder
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
+        bool isPreviewPage = compactToolbar;
+        List<StudioReferenceImageAttachment> GetComposerImages() =>
+            isPreviewPage ? _session.RefineDraftImages : _session.StartDraftImages;
+
         var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -177,6 +197,16 @@ internal sealed class StudioComposerCardBuilder
         };
         root.Children.Add(pinnedChipsHost);
 
+        Action? notifyComposerImagesMutated = null;
+        Border attachmentSectionHost = StudioReferenceImageStripBuilder.CreateComposerAttachmentSection(
+            _shell,
+            isPreviewPage,
+            onAttachmentsMutated: () => notifyComposerImagesMutated?.Invoke(),
+            out Action refreshAttachmentSection,
+            out Action pulseGuidanceBar);
+        Grid.SetRow(attachmentSectionHost, 1);
+        root.Children.Add(attachmentSectionHost);
+
         var box = new TextBox
         {
             AcceptsReturn = true,
@@ -193,6 +223,10 @@ internal sealed class StudioComposerCardBuilder
             PlaceholderText = placeholderText,
             Text = initialText
         };
+        if (!string.IsNullOrEmpty(initialText))
+        {
+            box.SelectionStart = initialText.Length;
+        }
         ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
         StudioUiPrimitives.ApplyBorderlessTextBoxResources(box);
         AutomationProperties.SetName(box, automationName);
@@ -279,8 +313,24 @@ internal sealed class StudioComposerCardBuilder
                 "ComposerEnterSubmit",
                 () => _shell.Generation.BeginGenerationAsync(promptToSubmit));
         };
+        box.Paste += (_, e) =>
+        {
+            if (_session.IsI18nQueueRunning || !StudioImageAttachmentProcessor.ClipboardHasImageOrImageFile())
+            {
+                return;
+            }
 
-        Grid.SetRow(box, 1);
+            e.Handled = true;
+            _ = StudioUiPrimitives.SafeInvokeAsync(
+                _shell,
+                "ComposerPasteImage",
+                () => StudioReferenceImageStripBuilder.IngestFromClipboardToComposerAsync(
+                    _shell,
+                    isPreviewPage,
+                    () => notifyComposerImagesMutated?.Invoke()));
+        };
+
+        Grid.SetRow(box, 2);
         root.Children.Add(box);
 
         double toolbarButtonHeight = compactToolbar ? 28 : 32;
@@ -331,6 +381,28 @@ internal sealed class StudioComposerCardBuilder
         capabilityPickerBtn.Flyout = capabilityFlyout;
         _activeCapabilityPickerButton = capabilityPickerBtn;
         leftBar.Children.Add(capabilityPickerBtn);
+
+        var imagePickerBtn = new Button
+        {
+            Height = toolbarButtonHeight,
+            Padding = new Thickness(10, 0, 10, 0),
+            CornerRadius = new CornerRadius(6),
+            FontSize = 12,
+            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+        };
+        ToolTipService.SetToolTip(imagePickerBtn, _loc.T("CustomWidget.Workshop.Image.Tooltip"));
+        AutomationProperties.SetName(imagePickerBtn, _loc.T("CustomWidget.Workshop.Image.Button"));
+        imagePickerBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
+            _shell,
+            "ComposerPickImages",
+            () => StudioReferenceImageStripBuilder.PickAndIngestFilesAsync(
+                _shell,
+                isPreviewPage,
+                () => notifyComposerImagesMutated?.Invoke()));
+        _activeImagePickerButton = imagePickerBtn;
+        leftBar.Children.Add(imagePickerBtn);
 
         void RefreshComposerCapabilityChrome()
         {
@@ -455,17 +527,21 @@ internal sealed class StudioComposerCardBuilder
             BorderThickness = new Thickness(0),
             Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
             Content = _loc.T("CustomWidget.Workshop.Composer.Clear"),
-            Visibility = string.IsNullOrWhiteSpace(initialText) ? Visibility.Collapsed : Visibility.Visible
+            Visibility = string.IsNullOrWhiteSpace(initialText) && GetComposerImages().Count == 0
+                ? Visibility.Collapsed
+                : Visibility.Visible
         };
         clearButton.Click += (_, _) =>
         {
             box.Text = string.Empty;
+            _session.ClearComposerImages(isPreviewPage);
             if (!compactToolbar)
             {
                 _session.SelectedEmoji = null;
                 RefreshStartEmojiBadge();
             }
 
+            notifyComposerImagesMutated?.Invoke();
             onTextEdited?.Invoke(string.Empty);
             box.Focus(FocusState.Programmatic);
         };
@@ -622,7 +698,7 @@ internal sealed class StudioComposerCardBuilder
             isShowingStopChrome = false;
 
             bool isAgentMcp = _session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp;
-            bool hasText = !string.IsNullOrWhiteSpace(currentText);
+            bool hasText = !string.IsNullOrWhiteSpace(currentText) || GetComposerImages().Count > 0;
             if (hasText)
             {
                 submitButton.Style = StudioUiPrimitives.AccentButtonStyle();
@@ -698,6 +774,41 @@ internal sealed class StudioComposerCardBuilder
         }
 
         double latestCardWidth = 760;
+        void RefreshComposerImageChrome()
+        {
+            int imgCount = GetComposerImages().Count;
+            string imgLabel = StudioReferenceImageStripBuilder.FormatImageToolbarButtonLabel(_loc, compactToolbar, imgCount);
+            imagePickerBtn.Content = compactToolbar && latestCardWidth < 420 && imgCount == 0
+                ? new FontIcon { Glyph = "\uEB9F", FontSize = 12 }
+                : StudioUiPrimitives.CreateSmallIconLabel("\uEB9F", imgLabel);
+            imagePickerBtn.Padding = compactToolbar && latestCardWidth < 420 && imgCount == 0
+                ? new Thickness(8, 0, 8, 0)
+                : new Thickness(10, 0, 10, 0);
+            imagePickerBtn.BorderBrush = imgCount > 0
+                ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
+                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
+            clearButton.Visibility = string.IsNullOrWhiteSpace(box.Text) && imgCount == 0
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+            refreshAttachmentSection();
+            RefreshCompactSubmitChrome(box.Text ?? string.Empty);
+        }
+
+        notifyComposerImagesMutated = () =>
+        {
+            RefreshComposerImageChrome();
+            _session.PersistActiveDraftIfDirty();
+        };
+        BindLifecycleCallback(card, _refreshActiveComposerImagesCallbacks, RefreshComposerImageChrome);
+        BindLifecycleCallback(card, _pulseActiveComposerVisionGuidanceCallbacks, pulseGuidanceBar);
+        StudioReferenceImageStripBuilder.AttachComposerDragAndDrop(
+            _shell,
+            card,
+            () => isBoxFocused,
+            isPreviewPage,
+            () => notifyComposerImagesMutated());
+
         refreshPasteVisibility = () =>
         {
             StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? activeDirectId);
@@ -747,6 +858,8 @@ internal sealed class StudioComposerCardBuilder
             {
                 RefreshCompactSubmitChrome(box.Text ?? string.Empty);
             }
+
+            RefreshComposerImageChrome();
         };
 
         RefreshCompactSubmitChrome(initialText ?? string.Empty);
@@ -756,7 +869,7 @@ internal sealed class StudioComposerCardBuilder
         box.TextChanged += (_, _) =>
         {
             string current = box.Text ?? string.Empty;
-            clearButton.Visibility = string.IsNullOrWhiteSpace(current)
+            clearButton.Visibility = string.IsNullOrWhiteSpace(current) && GetComposerImages().Count == 0
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             RefreshCompactSubmitChrome(current);
@@ -788,15 +901,15 @@ internal sealed class StudioComposerCardBuilder
             refreshPasteVisibility();
             if (!compactToolbar)
             {
-                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 340, 140, 260);
+                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 410, 132, 250);
             }
             else
             {
-                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 230, 128, 228);
+                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 280, 118, 214);
             }
         };
 
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         root.Children.Add(footer);
 
         card.Child = root;
@@ -870,8 +983,13 @@ internal sealed class StudioComposerCardBuilder
                 flyout.Items.Add(new MenuFlyoutSeparator());
             }
 
-            _shell.AddMenuItem(flyout, "\uE8A1", "CustomWidget.ApiDocs.Button",
-                async () => await _shell.ShowApiDocsDialogInStudioAsync());
+            _shell.AddMenuItem(flyout, "\uE8A1", "CustomWidget.ApiDocs.Button", async () =>
+            {
+                if (!_shell.IsApiDocsDrawerOpen)
+                {
+                    await _shell.ShowApiDocsDialogInStudioAsync();
+                }
+            });
         };
         return flyout;
     }
@@ -921,6 +1039,9 @@ internal sealed class StudioComposerCardBuilder
         bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var selectableButtons = new List<Button>();
+        var inPlaceRefreshers = new List<Action>();
+        int keyboardSelectedIndex = -1;
+        bool suppressSearchTextChanged = false;
 
         var clearPinsBtn = new Button
         {
@@ -933,7 +1054,8 @@ internal sealed class StudioComposerCardBuilder
         clearPinsBtn.Click += (_, _) =>
         {
             _shell.ClearPinnedCapabilities();
-            RenderItems();
+            // 原地刷新勾选状态：整表重建会把滚动位置和焦点重置到顶部。
+            RefreshItemsInPlace();
         };
         bottomBar.Children.Add(clearPinsBtn);
 
@@ -948,27 +1070,60 @@ internal sealed class StudioComposerCardBuilder
         openDocsBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "CapabilityFlyoutOpenDocs", async () =>
         {
             flyout.Hide();
-            await _shell.ShowApiDocsDialogInStudioAsync();
+            if (!_shell.IsApiDocsDrawerOpen)
+            {
+                await _shell.ShowApiDocsDialogInStudioAsync();
+            }
         });
         Grid.SetColumn(openDocsBtn, 2);
         bottomBar.Children.Add(openDocsBtn);
 
         Grid.SetRow(bottomBar, 2);
         root.Children.Add(bottomBar);
-        int keyboardSelectedIndex = -1;
 
-        void HighlightSelectedButton()
+        void HighlightSelectedButton(bool bringIntoView)
         {
             for (int idx = 0; idx < selectableButtons.Count; idx++)
             {
                 Button b = selectableButtons[idx];
                 bool isSel = idx == keyboardSelectedIndex;
-                b.BorderThickness = new Thickness(isSel ? 1.5 : (b.Tag is true ? 1 : 0));
-                if (isSel)
+                bool isPinned = b.Tag is true;
+                b.BorderThickness = new Thickness(1);
+                b.BorderBrush = isSel || isPinned
+                    ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                if (isSel && bringIntoView)
                 {
-                    b.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush");
                     b.StartBringIntoView();
                 }
+            }
+        }
+
+        void RefreshItemsInPlace()
+        {
+            clearPinsBtn.IsEnabled = _session.PinnedCapabilityIds.Count > 0;
+            foreach (Action refresh in inPlaceRefreshers)
+            {
+                refresh();
+            }
+
+            HighlightSelectedButton(bringIntoView: false);
+        }
+
+        void MoveKeyboardSelection(int delta, bool focusButton)
+        {
+            if (selectableButtons.Count == 0)
+            {
+                return;
+            }
+
+            keyboardSelectedIndex = keyboardSelectedIndex < 0
+                ? (delta > 0 ? 0 : selectableButtons.Count - 1)
+                : (keyboardSelectedIndex + delta + selectableButtons.Count) % selectableButtons.Count;
+            HighlightSelectedButton(bringIntoView: true);
+            if (focusButton)
+            {
+                selectableButtons[keyboardSelectedIndex].Focus(FocusState.Keyboard);
             }
         }
 
@@ -992,64 +1147,12 @@ internal sealed class StudioComposerCardBuilder
         {
             listStack.Children.Clear();
             selectableButtons.Clear();
+            inPlaceRefreshers.Clear();
             keyboardSelectedIndex = -1;
             string culture = _loc.CurrentCultureName;
             string q = searchBox.Text ?? string.Empty;
             clearPinsBtn.IsEnabled = _session.PinnedCapabilityIds.Count > 0;
-
-            if (string.IsNullOrWhiteSpace(q) &&
-                _session.Page == StudioPage.Preview &&
-                !_session.IsCapsulePreviewMode &&
-                !string.IsNullOrWhiteSpace(_session.CurrentManifestJson))
-            {
-                var pickRow = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8
-                };
-                pickRow.Children.Add(new FontIcon
-                {
-                    Glyph = "\uE81D",
-                    FontSize = 13.5,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                pickRow.Children.Add(new TextBlock
-                {
-                    Text = _loc.T("CustomWidget.Workshop.CoCreate.AtPickElementAction"),
-                    FontSize = 12.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                var pickElementActionBtn = new Button
-                {
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Left,
-                    Padding = new Thickness(10, 7, 10, 7),
-                    Margin = new Thickness(0, 0, 0, 4),
-                    CornerRadius = new CornerRadius(6),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush"),
-                    Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
-                    Content = pickRow
-                };
-                pickElementActionBtn.Click += (_, _) =>
-                {
-                    flyout.Hide();
-                    StripActiveAtQueryInComposer();
-
-                    _session.IsInspectorModeEnabled = true;
-                    if (_shell.StageViewport.PreviewContent is not null)
-                    {
-                        _shell.StageViewport.PreviewContent.IsNodeSelectionEnabled = true;
-                    }
-
-                    _shell.StageViewport.RefreshStageToolbarChrome();
-                };
-                selectableButtons.Add(pickElementActionBtn);
-                listStack.Children.Add(pickElementActionBtn);
-            }
+            scroller.ChangeView(null, 0, null, disableAnimation: true);
 
             IReadOnlyList<CustomWidgetCapabilitySpec> matches = CustomWidgetCapabilityRegistry.Search(q);
             if (matches.Count == 0)
@@ -1092,31 +1195,28 @@ internal sealed class StudioComposerCardBuilder
                 foreach (CustomWidgetCapabilitySpec spec in group)
                 {
                     string capturedId = spec.Id;
-                    bool pinned = _session.IsCapabilityPinned(spec.Id);
 
                     var rowGrid = new Grid { ColumnSpacing = 10 };
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                    rowGrid.Children.Add(new FontIcon
+                    var glyphIcon = new FontIcon
                     {
                         Glyph = spec.Glyph,
                         FontSize = 14,
-                        Foreground = pinned
-                            ? StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush")
-                            : StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
                         VerticalAlignment = VerticalAlignment.Center
-                    });
+                    };
+                    rowGrid.Children.Add(glyphIcon);
 
                     var textCol = new StackPanel { Spacing = 1 };
                     var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                    titleLine.Children.Add(new TextBlock
+                    var titleText = new TextBlock
                     {
                         Text = StudioManifestInspector.StripTrailingCapabilitySuffix(spec.GetTitle(culture)),
-                        FontSize = 12.5,
-                        FontWeight = pinned ? FontWeights.SemiBold : FontWeights.Normal
-                    });
+                        FontSize = 12.5
+                    };
+                    titleLine.Children.Add(titleText);
                     titleLine.Children.Add(new TextBlock
                     {
                         Text = "@" + spec.Id,
@@ -1140,11 +1240,7 @@ internal sealed class StudioComposerCardBuilder
 
                     var checkIcon = new FontIcon
                     {
-                        Glyph = pinned ? "\uE73E" : "\uE710",
                         FontSize = 12,
-                        Foreground = pinned
-                            ? StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush")
-                            : StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
                         VerticalAlignment = VerticalAlignment.Center
                     };
                     Grid.SetColumn(checkIcon, 2);
@@ -1152,25 +1248,45 @@ internal sealed class StudioComposerCardBuilder
 
                     var itemBtn = new Button
                     {
-                        Tag = pinned,
                         HorizontalAlignment = HorizontalAlignment.Stretch,
                         HorizontalContentAlignment = HorizontalAlignment.Stretch,
                         Padding = new Thickness(8, 6, 8, 6),
                         CornerRadius = new CornerRadius(6),
-                        BorderThickness = new Thickness(pinned ? 1 : 0),
-                        BorderBrush = pinned
-                            ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
-                            : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                        Background = pinned
-                            ? StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush")
-                            : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                         Content = rowGrid
                     };
+                    AutomationProperties.SetName(itemBtn, titleText.Text);
+
+                    void ApplyPinnedVisual()
+                    {
+                        bool isPinned = _session.IsCapabilityPinned(capturedId);
+                        itemBtn.Tag = isPinned;
+                        glyphIcon.Foreground = StudioUiPrimitives.ThemeBrush(_shell, isPinned
+                            ? "AccentTextFillColorPrimaryBrush"
+                            : "TextFillColorSecondaryBrush");
+                        titleText.FontWeight = isPinned ? FontWeights.SemiBold : FontWeights.Normal;
+                        checkIcon.Glyph = isPinned ? "\uE73E" : "\uE710";
+                        checkIcon.Foreground = StudioUiPrimitives.ThemeBrush(_shell, isPinned
+                            ? "AccentTextFillColorPrimaryBrush"
+                            : "TextFillColorTertiaryBrush");
+                        itemBtn.BorderThickness = new Thickness(1);
+                        itemBtn.BorderBrush = isPinned
+                            ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
+                            : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                        itemBtn.Background = isPinned
+                            ? StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush")
+                            : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                    }
+
+                    ApplyPinnedVisual();
+                    inPlaceRefreshers.Add(ApplyPinnedVisual);
                     itemBtn.Click += (_, _) =>
                     {
                         StripActiveAtQueryInComposer();
                         _shell.TogglePinnedCapability(capturedId);
-                        RenderItems();
+                        // 原地更新：不重建列表，保持滚动位置与焦点（旧实现每次切换都整表重建并
+                        // 把第 0 项 StartBringIntoView，导致列表跳回顶部）。
+                        keyboardSelectedIndex = selectableButtons.IndexOf(itemBtn);
+                        RefreshItemsInPlace();
                     };
                     selectableButtons.Add(itemBtn);
                     listStack.Children.Add(itemBtn);
@@ -1180,12 +1296,27 @@ internal sealed class StudioComposerCardBuilder
             if (selectableButtons.Count > 0)
             {
                 keyboardSelectedIndex = 0;
-                HighlightSelectedButton();
+                HighlightSelectedButton(bringIntoView: false);
             }
         }
 
         StudioUiPrimitives.BindFlyoutToStudioTheme(_shell, flyout, root);
-        searchBox.TextChanged += (_, _) => RenderItems();
+        searchBox.TextChanged += (_, _) =>
+        {
+            if (!suppressSearchTextChanged)
+            {
+                RenderItems();
+            }
+        };
+        listStack.KeyDown += (_, e) =>
+        {
+            // 焦点在列表项上时，上下方向键在项之间移动（Enter/Space 由按钮自身处理）。
+            if (e.Key is VirtualKey.Down or VirtualKey.Up)
+            {
+                e.Handled = true;
+                MoveKeyboardSelection(e.Key == VirtualKey.Down ? 1 : -1, focusButton: true);
+            }
+        };
         searchBox.PreviewKeyDown += (_, e) =>
         {
             if (selectableButtons.Count == 0)
@@ -1196,14 +1327,12 @@ internal sealed class StudioComposerCardBuilder
             if (e.Key == VirtualKey.Down)
             {
                 e.Handled = true;
-                keyboardSelectedIndex = (keyboardSelectedIndex + 1) % selectableButtons.Count;
-                HighlightSelectedButton();
+                MoveKeyboardSelection(1, focusButton: false);
             }
             else if (e.Key == VirtualKey.Up)
             {
                 e.Handled = true;
-                keyboardSelectedIndex = (keyboardSelectedIndex - 1 + selectableButtons.Count) % selectableButtons.Count;
-                HighlightSelectedButton();
+                MoveKeyboardSelection(-1, focusButton: false);
             }
             else if (e.Key == VirtualKey.Enter && keyboardSelectedIndex >= 0 && keyboardSelectedIndex < selectableButtons.Count)
             {
@@ -1227,7 +1356,15 @@ internal sealed class StudioComposerCardBuilder
         });
         flyout.Opening += (_, _) =>
         {
-            searchBox.Text = ConsumeAttachedAtInitialQuery(flyout);
+            suppressSearchTextChanged = true;
+            try
+            {
+                searchBox.Text = ConsumeAttachedAtInitialQuery(flyout);
+            }
+            finally
+            {
+                suppressSearchTextChanged = false;
+            }
             RenderItems();
         };
         flyout.Opened += (_, _) =>
@@ -1565,6 +1702,7 @@ internal sealed class StudioComposerCardBuilder
         ClearPageLifecycleCallbacks();
         _startIdeaTextBox = null;
         _activeCapabilityPickerButton = null;
+        _activeImagePickerButton = null;
         _activeComposerSubmitButton = null;
     }
 }

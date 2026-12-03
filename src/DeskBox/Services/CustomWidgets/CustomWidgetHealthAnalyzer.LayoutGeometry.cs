@@ -131,8 +131,19 @@ public static partial class CustomWidgetHealthAnalyzer
         out string? overflowNodePath)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        double availableBodyHeight = Math.Max(100, manifest.DefaultSize.Height - 36);
-        double rootAvailableWidth = Math.Max(120, manifest.DefaultSize.Width - 28);
+        return EstimateManifestLayoutHeightAtSize(manifest, manifest.DefaultSize, out overflowPx, out overflowNodePath);
+    }
+
+    internal static double EstimateManifestLayoutHeightAtSize(
+        CustomWidgetManifest manifest,
+        CustomWidgetSizeSpec size,
+        out int overflowPx,
+        out string? overflowNodePath)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(size);
+        double availableBodyHeight = Math.Max(100, size.Height - 36);
+        double rootAvailableWidth = Math.Max(120, size.Width - 28);
         double estimatedHeight = EstimateNodeHeightRecursive(
             manifest.View,
             rootAvailableWidth,
@@ -179,8 +190,30 @@ public static partial class CustomWidgetHealthAnalyzer
         }
 
         TryParseEdgeThickness(node.Padding, out double padL, out double padT, out double padR, out double padB);
-        TryParseEdgeThickness(node.Margin, out _, out double marT, out _, out double marB);
+        TryParseEdgeThickness(node.Margin, out double marL, out double marT, out double marR, out double marB);
         double marginV = marT + marB;
+        if (node.AspectRatio is > 0.05 and <= 20.0)
+        {
+            double effectiveW = node.Width is > 0 and < 4000
+                ? node.Width.Value
+                : Math.Max(0, availableWidth - marL - marR);
+            if (effectiveW > 4)
+            {
+                double aspectH = Math.Round(effectiveW / node.AspectRatio.Value, 1);
+                if (node.MinHeight is > 0)
+                {
+                    aspectH = Math.Max(aspectH, node.MinHeight.Value);
+                }
+
+                if (node.MaxHeight is > 0 and < 4000)
+                {
+                    aspectH = Math.Min(aspectH, node.MaxHeight.Value);
+                }
+
+                return aspectH + marginV;
+            }
+        }
+
         string type = node.Type?.Trim() ?? "Stack";
 
         if (string.Equals(type, "Popover", StringComparison.OrdinalIgnoreCase))
@@ -200,9 +233,16 @@ public static partial class CustomWidgetHealthAnalyzer
                 "caption" => 15,
                 _ => 17
             };
-            if (node.FontSize is >= 10 and <= 72)
+            if (node.FontSize is >= 6 and <= 96)
             {
                 lineH = Math.Round(node.FontSize.Value * 1.24);
+            }
+            if (node.LineHeight is double explicitLh && explicitLh > 0)
+            {
+                double baseFs = node.FontSize is >= 6 and <= 96 ? node.FontSize.Value : (lineH / 1.24);
+                lineH = explicitLh <= 4.0
+                    ? Math.Clamp(Math.Round(baseFs * explicitLh), 8, 180)
+                    : Math.Clamp(Math.Round(explicitLh), 8, 180);
             }
 
             if (!node.WrapText || node.MaxLines == 1)
@@ -770,100 +810,7 @@ public static partial class CustomWidgetHealthAnalyzer
             return padT + padB;
         }
 
-        // 2D occupancy grid matching CustomWidgetNativeRenderer placement rules.
-        var occupied = new HashSet<(int r, int c)>();
-        var rowHeights = new Dictionary<int, double>();
-        int autoCursorRow = 0;
-        int autoCursorCol = 0;
-        double maxContribution = 0;
-
-        foreach (CustomWidgetNodeSpec child in grid.Children)
-        {
-            int colSpan = Math.Clamp(child.ColumnSpan, 1, colCount);
-            int rowSpan = Math.Max(1, child.RowSpan);
-            int r;
-            int c;
-
-            if (child.HasExplicitColumn || child.HasExplicitRow)
-            {
-                c = Math.Clamp(child.Column, 0, Math.Max(0, colCount - colSpan));
-                r = Math.Max(0, child.Row);
-            }
-            else
-            {
-                while (true)
-                {
-                    if (autoCursorCol + colSpan > colCount)
-                    {
-                        autoCursorCol = 0;
-                        autoCursorRow++;
-                    }
-
-                    bool fits = true;
-                    for (int rr = autoCursorRow; rr < autoCursorRow + rowSpan && fits; rr++)
-                    {
-                        for (int cc = autoCursorCol; cc < autoCursorCol + colSpan; cc++)
-                        {
-                            if (occupied.Contains((rr, cc)))
-                            {
-                                fits = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (fits)
-                    {
-                        r = autoCursorRow;
-                        c = autoCursorCol;
-                        autoCursorCol += colSpan;
-                        break;
-                    }
-
-                    autoCursorCol++;
-                }
-            }
-
-            for (int rr = r; rr < r + rowSpan; rr++)
-            {
-                for (int cc = c; cc < Math.Min(colCount, c + colSpan); cc++)
-                {
-                    occupied.Add((rr, cc));
-                }
-            }
-
-            double spanWidth = 0;
-            for (int cc = c; cc < Math.Min(colCount, c + colSpan); cc++)
-            {
-                spanWidth += colWidths[cc];
-            }
-            spanWidth += Math.Max(0, colSpan - 1) * gap;
-
-            double childH = EstimateNodeHeightRecursive(child, spanWidth, colCount, out string? childPath, manifest);
-            double perRowH = childH / rowSpan;
-            for (int rr = r; rr < r + rowSpan; rr++)
-            {
-                if (!rowHeights.TryGetValue(rr, out double existingH) || perRowH > existingH)
-                {
-                    rowHeights[rr] = perRowH;
-                }
-            }
-
-            if (childH > maxContribution)
-            {
-                maxContribution = childH;
-                tallestPath = childPath ?? child.NodePath;
-            }
-        }
-
-        if (rowHeights.Count == 0)
-        {
-            return padT + padB;
-        }
-
-        double totalRowsH = rowHeights.Values.Sum();
-        double rowGap = Math.Max(0, rowHeights.Count - 1) * gap;
-        return totalRowsH + rowGap + padT + padB;
+        return EstimatePlannedGridChildrenHeight(grid, colWidths, gap, padT, padB, out tallestPath, manifest);
     }
 
     private static List<double> ComputeGridColumnWidths(string? rawColumns, double innerWidth, double gap)
@@ -1019,25 +966,16 @@ public static partial class CustomWidgetHealthAnalyzer
                 return;
             }
 
-            int cursorCol = 0;
-            foreach (CustomWidgetNodeSpec ch in node.Children)
+            CustomWidgetGridPlacementPlan cjkPlan = CustomWidgetGridPlacementPlanner.PlanStatic(node);
+            for (int i = 0; i < node.Children.Count && i < cjkPlan.Placements.Count; i++)
             {
-                int colSpan = Math.Clamp(ch.ColumnSpan, 1, colCount);
-                int c = ch.HasExplicitColumn
-                    ? Math.Clamp(ch.Column, 0, Math.Max(0, colCount - colSpan))
-                    : (cursorCol + colSpan > colCount ? 0 : cursorCol);
-                if (!ch.HasExplicitColumn)
+                if (cjkPlan.OutOfRange[i])
                 {
-                    cursorCol = (c + colSpan >= colCount) ? 0 : (c + colSpan);
+                    continue;
                 }
 
-                double spanW = 0;
-                for (int cc = c; cc < Math.Min(colCount, c + colSpan); cc++)
-                {
-                    spanW += colWidths[cc];
-                }
-                spanW += Math.Max(0, colSpan - 1) * gap;
-                WalkCjkColumnSqueeze(ch, spanW, colCount, i18n, squeezed);
+                double spanW = ResolvePlannedSpanWidth(cjkPlan.Placements[i], cjkPlan.Columns.Count, colWidths, gap);
+                WalkCjkColumnSqueeze(node.Children[i], spanW, colCount, i18n, squeezed);
             }
             return;
         }

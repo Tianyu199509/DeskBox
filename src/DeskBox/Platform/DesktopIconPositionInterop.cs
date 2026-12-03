@@ -311,6 +311,24 @@ internal static unsafe partial class DesktopIconPositionInterop
             : ShellMoveNotificationPlanKind.SameVolumeFileRename;
     }
 
+    internal static bool ShouldTriggerDesktopGhostPurgeForMove(
+        string? oldPath,
+        string? newPath,
+        bool isDirectory,
+        string personalDesktop,
+        string publicDesktop)
+    {
+        if (string.IsNullOrWhiteSpace(oldPath) || string.IsNullOrWhiteSpace(newPath))
+        {
+            return false;
+        }
+
+        return FilterMovedDesktopItems(
+            [(oldPath, newPath, isDirectory)],
+            personalDesktop,
+            publicDesktop).Count > 0;
+    }
+
     internal static bool TryNotifyShellItemMoved(string oldPath, string newPath)
     {
         bool isDirectory = !string.IsNullOrWhiteSpace(newPath) && Directory.Exists(newPath);
@@ -325,11 +343,24 @@ internal static unsafe partial class DesktopIconPositionInterop
         switch (plan)
         {
             case ShellMoveNotificationPlanKind.DeleteSourceAndCreateDestination:
-                SHChangeNotify(
-                    isDirectory ? ShcneRmDir : ShcneDelete,
-                    ShcnfPathW | ShcnfFlushNoWait,
-                    oldPath,
-                    0);
+                IReadOnlyList<MovedDesktopItem> desktopMoves = string.IsNullOrWhiteSpace(oldPath) || string.IsNullOrWhiteSpace(newPath)
+                    ? []
+                    : FilterMovedDesktopItems([(oldPath, newPath, isDirectory)], personalDesktop, publicDesktop);
+                if (desktopMoves.Count > 0)
+                {
+                    HashSet<string> personalAliases = BuildDirectoryAliasSet(personalDesktop, finalPathResolver: null);
+                    HashSet<string> publicAliases = BuildDirectoryAliasSet(publicDesktop, finalPathResolver: null);
+                    DispatchMissingDesktopItems(desktopMoves, personalAliases, publicAliases);
+                }
+                else
+                {
+                    SHChangeNotify(
+                        isDirectory ? ShcneRmDir : ShcneDelete,
+                        ShcnfPathW | ShcnfFlushNoWait,
+                        oldPath,
+                        0);
+                }
+
                 SHChangeNotify(
                     isDirectory ? ShcneMkDir : ShcneCreate,
                     ShcnfPathW | ShcnfFlushNoWait,

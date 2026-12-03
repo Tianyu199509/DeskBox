@@ -150,16 +150,20 @@ public sealed class Feedback1253To1259RegressionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false, false, false)] // Dynamic mode: Win+D keyboard (no mouse down, pre-Phase-2 non-topmost)
-    [InlineData(true, false, false, false)]  // DesktopPinned mode: Win+D keyboard
-    [InlineData(false, true, true, false)]   // Dynamic mode: Win+D while holding left mouse button inside fullscreen game
-    [InlineData(true, true, true, false)]    // DesktopPinned mode: Win+D while holding mouse inside fullscreen game
-    [InlineData(false, false, false, true)]  // Windows key physically down
+    [InlineData(false, false, false, true, false, false)]  // Dynamic mode: Win+D keyboard (Windows key held)
+    [InlineData(true, false, false, true, false, false)]   // DesktopPinned mode: Win+D keyboard (Windows key held)
+    [InlineData(false, true, true, true, false, false)]    // Dynamic mode: Win+D while holding left mouse button inside fullscreen game
+    [InlineData(true, true, true, true, false, false)]     // DesktopPinned mode: Win+D while holding mouse inside fullscreen game
+    [InlineData(false, false, false, false, true, false)]  // Show Desktop Phase 2 / demote topmost transition
+    [InlineData(false, true, true, false, false, true)]    // Taskbar corner Show Desktop button click
+    [InlineData(true, false, false, false, false, true)]   // Taskbar corner Show Desktop button release in DesktopPinned mode
     public void EvaluateUnsolicitedZOrderSuppression_AllowsShowDesktopAndFullscreenTransitions(
         bool isDesktopPinnedMode,
         bool isAnyMouseButtonDown,
         bool isLeftMouseButtonDown,
-        bool isWindowsKeyDown)
+        bool isWindowsKeyDown,
+        bool isTopMostTransitionOrState,
+        bool isTaskbarShowDesktopCandidate)
     {
         var decision = WidgetLayerService.EvaluateUnsolicitedZOrderSuppression(
             flags: 0,
@@ -172,13 +176,14 @@ public sealed class Feedback1253To1259RegressionTests : IDisposable
             isRaisedFromTray: false,
             isWindowValidAndVisible: true,
             isOwnedByDesktopShell: true,
-            isTopMostTransitionOrState: false,
+            isTopMostTransitionOrState: isTopMostTransitionOrState,
             isWindowsKeyDown: isWindowsKeyDown,
             isSelfRecentlyClicked: false,
             isAnyWidgetRecentlyActivated: false,
             isAnyMouseButtonDown: isAnyMouseButtonDown,
             isLeftMouseButtonDown: isLeftMouseButtonDown,
-            isPointerOverVerifiedDesktop: isWindowsKeyDown);
+            isPointerOverVerifiedDesktop: isWindowsKeyDown,
+            isTaskbarShowDesktopCandidate: isTaskbarShowDesktopCandidate);
 
         Assert.False(decision.Suppress);
         Assert.False(decision.MayBeDynamicDesktopClick);
@@ -274,6 +279,29 @@ public sealed class Feedback1253To1259RegressionTests : IDisposable
             isPointerOverVerifiedDesktop: true);
         Assert.True(pinnedDesktopClick.Suppress);
         Assert.False(pinnedDesktopClick.MayBeDynamicDesktopClick);
+
+        // Unsolicited Explorer / StartAllBack DefView owner-band lift while operating foreign apps: suppress.
+        var unsolicitedExplorerLift = WidgetLayerService.EvaluateUnsolicitedZOrderSuppression(
+            flags: 0,
+            isAuthorizedZOrderChangeInProgress: false,
+            isAtDesktopLayer: true,
+            hasExpandedLease: false,
+            isDesktopPinnedMode: false,
+            isQuickRevealMode: false,
+            isBoundsInteracting: false,
+            isRaisedFromTray: false,
+            isWindowValidAndVisible: true,
+            isOwnedByDesktopShell: true,
+            isTopMostTransitionOrState: false,
+            isWindowsKeyDown: false,
+            isSelfRecentlyClicked: false,
+            isAnyWidgetRecentlyActivated: false,
+            isAnyMouseButtonDown: false,
+            isLeftMouseButtonDown: false,
+            isPointerOverVerifiedDesktop: false,
+            isTaskbarShowDesktopCandidate: false);
+        Assert.True(unsolicitedExplorerLift.Suppress);
+        Assert.False(unsolicitedExplorerLift.MayBeDynamicDesktopClick);
     }
 
     [Fact]
@@ -592,7 +620,7 @@ public sealed class Feedback1253To1259RegressionTests : IDisposable
         var service = new SettingsService(_temporaryRoot);
         await service.LoadAsync();
 
-        Assert.Equal(19, service.Settings.SchemaVersion);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, service.Settings.SchemaVersion);
         Assert.Equal(3, WidgetLayoutStore.CurrentSchemaVersion);
         Assert.True(FeatureWidgetSettings.IsEnabled(service.Settings, WidgetKind.Search));
         WidgetConfig preserved = Assert.Single(service.Settings.Widgets, w => w.Id == "v159-search-active");

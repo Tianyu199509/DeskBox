@@ -70,8 +70,12 @@
     Name="BuildDeskBoxNativeTestModule"
     BeforeTargets="CoreCompile"
     DependsOnTargets="ResolveProjectReferences"
+    Condition="'$(DesignTimeBuild)' != 'true'"
     Inputs="$(MSBuildAllProjects);@(DeskBoxNativeTestInput)"
     Outputs="$(DeskBoxNativeTestDll);$(DeskBoxNativeTestPdb)">
+    <Error
+      Condition="'$(DeskBoxNativeTestPlatform)' != 'x64' and '$(DeskBoxNativeTestPlatform)' != 'ARM64'"
+      Text="DeskBox test native platform must be x64 or ARM64." />
     <Error
       Condition="'$(DeskBoxRustCrtLinkage)' != 'Dynamic' and '$(DeskBoxRustCrtLinkage)' != 'Static'"
       Text="DeskBox test Rust CRT linkage must be Dynamic or Static." />
@@ -82,7 +86,8 @@
   <Target
     Name="CopyDeskBoxNativeTestModule"
     AfterTargets="Build"
-    DependsOnTargets="BuildDeskBoxNativeTestModule">
+    DependsOnTargets="BuildDeskBoxNativeTestModule"
+    Condition="'$(DesignTimeBuild)' != 'true'">
     <Copy
       SourceFiles="$(DeskBoxNativeTestDll);$(DeskBoxNativeTestPdb)"
       DestinationFolder="$(OutDir)"
@@ -95,6 +100,7 @@
     Name="BuildDeskBoxQjsTestModule"
     BeforeTargets="CoreCompile"
     DependsOnTargets="ResolveProjectReferences"
+    Condition="'$(DesignTimeBuild)' != 'true'"
     Inputs="$(MSBuildAllProjects);@(DeskBoxQjsTestInput)"
     Outputs="$(DeskBoxQjsTestDll);$(DeskBoxQjsTestPdb)">
     <Exec
@@ -104,7 +110,8 @@
   <Target
     Name="CopyDeskBoxQjsTestModule"
     AfterTargets="Build"
-    DependsOnTargets="BuildDeskBoxQjsTestModule">
+    DependsOnTargets="BuildDeskBoxQjsTestModule"
+    Condition="'$(DesignTimeBuild)' != 'true'">
     <Copy
       SourceFiles="$(DeskBoxQjsTestDll);$(DeskBoxQjsTestPdb)"
       DestinationFolder="$(OutDir)"
@@ -115,7 +122,8 @@
 
   <Target
     Name="CopyDeskBoxWinRtDispatcherNativeRuntime"
-    AfterTargets="Build">
+    AfterTargets="Build"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(PkgMicrosoft_WindowsAppSDK_InteractiveExperiences)' != ''">
     <PropertyGroup>
       <_DeskBoxInteractiveExperiencesNativeDir>$(PkgMicrosoft_WindowsAppSDK_InteractiveExperiences)\runtimes-framework\$(_DeskBoxEffectiveTestRid)\native</_DeskBoxInteractiveExperiencesNativeDir>
     </PropertyGroup>

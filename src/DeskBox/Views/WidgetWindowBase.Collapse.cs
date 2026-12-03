@@ -113,6 +113,8 @@ public abstract partial class WidgetWindowBase
     private WidgetCompactPlacement? _observedCompactPlacement;
     private string _observedCompactExpansionDirection =
         SettingsService.WidgetCompactExpansionDirectionAuto;
+    private string _observedCompactWidthMode = SettingsService.WidgetCompactWidthModeAligned;
+    private string _observedCapsuleArrangementMode = SettingsService.WidgetCapsuleArrangementFree;
     private long _collapseAnimationStarted;
     private int _collapseAnimationDurationMs;
     private bool _collapseAnimationRedirectedMidFlight;
@@ -511,11 +513,12 @@ public abstract partial class WidgetWindowBase
         WidgetCollapseBehaviorNames.SetOverride(Config, behavior);
         SettingsService.UpdateWidget(Config, notifySubscribers: false);
         SettingsService.SaveDebounced(notifySubscribers: false);
-        App.Current?.WidgetManager?.SetWidgetGroupCollapseBehavior(Config, behavior);
+        WidgetManager? widgetManager = App.Current?.WidgetManager;
+        widgetManager?.SetWidgetGroupCollapseBehavior(Config, behavior);
         _isSmartPinnedOpen = false;
         ApplyCompactTooltips();
         ApplyEffectiveCollapseBehavior(animate: true);
-        App.Current?.WidgetManager?.RefreshCapsuleBarLayout();
+        widgetManager?.RefreshCapsuleBarLayout();
     }
 
     /// <summary>
@@ -528,44 +531,38 @@ public abstract partial class WidgetWindowBase
         WidgetCompactExpansionDirectionPolicy.SetOverride(Config, direction);
         SettingsService.UpdateWidget(Config, notifySubscribers: false);
         SettingsService.SaveDebounced(notifySubscribers: false);
+        App.Current?.WidgetManager?.SetWidgetGroupCompactExpansionDirection(Config, direction);
         ApplyCompactExpansionDirectionChange();
     }
 
     private void ApplyCompactExpansionDirectionChange()
     {
         _compactExpansionAnchor = null;
+        if (!_targetCollapsed && Config.CompactPlacement is null) _stableCompactBounds = null;
         _observedCompactExpansionDirection = EffectiveCompactExpansionDirection;
         CancelPendingCompactExpansion();
         InvalidateCompactExpansionReadiness();
         CancelCompactExpansionWarmup();
-        if (_targetCollapsed)
-        {
-            QueueCompactExpansionWarmup();
-        }
+        if (_targetCollapsed) QueueCompactExpansionWarmup();
+    }
+
+    protected void SynchronizeCompactStateAfterMemberSwitch()
+    {
+        if (_observedCompactWidth != Config.CompactWidth ||
+            !WidgetCompactExpansionDirectionPolicy.PlacementsMatch(_observedCompactPlacement, Config.CompactPlacement))
+            _stableCompactBounds = null;
+        if (!string.Equals(_observedCompactExpansionDirection, EffectiveCompactExpansionDirection, StringComparison.Ordinal))
+            ApplyCompactExpansionDirectionChange();
+        ObserveCompactOverrides();
     }
 
     /// <summary>
-    /// Computes the first capsule bounds when a widget that has never been
-    /// collapsed enters the compact state. Existing placements are preserved.
-    /// The derived bounds are deliberately transient (feedback 340): a
-    /// capsule placement may only be created by a user placement commit or
-    /// by the capsule bar arrangement, never fabricated from the expanded
-    /// window corner and persisted — restore-period expanded geometry is not
-    /// user intent, and persisting it stranded capsules at scattered panel
-    /// corners across restarts. Until the user drags the capsule (or the bar
-    /// arrangement assigns a slot), the capsule simply follows the expanded
-    /// window's current region.
+    /// Computes transient first-collapse capsule bounds without persisting them
+    /// until the user commits a placement or bar arrangement (feedback 340).
     /// </summary>
     private void EnsureCompactPlacementFromExpandedBounds()
     {
-        if (_targetCollapsed ||
-            !UsesCompactExpansionGeometry() ||
-            IsClosing ||
-            Config.CompactPlacement is not null)
-        {
-            return;
-        }
-
+        if (_targetCollapsed || !UsesCompactExpansionGeometry() || IsClosing || Config.CompactPlacement is not null) return;
         DeriveCompactPlacementFromExpandedBounds();
     }
 
@@ -588,19 +585,11 @@ public abstract partial class WidgetWindowBase
         InvalidateStableCompactBounds();
         RectInt32 expanded = GetCurrentWindowBounds();
         RectInt32 measuredCompact = GetCompactBounds(expanded);
-        WidgetCompactExpansionAnchor sourceAnchor =
-            WidgetCompactExpansionCalculator.FromPositionAnchor(Config.PositionAnchor) ??
-            WidgetCompactExpansionAnchor.LeftTop;
-        WidgetCompactExpansionAnchor anchor =
-            WidgetCompactExpansionDirectionPolicy.Apply(
-                EffectiveCompactExpansionDirection,
-                [sourceAnchor])[0];
-        PointInt32 pivot = WidgetCompactExpansionCalculator.GetPivot(expanded, anchor);
-        RectInt32 fresh = WidgetCompactExpansionCalculator.CreateBoundsFromPivot(
-            pivot,
-            new SizeInt32(measuredCompact.Width, measuredCompact.Height),
-            anchor);
-        _compactExpansionAnchor = anchor;
+        string derivedAnchor = WidgetCompactExpansionDirectionPolicy.ResolveDerivedPositionAnchor(
+            Config.PositionAnchor, EffectiveCompactExpansionDirection);
+        RectInt32 fresh = WidgetCompactBoundsCalculator.ApplySizeToStablePlacement(
+            expanded, measuredCompact.Width, measuredCompact.Height, derivedAnchor);
+        _compactExpansionAnchor = WidgetCompactExpansionCalculator.FromPositionAnchor(derivedAnchor);
         if (capturePlacement)
         {
             CaptureCompactPlacement(fresh, persist: true);
@@ -2546,32 +2535,32 @@ public abstract partial class WidgetWindowBase
         }
 
         if (_observedCompactWidth != Config.CompactWidth ||
-            !ReferenceEquals(_observedCompactPlacement, Config.CompactPlacement))
+            !WidgetCompactExpansionDirectionPolicy.PlacementsMatch(_observedCompactPlacement, Config.CompactPlacement))
         {
             _stableCompactBounds = null;
-            ObserveCompactOverrides();
         }
+        string prevWidthMode = _observedCompactWidthMode;
+        string prevArrangementMode = _observedCapsuleArrangementMode;
+        ObserveCompactOverrides();
 
         RefreshCompactPresentation();
         ApplyCompactTooltips();
-        if (compactExpansionDirectionChanged &&
-            EffectiveCollapseBehavior == _lastEffectiveCollapseBehavior)
+        WidgetCollapseBehavior prevBehavior = _lastEffectiveCollapseBehavior;
+        if (compactExpansionDirectionChanged && EffectiveCollapseBehavior == _lastEffectiveCollapseBehavior)
         {
-            // A direction-only settings change is declarative. Keep the
-            // currently visible capsule or expanded panel exactly where it is;
-            // eligibility is evaluated when the next expansion is requested.
+            // A direction-only settings change is declarative; evaluate on next expand.
             QueueCompactExpansionWarmup();
             return;
         }
 
         ApplyEffectiveCollapseBehavior(animate: true);
         if (!compactExpansionDirectionChanged &&
-            !_targetCollapsed &&
-            UsesCompactExpansionGeometry())
+            WidgetCompactTransitionPolicy.ShouldReanchorExpandedOnSettingsChange(
+                _targetCollapsed, UsesCompactExpansionGeometry(), prevBehavior, EffectiveCollapseBehavior,
+                prevWidthMode, _observedCompactWidthMode, prevArrangementMode, _observedCapsuleArrangementMode))
         {
             RectInt32 current = GetCurrentWindowBounds();
-            RectInt32 compact = GetStableCompactBounds(current);
-            ReanchorExpandedToCompact(compact, preserveAnchor: false);
+            ReanchorExpandedToCompact(GetStableCompactBounds(current), preserveAnchor: false);
         }
     }
 
@@ -3950,6 +3939,7 @@ public abstract partial class WidgetWindowBase
                 transitionAnchor = layout.Anchor;
                 transitionPivot = layout.Pivot;
                 to = layout.ExpandedBounds;
+                TryCommitManualExpandPlacement(collapsed, persistManualState, restoresPersistedExpandedPlacement, to);
             }
         }
 
@@ -4459,9 +4449,11 @@ public abstract partial class WidgetWindowBase
                         : WidgetCompactState.Expanded;
         UpdateCompactViewState();
         ApplyWindowCornerPreference();
+        App? app = App.Current;
+        app?.WidgetManager?.NotifyWidgetWindowBoundsChanged();
         if (IsKeepCapsuleContentWarmEnabled)
         {
-            App.Current?.ReconcileQuiescenceWorkingSetTrimSchedule();
+            app?.ReconcileQuiescenceWorkingSetTrimSchedule();
         }
         if (collapsed)
         {
@@ -4894,11 +4886,10 @@ public abstract partial class WidgetWindowBase
             return finalBounds;
         }
 
-        var shiftedCompact = new RectInt32(
-            compactStart.X + deltaX,
-            compactStart.Y + deltaY,
-            compactStart.Width,
-            compactStart.Height);
+        RectInt32 clamped = ClampBoundsIntoWorkArea(
+            finalBounds,
+            ResolveCompactWorkArea(finalBounds));
+        RectInt32 shiftedCompact;
         if (coordinateCapsuleBar &&
             App.Current?.WidgetManager?.MoveCapsuleBarFromExpandedWidget(
                 Config.Id,
@@ -4910,8 +4901,7 @@ public abstract partial class WidgetWindowBase
         }
         else
         {
-            RectInt32 workArea = ResolveCompactWorkArea(shiftedCompact);
-            shiftedCompact = ClampBoundsIntoWorkArea(shiftedCompact, workArea);
+            shiftedCompact = ResolveDraggedFreeCompactBounds(compactStart, expandedStart, clamped);
             CaptureCompactPlacement(shiftedCompact, persist: false);
         }
         // The drop position is authoritative: never pull the panel back onto
@@ -4920,13 +4910,10 @@ public abstract partial class WidgetWindowBase
         // a stale pre-drag direction must not survive into it.
         WidgetCompactExpansionLayout layout = ResolveCompactExpansionLayout(
             shiftedCompact,
-            new SizeInt32(finalBounds.Width, finalBounds.Height),
+            new SizeInt32(clamped.Width, clamped.Height),
             requireFullSize: true);
         _compactExpansionAnchor = layout.CanExpand ? layout.Anchor : null;
 
-        RectInt32 clamped = ClampBoundsIntoWorkArea(
-            finalBounds,
-            ResolveCompactWorkArea(finalBounds));
         if (!BoundsEqual(finalBounds, clamped))
         {
             MoveWindowWithoutPersisting(clamped);
@@ -4983,11 +4970,7 @@ public abstract partial class WidgetWindowBase
         // Expanded mode, or the display configuration changed).  Discard
         // the stale placement and recompute from the current expanded
         // bounds so the drag pair stays consistent.
-        var expandedDisplay = Microsoft.UI.Windowing.DisplayArea.GetFromRect(
-            expanded, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
-        var compactDisplay = Microsoft.UI.Windowing.DisplayArea.GetFromRect(
-            compact, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
-        if (expandedDisplay.DisplayId.Value != compactDisplay.DisplayId.Value)
+        if (ShouldResetCompactPairBeforeInteraction(expanded, compact))
         {
             Config.CompactPlacement = null;
             InvalidateStableCompactBounds();
@@ -5056,8 +5039,17 @@ public abstract partial class WidgetWindowBase
             return compact;
         }
 
-        if (!UsesCompactExpansionGeometry())
+        if (WidgetCompactTransitionPolicy.ShouldUsePersistedExpandedBoundsOnRestore(
+                IsCompactBoundsStateActive, EffectiveCollapseBehavior,
+                SettingsService.Settings.WidgetShell.WidgetCapsuleArrangementMode,
+                _compactArrangementSizeOverride is not null,
+                _isSmartPinnedOpen))
         {
+            if (UsesCompactExpansionGeometry())
+            {
+                compact = HealDetachedCompactPlacementOnExpandedRestore(contentBounds, compact);
+                _compactExpansionAnchor = WidgetCompactExpansionCalculator.ResolveAnchorFromObservedCompactBounds(compact, contentBounds);
+            }
             return ExpandContentBoundsToHost(contentBounds);
         }
 
@@ -5066,9 +5058,7 @@ public abstract partial class WidgetWindowBase
             requireFullSize: true);
         if (!layout.CanExpand)
         {
-            // A fixed direction is a hard user constraint. During restore keep
-            // the persisted expanded bounds rather than restoring a tiny,
-            // work-area-clamped rectangle.
+            // Fixed direction blocked: keep persisted expanded bounds rather than clamping.
             LogCompactExpansionBlocked(compact, layout);
             return ExpandContentBoundsToHost(contentBounds);
         }
@@ -5091,7 +5081,8 @@ public abstract partial class WidgetWindowBase
             scale,
             contentMode,
             alignToExpandedWidth: UsesAlignedCompactWidth(),
-            heightContentMode: SettingsService.Settings.WidgetCompactContentMode);
+            heightContentMode: SettingsService.Settings.WidgetCompactContentMode,
+            expansionDirection: EffectiveCompactExpansionDirection);
         if (_compactArrangementSizeOverride is { } arrangedSize)
         {
             resolved = new RectInt32(
@@ -5165,6 +5156,8 @@ public abstract partial class WidgetWindowBase
         _observedCompactWidth = Config.CompactWidth;
         _observedCompactPlacement = Config.CompactPlacement;
         _observedCompactExpansionDirection = EffectiveCompactExpansionDirection;
+        _observedCompactWidthMode = SettingsService.NormalizeWidgetCompactWidthMode(SettingsService.Settings.WidgetShell.WidgetCompactWidthMode);
+        _observedCapsuleArrangementMode = SettingsService.NormalizeWidgetCapsuleArrangementMode(SettingsService.Settings.WidgetShell.WidgetCapsuleArrangementMode);
     }
 
     private RectInt32 GetCurrentWindowBounds()

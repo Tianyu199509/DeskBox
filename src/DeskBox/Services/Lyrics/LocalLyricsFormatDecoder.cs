@@ -144,12 +144,16 @@ internal static class LocalLyricsFormatDecoder
             return ParseTtmlToSyntheticLrc(rawText);
         }
 
-        // NetEase CloudMusic lyric JSON ({"lrc":{"lyric":"..."},"tlyric":{"lyric":"..."},"yrc":{"lyric":"..."}})
+        // NetEase CloudMusic lyric JSON ({"lrc":{"lyric":"..."},"tlyric":{"lyric":"..."},"yrc":{"lyric":"..."},"noLyric":true})
         if (trimmed[0] == '{' &&
             !trimmed.StartsWith("{\"t\":", StringComparison.Ordinal) &&
             (ext == ".json" ||
              trimmed.Contains("\"lrc\"", StringComparison.Ordinal) ||
-             trimmed.Contains("\"yrc\"", StringComparison.Ordinal)))
+             trimmed.Contains("\"yrc\"", StringComparison.Ordinal) ||
+             trimmed.Contains("\"lyric\"", StringComparison.Ordinal) ||
+             trimmed.Contains("\"noLyric\"", StringComparison.Ordinal) ||
+             trimmed.Contains("\"nolyric\"", StringComparison.Ordinal) ||
+             trimmed.Contains("\"pureMusic\"", StringComparison.Ordinal)))
         {
             DecodedLocalLyricsPayload jsonPayload = TryParseNetEaseJson(rawText);
             if (jsonPayload.HasContent)
@@ -599,7 +603,8 @@ internal static class LocalLyricsFormatDecoder
     {
         try
         {
-            byte[] utf8 = Encoding.UTF8.GetBytes(jsonText);
+            ReadOnlySpan<char> cleanJson = jsonText.AsSpan().TrimStart('\uFEFF').Trim();
+            byte[] utf8 = Encoding.UTF8.GetBytes(cleanJson.ToString());
             var reader = new Utf8JsonReader(utf8);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
             {
@@ -635,11 +640,13 @@ internal static class LocalLyricsFormatDecoder
                 {
                     ytlrc = ReadNestedLyricField(ref reader);
                 }
-                else if (reader.ValueTextEquals("nolyric"u8))
+                else if (reader.ValueTextEquals("nolyric"u8) ||
+                         reader.ValueTextEquals("noLyric"u8) ||
+                         reader.ValueTextEquals("pureMusic"u8))
                 {
                     if (reader.Read() && reader.TokenType is JsonTokenType.True or JsonTokenType.False)
                     {
-                        nolyric = reader.GetBoolean();
+                        nolyric |= reader.GetBoolean();
                     }
                 }
                 else if (reader.ValueTextEquals("lyric"u8))

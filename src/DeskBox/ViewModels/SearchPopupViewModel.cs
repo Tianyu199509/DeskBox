@@ -870,7 +870,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         bool reordered = _recommendationLayoutService.ReorderInsideFolder(
             folderId,
             draggedAppKey,
-            targetIndex);
+            targetIndex,
+            GetCurrentVisibleAppKeys());
         if (reordered)
         {
             RebuildEmptyStateItems();
@@ -1051,7 +1052,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        EverythingConnectionState state = _searchEngine.EverythingProvider.CurrentSnapshot.State;
+        Contracts.EverythingConnectionSnapshot snapshot = _searchEngine.EverythingProvider.CurrentSnapshot;
+        EverythingConnectionState state = snapshot.State;
         if (state == EverythingConnectionState.Connected)
         {
             _recommendationLayoutService.ResetEverythingPromptDismissal();
@@ -1079,22 +1081,27 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             return;
         }
 
+        bool isLertaro = IsLertaroEffectiveProvider(snapshot);
         (string textKey, string actionKey, bool isWarning) = state switch
         {
             EverythingConnectionState.NotInstalled => (
-                "Search.EverythingBanner.NotInstalled",
+                isLertaro ? "Search.EverythingBanner.NotInstalledLertaro" : "Search.EverythingBanner.NotInstalled",
                 "Search.EverythingBanner.ConnectAction",
                 false),
             EverythingConnectionState.NotConfirmed => (
-                "Search.EverythingBanner.NotConfirmed",
+                isLertaro ? "Search.EverythingBanner.NotConfirmedLertaro" : "Search.EverythingBanner.NotConfirmed",
                 "Search.EverythingBanner.ConnectAction",
                 false),
             EverythingConnectionState.NotRunning => (
-                "Search.EverythingBanner.NotRunning",
+                isLertaro ? "Search.EverythingBanner.NotRunningLertaro" : "Search.EverythingBanner.NotRunning",
                 "Search.EverythingBanner.ConfigureAction",
                 true),
+            EverythingConnectionState.LoadingDatabase => (
+                "Search.EverythingBanner.LoadingDatabase",
+                "Search.EverythingBanner.ConfigureAction",
+                false),
             _ => (
-                "Search.EverythingBanner.Unavailable",
+                isLertaro ? "Search.EverythingBanner.UnavailableLertaro" : "Search.EverythingBanner.Unavailable",
                 "Search.EverythingBanner.ConfigureAction",
                 true)
         };
@@ -1386,20 +1393,54 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             .ToList();
     }
 
+    private bool IsLertaroEffectiveProvider(Contracts.EverythingConnectionSnapshot snapshot)
+    {
+        string configured = SearchSettingsSlice.NormalizeFileIndexProvider(
+            _settingsService.Settings.Search.SearchFileIndexProvider);
+        if (string.Equals(configured, SearchSettingsSlice.FileIndexProviderLertaro, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (string.Equals(configured, SearchSettingsSlice.FileIndexProviderEverything, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return string.Equals(
+            snapshot.ActiveProvider,
+            SearchSettingsSlice.FileIndexProviderLertaro,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     private string GetSearchStatusText(SearchResponse response)
     {
+        Contracts.EverythingConnectionSnapshot snapshot = _searchEngine.EverythingProvider.CurrentSnapshot;
+        bool isLertaro = IsLertaroEffectiveProvider(snapshot);
         string? providerStatusKey = response.FileProviderState switch
         {
             EverythingConnectionState.NotConfirmed =>
-                "Settings.Search.Everything.Status.NotConfirmed",
+                isLertaro
+                    ? "Settings.Search.Everything.Status.NotConfirmedLertaro"
+                    : "Settings.Search.Everything.Status.NotConfirmed",
             EverythingConnectionState.NotInstalled =>
-                "Settings.Search.Everything.Status.NotInstalled",
+                isLertaro
+                    ? "Settings.Search.Everything.Status.NotInstalledLertaro"
+                    : "Settings.Search.Everything.Status.NotInstalled",
             EverythingConnectionState.NotRunning =>
-                "Settings.Search.Everything.Status.NotRunning",
+                isLertaro
+                    ? "Settings.Search.Everything.Status.NotRunningLertaro"
+                    : "Settings.Search.Everything.Status.NotRunning",
             EverythingConnectionState.PermissionMismatch =>
                 "Settings.Search.Everything.Status.PermissionMismatch",
-            EverythingConnectionState.IpcUnavailable =>
-                "Settings.Search.Everything.Status.IpcUnavailable",
+            EverythingConnectionState.IpcUnavailable => snapshot.DiagnosticCode switch
+            {
+                "ipc-owned-by-everything" => "Settings.Search.Everything.Status.IpcOwnedByEverything",
+                "ipc-owned-by-lertaro" => "Settings.Search.Everything.Status.IpcOwnedByLertaro",
+                _ => isLertaro
+                    ? "Settings.Search.Everything.Status.IpcUnavailableLertaro"
+                    : "Settings.Search.Everything.Status.IpcUnavailable"
+            },
             EverythingConnectionState.SdkUnavailable =>
                 "Settings.Search.Everything.Status.SdkUnavailable",
             EverythingConnectionState.Error =>

@@ -108,7 +108,8 @@ internal sealed partial class TrayContextMenuWindow : Window
 
     internal static void WarmUpIfNeeded(
         Action ensureLifelineBeforeClose,
-        bool isDarkTheme)
+        bool isDarkTheme,
+        string? uiLanguageTag = null)
     {
         if (s_instance is { _isShutdown: false })
         {
@@ -119,7 +120,7 @@ internal sealed partial class TrayContextMenuWindow : Window
         {
             ensureLifelineBeforeClose();
             TrayContextMenuWindow host = EnsureInstance();
-            host.RealizeWarmXamlRoot(isDarkTheme);
+            host.RealizeWarmXamlRoot(isDarkTheme, uiLanguageTag);
         }
         catch (Exception ex)
         {
@@ -150,7 +151,8 @@ internal sealed partial class TrayContextMenuWindow : Window
         bool isDarkTheme,
         bool isRightToLeft,
         Action ensureLifelineBeforeClose,
-        Action<NativeTrayMenuEntry> onEntryInvoked)
+        Action<NativeTrayMenuEntry> onEntryInvoked,
+        string? uiLanguageTag = null)
     {
         if (entries.Count == 0)
         {
@@ -170,7 +172,8 @@ internal sealed partial class TrayContextMenuWindow : Window
                 verticalAlignment,
                 isDarkTheme,
                 isRightToLeft,
-                onEntryInvoked);
+                onEntryInvoked,
+                uiLanguageTag);
             return true;
         }
         catch (Exception ex)
@@ -314,16 +317,26 @@ internal sealed partial class TrayContextMenuWindow : Window
         Win32Helper.TrySetDwmWindowAttribute(WindowHandle, Win32Helper.DWMWA_CLOAK, ref value);
     }
 
-    private void RealizeWarmXamlRoot(bool isDarkTheme)
+    private static string ResolveEffectiveUiLanguageTag(string? uiLanguageTag)
+    {
+        string candidate = string.IsNullOrWhiteSpace(uiLanguageTag)
+            ? System.Globalization.CultureInfo.CurrentUICulture.Name
+            : uiLanguageTag.Trim();
+        return string.IsNullOrWhiteSpace(candidate) ? "en-US" : candidate;
+    }
+
+    private void RealizeWarmXamlRoot(bool isDarkTheme, string? uiLanguageTag = null)
     {
         if (_isShutdown || _isMenuOpen)
         {
             return;
         }
 
+        string effectiveLang = ResolveEffectiveUiLanguageTag(uiLanguageTag);
         SetCloaked(true);
         Win32Helper.DisableWindowFrameShadow(WindowHandle);
         Win32Helper.SetWindowTheme(WindowHandle, isDarkTheme);
+        _rootGrid.Language = effectiveLang;
         _rootGrid.RequestedTheme = WindowsCompatibilityService.IsHighContrast
             ? ElementTheme.Default
             : (isDarkTheme ? ElementTheme.Dark : ElementTheme.Light);
@@ -337,7 +350,7 @@ internal sealed partial class TrayContextMenuWindow : Window
         }
 
         _ = Win32Helper.ShowWindow(WindowHandle, Win32Helper.SW_HIDE);
-        _ = CreatePresenterStyle(isDarkTheme, isRightToLeft: false, maxHeightDip: 960);
+        _ = CreatePresenterStyle(isDarkTheme, isRightToLeft: false, maxHeightDip: 960, effectiveLang);
     }
 
     private void ShowMenu(
@@ -347,7 +360,8 @@ internal sealed partial class TrayContextMenuWindow : Window
         TrayMenuVerticalAlignment verticalAlignment,
         bool isDarkTheme,
         bool isRightToLeft,
-        Action<NativeTrayMenuEntry> onEntryInvoked)
+        Action<NativeTrayMenuEntry> onEntryInvoked,
+        string? uiLanguageTag = null)
     {
         long session = ++_sessionId;
         _isMenuOpen = false;
@@ -355,9 +369,11 @@ internal sealed partial class TrayContextMenuWindow : Window
         _invokedEntry = null;
         _onEntryInvoked = onEntryInvoked;
 
+        string effectiveLang = ResolveEffectiveUiLanguageTag(uiLanguageTag);
         AttachTransparentBackdrop();
         Win32Helper.DisableWindowFrameShadow(WindowHandle);
         Win32Helper.SetWindowTheme(WindowHandle, isDarkTheme);
+        _rootGrid.Language = effectiveLang;
         _rootGrid.RequestedTheme = WindowsCompatibilityService.IsHighContrast
             ? ElementTheme.Default
             : (isDarkTheme ? ElementTheme.Dark : ElementTheme.Light);
@@ -373,10 +389,9 @@ internal sealed partial class TrayContextMenuWindow : Window
             };
         }
 
-        // Move the cloaked anchor onto the target monitor first so Per-Monitor-V2
-        // DPI scaling reflects the display where the tray icon lives.
+        // Compute the target monitor's Per-Monitor-V2 DPI directly from the tray
+        // anchor point and apply the final anchor bounds in a single MoveAndResize.
         SetCloaked(true);
-        _appWindow.MoveAndResize(new RectInt32(anchor.X, anchor.Y, 1, 1));
 
         double dpiScale = Win32Helper.GetDpiScaleForPoint(anchor.X, anchor.Y);
         TrayAnchorPlacement placement = ComputeAnchorPlacement(
@@ -417,17 +432,34 @@ internal sealed partial class TrayContextMenuWindow : Window
             isDarkTheme,
             isRightToLeft,
             maxHeightDip,
-            session);
+            session,
+            effectiveLang);
         _activeFlyout = flyout;
         _isMenuOpen = true;
 
-        flyout.ShowAt(
-            _anchorElement,
-            new FlyoutShowOptions
+        var showOptions = new FlyoutShowOptions
+        {
+            Placement = placement.PlacementMode,
+            ShowMode = FlyoutShowMode.Standard,
+        };
+        if (_rootGrid.XamlRoot is { } xr &&
+            Math.Abs(xr.RasterizationScale - safeScale) > 0.01 &&
+            DispatcherQueue is { } dq)
+        {
+            dq.TryEnqueue(() =>
             {
-                Placement = placement.PlacementMode,
-                ShowMode = FlyoutShowMode.Standard,
+                if (_isShutdown || session != _sessionId || !_isMenuOpen || !ReferenceEquals(_activeFlyout, flyout))
+                {
+                    return;
+                }
+
+                _rootGrid.UpdateLayout();
+                flyout.ShowAt(_anchorElement, showOptions);
             });
+            return;
+        }
+
+        flyout.ShowAt(_anchorElement, showOptions);
     }
 
     private MenuFlyout BuildMenuFlyout(
@@ -435,14 +467,15 @@ internal sealed partial class TrayContextMenuWindow : Window
         bool isDarkTheme,
         bool isRightToLeft,
         double maxHeightDip,
-        long session)
+        long session,
+        string effectiveLang)
     {
         var flyout = new MenuFlyout
         {
             ShouldConstrainToRootBounds = false,
         };
 
-        if (CreatePresenterStyle(isDarkTheme, isRightToLeft, maxHeightDip) is { } presenterStyle)
+        if (CreatePresenterStyle(isDarkTheme, isRightToLeft, maxHeightDip, effectiveLang) is { } presenterStyle)
         {
             flyout.MenuFlyoutPresenterStyle = presenterStyle;
         }
@@ -460,6 +493,7 @@ internal sealed partial class TrayContextMenuWindow : Window
             {
                 Text = captured.Text ?? string.Empty,
                 IsEnabled = captured.IsEnabled,
+                Language = effectiveLang,
             };
             if (!string.IsNullOrEmpty(captured.Glyph))
             {
@@ -503,7 +537,8 @@ internal sealed partial class TrayContextMenuWindow : Window
     private static Style? CreatePresenterStyle(
         bool isDarkTheme,
         bool isRightToLeft,
-        double maxHeightDip)
+        double maxHeightDip,
+        string effectiveLang)
     {
         var style = new Style(typeof(MenuFlyoutPresenter));
         if (Application.Current?.Resources is { } resources &&
@@ -519,6 +554,10 @@ internal sealed partial class TrayContextMenuWindow : Window
                 FrameworkElement.RequestedThemeProperty,
                 isDarkTheme ? ElementTheme.Dark : ElementTheme.Light));
         }
+
+        style.Setters.Add(new Setter(
+            FrameworkElement.LanguageProperty,
+            effectiveLang));
 
         style.Setters.Add(new Setter(
             FrameworkElement.FlowDirectionProperty,

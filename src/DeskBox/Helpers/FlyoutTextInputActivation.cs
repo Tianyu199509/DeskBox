@@ -56,6 +56,14 @@ internal static class FlyoutTextInputActivation
                 return false;
             }
 
+            if (Services.DragDropPermissionService.IsCurrentProcessElevatedCached())
+            {
+                for (int i = 0; i < bridges.Count; i++)
+                {
+                    Win32Helper.AllowMouseWheelMessagesForWindowTree(bridges[i]);
+                }
+            }
+
             IntPtr foregroundBefore = Win32Helper.GetForegroundWindow();
             for (int i = 0; i < bridges.Count; i++)
             {

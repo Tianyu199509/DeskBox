@@ -112,6 +112,231 @@ internal static partial class AiChatTransportClient
                lower.StartsWith("davinci-", StringComparison.Ordinal);
     }
 
+    internal static List<string> ParseVisionCapableModelsFromModelsJson(string? rawJson)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return list;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(rawJson);
+            JsonElement root = doc.RootElement;
+            JsonElement arrayEl = default;
+            bool hasArray = false;
+
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("data", out arrayEl) && arrayEl.ValueKind == JsonValueKind.Array)
+                {
+                    hasArray = true;
+                }
+                else if (root.TryGetProperty("models", out arrayEl) && arrayEl.ValueKind == JsonValueKind.Array)
+                {
+                    hasArray = true;
+                }
+            }
+            else if (root.ValueKind == JsonValueKind.Array)
+            {
+                arrayEl = root;
+                hasArray = true;
+            }
+
+            if (!hasArray)
+            {
+                return list;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement item in arrayEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                string? id = null;
+                if (item.TryGetProperty("id", out JsonElement idEl) && idEl.ValueKind == JsonValueKind.String)
+                {
+                    id = idEl.GetString();
+                }
+                else if (item.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String)
+                {
+                    id = nameEl.GetString();
+                }
+
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    continue;
+                }
+
+                string cleaned = id.Trim();
+                if (cleaned.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+                {
+                    cleaned = cleaned["models/".Length..];
+                }
+
+                if (string.IsNullOrWhiteSpace(cleaned) || IsNonChatModelId(cleaned))
+                {
+                    continue;
+                }
+
+                if (ModelEntryDeclaresVisionInput(item) && seen.Add(cleaned))
+                {
+                    list.Add(cleaned);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return list;
+    }
+
+    private static bool ModelEntryDeclaresVisionInput(JsonElement item)
+    {
+        if (HasTrueBooleanProperty(item, "vision") ||
+            HasTrueBooleanProperty(item, "multimodal") ||
+            HasTrueBooleanProperty(item, "supports_vision") ||
+            HasTrueBooleanProperty(item, "image_input"))
+        {
+            return true;
+        }
+
+        if (JsonArrayContainsImageOrVisionToken(item, "input_modalities") ||
+            JsonArrayContainsImageOrVisionToken(item, "supported_modalities") ||
+            ModalitiesPropertyDeclaresVisionInput(item, "modalities"))
+        {
+            return true;
+        }
+
+        if (item.TryGetProperty("architecture", out JsonElement archEl) &&
+            archEl.ValueKind == JsonValueKind.Object)
+        {
+            if (JsonArrayContainsImageOrVisionToken(archEl, "input_modalities") ||
+                JsonArrayContainsImageOrVisionToken(archEl, "supported_modalities") ||
+                ModalitiesPropertyDeclaresVisionInput(archEl, "modalities"))
+            {
+                return true;
+            }
+
+            if (archEl.TryGetProperty("modality", out JsonElement modEl) &&
+                modEl.ValueKind == JsonValueKind.String &&
+                ModalityStringDeclaresImageInput(modEl.GetString()))
+            {
+                return true;
+            }
+        }
+
+        if (item.TryGetProperty("capabilities", out JsonElement capEl))
+        {
+            if (capEl.ValueKind == JsonValueKind.Object)
+            {
+                if (HasTrueBooleanProperty(capEl, "vision") ||
+                    HasTrueBooleanProperty(capEl, "image_input") ||
+                    HasTrueBooleanProperty(capEl, "supports_vision") ||
+                    HasTrueBooleanProperty(capEl, "multimodal") ||
+                    JsonArrayContainsImageOrVisionToken(capEl, "input_modalities") ||
+                    ModalitiesPropertyDeclaresVisionInput(capEl, "modalities"))
+                {
+                    return true;
+                }
+            }
+            else if (capEl.ValueKind == JsonValueKind.Array &&
+                     ArrayElementContainsImageOrVisionToken(capEl))
+            {
+                return true;
+            }
+        }
+
+        if (item.TryGetProperty("model_info", out JsonElement infoEl) &&
+            infoEl.ValueKind == JsonValueKind.Object &&
+            (HasTrueBooleanProperty(infoEl, "supports_vision") ||
+             HasTrueBooleanProperty(infoEl, "vision") ||
+             HasTrueBooleanProperty(infoEl, "multimodal")))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasTrueBooleanProperty(JsonElement obj, string propertyName) =>
+        obj.TryGetProperty(propertyName, out JsonElement val) && val.ValueKind == JsonValueKind.True;
+
+    private static bool ModalitiesPropertyDeclaresVisionInput(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out JsonElement val))
+        {
+            return false;
+        }
+
+        if (val.ValueKind == JsonValueKind.Array)
+        {
+            return ArrayElementContainsImageOrVisionToken(val);
+        }
+
+        if (val.ValueKind == JsonValueKind.Object)
+        {
+            return JsonArrayContainsImageOrVisionToken(val, "input") ||
+                   JsonArrayContainsImageOrVisionToken(val, "input_modalities");
+        }
+
+        return false;
+    }
+
+    private static bool JsonArrayContainsImageOrVisionToken(JsonElement obj, string propertyName) =>
+        obj.TryGetProperty(propertyName, out JsonElement arr) &&
+        arr.ValueKind == JsonValueKind.Array &&
+        ArrayElementContainsImageOrVisionToken(arr);
+
+    private static bool ArrayElementContainsImageOrVisionToken(JsonElement arrayEl)
+    {
+        foreach (JsonElement el in arrayEl.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            string? token = el.GetString()?.Trim();
+            if (string.IsNullOrEmpty(token))
+            {
+                continue;
+            }
+
+            if (string.Equals(token, "image", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "images", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "vision", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "image_input", StringComparison.OrdinalIgnoreCase) ||
+                token.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ModalityStringDeclaresImageInput(string? modality)
+    {
+        if (string.IsNullOrWhiteSpace(modality))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = modality.AsSpan().Trim();
+        int arrowIdx = span.IndexOf("->".AsSpan(), StringComparison.Ordinal);
+        ReadOnlySpan<char> inputSide = arrowIdx >= 0 ? span[..arrowIdx] : span;
+        return inputSide.Contains("text+image".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               inputSide.Contains("image".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               inputSide.Contains("vision".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               (arrowIdx < 0 && inputSide.Equals("multimodal".AsSpan(), StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>
     /// Extracts a valid JSON object (<c>{...}</c>) or array (<c>[...]</c>) from model output,
     /// stripping <c>&lt;think&gt;</c> reasoning blocks and Markdown code fences.
@@ -393,7 +618,7 @@ internal static partial class AiChatTransportClient
         bool includeThinkingParams,
         bool forceIncludeReasoningHistory = false)
     {
-        if (forceIncludeReasoningHistory)
+        if (forceIncludeReasoningHistory || AiProviderCatalog.IsReasoningOnlyModel(resolved.Model))
         {
             return true;
         }
@@ -416,7 +641,13 @@ internal static partial class AiChatTransportClient
             return true;
         }
 
-        return includeThinkingParams && AiProviderCatalog.IsReasoningOnlyModel(resolved.Model);
+        if (resolved.ThinkingMode == AiThinkingMode.Enabled &&
+            effectiveProtocol is AiThinkingProtocol.EnableThinkingFlag or AiThinkingProtocol.OpenRouterReasoning)
+        {
+            return true;
+        }
+
+        return false;
     }
 
     internal static bool IsStrict8kStudioEndpoint(ResolvedAiInvocation resolved)
@@ -1198,7 +1429,7 @@ internal static partial class AiChatTransportClient
                 : "{}";
             if (!string.IsNullOrWhiteSpace(name))
             {
-                toolCalls.Add(new AiToolCallSpec(id, name.Trim(), args));
+                toolCalls.Add(new AiToolCallSpec(id, StudioToolTransport.NormalizeToolName(name), args));
             }
         }
 
@@ -1434,7 +1665,17 @@ internal static partial class AiChatTransportClient
             return false;
         }
 
-        return errorBody.Contains("reasoning_content", StringComparison.OrdinalIgnoreCase);
+        if (errorBody.Contains("reasoning_content", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return errorBody.Contains("reasoning content", StringComparison.OrdinalIgnoreCase) &&
+               (errorBody.Contains("thinking", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("assistant", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("passed back", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("missing", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("required", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static bool ErrorMentionsUnsupportedThinkingParams(string? errorBody)

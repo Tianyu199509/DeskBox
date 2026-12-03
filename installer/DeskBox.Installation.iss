@@ -26,6 +26,8 @@ var
   ExistingInstallCount: Integer;
   ExistingInstallCandidates: string;
   RunningUnregisteredProcessPaths: TArrayOfString;
+  PendingPerUserMigrationSourcePath: string;
+  PendingPerUserMigrationAutoStart: Boolean;
 
 function K32EnumProcesses(var lpidProcess: TDeskBoxPidBuffer; cb: Cardinal; var lpcbNeeded: Cardinal): Cardinal;
   external 'K32EnumProcesses@kernel32.dll stdcall';
@@ -210,6 +212,7 @@ begin
     (CompareText(FileName, DeskBoxLegacyExeName) = 0) or
     (CompareText(FileName, 'DeskBox.Settings.exe') = 0) or
     (CompareText(FileName, 'DeskBox.ThumbnailProxy.exe') = 0) or
+    (CompareText(FileName, 'DeskBox.UIAccess.exe') = 0) or
     (CompareText(FileName, 'RestartAgent.exe') = 0);
 end;
 
@@ -1014,6 +1017,314 @@ begin
   end;
 end;
 
+function HasInstallerCmdArg(ArgName: string): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(Index), ArgName) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function IsSilentInstallerRun: Boolean;
+begin
+  Result :=
+    ShouldSuppressDirectInstallMessages or
+    HasInstallerCmdArg('/SILENT');
+end;
+
+function CanMigrateCurrentUserInstallPath(CandidatePath: string): Boolean;
+begin
+  Result :=
+    (NormalizeDirPath(CandidatePath) <> '') and
+    (not HasMachineRegistrationForPath(CandidatePath)) and
+    (HasCurrentUserRegistrationForPath(CandidatePath) or
+     (IsPerUserProfileInstallPath(CandidatePath) and
+      (not IsOtherUserProfileInstallPath(CandidatePath))));
+end;
+
+function IsPerUserMigrationTargetCompatible(ExplicitDirectory: string; CandidatePath: string): Boolean;
+begin
+  if Trim(ExplicitDirectory) = '' then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  Result :=
+    (not SameInstallPath(ExplicitDirectory, CandidatePath)) and
+    (not IsPerUserProfileInstallPath(ExplicitDirectory));
+end;
+
+function BuildPerUserMigrateAllUsersParams: string;
+begin
+  Result := '/ALLUSERS /MIGRATEPERUSER /LANG=' + ActiveLanguage;
+end;
+
+function ResolvePerUserUninstallerPath(InstallPath: string; var UninstallerPath: string): Boolean;
+var
+  UninstallCommand: string;
+  CandidatePath: string;
+begin
+  Result := False;
+  UninstallerPath := '';
+  InstallPath := NormalizeDirPath(InstallPath);
+  if InstallPath = '' then
+    Exit;
+
+  if RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxUninstallKey, 'UninstallString', UninstallCommand) then
+  begin
+    CandidatePath := UnquoteExecutablePath(UninstallCommand);
+    if (CandidatePath <> '') and
+       SameInstallPath(ExtractFileDir(CandidatePath), InstallPath) and
+       FileExists(CandidatePath) then
+    begin
+      UninstallerPath := CandidatePath;
+      Result := True;
+      Exit;
+    end;
+  end;
+
+  if RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxWowUninstallKey, 'UninstallString', UninstallCommand) then
+  begin
+    CandidatePath := UnquoteExecutablePath(UninstallCommand);
+    if (CandidatePath <> '') and
+       SameInstallPath(ExtractFileDir(CandidatePath), InstallPath) and
+       FileExists(CandidatePath) then
+    begin
+      UninstallerPath := CandidatePath;
+      Result := True;
+      Exit;
+    end;
+  end;
+
+  CandidatePath := AddBackslash(InstallPath) + 'unins000.exe';
+  if FileExists(CandidatePath) then
+  begin
+    UninstallerPath := CandidatePath;
+    Result := True;
+  end;
+end;
+
+function StartupCommandTargetsInstallPath(CommandValue: string; InstallPath: string): Boolean;
+var
+  ExecutablePath: string;
+begin
+  ExecutablePath := ExtractExecutablePath(CommandValue);
+  Result :=
+    (ExecutablePath <> '') and
+    (CompareText(ExtractFileName(ExecutablePath), DeskBoxLegacyExeName) = 0) and
+    SameInstallPath(ExtractFileDir(ExecutablePath), InstallPath);
+end;
+
+function DetectPerUserAutoStartForPath(InstallPath: string): Boolean;
+var
+  CommandValue: string;
+  ScheduleService: Variant;
+  RootFolder: Variant;
+  RegisteredTasks: Variant;
+  RegisteredTask: Variant;
+  TaskDefinition: Variant;
+  Actions: Variant;
+  Action: Variant;
+  ActionPath: string;
+  ExecutablePath: string;
+  TaskName: string;
+  TaskIndex: Integer;
+  ActionIndex: Integer;
+begin
+  Result := False;
+  InstallPath := NormalizeDirPath(InstallPath);
+  if InstallPath = '' then
+    Exit;
+
+  if RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxInstallStartupRunKey, 'DeskBox', CommandValue) and
+     StartupCommandTargetsInstallPath(CommandValue, InstallPath) then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  if ShortcutTargetsInstall(ExpandConstant('{userstartup}\DeskBox.lnk'), InstallPath) then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  try
+    ScheduleService := CreateOleObject('Schedule.Service');
+    ScheduleService.Connect;
+    RootFolder := ScheduleService.GetFolder('\');
+    RegisteredTasks := RootFolder.GetTasks(1);
+    for TaskIndex := 1 to RegisteredTasks.Count do
+    begin
+      try
+        RegisteredTask := RegisteredTasks.Item(TaskIndex);
+        TaskName := RegisteredTask.Name;
+        if IsInstallStartupTaskName(TaskName) and RegisteredTask.Enabled then
+        begin
+          TaskDefinition := RegisteredTask.Definition;
+          Actions := TaskDefinition.Actions;
+          for ActionIndex := 1 to Actions.Count do
+          begin
+            ActionPath := '';
+            try
+              Action := Actions.Item(ActionIndex);
+              ActionPath := Action.Path;
+            except
+              ActionPath := '';
+            end;
+
+            ExecutablePath := UnquoteExecutablePath(ActionPath);
+            if (ExecutablePath <> '') and
+               (CompareText(ExtractFileName(ExecutablePath), DeskBoxLegacyExeName) = 0) and
+               SameInstallPath(ExtractFileDir(ExecutablePath), InstallPath) then
+            begin
+              Result := True;
+              Exit;
+            end;
+          end;
+        end;
+      except
+      end;
+    end;
+  except
+  end;
+end;
+
+procedure ClearOwnerCheckedCurrentUserRegistry(InstallPath: string);
+var
+  CommandValue: string;
+begin
+  InstallPath := NormalizeDirPath(InstallPath);
+  if InstallPath = '' then
+    Exit;
+
+  if RegistryKeyMatchesInstallPath(HKEY_CURRENT_USER, DeskBoxUninstallKey, InstallPath) then
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, DeskBoxUninstallKey);
+  if RegistryKeyMatchesInstallPath(HKEY_CURRENT_USER, DeskBoxWowUninstallKey, InstallPath) then
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, DeskBoxWowUninstallKey);
+  if RegistryKeyMatchesInstallPath(HKEY_CURRENT_USER, DeskBoxInstallStateKey, InstallPath) then
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, DeskBoxInstallStateKey);
+
+  if RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxInstallStartupRunKey, 'DeskBox', CommandValue) and
+     StartupCommandTargetsInstallPath(CommandValue, InstallPath) then
+    RegDeleteValue(HKEY_CURRENT_USER, DeskBoxInstallStartupRunKey, 'DeskBox');
+end;
+
+procedure RemoveOwnerCheckedPerUserShortcuts(InstallPath: string);
+var
+  ShortcutPath: string;
+begin
+  InstallPath := NormalizeDirPath(InstallPath);
+  if InstallPath = '' then
+    Exit;
+
+  ShortcutPath := ExpandConstant('{userdesktop}\DeskBox.lnk');
+  if ShortcutTargetsInstall(ShortcutPath, InstallPath) then
+    DeleteFile(ShortcutPath);
+
+  ShortcutPath := ExpandConstant('{userprograms}\DeskBox.lnk');
+  if ShortcutTargetsInstall(ShortcutPath, InstallPath) then
+    DeleteFile(ShortcutPath);
+
+  ShortcutPath := ExpandConstant('{userstartup}\DeskBox.lnk');
+  if ShortcutTargetsInstall(ShortcutPath, InstallPath) then
+    DeleteFile(ShortcutPath);
+end;
+
+function MigrateOutOldPerUserInstallation(InstallPath: string; var ErrorText: string): Boolean;
+var
+  UninstallerPath: string;
+  OldExePath: string;
+  ResultCode: Integer;
+  PollAttempt: Integer;
+begin
+  Result := False;
+  ErrorText := '';
+  InstallPath := NormalizeDirPath(InstallPath);
+  if InstallPath = '' then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  OldExePath := AddBackslash(InstallPath) + DeskBoxLegacyExeName;
+  if ResolvePerUserUninstallerPath(InstallPath, UninstallerPath) then
+  begin
+    Log('DeskBox migrating out per-user installation using uninstaller: ' + UninstallerPath);
+    ResultCode := 0;
+    if Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', InstallPath, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    begin
+      Log('DeskBox per-user uninstaller phase 1 completed with exitCode=' + IntToStr(ResultCode) + '.');
+      // Inno Setup uninstallers hand off final file/registry cleanup to a
+      // temporary second-phase helper process before self-deleting. Wait up
+      // to 15 seconds for the old executable and uninstaller to finish vanishing.
+      for PollAttempt := 1 to 75 do
+      begin
+        if (not FileExists(UninstallerPath)) and
+           (not FileExists(OldExePath)) and
+           (not HasCurrentUserRegistrationForPath(InstallPath)) then
+          Break;
+        Sleep(200);
+      end;
+    end
+    else
+      Log('DeskBox per-user uninstaller launch failed with errorCode=' + IntToStr(ResultCode) + '.');
+  end;
+
+  ClearOwnerCheckedCurrentUserRegistry(InstallPath);
+  RemoveOwnerCheckedPerUserShortcuts(InstallPath);
+
+  // If the legacy directory had no unins000.exe (or phase 2 left DeskBox.exe
+  // behind), remove the executable binary so future upgrades never see two
+  // Side-by-Side DeskBox.exe copies, and remove the directory only if empty.
+  if FileExists(OldExePath) then
+    DeleteFile(OldExePath);
+  RemoveDir(InstallPath);
+
+  if FileExists(OldExePath) or HasCurrentUserRegistrationForPath(InstallPath) then
+  begin
+    ErrorText := FmtMessage(ExpandConstant('{cm:PerUserMigrateCleanupFailed}'), [InstallPath]);
+    Log('DeskBox per-user migration failed: previous installation still present at ' + InstallPath);
+    Exit;
+  end;
+
+  Log('DeskBox per-user migration cleanup succeeded for: ' + InstallPath);
+  Result := True;
+end;
+
+procedure RestoreMigratedPerUserAutoStart(TargetDir: string);
+var
+  ExePath: string;
+begin
+  if not PendingPerUserMigrationAutoStart then
+    Exit;
+  if (PendingPerUserMigrationSourcePath <> '') and
+     IsOtherUserProfileInstallPath(PendingPerUserMigrationSourcePath) then
+    Exit;
+
+  TargetDir := NormalizeDirPath(TargetDir);
+  ExePath := AddBackslash(TargetDir) + DeskBoxLegacyExeName;
+  if not FileExists(ExePath) then
+    Exit;
+
+  if RegWriteStringValue(
+       HKEY_CURRENT_USER,
+       DeskBoxInstallStartupRunKey,
+       'DeskBox',
+       '"' + ExePath + '" --startup') then
+    Log('DeskBox restored autostart Run entry after per-user migration: ' + ExePath)
+  else
+    Log('DeskBox could not write autostart Run entry after per-user migration.');
+end;
+
 const
   // PE machine field (IMAGE_FILE_HEADER.Machine) of an ARM64 image. The
   // guard below only blocks this one direction: the x64 installer is the
@@ -1133,11 +1444,18 @@ var
   ExplicitDirectory: string;
   MessageText: string;
   ExistingMachine: Integer;
+  MigrationApproved: Boolean;
+  MigrationChoice: Integer;
+  MigrationButtons: TArrayOfString;
+  RelaunchErrorCode: Integer;
 begin
   Result := False;
   DirectInstallUpgrade := False;
+  PendingPerUserMigrationSourcePath := '';
+  PendingPerUserMigrationAutoStart := False;
   CollectDirectInstallCandidates;
 
+  ExplicitDirectory := '';
   if TryReadExplicitDirectory(ExplicitDirectory) and IsDeskBoxInstallPath(ExplicitDirectory) then
     AddInstallCandidate(ExplicitDirectory, 'explicit /DIR path', True);
 
@@ -1155,13 +1473,17 @@ begin
 
   if ExistingInstallCount = 1 then
   begin
-    DirectInstallUpgrade := True;
-    if TryReadExplicitDirectory(ExplicitDirectory) and
-       (ExplicitDirectory <> '') and
-       (not SameInstallPath(ExplicitDirectory, ExistingInstallPath)) then
+    // Architecture guard: silently replacing a native ARM64 install with
+    // the emulated x64 build strands every future update on the x64 channel
+    // (the running x64 process always selects x64 assets). The deliberate
+    // conversion direction — the ARM64 installer over an x64 install —
+    // stays allowed.
+    if (ExpectedInstallerPeMachine <> DESKBOX_PE_MACHINE_ARM64) and
+       TryReadPeMachine(AddBackslash(ExistingInstallPath) + '{#MyAppExeName}', ExistingMachine) and
+       (ExistingMachine = DESKBOX_PE_MACHINE_ARM64) then
     begin
-      MessageText := FmtMessage(ExpandConstant('{cm:UpgradeDirectoryMismatch}'), [ExistingInstallPath, ExplicitDirectory]);
-      Log('DeskBox installation blocked because /DIR does not match the existing install: ' + ExplicitDirectory);
+      MessageText := FmtMessage(ExpandConstant('{cm:ArchitectureMismatchBody}'), [ExistingInstallPath]);
+      Log('DeskBox installation blocked: the existing DeskBox.exe is the native ARM64 build; this installer is x64.');
       if not ShouldSuppressDirectInstallMessages then
         MsgBox(MessageText, mbError, MB_OK);
       DirectInstallUpgrade := False;
@@ -1174,6 +1496,37 @@ begin
         HasLoadedUserHiveRegistrationForPath(ExistingInstallPath) or
         IsPerUserProfileInstallPath(ExistingInstallPath)) then
     begin
+      if CanMigrateCurrentUserInstallPath(ExistingInstallPath) and
+         IsPerUserMigrationTargetCompatible(ExplicitDirectory, ExistingInstallPath) and
+         (HasInstallerCmdArg('/MIGRATEPERUSER') or
+          (not IsSilentInstallerRun) or
+          HasInstallerCmdArg('/ALLUSERS')) then
+      begin
+        MigrationApproved :=
+          HasInstallerCmdArg('/MIGRATEPERUSER') or
+          ShouldSuppressDirectInstallMessages or
+          (IsSilentInstallerRun and HasInstallerCmdArg('/ALLUSERS'));
+        if not MigrationApproved then
+        begin
+          MessageText := FmtMessage(ExpandConstant('{cm:PerUserMigrateConfirmBody}'), [ExistingInstallPath]);
+          MigrationApproved :=
+            MsgBox(MessageText, mbConfirmation, MB_YESNO or MB_DEFBUTTON1) = IDYES;
+        end;
+
+        if not MigrationApproved then
+        begin
+          Log('DeskBox setup cancelled by user at per-user to all-users migration confirmation.');
+          DirectInstallUpgrade := False;
+          Exit;
+        end;
+
+        PendingPerUserMigrationSourcePath := ExistingInstallPath;
+        DirectInstallUpgrade := False;
+        Log('DeskBox will migrate per-user installation from "' + ExistingInstallPath + '" to all-users mode.');
+        Result := True;
+        Exit;
+      end;
+
       MessageText := FmtMessage(ExpandConstant('{cm:PerUserUpgradeScopeMismatch}'), [ExistingInstallPath]);
       Log('DeskBox installation blocked: existing per-user installation cannot be upgraded in all-users mode: ' + ExistingInstallPath);
       if not ShouldSuppressDirectInstallMessages then
@@ -1193,21 +1546,73 @@ begin
       Exit;
     end;
 
-    // Architecture guard: silently replacing a native ARM64 install with
-    // the emulated x64 build strands every future update on the x64 channel
-    // (the running x64 process always selects x64 assets). The deliberate
-    // conversion direction — the ARM64 installer over an x64 install —
-    // stays allowed.
-    if (ExpectedInstallerPeMachine <> DESKBOX_PE_MACHINE_ARM64) and
-       TryReadPeMachine(AddBackslash(ExistingInstallPath) + '{#MyAppExeName}', ExistingMachine) and
-       (ExistingMachine = DESKBOX_PE_MACHINE_ARM64) then
+    DirectInstallUpgrade := True;
+    if (ExplicitDirectory <> '') and
+       (not SameInstallPath(ExplicitDirectory, ExistingInstallPath)) then
     begin
-      MessageText := FmtMessage(ExpandConstant('{cm:ArchitectureMismatchBody}'), [ExistingInstallPath]);
-      Log('DeskBox installation blocked: the existing DeskBox.exe is the native ARM64 build; this installer is x64.');
+      MessageText := FmtMessage(ExpandConstant('{cm:UpgradeDirectoryMismatch}'), [ExistingInstallPath, ExplicitDirectory]);
+      Log('DeskBox installation blocked because /DIR does not match the existing install: ' + ExplicitDirectory);
       if not ShouldSuppressDirectInstallMessages then
         MsgBox(MessageText, mbError, MB_OK);
       DirectInstallUpgrade := False;
       Exit;
+    end;
+
+    // Interactive upgrade of a per-user install: because UsePreviousPrivileges=yes
+    // locks normal double-clicks into per-user mode without showing the Inno scope
+    // dialog, offer an optional elevated migration to Program Files so users on
+    // <= 1.6.2 can unlock UIAccess hotkeys and Alt+V paste in admin windows.
+    // Never trigger on DeskBox.Updater (/CURRENTUSER) or silent runs.
+    if (not IsAdminInstallMode) and
+       (not HasInstallerCmdArg('/CURRENTUSER')) and
+       (not HasInstallerCmdArg('/MIGRATEPERUSER')) and
+       (not IsSilentInstallerRun) and
+       (ExplicitDirectory = '') and
+       CanMigrateCurrentUserInstallPath(ExistingInstallPath) then
+    begin
+      MigrationButtons := [
+        ExpandConstant('{cm:PerUserMigrateToAllUsersButton}'),
+        ExpandConstant('{cm:PerUserKeepInPlaceButton}')];
+      MigrationChoice := SuppressibleTaskDialogMsgBox(
+        ExpandConstant('{cm:PerUserMigrateTitle}'),
+        FmtMessage(ExpandConstant('{cm:PerUserMigratePrompt}'), [ExistingInstallPath]),
+        mbConfirmation,
+        MB_YESNOCANCEL,
+        MigrationButtons,
+        0,
+        IDNO);
+
+      if MigrationChoice = IDCANCEL then
+      begin
+        Log('DeskBox setup cancelled by user at per-user migration prompt.');
+        DirectInstallUpgrade := False;
+        Exit;
+      end;
+
+      if MigrationChoice = IDYES then
+      begin
+        RelaunchErrorCode := 0;
+        if ShellExec(
+             'runas',
+             ExpandConstant('{srcexe}'),
+             BuildPerUserMigrateAllUsersParams,
+             '',
+             SW_SHOWNORMAL,
+             ewNoWait,
+             RelaunchErrorCode) then
+        begin
+          Log('DeskBox launched elevated all-users setup to migrate per-user installation: ' + ExistingInstallPath);
+          DirectInstallUpgrade := False;
+          Exit;
+        end;
+
+        Log('DeskBox elevated migration relaunch declined or failed (errorCode=' + IntToStr(RelaunchErrorCode) + ').');
+        MsgBox(ExpandConstant('{cm:PerUserMigrateElevationCancelled}'), mbInformation, MB_OK);
+        DirectInstallUpgrade := False;
+        Exit;
+      end;
+
+      Log('User chose in-place per-user upgrade at: ' + ExistingInstallPath);
     end;
 
     Log('DeskBox upgrade locked to existing install directory: ' + ExistingInstallPath);

@@ -43,7 +43,29 @@ public sealed record CustomWidgetStructuredDropPayload(
     string Text = "",
     IReadOnlyList<CustomWidgetDropItemRecord>? Items = null,
     IReadOnlyList<string>? FilePaths = null,
-    bool ForceCopyFiles = false);
+    bool ForceCopyFiles = false)
+{
+    public static CustomWidgetStructuredDropPayload CreateTextOrUrl(string text, bool isUrl)
+    {
+        string clean = (text ?? string.Empty).Trim();
+        string? detectedUrl = isUrl && clean.Length > 0 ? clean : null;
+        ReadOnlySpan<char> span = clean.AsSpan();
+        int nl = span.IndexOfAny('\r', '\n');
+        ReadOnlySpan<char> firstLine = nl >= 0 ? span[..nl].Trim() : span;
+        string summary = firstLine.Length > 80
+            ? string.Concat(firstLine[..80], "…")
+            : firstLine.ToString();
+        var item = new CustomWidgetDropItemRecord(
+            Id: Guid.NewGuid().ToString("N")[..12],
+            Title: summary,
+            Text: clean,
+            Body: clean,
+            Url: detectedUrl,
+            IsCompleted: false,
+            Source: detectedUrl is not null ? "url" : "text");
+        return new CustomWidgetStructuredDropPayload("text", Text: clean, Items: [item]);
+    }
+}
 
 public static class CustomWidgetDropAcceptHelper
 {
@@ -130,6 +152,12 @@ public static class CustomWidgetDropAcceptHelper
     {
         ParseAcceptModes(rawAccept, out bool allowsFiles, out _, out _, out _);
         return allowsFiles;
+    }
+
+    public static bool AllowsText(string? rawAccept)
+    {
+        ParseAcceptModes(rawAccept, out _, out bool allowsText, out _, out _);
+        return allowsText;
     }
 
     public static bool MatchesFileExtensionFilter(string? filePath, HashSet<string>? allowedExtensions)

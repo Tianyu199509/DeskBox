@@ -141,7 +141,13 @@ public sealed record DeskBoxHotkeyDiagnostic(
     long ClipboardInvocationCount = 0,
     long ClipboardDispatchFailureCount = 0,
     bool ClipboardUsesReservedHook = false,
-    bool ClipboardRegistrationFailed = false);
+    bool ClipboardRegistrationFailed = false,
+    // 1.6.3 schema 12: the UIAccess relay only shows up in the log otherwise, which is
+    // exactly what a user cannot attach when hotkeys "work until an elevated window is
+    // in front". UsesUIAccessRelay = at least one slot is currently hosted by the helper.
+    bool UsesUIAccessRelay = false,
+    bool IsUIAccessActive = false,
+    string? LastRelayFailureReason = null);
 
 /// <summary>
 /// Field-wide observability for the callback-isolation invariant (drag-freeze
@@ -167,6 +173,21 @@ public sealed record DeskBoxRecoveryOfferDiagnostic(
     int SnapshotWidgetCount,
     string LastOutcome);
 
+public sealed record DeskBoxMouseInputDiagnostic(
+    bool? HoverInactiveWindowScrollEnabled,
+    int? MouseWheelRoutingRaw,
+    int? WheelScrollLines,
+    int? WheelScrollChars,
+    bool IsProcessElevated,
+    bool IsExplorerElevated,
+    bool IsUacEnabled);
+
+public sealed record DeskBoxCodeIntegrityDiagnostic(
+    string ExecutableSignatureStatus,
+    bool IsTrustedOfficialRelease,
+    string? SignerCommonName,
+    string SmartAppControlState);
+
 public sealed record DeskBoxDiagnosticSnapshot(
     int SchemaVersion,
     DateTimeOffset GeneratedAtUtc,
@@ -186,7 +207,9 @@ public sealed record DeskBoxDiagnosticSnapshot(
     ManagedStorageMigrationDiagnostic? StorageMigration = null,
     DeskBoxStartupLedgerDiagnostic? StartupLedger = null,
     DeskBoxCallbackRadarDiagnostic? CallbackRadar = null,
-    IReadOnlyList<string>? RecentInteractionBreadcrumbs = null);
+    IReadOnlyList<string>? RecentInteractionBreadcrumbs = null,
+    DeskBoxMouseInputDiagnostic? MouseInput = null,
+    DeskBoxCodeIntegrityDiagnostic? CodeIntegrity = null);
 
 [JsonSourceGenerationOptions(
     GenerationMode = JsonSourceGenerationMode.Metadata,
@@ -207,13 +230,40 @@ internal sealed partial class DiagnosticsJsonContext : JsonSerializerContext
 /// </summary>
 public sealed partial class DeskBoxDiagnosticsBundleService
 {
+    /// <summary>
+    /// Schema of the snapshot this build writes. Nothing reads the number back today
+    /// (no upload path); it exists so a bundle can be told apart when a field is added.
+    /// </summary>
+    internal const int CurrentSchemaVersion = 12;
     private const int MaximumLogTailBytes = 2 * 1024 * 1024;
     private const string ReadmeText = """
+        DeskBox diagnostic package
+
+        This archive contains a runtime snapshot, a sanitized tail of the application log, metadata of recent
+        crash events from the Windows Application event log (DeskBox and explorer.exe: times, exception codes,
+        and faulting module names only — no event payloads or dump files), and (when present) recent Custom
+        Widget Studio AI generation context (studio-ai-recent.json: recent Studio prompts, widget manifests,
+        and widget script source).
+        It does not contain settings.json, file lists, clipboard records, tasks, or attachments.
+        Paths, account names, email addresses, URL query strings, and Windows security identifiers are
+        automatically redacted. Please review the archive before sharing it with support.
+
+        DeskBox 诊断包
+
+        本压缩包包含运行状态快照、经过脱敏的应用日志末尾、Windows 应用程序日志中近期崩溃事件的元数据
+        （仅 DeskBox 与 explorer.exe 的时间、异常代码和故障模块名，不含事件正文或转储文件），以及（若存在且已勾选）
+        近期自定义组件工坊 Studio AI 生成上下文（studio-ai-recent.json：近期创作提示词、组件清单与脚本源码）。
+        不包含设置文件、格子内容、文件列表、剪贴板记录、待办或附件。
+        路径、账户名、电子邮箱、URL 查询参数和 Windows 安全标识符会自动隐藏。发送给支持人员前仍建议快速检查一次。
+        """;
+
+    private const string ReadmeTextWithoutStudioContext = """
         DeskBox diagnostic package
 
         This archive contains a runtime snapshot, a sanitized tail of the application log, and metadata of recent
         crash events from the Windows Application event log (DeskBox and explorer.exe: times, exception codes,
         and faulting module names only — no event payloads or dump files).
+        Recent Custom Widget Studio AI prompts and widget script source (studio-ai-recent.json) were excluded.
         It does not contain settings.json, widget contents, file lists, clipboard records, tasks, or attachments.
         Paths, account names, email addresses, and Windows security identifiers are automatically redacted.
         Please review the archive before sharing it with support.
@@ -222,94 +272,167 @@ public sealed partial class DeskBoxDiagnosticsBundleService
 
         本压缩包只包含运行状态快照、经过脱敏的应用日志末尾，以及 Windows 应用程序日志中近期崩溃事件的元数据
         （仅 DeskBox 与 explorer.exe 的时间、异常代码和故障模块名，不含事件正文或转储文件）。
+        已按设置排除近期自定义组件工坊 Studio AI 提示词与脚本源码（studio-ai-recent.json）。
         不包含设置文件、格子内容、文件列表、剪贴板记录、待办或附件。
         路径、账户名、电子邮箱和 Windows 安全标识符会自动隐藏。发送给支持人员前仍建议快速检查一次。
         """;
 
     [GeneratedRegex(
-        "(?imx)\\b([a-z0-9_]*(?:path|folder|root|directory|dir|file|exe|commandline|token|secret|apikey|api_key|password|authorization)[a-z0-9_]*)\\s*=\\s*(?<value>'[^'\\r\\n]*'|\"[^\"\\r\\n]*\"|[^\\r\\n]*?)(?=\\s+[a-z0-9_]+\\s*=|\\r?$)")]
+        "\\b([a-z0-9_]*(?:path|folder|root|directory|dir|file|exe|commandline|token|secret|apikey|api_key|password|authorization)[a-z0-9_]*)\\s*=\\s*(?<value>'[^'\\r\\n]*'|\"[^\"\\r\\n]*\"|[^\\r\\n]*?)(?=\\s+[a-z0-9_]+\\s*=|\\r?$)",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant)]
     private static partial Regex SensitiveAssignmentRegex();
 
-    [GeneratedRegex(@"(?i)\b(?:Bearer\s+[A-Za-z0-9\._\-]{12,}|sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_\-]{30,})\b")]
+    [GeneratedRegex(
+        @"\b(?:Bearer\s+[A-Za-z0-9\._\-+/=]{12,}|Basic\s+[A-Za-z0-9._\-+/=]{8,}|sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_\-]{30,}|gsk_[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9_\-]{16,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_\-]{12,}\.eyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,})\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InlineCredentialTokenRegex();
 
-    [GeneratedRegex(@"(?i)""(apiKey|api_key|secret|token|password|authorization)""\s*:\s*""[^""]*""")]
+    [GeneratedRegex(
+        @"""(apiKey|api_key|api-key|x-api-key|secret|token|password|authorization|accessToken|access_token|refreshToken|refresh_token|authToken|auth_token|clientSecret|client_secret)""\s*:\s*""[^""]*""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretPropertyRegex();
 
-    [GeneratedRegex(@"(?i)(https?://[^\s\x27""<>?]+)\?[^\s\x27""<>]+")]
+    [GeneratedRegex(
+        @"\b([a-z][a-z0-9+.\-]{1,15}://)([^/\s@'""\x60<>]+)@",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UrlUserinfoRegex();
+
+    [GeneratedRegex(
+        @"(?<hdr>\b(?:(?:proxy-)?authorization|x-api-key|api-key)\s*:\s*)[^\r\n""',}\]]+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HttpHeaderSecretRegex();
+
+    [GeneratedRegex(@"(https?://[^\s\x27""<>?]+)\?[^\s\x27""<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlQueryParametersRegex();
 
-    [GeneratedRegex("(?i)(?<quote>['\"])(?:[a-z]:[\\\\/]|\\\\\\\\)[^\\r\\n]*?\\k<quote>")]
+    [GeneratedRegex("(?<quote>['\"])(?:[a-z]:[\\\\/]|\\\\\\\\)[^\\r\\n]*?\\k<quote>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex QuotedWindowsPathRegex();
 
-    [GeneratedRegex("(?i)(?<![\\w])(?:[a-z]:[\\\\/]|\\\\\\\\)[^\\s'\",;)\\]]+")]
+    [GeneratedRegex("(?<![\\w])(?:[a-z]:[\\\\/]|\\\\\\\\)[^\\s'\",;)\\]]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UnquotedWindowsPathRegex();
 
-    [GeneratedRegex(@"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")]
+    [GeneratedRegex(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EmailRegex();
 
-    [GeneratedRegex(@"\bS-1-(?:\d+-){1,14}\d+\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bS-1-(?:\d+-){1,14}\d+\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecurityIdentifierRegex();
 
-    [GeneratedRegex(@"^0x[0-9a-f]{1,8}[.,;:)]?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^0x[0-9a-f]{1,8}[.,;:)]?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex HexErrorCodeValueRegex();
 
     [GeneratedRegex(@"^[0-9]{1,9}[.,;:)]?$")]
     private static partial Regex PlainCountValueRegex();
 
-    [GeneratedRegex(@"(?i)(?:token|secret|apikey|api_key|password|authorization)")]
+    [GeneratedRegex(@"(?:token|secret|apikey|api_key|password|authorization)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecretKeywordRegex();
 
-    [GeneratedRegex(@"(?i)^(?:apiKey|api_key|api-key|x-api-key|secret|token|password|authorization|accessToken|access_token|refreshToken|refresh_token|authToken|auth_token|clientSecret|client_secret)$")]
+    [GeneratedRegex(@"^(?:apiKey|api_key|api-key|x-api-key|secret|token|password|authorization|accessToken|access_token|refreshToken|refresh_token|authToken|auth_token|clientSecret|client_secret)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioSecretJsonKeyRegex();
 
     [GeneratedRegex(@"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\)[^\s'""\x60,;)\]}>\\]+(?:[\\][^\s'""\x60,;)\]}>\\]+)*")]
     private static partial Regex StudioWindowsBackslashPathRegex();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_])[A-Za-z]:/(?!/)(?:Users|Windows|Program\s*Files(?:\s*\(x86\))?|ProgramData|Temp|inetpub|[A-Za-z0-9._\-]+/[A-Za-z0-9._\-])[^\s'""\x60,;)\]}>]*", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])[A-Za-z]:/(?!/)(?:Users|Windows|Program\s*Files(?:\s*\(x86\))?|ProgramData|Temp|inetpub|[A-Za-z0-9._\-]+/[A-Za-z0-9._\-])[^\s'""\x60,;)\]}>]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioWindowsForwardSlashPathRegex();
 
     [GeneratedRegex(@"(?<![\\/])\\\\[A-Za-z0-9._\-]{1,63}\\[A-Za-z0-9._$\-]+[^\s'""\x60,;)\]}>]*")]
     private static partial Regex StudioUncPathRegex();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_/:\\])/(?:Users|home)/[A-Za-z0-9._\-]+(?:/[^\s'""\x60,;)\]}>\\]*)?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_/:\\])/(?:Users|home)/[A-Za-z0-9._\-]+(?:/[^\s'""\x60,;)\]}>\\]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioUnixUserPathRegex();
 
-    [GeneratedRegex(@"(?i)\b(?<key>apiKey|api_key|secret|password|accessToken|access_token|refreshToken|refresh_token|authToken|auth_token|clientSecret|client_secret)\s*=\s*(?<quote>[""'\x60])[^""'\x60\r\n]+\k<quote>")]
+    [GeneratedRegex(@"\b(?<key>apiKey|api_key|secret|password|accessToken|access_token|refreshToken|refresh_token|authToken|auth_token|clientSecret|client_secret)\s*=\s*(?<quote>[""'\x60])[^""'\x60\r\n]+\k<quote>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioJsSecretLiteralAssignmentRegex();
 
-    [GeneratedRegex(@"(?i)\b(?<key>token)\s*=\s*(?<quote>[""'\x60])[A-Za-z0-9._\-+/=]{8,}\k<quote>")]
+    [GeneratedRegex(@"\b(?<key>token)\s*=\s*(?<quote>[""'\x60])[A-Za-z0-9._\-+/=]{8,}\k<quote>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioJsTokenLiteralAssignmentRegex();
 
-    [GeneratedRegex(@"(?i)(?<quote>[""'])(?<key>apiKey|api_key|api-key|x-api-key|secret|token|password|authorization)\k<quote>\s*:\s*(?<valQuote>[""'])[^""'\r\n]*\k<valQuote>")]
+    [GeneratedRegex(@"(?<quote>[""'])(?<key>apiKey|api_key|api-key|x-api-key|secret|token|password|authorization)\k<quote>\s*:\s*(?<valQuote>[""'])[^""'\r\n]*\k<valQuote>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioQuotedObjectSecretRegex();
 
-    [GeneratedRegex(@"(?i)(https?://[^\s\x27""\x60<>?)]+)\?[^\s\x27""\x60<>)]+")]
+    [GeneratedRegex(@"(https?://[^\s\x27""\x60<>?)]+)\?[^\s\x27""\x60<>)]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StudioUrlQueryParametersRegex();
+
+    [GeneratedRegex(
+        @"(?<prefix>^\s*(?:[0-9]{4}-[0-9]{2}-[0-9]{2}\s+[0-9:.]+\s+)?(?:Original Setup EXE|Dest filename|Creating directory|Filename|Uninstaller filename|Directory for uninstall files|Uninstalling from|Deleting file|Deleting directory)\s*:\s*)(?:[a-z]:[\\/]|\\\\)[^\r\n]+",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex InnoLogPathLineRegex();
+
+    private static readonly Lazy<Platform.AuthenticodeVerificationResult> CachedSelfSignatureVerification =
+        new(VerifyCurrentProcessExecutableOnce, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    public static void WarmUpSelfCodeIntegrityCacheInBackground()
+    {
+        if (CachedSelfSignatureVerification.IsValueCreated)
+        {
+            return;
+        }
+
+        _ = Task.Run(static () => _ = CachedSelfSignatureVerification.Value);
+    }
+
+    private static Platform.AuthenticodeVerificationResult VerifyCurrentProcessExecutableOnce()
+    {
+        string? exePath = AppExecutablePath.ResolveMainExecutablePath();
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            exePath = Path.Combine(AppContext.BaseDirectory, "DeskBox.exe");
+        }
+
+        return Platform.AuthenticodeTrustVerifier.VerifyFile(exePath);
+    }
 
     public async Task<string> ExportAsync(
         string destinationDirectory,
         DeskBoxDiagnosticSnapshot snapshot,
         string? logFilePath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeStudioRecentContext = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
         ArgumentNullException.ThrowIfNull(snapshot);
 
         return await Task.Run(
-            () => ExportCoreAsync(destinationDirectory, snapshot, logFilePath, cancellationToken),
+            () => ExportCoreAsync(
+                destinationDirectory,
+                snapshot,
+                logFilePath,
+                cancellationToken,
+                includeStudioRecentContext),
             cancellationToken).ConfigureAwait(false);
     }
 
     public Task<string> ExportEmergencyFromHostAsync(
         string destinationDirectory,
         string fallbackReason,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeStudioRecentContext = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
 
+        DeskBoxMouseInputDiagnostic? mouseInput = null;
+        try
+        {
+            var (hoverScrollEnabled, mouseWheelRoutingRaw, wheelScrollLines, wheelScrollChars) =
+                Platform.Win32Helper.QuerySystemMouseWheelParameters();
+            var elevation = DragDropPermissionService.AssessStartupElevation();
+            mouseInput = new DeskBoxMouseInputDiagnostic(
+                HoverInactiveWindowScrollEnabled: hoverScrollEnabled,
+                MouseWheelRoutingRaw: mouseWheelRoutingRaw,
+                WheelScrollLines: wheelScrollLines,
+                WheelScrollChars: wheelScrollChars,
+                IsProcessElevated: elevation.IsCurrentProcessElevated,
+                IsExplorerElevated: elevation.IsExplorerElevated,
+                IsUacEnabled: !elevation.IsUacDisabled);
+        }
+        catch
+        {
+        }
+
+        DeskBoxCodeIntegrityDiagnostic? codeIntegrity = CaptureCodeIntegrityDiagnosticSafe();
+
         var snapshot = new DeskBoxDiagnosticSnapshot(
-            SchemaVersion: 10,
+            SchemaVersion: CurrentSchemaVersion,
             GeneratedAtUtc: DateTimeOffset.UtcNow,
             AppVersion: typeof(DeskBoxDiagnosticsBundleService).Assembly.GetName().Version?.ToString(3) ?? "unknown",
             DistributionChannel: AppDistributionService.Current.ChannelName,
@@ -328,20 +451,24 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                     ? "MainProcessUnresponsiveFallback"
                     : fallbackReason
             },
-            Displays: []);
+            Displays: [],
+            MouseInput: mouseInput,
+            CodeIntegrity: codeIntegrity);
 
         return ExportAsync(
             destinationDirectory,
             snapshot,
             DeskBoxDataPathService.Current.LogFilePath,
-            cancellationToken);
+            cancellationToken,
+            includeStudioRecentContext);
     }
 
     private async Task<string> ExportCoreAsync(
         string destinationDirectory,
         DeskBoxDiagnosticSnapshot snapshot,
         string? logFilePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeStudioRecentContext)
     {
         Directory.CreateDirectory(destinationDirectory);
         string archivePath = GetAvailableArchivePath(destinationDirectory, snapshot.GeneratedAtUtc);
@@ -359,7 +486,11 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false))
             {
                 await WriteJsonEntryAsync(archive, snapshot, cancellationToken);
-                await WriteTextEntryAsync(archive, "README.txt", ReadmeText, cancellationToken);
+                await WriteTextEntryAsync(
+                    archive,
+                    "README.txt",
+                    includeStudioRecentContext ? ReadmeText : ReadmeTextWithoutStudioContext,
+                    cancellationToken);
 
                 string sanitizedLog = await ReadSanitizedLogTailAsync(logFilePath, cancellationToken);
                 await WriteTextEntryAsync(
@@ -368,7 +499,11 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                     sanitizedLog,
                     cancellationToken);
 
-                await WriteOptionalCompanionArtifactsAsync(archive, logFilePath, cancellationToken);
+                await WriteOptionalCompanionArtifactsAsync(
+                    archive,
+                    logFilePath,
+                    includeStudioRecentContext,
+                    cancellationToken);
 
                 var crashEventCollector = new WindowsCrashEventCollector();
                 WindowsCrashEventReport crashEvents = await crashEventCollector.CollectAsync(
@@ -394,6 +529,7 @@ public sealed partial class DeskBoxDiagnosticsBundleService
     private static async Task WriteOptionalCompanionArtifactsAsync(
         ZipArchive archive,
         string? logFilePath,
+        bool includeStudioRecentContext,
         CancellationToken cancellationToken)
     {
         string appRoot = Path.GetFullPath(DeskBoxDataPathService.Current.RootPath);
@@ -445,9 +581,59 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             }
         }
 
-        string? studioArchivePath = isAppRootExport
-            ? Path.Combine(DeskBoxDataPathService.Current.DataDirectory, "cache", CustomWidgetDiagnosticArchive.FileName)
-            : (resolvedLogRoot is not null ? Path.Combine(resolvedLogRoot, "data", "cache", CustomWidgetDiagnosticArchive.FileName) : null);
+        string? updatesDirectory = isAppRootExport
+            ? DeskBoxDataPathService.Current.UpdatesDirectory
+            : (resolvedLogRoot is not null ? Path.Combine(resolvedLogRoot, "updates") : null);
+        if (!string.IsNullOrWhiteSpace(updatesDirectory) && Directory.Exists(updatesDirectory))
+        {
+            try
+            {
+                string[] recentInstallerLogs = Directory.EnumerateFiles(
+                        updatesDirectory,
+                        "installer-*.log",
+                        SearchOption.TopDirectoryOnly)
+                    .Select(path => new FileInfo(path))
+                    .OrderByDescending(info => info.LastWriteTimeUtc)
+                    .ThenByDescending(info => info.Name, StringComparer.OrdinalIgnoreCase)
+                    .Take(2)
+                    .Select(info => info.FullName)
+                    .ToArray();
+
+                for (int index = 0; index < recentInstallerLogs.Length; index++)
+                {
+                    string entryName = index == 0
+                        ? "installer-latest-sanitized.log"
+                        : "installer-previous-sanitized.log";
+                    try
+                    {
+                        string sanitized = await ReadSanitizedLogTailAsync(recentInstallerLogs[index], cancellationToken);
+                        await WriteTextEntryAsync(archive, entryName, sanitized, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        // Best-effort companion artifact; never fail primary support export.
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Best-effort companion artifact; never fail primary support export.
+            }
+        }
+
+        string? studioArchivePath = includeStudioRecentContext
+            ? (isAppRootExport
+                ? Path.Combine(DeskBoxDataPathService.Current.DataDirectory, "cache", CustomWidgetDiagnosticArchive.FileName)
+                : (resolvedLogRoot is not null ? Path.Combine(resolvedLogRoot, "data", "cache", CustomWidgetDiagnosticArchive.FileName) : null))
+            : null;
         if (!string.IsNullOrWhiteSpace(studioArchivePath) && File.Exists(studioArchivePath))
         {
             try
@@ -465,6 +651,72 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                 // Best-effort companion artifact; never fail primary support export.
             }
         }
+    }
+
+    internal static DeskBoxCodeIntegrityDiagnostic CaptureCodeIntegrityDiagnosticSafe(string? executablePathOverride = null)
+    {
+        try
+        {
+            Platform.AuthenticodeVerificationResult sigResult = string.IsNullOrWhiteSpace(executablePathOverride)
+                ? CachedSelfSignatureVerification.Value
+                : Platform.AuthenticodeTrustVerifier.VerifyFile(executablePathOverride);
+            string sigStatus = sigResult.HasAnyValidAuthenticodeSignature
+                ? "Valid"
+                : sigResult.WinTrustStatus == Platform.AuthenticodeTrustVerifier.TrustENoSignature
+                    ? "Unsigned"
+                    : $"Invalid(0x{sigResult.WinTrustStatus:X8})";
+
+            return new DeskBoxCodeIntegrityDiagnostic(
+                ExecutableSignatureStatus: sigStatus,
+                IsTrustedOfficialRelease: sigResult.IsTrustedOfficialRelease,
+                SignerCommonName: sigResult.SignerCommonName,
+                SmartAppControlState: ReadSmartAppControlPolicyState());
+        }
+        catch
+        {
+            return new DeskBoxCodeIntegrityDiagnostic(
+                ExecutableSignatureStatus: "Unknown",
+                IsTrustedOfficialRelease: false,
+                SignerCommonName: null,
+                SmartAppControlState: ReadSmartAppControlPolicyState());
+        }
+    }
+
+    internal static string ReadSmartAppControlPolicyState()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\CI\Policy",
+                writable: false);
+            return FormatSmartAppControlPolicyState(key?.GetValue("VerifiedAndReputablePolicyState"));
+        }
+        catch
+        {
+            return "Unknown";
+        }
+    }
+
+    internal static string FormatSmartAppControlPolicyState(object? rawValue) =>
+        rawValue switch
+        {
+            null => "NotPresent",
+            0 => "Off",
+            1 => "Enforcement",
+            2 => "Evaluation",
+            string s when int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsed) =>
+                FormatSmartAppControlPolicyState(parsed),
+            _ => $"Unknown({rawValue})"
+        };
+
+    internal static string FormatExecutableSignatureSummary(DeskBoxCodeIntegrityDiagnostic diagnostic)
+    {
+        if (string.Equals(diagnostic.ExecutableSignatureStatus, "Valid", StringComparison.Ordinal))
+        {
+            return $"Valid(CN={diagnostic.SignerCommonName ?? "unknown"},Official={diagnostic.IsTrustedOfficialRelease})";
+        }
+
+        return diagnostic.ExecutableSignatureStatus;
     }
 
     internal static string SanitizeStudioArchiveJson(string rawJson)
@@ -518,7 +770,7 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                 {
                     writer.WritePropertyName(prop.Name);
                     if (StudioSecretJsonKeyRegex().IsMatch(prop.Name) &&
-                        prop.Value.ValueKind == JsonValueKind.String)
+                        prop.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
                     {
                         writer.WriteStringValue("<REDACTED>");
                         continue;
@@ -629,11 +881,13 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         scrubbed = StudioJsTokenLiteralAssignmentRegex().Replace(
             scrubbed,
             "${key} = ${quote}<REDACTED>${quote}");
+        scrubbed = HttpHeaderSecretRegex().Replace(scrubbed, "${hdr}<REDACTED>");
         scrubbed = InlineCredentialTokenRegex().Replace(scrubbed, "<SECRET>");
         scrubbed = StudioUncPathRegex().Replace(scrubbed, "<PATH>");
         scrubbed = StudioWindowsBackslashPathRegex().Replace(scrubbed, "<PATH>");
         scrubbed = StudioWindowsForwardSlashPathRegex().Replace(scrubbed, "<PATH>");
         scrubbed = StudioUnixUserPathRegex().Replace(scrubbed, "<PATH>");
+        scrubbed = UrlUserinfoRegex().Replace(scrubbed, "$1<CREDENTIALS_REDACTED>@");
         scrubbed = StudioUrlQueryParametersRegex().Replace(scrubbed, "$1?<QUERY_REDACTED>");
         scrubbed = EmailRegex().Replace(scrubbed, "<EMAIL>");
         scrubbed = SecurityIdentifierRegex().Replace(scrubbed, "<SID>");
@@ -645,11 +899,18 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         string scrubbed = ScrubStudioCodeOrConfigString(value);
         foreach (string accountValue in GetAccountValues())
         {
-            scrubbed = Regex.Replace(
-                scrubbed,
-                $@"(?<![A-Za-z0-9_.$]){Regex.Escape(accountValue)}(?![A-Za-z0-9_.$:(])",
-                "<USER>",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            try
+            {
+                scrubbed = Regex.Replace(
+                    scrubbed,
+                    $@"(?<![A-Za-z0-9_.$]){Regex.Escape(accountValue)}(?![A-Za-z0-9_.$:(])",
+                    "<USER>",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                    TimeSpan.FromMilliseconds(200));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+            }
         }
 
         return scrubbed;
@@ -680,9 +941,13 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                     : $"{key}=<REDACTED>";
             });
         sanitized = JsonSecretPropertyRegex().Replace(sanitized, "\"$1\":\"<REDACTED>\"");
+        sanitized = HttpHeaderSecretRegex().Replace(sanitized, "${hdr}<REDACTED>");
+        sanitized = InnoLogPathLineRegex().Replace(sanitized, "${prefix}<PATH>");
+        sanitized = ScrubKnownUserProfilePaths(sanitized);
         sanitized = QuotedWindowsPathRegex().Replace(sanitized, "'<PATH>'");
         sanitized = UnquotedWindowsPathRegex().Replace(sanitized, "<PATH>");
         sanitized = InlineCredentialTokenRegex().Replace(sanitized, "<SECRET>");
+        sanitized = UrlUserinfoRegex().Replace(sanitized, "$1<CREDENTIALS_REDACTED>@");
         sanitized = UrlQueryParametersRegex().Replace(sanitized, "$1?<QUERY_REDACTED>");
         sanitized = EmailRegex().Replace(sanitized, "<EMAIL>");
         sanitized = SecurityIdentifierRegex().Replace(sanitized, "<SID>");
@@ -696,6 +961,35 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         }
 
         return sanitized;
+    }
+
+    private static string ScrubKnownUserProfilePaths(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        string scrubbed = value;
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            string normalizedBackslash = userProfile.TrimEnd('\\', '/');
+            string? profileParent = Path.GetDirectoryName(normalizedBackslash);
+            if (!string.IsNullOrWhiteSpace(profileParent))
+            {
+                // Preserve the drive-rooted prefix ("C:\Users\__USER__") so any space inside the
+                // Windows account folder is eliminated while downstream UnquotedWindowsPathRegex
+                // still recognizes and redacts the full path cleanly.
+                string safePlaceholderBackslash = Path.Combine(profileParent.TrimEnd('\\', '/'), "__USER__");
+                string normalizedForward = normalizedBackslash.Replace('\\', '/');
+                string safePlaceholderForward = safePlaceholderBackslash.Replace('\\', '/');
+                scrubbed = scrubbed.Replace(normalizedBackslash, safePlaceholderBackslash, StringComparison.OrdinalIgnoreCase);
+                scrubbed = scrubbed.Replace(normalizedForward, safePlaceholderForward, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return scrubbed;
     }
 
     /// <summary>
@@ -712,14 +1006,17 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             return string.Empty;
         }
 
-        string sanitized = UnquotedWindowsPathRegex().Replace(
-            value,
+        string sanitized = ScrubKnownUserProfilePaths(value);
+        sanitized = UnquotedWindowsPathRegex().Replace(
+            sanitized,
             match =>
             {
                 string fileName = Path.GetFileName(match.Value.TrimEnd('.', ','));
                 return string.IsNullOrEmpty(fileName) ? "<PATH>" : $"<PATH>\\{fileName}";
             });
+        sanitized = HttpHeaderSecretRegex().Replace(sanitized, "${hdr}<REDACTED>");
         sanitized = InlineCredentialTokenRegex().Replace(sanitized, "<SECRET>");
+        sanitized = UrlUserinfoRegex().Replace(sanitized, "$1<CREDENTIALS_REDACTED>@");
         sanitized = UrlQueryParametersRegex().Replace(sanitized, "$1?<QUERY_REDACTED>");
         sanitized = EmailRegex().Replace(sanitized, "<EMAIL>");
         sanitized = SecurityIdentifierRegex().Replace(sanitized, "<SID>");
@@ -812,7 +1109,9 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         ];
 
         return candidates
-            .Where(value => !string.IsNullOrWhiteSpace(value) && value.Length >= 3)
+            .Where(static value =>
+                !string.IsNullOrWhiteSpace(value) &&
+                (value.Length >= 3 || (value.Length >= 2 && !Ascii.IsValid(value))))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(value => value.Length);
     }

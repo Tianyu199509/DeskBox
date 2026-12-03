@@ -20,7 +20,8 @@ const SUPPORTED_LANGS = {
   'ru-RU': true,
   'ar-SA': true,
   'hi-IN': true,
-  'bn-BD': true
+  'bn-BD': true,
+  'tr-TR': true
 };
 
 const SUPPORTED_OUT_LANGS = {
@@ -52,7 +53,8 @@ const LANG_PROMPT_DESC = {
   'ru-RU': 'Russian (Русский)',
   'ar-SA': 'Arabic (العربية)',
   'hi-IN': 'Hindi (हिन्दी)',
-  'bn-BD': 'Bengali (বাংলা)'
+  'bn-BD': 'Bengali (বাংলা)',
+  'tr-TR': 'Turkish (Türkçe)'
 };
 
 const HOST_LOCALE_ENGLISH_NAMES = {
@@ -68,7 +70,8 @@ const HOST_LOCALE_ENGLISH_NAMES = {
   'ru-ru': 'Russian (Русский)',
   'ar-sa': 'Arabic (العربية)',
   'hi-in': 'Hindi (हिन्दी)',
-  'bn-bd': 'Bengali (বাংলা)'
+  'bn-bd': 'Bengali (বাংলা)',
+  'tr-tr': 'Turkish (Türkçe)'
 };
 
 const TONE_PROMPT_DESC = {
@@ -104,7 +107,8 @@ const SHORT_LANG_KEYS = {
   'ru-RU': 'langRuShort',
   'ar-SA': 'langArShort',
   'hi-IN': 'langHiShort',
-  'bn-BD': 'langBnShort'
+  'bn-BD': 'langBnShort',
+  'tr-TR': 'langTrShort'
 };
 
 const TONE_LABEL_KEYS = {
@@ -210,6 +214,7 @@ function detectLanguageCode(text, uiLocale) {
     }
     return 'zh-CN';
   }
+  if (/[ğĞıİşŞ]/.test(sample)) return 'tr-TR';
   if (/[äöüßÄÖÜ]/.test(sample)) return 'de-DE';
   if (/[éèêàçœùîôÉÈÊÀÇŒ]/.test(sample)) return 'fr-FR';
   if (/[ñ¿¡]/.test(sample)) return 'es-ES';
@@ -527,7 +532,7 @@ function recompute(ctx) {
   for (const [k, code] of [['auto', 'auto'], ['zhCN', 'zh-CN'], ['zhTW', 'zh-TW'], ['enUS', 'en-US'], ['jaJP', 'ja-JP'], ['koKR', 'ko-KR'], ['frFR', 'fr-FR'], ['deDE', 'de-DE']]) {
     ctx.computed[`srcIcon_${k}`] = sourceLang === code ? CHECK_GLYPH : '';
   }
-  for (const [k, code] of [['zhCN', 'zh-CN'], ['enUS', 'en-US'], ['auto', 'auto'], ['zhTW', 'zh-TW'], ['jaJP', 'ja-JP'], ['koKR', 'ko-KR'], ['frFR', 'fr-FR'], ['deDE', 'de-DE'], ['esES', 'es-ES'], ['ptBR', 'pt-BR'], ['ruRU', 'ru-RU'], ['arSA', 'ar-SA'], ['hiIN', 'hi-IN'], ['bnBD', 'bn-BD']]) {
+  for (const [k, code] of [['zhCN', 'zh-CN'], ['enUS', 'en-US'], ['auto', 'auto'], ['zhTW', 'zh-TW'], ['jaJP', 'ja-JP'], ['koKR', 'ko-KR'], ['frFR', 'fr-FR'], ['deDE', 'de-DE'], ['esES', 'es-ES'], ['ptBR', 'pt-BR'], ['ruRU', 'ru-RU'], ['arSA', 'ar-SA'], ['hiIN', 'hi-IN'], ['bnBD', 'bn-BD'], ['trTR', 'tr-TR']]) {
     ctx.computed[`dstIcon_${k}`] = effLang === code ? CHECK_GLYPH : '';
   }
   for (const [k, code] of [['keep', 'keep'], ['zhCN', 'zh-CN'], ['enUS', 'en-US']]) {

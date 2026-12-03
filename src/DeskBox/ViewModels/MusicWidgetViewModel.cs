@@ -162,6 +162,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     private DateTimeOffset? _timelineUnavailableSince;
     private string _displayMode = SettingsService.MusicDisplayModeAuto;
     private string _spectrumStyle = SettingsService.MusicSpectrumStyleAuto;
+    private bool _spectrumLiveAudioCapture;
     private Color _artworkColor = AccentColorHelper.DefaultAccentColor;
     private Color _backdropColor = AccentColorHelper.DefaultAccentColor;
     private bool _hasArtworkColor;
@@ -459,6 +460,12 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     {
         get => _spectrumStyle;
         private set => SetProperty(ref _spectrumStyle, SettingsService.NormalizeMusicSpectrumStyle(value));
+    }
+
+    public bool SpectrumLiveAudioCapture
+    {
+        get => _spectrumLiveAudioCapture;
+        private set => SetProperty(ref _spectrumLiveAudioCapture, value);
     }
 
     public bool ShowLyrics
@@ -1439,23 +1446,29 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     private int _mediaPropertiesPendingGeneration;
     private int? _pendingFullRefreshMediaGeneration;
     private int _consecutiveEmptyIdleProbes;
+    private int _unchangedPausedProbeCount;
     private const int MaxConsecutiveEmptyIdleProbesBeforeSleep = 3;
+    private const int MaxFastPausedProbesBeforeBackoff = 3;
+    private const int BackoffPausedProbeRefreshMs = 45_000;
 
     private void OnSessionsChanged(object? sender, EventArgs e)
     {
         _consecutiveEmptyIdleProbes = 0;
+        _unchangedPausedProbeCount = 0;
         ScheduleFullRefresh();
     }
 
     private void OnCurrentSessionChanged(object? sender, EventArgs e)
     {
         _consecutiveEmptyIdleProbes = 0;
+        _unchangedPausedProbeCount = 0;
         ScheduleFullRefresh();
     }
 
     private void OnMediaPropertiesChanged(object? sender, EventArgs e)
     {
         _consecutiveEmptyIdleProbes = 0;
+        _unchangedPausedProbeCount = 0;
         ScheduleDebouncedMediaRefresh();
     }
 
@@ -1513,6 +1526,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
     private void OnTimelineChanged(object? sender, EventArgs e)
     {
+        _unchangedPausedProbeCount = 0;
         if (!CanRunWindowMediaRefresh())
         {
             Interlocked.Exchange(ref _hiddenMediaStateDirty, 1);
@@ -1530,6 +1544,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
     private void OnPlaybackInfoChanged(object? sender, EventArgs e)
     {
+        _unchangedPausedProbeCount = 0;
         if (!CanRunWindowMediaRefresh())
         {
             Interlocked.Exchange(ref _hiddenMediaStateDirty, 1);
@@ -1849,7 +1864,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         TimeSpan currentEffectiveDuration,
         TimeSpan extrapolatedPosition,
         bool isSeeking,
-        MusicTimelineSnapshot? liveTimeline)
+        MusicTimelineSnapshot? liveTimeline,
+        DateTimeOffset? nowUtc = null)
     {
         if (liveTimeline is null)
         {
@@ -1873,9 +1889,25 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             return true;
         }
 
+        DateTimeOffset effectiveNow = nowUtc ?? DateTimeOffset.UtcNow;
+        TimeSpan effectiveLivePosition = liveTimeline.Position;
+        if (resolvedLivePlaybackState == MusicPlaybackState.Playing &&
+            MusicTimelineExtrapolator.IsTimestampUsable(liveTimeline.PositionUpdatedUtc, effectiveNow))
+        {
+            double rate = double.IsFinite(liveTimeline.PlaybackRate) && liveTimeline.PlaybackRate > 0
+                ? liveTimeline.PlaybackRate
+                : 1.0;
+            double elapsedSeconds = Math.Max(0, (effectiveNow - liveTimeline.PositionUpdatedUtc).TotalSeconds);
+            effectiveLivePosition = liveTimeline.Position + TimeSpan.FromSeconds(elapsedSeconds * rate);
+            if (liveTimeline.Duration > TimeSpan.Zero && effectiveLivePosition > liveTimeline.Duration)
+            {
+                effectiveLivePosition = liveTimeline.Duration;
+            }
+        }
+
         if (!isSeeking &&
             liveTimeline.Duration > TimeSpan.Zero &&
-            extrapolatedPosition - liveTimeline.Position > TimeSpan.FromSeconds(4.5))
+            extrapolatedPosition - effectiveLivePosition > TimeSpan.FromSeconds(4.5))
         {
             return true;
         }
@@ -1929,10 +1961,24 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
                     _timelineExtrapolator.EffectiveDuration,
                     _timelineExtrapolator.GetPosition(nowUtc),
                     _isSeeking,
-                    liveTimeline))
+                    liveTimeline,
+                    nowUtc))
             {
+                _unchangedPausedProbeCount = 0;
                 _lastLiveReconcileUtc = nowUtc;
                 await ReconcileLiveSessionStateAsync();
+            }
+            else if (PlaybackState == MusicPlaybackState.Playing ||
+                     resolvedPlaybackState == MusicPlaybackState.Playing)
+            {
+                _unchangedPausedProbeCount = 0;
+            }
+            else if (_hasCurrentMediaInfo &&
+                     ++_unchangedPausedProbeCount >= MaxFastPausedProbesBeforeBackoff &&
+                     _idleReconcileTimer is { IsRunning: true } &&
+                     _idleReconcileTimer.Interval.TotalMilliseconds < BackoffPausedProbeRefreshMs)
+            {
+                _idleReconcileTimer.Interval = TimeSpan.FromMilliseconds(BackoffPausedProbeRefreshMs);
             }
         }
         catch (Exception ex)
@@ -2143,8 +2189,10 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _idleReconcileTimer.Interval = TimeSpan.FromMilliseconds(
-            _isCompactCollapsed ? CompactIdleProbeRefreshMs : ExpandedIdleProbeRefreshMs);
+        int targetIdleProbeMs = _unchangedPausedProbeCount >= MaxFastPausedProbesBeforeBackoff
+            ? BackoffPausedProbeRefreshMs
+            : (_isCompactCollapsed ? CompactIdleProbeRefreshMs : ExpandedIdleProbeRefreshMs);
+        _idleReconcileTimer.Interval = TimeSpan.FromMilliseconds(targetIdleProbeMs);
         if (!_idleReconcileTimer.IsRunning)
         {
             _idleReconcileTimer.Start();
@@ -2241,6 +2289,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         EnableCoverHoverMotion = settings.MusicEnableCoverHoverMotion;
         DisplayMode = settings.MusicDisplayMode;
         SpectrumStyle = settings.Music.MusicSpectrumStyle;
+        SpectrumLiveAudioCapture = settings.Music.MusicSpectrumLiveAudioCapture;
         _hideTimelineWhenUnavailable = settings.Music.MusicHideTimelineWhenUnavailable;
         ShowLyrics = settings.Music.MusicShowLyrics;
         ShowCapsuleLyrics = settings.Music.MusicShowCapsuleLyrics;

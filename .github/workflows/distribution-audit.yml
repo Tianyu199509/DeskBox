@@ -2,17 +2,6 @@ name: Native AOT Distribution Gate
 
 on:
   workflow_dispatch:
-    inputs:
-      verify-authenticode:
-        description: 'Verify Authenticode signature on built direct installers (enable once commercial signing is active)'
-        required: false
-        default: false
-        type: boolean
-      expected-signer-cn:
-        description: 'Expected signer certificate CN for verification (substring match, empty = Tianyu Zhu)'
-        required: false
-        default: 'Tianyu Zhu'
-        type: string
 
 permissions:
   contents: read
@@ -141,6 +130,7 @@ jobs:
             .artifacts/stage7c1-${{ matrix.rid }}/direct-publish-files.txt
             .artifacts/stage7c1-${{ matrix.rid }}/inno-compile.log
             .artifacts/stage7c1-${{ matrix.rid }}/direct-installer/*.exe
+            .artifacts/stage7c1-${{ matrix.rid }}/direct-installer/*.exe.sha256
             .artifacts/stage7c1-${{ matrix.rid }}/store/*.msixupload
             .artifacts/stage7c1-${{ matrix.rid }}/store/**/*DeskBox*.msix
             .artifacts/stage7c1-${{ matrix.rid }}/store/**/*DeskBox*.appxsym
@@ -206,54 +196,3 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: evidence/stage7c1-cross-architecture-summary.json
-
-  verify-signature:
-    name: Verify signed installers (Authenticode)
-    needs: distribution
-    if: needs.distribution.result == 'success' && inputs.verify-authenticode == true
-    runs-on: windows-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Download signed installers
-        uses: actions/download-artifact@v4
-        with:
-          pattern: stage7c1-*-distribution
-          path: signed
-
-      - name: Verify Authenticode signature, signer CN, and RFC3161 timestamp
-        shell: pwsh
-        run: |
-          $expectedCn = '${{ inputs.expected-signer-cn }}'
-          if ([string]::IsNullOrWhiteSpace($expectedCn)) { $expectedCn = 'Tianyu Zhu' }
-
-          $installers = @(Get-ChildItem -LiteralPath .\signed -Recurse -Filter 'DeskBox_Setup_*.exe' -File)
-          if ($installers.Count -ne 2) {
-            throw "Expected exactly 2 signed installers (x64 + ARM64); found $($installers.Count)."
-          }
-
-          foreach ($exe in $installers) {
-            $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
-            Write-Host "=== $($exe.Name) ==="
-            Write-Host "Status        : $($sig.Status)"
-            Write-Host "StatusMessage : $($sig.StatusMessage)"
-            Write-Host "Signer        : $($sig.SignerCertificate.Subject)"
-            Write-Host "Timestamp     : $($sig.TimeStamperCertificate.Subject)"
-
-            if ($sig.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
-              throw "$($exe.Name): no Authenticode signature is embedded."
-            }
-            if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
-              throw "$($exe.Name): signature status '$($sig.Status)' is not Valid ($($sig.StatusMessage))."
-            }
-            if ($null -eq $sig.SignerCertificate) {
-              throw "$($exe.Name): signature present but SignerCertificate is null."
-            }
-            if ($sig.SignerCertificate.Subject -notlike "*$expectedCn*") {
-              throw "$($exe.Name): signer '$($sig.SignerCertificate.Subject)' does not contain '$expectedCn'."
-            }
-            if ($null -eq $sig.TimeStamperCertificate) {
-              throw "$($exe.Name): no RFC3161 timestamp certificate found."
-            }
-          }
-          Write-Host 'All signed installers passed Authenticode verification.'

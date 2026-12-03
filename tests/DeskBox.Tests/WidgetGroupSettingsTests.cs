@@ -399,6 +399,50 @@ public sealed class WidgetGroupSettingsTests
             WidgetGroupNavigationStyles.Normalize("Auto", allowFollowDefault: false));
     }
 
+    [Fact]
+    public void Normalize_BackfillsAndSynchronizesCompactExpansionDirectionAndResetClearsGroupAndMembers()
+    {
+        WidgetConfig devToolbox = CreateWidget("dev-toolbox");
+        WidgetConfig translateWrite = CreateWidget("translate-write");
+        WidgetCompactExpansionDirectionPolicy.SetOverride(
+            devToolbox,
+            SettingsService.WidgetCompactExpansionDirectionDown);
+
+        var settings = new AppSettings
+        {
+            Widgets = [devToolbox, translateWrite],
+            WidgetGroups =
+            [
+                new WidgetGroupConfig
+                {
+                    SurfaceId = "group-surface",
+                    MemberIds = [devToolbox.Id, translateWrite.Id],
+                    ActiveMemberId = devToolbox.Id,
+                    CollapseBehavior = WidgetCollapseBehaviorNames.Smart,
+                    CompactExpansionDirection = null
+                }
+            ]
+        };
+
+        // Upgrade migration: group without CompactExpansionDirection inherits active member's override and syncs all members.
+        Assert.True(WidgetGroupSettings.Normalize(settings));
+        WidgetGroupConfig group = Assert.Single(settings.WidgetGroups);
+        Assert.Equal(SettingsService.WidgetCompactExpansionDirectionDown, group.CompactExpansionDirection);
+        Assert.Equal(
+            SettingsService.WidgetCompactExpansionDirectionDown,
+            WidgetCompactExpansionDirectionPolicy.GetOverride(translateWrite));
+        Assert.False(WidgetGroupSettings.Normalize(settings));
+
+        // Resetting capsule overrides clears both group and member direction overrides without resurrection on re-normalize.
+        Assert.True(CapsuleOverrideResetter.Run(
+            settings,
+            new Contracts.CapsuleOverrideReset(Contracts.CapsuleOverrideResetScope.WidgetAndGroup, translateWrite.Id)));
+        Assert.Null(group.CompactExpansionDirection);
+        Assert.Null(WidgetCompactExpansionDirectionPolicy.GetOverride(devToolbox));
+        Assert.Null(WidgetCompactExpansionDirectionPolicy.GetOverride(translateWrite));
+        Assert.False(WidgetGroupSettings.Normalize(settings));
+    }
+
     private static WidgetConfig CreateWidget(string id)
     {
         return new WidgetConfig { Id = id, Name = id };

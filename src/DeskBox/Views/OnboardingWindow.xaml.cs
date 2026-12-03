@@ -93,6 +93,7 @@ public sealed partial class OnboardingWindow : Window
 
         Title = localizationService.T("Onboarding.WindowTitle");
         _hWnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => RootGrid);
         var windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         ApplyTitleBarButtonColors();

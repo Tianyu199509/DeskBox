@@ -33,4 +33,18 @@ public interface ISettingsDataActions
     Task<int> ClearClipboardUnpinnedAsync();
 
     Task<IReadOnlyList<ClipboardObservedApp>> GetClipboardObservedAppsAsync();
+
+    Task<AppDataStorageOverviewSnapshot?> GetAppDataStorageOverviewAsync() =>
+        Task.FromResult<AppDataStorageOverviewSnapshot?>(null);
+
+    Task<AppDataRootTargetPreview?> PreviewAppDataRootChangeAsync(
+        string? candidatePath,
+        bool isResetToDefault = false) =>
+        Task.FromResult<AppDataRootTargetPreview?>(null);
+
+    Task<AppDataRootCommitResult> CommitAppDataRootChangeAsync(AppDataRootCommitRequest request) =>
+        Task.FromResult(new AppDataRootCommitResult(false, string.Empty, 0, 0, "Unsupported", null));
+
+    Task<AppDataLegacyCopyCleanupResult> CleanupLegacyAppDataCopyAsync() =>
+        Task.FromResult(new AppDataLegacyCopyCleanupResult(false, 0L, 0));
 }

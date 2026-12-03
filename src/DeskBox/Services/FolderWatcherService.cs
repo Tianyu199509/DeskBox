@@ -110,6 +110,19 @@ public sealed class FolderWatcherService : IDisposable
     public event Action<string>? FolderIconChanged;
 
     /// <summary>
+    /// Fired when the watched root directory itself is renamed or moved in Explorer.
+    /// Arguments are <c>(oldPath, newPath)</c>. Always raised on the UI thread.
+    /// </summary>
+    public event Action<string, string>? WatchedRootRenamed;
+
+    /// <summary>
+    /// Fired when the watched root directory becomes unavailable on disk so callers
+    /// can check whether it was renamed outside Shell notifications (e.g. CLI/offline).
+    /// Always raised on the UI thread.
+    /// </summary>
+    public event Action<string>? WatchedRootUnavailable;
+
+    /// <summary>
     /// The folder path currently being watched.
     /// </summary>
     public string? WatchedPath { get; private set; }
@@ -219,6 +232,11 @@ public sealed class FolderWatcherService : IDisposable
         {
             _health = availability;
             BeginReconnect(folderPath, resetAttempt: true);
+            if (availability == FolderWatcherHealth.Unavailable)
+            {
+                DispatchWatchedRootUnavailable(folderPath, startGeneration);
+            }
+
             App.Log($"[FolderWatcher] Folder unavailable; reconnect scheduled for '{folderPath}'");
             return;
         }
@@ -384,6 +402,12 @@ public sealed class FolderWatcherService : IDisposable
                 {
                     QueueIconChange(notification.Path, generation);
                 }
+                break;
+
+            case ShellFolderNotificationKind.WatchedRootRenamed
+                when !string.IsNullOrWhiteSpace(notification.OldPath) &&
+                     !string.IsNullOrWhiteSpace(notification.Path):
+                DispatchWatchedRootRenamed(notification.OldPath, notification.Path, generation);
                 break;
 
             case ShellFolderNotificationKind.DirectoryReload:
@@ -595,7 +619,66 @@ public sealed class FolderWatcherService : IDisposable
         // reconnect paths marshal their DispatcherQueueTimer work explicitly.
         QueueFullReload(generation);
         BeginReconnect(path);
+        DispatchWatchedRootUnavailable(path, generation);
         return true;
+    }
+
+    private void DispatchWatchedRootRenamed(string oldPath, string newPath, int generation)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        if (_dispatcherQueue.HasThreadAccess)
+        {
+            InvokeWatchedRootRenamedIfCurrent(oldPath, newPath, generation);
+            return;
+        }
+
+        _ = _dispatcherQueue.TryEnqueue(() => InvokeWatchedRootRenamedIfCurrent(oldPath, newPath, generation));
+    }
+
+    private void InvokeWatchedRootRenamedIfCurrent(string oldPath, string newPath, int generation)
+    {
+        lock (_lock)
+        {
+            if (_isDisposed || generation != _watchGeneration)
+            {
+                return;
+            }
+        }
+
+        WatchedRootRenamed?.Invoke(oldPath, newPath);
+    }
+
+    private void DispatchWatchedRootUnavailable(string path, int generation)
+    {
+        if (_isDisposed || string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        if (_dispatcherQueue.HasThreadAccess)
+        {
+            InvokeWatchedRootUnavailableIfCurrent(path, generation);
+            return;
+        }
+
+        _ = _dispatcherQueue.TryEnqueue(() => InvokeWatchedRootUnavailableIfCurrent(path, generation));
+    }
+
+    private void InvokeWatchedRootUnavailableIfCurrent(string path, int generation)
+    {
+        lock (_lock)
+        {
+            if (_isDisposed || generation != _watchGeneration)
+            {
+                return;
+            }
+        }
+
+        WatchedRootUnavailable?.Invoke(path);
     }
 
     private void OnWatcherError(object sender, ErrorEventArgs e)
@@ -635,7 +718,14 @@ public sealed class FolderWatcherService : IDisposable
 
         _dispatcherQueue.TryEnqueue(async () =>
         {
-            await RestartLegacyWatcherAsync(path, generation);
+            try
+            {
+                await RestartLegacyWatcherAsync(path, generation);
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[FolderWatcher] Queued legacy restart failed for '{path}': {ex.Message}");
+            }
         });
     }
 

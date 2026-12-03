@@ -220,6 +220,58 @@ public static class WidgetGroupSettings
                 changed = true;
             }
 
+            string? normalizedDirection = WidgetCompactExpansionDirectionPolicy.NormalizeOverride(
+                candidate.CompactExpansionDirection);
+            if (!string.Equals(candidate.CompactExpansionDirection, normalizedDirection, StringComparison.Ordinal))
+            {
+                candidate.CompactExpansionDirection = normalizedDirection;
+                changed = true;
+            }
+
+            if (candidate.CompactExpansionDirection is null)
+            {
+                WidgetConfig? activeMember = settings.WidgetLayout.Widgets.FirstOrDefault(widget =>
+                    string.Equals(widget.Id, candidate.ActiveMemberId, StringComparison.Ordinal));
+                string? backfilledDirection = activeMember is not null
+                    ? WidgetCompactExpansionDirectionPolicy.GetOverride(activeMember)
+                    : null;
+                if (backfilledDirection is null)
+                {
+                    foreach (string memberId in candidate.MemberIds)
+                    {
+                        WidgetConfig? member = settings.WidgetLayout.Widgets.FirstOrDefault(widget =>
+                            string.Equals(widget.Id, memberId, StringComparison.Ordinal));
+                        if (member is not null &&
+                            WidgetCompactExpansionDirectionPolicy.GetOverride(member) is { } memberDir)
+                        {
+                            backfilledDirection = memberDir;
+                            break;
+                        }
+                    }
+                }
+
+                if (backfilledDirection is not null)
+                {
+                    candidate.CompactExpansionDirection = backfilledDirection;
+                    changed = true;
+                }
+            }
+
+            foreach (string memberId in candidate.MemberIds)
+            {
+                WidgetConfig? member = settings.WidgetLayout.Widgets.FirstOrDefault(widget =>
+                    string.Equals(widget.Id, memberId, StringComparison.Ordinal));
+                if (member is not null &&
+                    !string.Equals(
+                        WidgetCompactExpansionDirectionPolicy.GetOverride(member),
+                        candidate.CompactExpansionDirection,
+                        StringComparison.Ordinal))
+                {
+                    WidgetCompactExpansionDirectionPolicy.SetOverride(member, candidate.CompactExpansionDirection);
+                    changed = true;
+                }
+            }
+
             if (!double.IsFinite(candidate.Width) || candidate.Width <= 0)
             {
                 candidate.Width = 300;
@@ -230,6 +282,25 @@ public static class WidgetGroupSettings
             {
                 candidate.Height = 400;
                 changed = true;
+            }
+
+            if (candidate.CompactWidth is { } groupCompactWidth)
+            {
+                if (!double.IsFinite(groupCompactWidth))
+                {
+                    candidate.CompactWidth = null;
+                    changed = true;
+                }
+                else
+                {
+                    double clampedGroupCompactWidth =
+                        WidgetCompactBoundsCalculator.ClampLogicalWidth(groupCompactWidth);
+                    if (Math.Abs(groupCompactWidth - clampedGroupCompactWidth) > 0.0001)
+                    {
+                        candidate.CompactWidth = clampedGroupCompactWidth;
+                        changed = true;
+                    }
+                }
             }
 
             normalizedGroups.Add(candidate);

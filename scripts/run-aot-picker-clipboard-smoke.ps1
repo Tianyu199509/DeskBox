@@ -475,7 +475,7 @@ function Assert-PhaseResult {
         @($Result.seededWidgetIds).Count -ne 2 -or
         [int]$Result.loadedSurfaceCount -ne 2 -or
         [int]$Result.visibleSurfaceCount -ne 2 -or
-        @($Result.locales).Count -ne 13) {
+        @($Result.locales).Count -ne 14) {
         throw "Picker/StorageItems phase '$Phase' evidence is incomplete."
     }
 
@@ -1044,7 +1044,7 @@ if ([int]$auditSummary.auditProfileVersion -ne 59 -or
     [int]$auditSummary.warningCodeCounts.WMC1510 -gt [int]$auditSummary.analysisContract.maximumWmc1510Count -or
     @($auditSummary.alwaysThrowMessages).Count -ne 0 -or
     [int]$auditSummary.rustNative.abiVersion -ne 2 -or
-    [int]$auditSummary.rustNative.capabilities -ne 511) {
+    [int]$auditSummary.rustNative.capabilities -ne 1023) {
     throw "Picker/StorageItems smoke requires a successful profile 59 / schema 55 audit."
 }
 

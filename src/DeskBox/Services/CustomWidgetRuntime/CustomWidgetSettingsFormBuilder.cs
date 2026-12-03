@@ -451,8 +451,10 @@ public static class CustomWidgetSettingsFormBuilder
                 enabledCount,
                 entries.Count);
 
-            foreach (CustomWidgetModuleEntry entry in entries)
+            for (int idx = 0; idx < entries.Count; idx++)
             {
+                int capturedIdx = idx;
+                CustomWidgetModuleEntry entry = entries[idx];
                 string moduleId = entry.Id;
 
                 var rowGrid = new Grid
@@ -462,6 +464,7 @@ public static class CustomWidgetSettingsFormBuilder
                 };
                 rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 Brush gripBrush = ResolveScopedBrush(
@@ -473,13 +476,16 @@ public static class CustomWidgetSettingsFormBuilder
                     Width = 18,
                     Height = 20,
                     Opacity = 0.55,
+                    Visibility = allowDragReorder ? Visibility.Visible : Visibility.Collapsed,
                     VerticalAlignment = VerticalAlignment.Center,
                     Child = DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer.CreateSixDotGripIcon(gripBrush)
                 };
-                ToolTipService.SetToolTip(gripHost, loc.T("CustomWidget.Module.DragHint"));
-
-                rowGrid.PointerEntered += (_, _) => gripHost.Opacity = 0.95;
-                rowGrid.PointerExited += (_, _) => gripHost.Opacity = 0.55;
+                if (allowDragReorder)
+                {
+                    ToolTipService.SetToolTip(gripHost, loc.T("CustomWidget.Module.DragHint"));
+                    rowGrid.PointerEntered += (_, _) => gripHost.Opacity = 0.95;
+                    rowGrid.PointerExited += (_, _) => gripHost.Opacity = 0.55;
+                }
 
                 var labelTb = new TextBlock
                 {
@@ -523,6 +529,86 @@ public static class CustomWidgetSettingsFormBuilder
                 rowGrid.Children.Add(gripHost);
                 rowGrid.Children.Add(labelTb);
                 rowGrid.Children.Add(sw);
+
+                if (!allowDragReorder && canDragReorderModules && entries.Count > 1)
+                {
+                    async Task MoveCardModuleAsync(int delta)
+                    {
+                        IReadOnlyList<CustomWidgetModuleEntry> currentEntries =
+                            CustomWidgetModuleListHelper.ParseEntries(liveRaw, def.Options);
+                        int currentIdx = -1;
+                        for (int i = 0; i < currentEntries.Count; i++)
+                        {
+                            if (string.Equals(currentEntries[i].Id, moduleId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                currentIdx = i;
+                                break;
+                            }
+                        }
+
+                        if (currentIdx < 0)
+                        {
+                            currentIdx = capturedIdx;
+                        }
+
+                        int targetIdx = currentIdx + delta;
+                        if (currentIdx < 0 || currentIdx >= currentEntries.Count || targetIdx < 0 || targetIdx >= currentEntries.Count)
+                        {
+                            return;
+                        }
+
+                        var tokens = currentEntries
+                            .Select(static e => e.Enabled ? e.Id : "-" + e.Id)
+                            .ToList();
+                        (tokens[currentIdx], tokens[targetIdx]) = (tokens[targetIdx], tokens[currentIdx]);
+                        liveRaw = CustomWidgetModuleListHelper.SerializeEntries(
+                            CustomWidgetModuleListHelper.ParseEntries(
+                                string.Join(",", tokens),
+                                def.Options));
+                        PopulateListViewItems();
+                        await options.CommitSettingAsync(settingKey, liveRaw);
+                    }
+
+                    var moveButtonsHost = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 4,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+
+                    var upBtn = new Button
+                    {
+                        Width = 28,
+                        Height = 28,
+                        Padding = new Thickness(0),
+                        CornerRadius = new CornerRadius(4),
+                        IsEnabled = capturedIdx > 0,
+                        Content = new FontIcon { Glyph = "\uE70E", FontSize = 11 }
+                    };
+                    string moveUpLabel = loc.T("CustomWidget.Workshop.Stage.SettingsMoveUp");
+                    ToolTipService.SetToolTip(upBtn, moveUpLabel);
+                    AutomationProperties.SetName(upBtn, $"{entry.Label} - {moveUpLabel}");
+                    upBtn.Click += (_, _) => FireAndForgetSafeUi(() => MoveCardModuleAsync(-1));
+                    moveButtonsHost.Children.Add(upBtn);
+
+                    var downBtn = new Button
+                    {
+                        Width = 28,
+                        Height = 28,
+                        Padding = new Thickness(0),
+                        CornerRadius = new CornerRadius(4),
+                        IsEnabled = capturedIdx < entries.Count - 1,
+                        Content = new FontIcon { Glyph = "\uE70D", FontSize = 11 }
+                    };
+                    string moveDownLabel = loc.T("CustomWidget.Workshop.Stage.SettingsMoveDown");
+                    ToolTipService.SetToolTip(downBtn, moveDownLabel);
+                    AutomationProperties.SetName(downBtn, $"{entry.Label} - {moveDownLabel}");
+                    downBtn.Click += (_, _) => FireAndForgetSafeUi(() => MoveCardModuleAsync(1));
+                    moveButtonsHost.Children.Add(downBtn);
+
+                    Grid.SetColumn(moveButtonsHost, 3);
+                    rowGrid.Children.Add(moveButtonsHost);
+                }
 
                 rowRefs[moduleId] = (labelTb, sw);
 
@@ -662,16 +748,33 @@ public static class CustomWidgetSettingsFormBuilder
 
                 async Task MoveModuleAsync(int delta)
                 {
-                    int targetIdx = capturedIdx + delta;
-                    if (targetIdx < 0 || targetIdx >= entries.Count)
+                    IReadOnlyList<CustomWidgetModuleEntry> currentEntries =
+                        CustomWidgetModuleListHelper.ParseEntries(liveRaw, def.Options);
+                    int currentIdx = -1;
+                    for (int i = 0; i < currentEntries.Count; i++)
+                    {
+                        if (string.Equals(currentEntries[i].Id, entry.Id, StringComparison.OrdinalIgnoreCase))
+                        {
+                            currentIdx = i;
+                            break;
+                        }
+                    }
+
+                    if (currentIdx < 0)
+                    {
+                        currentIdx = capturedIdx;
+                    }
+
+                    int targetIdx = currentIdx + delta;
+                    if (currentIdx < 0 || currentIdx >= currentEntries.Count || targetIdx < 0 || targetIdx >= currentEntries.Count)
                     {
                         return;
                     }
 
-                    var tokens = entries
+                    var tokens = currentEntries
                         .Select(static e => e.Enabled ? e.Id : "-" + e.Id)
                         .ToList();
-                    (tokens[capturedIdx], tokens[targetIdx]) = (tokens[targetIdx], tokens[capturedIdx]);
+                    (tokens[currentIdx], tokens[targetIdx]) = (tokens[targetIdx], tokens[currentIdx]);
                     liveRaw = CustomWidgetModuleListHelper.SerializeEntries(
                         CustomWidgetModuleListHelper.ParseEntries(
                             string.Join(",", tokens),

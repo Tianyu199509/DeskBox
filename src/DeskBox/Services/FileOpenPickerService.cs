@@ -7,6 +7,45 @@ namespace DeskBox.Services;
 public static class FileOpenPickerService
 {
     private static int s_pickInFlight;
+    private static nint s_activeOwnerHwnd;
+    private static nint s_graceOwnerHwnd;
+    private static long s_graceOwnerHoldUntilTick64;
+
+    internal static bool IsPickInFlight => Volatile.Read(ref s_pickInFlight) != 0;
+
+    internal static bool IsPickInFlightForOwner(IntPtr ownerHwnd)
+    {
+        if (ownerHwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref s_pickInFlight) != 0 &&
+            Volatile.Read(ref s_activeOwnerHwnd) == ownerHwnd)
+        {
+            return true;
+        }
+
+        return Volatile.Read(ref s_graceOwnerHwnd) == ownerHwnd &&
+               Environment.TickCount64 < Volatile.Read(ref s_graceOwnerHoldUntilTick64);
+    }
+
+    private static void MarkOwnerInFlight(IntPtr ownerHwnd)
+    {
+        Volatile.Write(ref s_activeOwnerHwnd, ownerHwnd);
+    }
+
+    private static void ReleaseOwnerInFlight(IntPtr ownerHwnd)
+    {
+        if (ownerHwnd != IntPtr.Zero)
+        {
+            Volatile.Write(ref s_graceOwnerHwnd, ownerHwnd);
+            Volatile.Write(ref s_graceOwnerHoldUntilTick64, Environment.TickCount64 + 450);
+        }
+
+        Volatile.Write(ref s_activeOwnerHwnd, 0);
+        Volatile.Write(ref s_pickInFlight, 0);
+    }
 
     /// <summary>
     /// The add-file entrance. This deliberately uses the native common item
@@ -41,6 +80,7 @@ public static class FileOpenPickerService
             return [];
         }
 
+        MarkOwnerInFlight(ownerHwnd);
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
@@ -66,7 +106,7 @@ public static class FileOpenPickerService
         }
         finally
         {
-            Volatile.Write(ref s_pickInFlight, 0);
+            ReleaseOwnerInFlight(ownerHwnd);
         }
     }
 
@@ -97,6 +137,50 @@ public static class FileOpenPickerService
             allowMultiSelect: true);
     }
 
+    public static async Task<string?> PickSaveFileAsync(
+        IntPtr ownerHwnd,
+        PickerLocationId suggestedStartLocation,
+        string? suggestedFileName,
+        string? defaultFileExtension,
+        IReadOnlyList<(string Label, IReadOnlyList<string> Extensions)> fileTypeChoices)
+    {
+        ValidateOwnerWindowHandle(ownerHwnd);
+
+        if (Interlocked.CompareExchange(ref s_pickInFlight, 1, 0) != 0)
+        {
+            _ = Task.Run(NativeFileOpenDialog.TryActivateActiveFileDialog);
+            App.Log("[FileSavePicker] outcome=busy elapsedMs=0");
+            return null;
+        }
+
+        MarkOwnerInFlight(ownerHwnd);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            string? startFolder = ResolveSuggestedStartFolder(suggestedStartLocation);
+            NativeFileOpenDialog.FileSaveTypeChoice[] nativeChoices = fileTypeChoices
+                .Select(static c => new NativeFileOpenDialog.FileSaveTypeChoice(c.Label, c.Extensions))
+                .ToArray();
+            string? picked = await NativeFileOpenDialog.PickSaveFileOutOfProcessAsync(
+                ownerHwnd,
+                startFolder,
+                suggestedFileName,
+                defaultFileExtension,
+                nativeChoices)
+                .ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(picked) ? null : Path.GetFullPath(picked);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FileSavePicker] Failed to pick save path (elapsedMs={stopwatch.ElapsedMilliseconds}): {ex}");
+            return null;
+        }
+        finally
+        {
+            ReleaseOwnerInFlight(ownerHwnd);
+        }
+    }
+
     private static async Task<IReadOnlyList<string>> PickFilteredFilesOutOfProcessCoreAsync(
         IntPtr ownerHwnd,
         IReadOnlyList<string>? fileTypeFilters,
@@ -110,6 +194,7 @@ public static class FileOpenPickerService
             return [];
         }
 
+        MarkOwnerInFlight(ownerHwnd);
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
@@ -134,7 +219,7 @@ public static class FileOpenPickerService
         }
         finally
         {
-            Volatile.Write(ref s_pickInFlight, 0);
+            ReleaseOwnerInFlight(ownerHwnd);
         }
     }
 

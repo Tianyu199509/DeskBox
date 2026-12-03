@@ -136,15 +136,19 @@ public partial class WidgetViewModel
         }
 
         _openPopoverStackKey = stackKey;
-        if (!string.IsNullOrWhiteSpace(stackKey) &&
-            FindStackByKey(stackKey) is { } stack &&
-            stack.Members.Any(member =>
-                member.Icon is null ||
-                (member.IsFolder && !member.IsFolderItemCountLoaded) ||
-                (member.IsShortcut && !member.IsShortcutTargetLoaded)) &&
-            IsItemHydrationActive)
+        if (!string.IsNullOrWhiteSpace(stackKey))
         {
-            StartItemHydration();
+            TryApplyWarmIconsSynchronously();
+            if (FindStackByKey(stackKey) is { } stack &&
+                stack.Members.Any(member =>
+                    member.Icon is null ||
+                    member.IsProvisionalIcon ||
+                    (member.IsFolder && !member.IsFolderItemCountLoaded) ||
+                    (member.IsShortcut && !member.IsShortcutTargetLoaded)) &&
+                IsItemHydrationActive)
+            {
+                StartItemHydration();
+            }
         }
     }
 
@@ -179,7 +183,7 @@ public partial class WidgetViewModel
 
     internal bool HasMissingTargetIcons() =>
         ResolveIconHydrationItems(HydrationUniverseItems)
-            .Any(item => item.Icon is null);
+            .Any(item => item.Icon is null || item.IsProvisionalIcon);
 
     internal IEnumerable<WidgetItem> ResolveDisplayedMetadataHydrationItems(
         IEnumerable<WidgetItem> fallbackUniverse)

@@ -106,8 +106,8 @@ public sealed partial class TodoWidgetContent
             widgetManager?.BeginWidgetInteraction("todo-selected-export-picker");
             try
             {
-                exportPopover.ClosePopover(restoreOwnerForeground: false);
                 IntPtr pickerOwnerHwnd = ResolveExportOwnerWindowHandle();
+                exportPopover.HandoffToExternalDialogAndClose();
                 string? savedPath = await TodoExportWorkflow.PickAndExportAsync(
                     pickerOwnerHwnd,
                     itemsToWrite,
@@ -127,6 +127,7 @@ public sealed partial class TodoWidgetContent
             }
             finally
             {
+                exportPopover.ClosePopover(restoreOwnerForeground: false);
                 widgetManager?.EndWidgetInteraction("todo-selected-export-picker-done");
             }
         };

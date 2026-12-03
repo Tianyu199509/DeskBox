@@ -41,7 +41,24 @@ public sealed class WidgetGroupMemberEventArgs(
 
     public bool? PreferredForward { get; init; }
 
+    public bool IsTabsLiveDrag { get; init; }
+
     internal long? TabSelectionRequestVersion { get; init; }
+
+    private TaskCompletionSource<bool>? _completion;
+
+    /// <summary>
+    /// Completed by hosts that perform asynchronous work for the request (drag
+    /// detach), so the tab strip can hold its visual state until the outcome
+    /// is known instead of snapping back and forth.
+    /// </summary>
+    internal Task<bool> Completion => EnsureCompletion().Task;
+
+    internal void Complete(bool succeeded) => EnsureCompletion().TrySetResult(succeeded);
+
+    private TaskCompletionSource<bool> EnsureCompletion() =>
+        _completion ??= new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
 public sealed class WidgetGroupReorderEventArgs(
@@ -64,4 +81,22 @@ public sealed class WidgetGroupReorderEventArgs(
     public Task<bool> Completion => _completion.Task;
 
     public void Complete(bool succeeded) => _completion.TrySetResult(succeeded);
+}
+
+public sealed class WidgetGroupDetachPreviewEventArgs(
+    string widgetId,
+    Windows.Foundation.Rect capsuleRectInWindow,
+    double capsuleCornerRadius,
+    bool isOutsideWindow,
+    Action? onCollapsedToCapsule = null) : EventArgs
+{
+    public string WidgetId { get; } = widgetId;
+
+    public Windows.Foundation.Rect CapsuleRectInWindow { get; } = capsuleRectInWindow;
+
+    public double CapsuleCornerRadius { get; } = capsuleCornerRadius;
+
+    public bool IsOutsideWindow { get; } = isOutsideWindow;
+
+    public Action? OnCollapsedToCapsule { get; } = onCollapsedToCapsule;
 }

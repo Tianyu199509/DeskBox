@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Win32.SafeHandles;
 using DeskBox.Models;
 using DeskBox.Platform;
+using DeskBox.Services.DesktopOrganization;
 
 namespace DeskBox.Services;
 
@@ -31,25 +32,35 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly SemaphoreSlim _retrySignal = new(0, int.MaxValue);
     private readonly string _desktopPath;
+    private readonly string _publicDesktopPath;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<bool> _isDesktopRenameActive;
     private readonly ConcurrentDictionary<string, byte> _targetUnavailableNotifiedWidgetIds =
         new(StringComparer.Ordinal);
     private FileSystemWatcher? _watcher;
+    private FileSystemWatcher? _publicWatcher;
     private CancellationTokenSource _featureCts = new();
     private CancellationTokenSource? _pumpCts;
     private Task? _retryPump;
+    private DateTimeOffset? _shortcutSessionBaselineUtc;
     private bool _lastEnabled;
+    private bool _lastGeneralEnabled;
+    private bool _lastShortcutEnabled;
     private bool _started;
     private bool _disposed;
     private int _watcherRecoveryScheduled;
     private int _watcherRecoveryAttempts;
 
     public event Action<DesktopAutoOrganizationCompleted>? ItemOrganized;
+    public event Action<DesktopShortcutAutoUpdateCompleted>? ShortcutAutoUpdated;
     public event Action<DesktopOrganizationTargetUnavailableSummary>? AutoOrganizationTargetUnavailable;
 
-    internal bool IsWatcherAllocatedForTesting => Volatile.Read(ref _watcher) is not null;
+    internal bool IsWatcherAllocatedForTesting =>
+        Volatile.Read(ref _watcher) is not null || Volatile.Read(ref _publicWatcher) is not null;
+
+    internal bool IsPublicWatcherAllocatedForTesting =>
+        Volatile.Read(ref _publicWatcher) is not null;
 
     internal bool IsRetryPumpActiveForTesting => _retryPump is { IsCompleted: false };
 
@@ -57,14 +68,17 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         SettingsService settingsService,
         OrganizerService organizerService,
         WidgetManager widgetManager,
-        Func<string>? desktopPathProvider = null)
+        Func<string>? desktopPathProvider = null,
+        Func<string?>? publicDesktopPathProvider = null)
         : this(
             settingsService,
             organizerService,
             widgetManager,
             desktopPathProvider,
             () => DateTimeOffset.UtcNow,
-            static (delay, cancellationToken) => Task.Delay(delay, cancellationToken))
+            static (delay, cancellationToken) => Task.Delay(delay, cancellationToken),
+            isDesktopRenameActive: null,
+            publicDesktopPathProvider: publicDesktopPathProvider)
     {
     }
 
@@ -75,7 +89,8 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         Func<string>? desktopPathProvider,
         Func<DateTimeOffset> utcNow,
         Func<TimeSpan, CancellationToken, Task> delayAsync,
-        Func<bool>? isDesktopRenameActive = null)
+        Func<bool>? isDesktopRenameActive = null,
+        Func<string?>? publicDesktopPathProvider = null)
     {
         _settingsService = settingsService;
         _organizerService = organizerService;
@@ -86,18 +101,110 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
 
         _desktopPath = desktopPathProvider?.Invoke() ??
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        string? rawPublicPath = publicDesktopPathProvider is not null
+            ? publicDesktopPathProvider()
+            : desktopPathProvider is null
+                ? Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+                : string.Empty;
+        _publicDesktopPath = NormalizeDistinctPublicDesktopPath(_desktopPath, rawPublicPath);
         _isDesktopRenameActive = isDesktopRenameActive ??
             (() => DesktopIconPositionInterop.IsRealDesktopInlineRenameActive(_desktopPath));
         _scanner = new DesktopOrganizationScanner(
             new DesktopOrganizationClassifier(),
-            () => _desktopPath);
+            () => _desktopPath,
+            () => _publicDesktopPath);
         _settingsService.SettingsChanged += OnSettingsChanged;
+    }
+
+    private bool IsGeneralAutoOrganizationActive =>
+        _settingsService.Settings.DesktopOrganization.DesktopAutoOrganizationEnabled;
+
+    private bool IsShortcutAutoUpdateActive =>
+        _settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled &&
+        HasActiveFileWidgets(_settingsService.Settings);
+
+    private bool IsAnyMonitoringWanted =>
+        IsGeneralAutoOrganizationActive || IsShortcutAutoUpdateActive;
+
+    private bool IsPublicDesktopMonitoringWanted =>
+        IsShortcutAutoUpdateActive && !string.IsNullOrWhiteSpace(_publicDesktopPath);
+
+    private static bool HasActiveFileWidgets(AppSettings settings)
+    {
+        List<WidgetConfig> widgets = settings.WidgetLayout.Widgets;
+        if (widgets.Count == 0)
+        {
+            return false;
+        }
+
+        List<string> deletedIds = settings.WidgetLayout.DeletedWidgetIds;
+        for (int i = 0; i < widgets.Count; i++)
+        {
+            WidgetConfig widget = widgets[i];
+            if (widget.WidgetKind == WidgetKind.File &&
+                !widget.IsDisabled &&
+                !string.IsNullOrWhiteSpace(widget.MappedFolderPath) &&
+                !deletedIds.Contains(widget.Id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeDistinctPublicDesktopPath(string personalDesktopPath, string? rawPublicPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPublicPath))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            string normalizedPublic = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawPublicPath));
+            string normalizedPersonal = Path.TrimEndingDirectorySeparator(Path.GetFullPath(personalDesktopPath));
+            return string.Equals(normalizedPublic, normalizedPersonal, StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : normalizedPublic;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private bool IsUnderPublicDesktop(string path)
+    {
+        if (string.IsNullOrWhiteSpace(_publicDesktopPath) || string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            string normalized = Path.GetFullPath(path);
+            string prefix = _publicDesktopPath + Path.DirectorySeparatorChar;
+            return normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public void Start()
     {
         ThrowIfDisposed();
-        _lastEnabled = _settingsService.Settings.DesktopAutoOrganizationEnabled;
+        if (_settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled)
+        {
+            _shortcutSessionBaselineUtc ??=
+                _settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateBaselineUtc ?? _utcNow();
+        }
+
+        _lastGeneralEnabled = IsGeneralAutoOrganizationActive;
+        _lastShortcutEnabled = IsShortcutAutoUpdateActive;
+        _lastEnabled = _lastGeneralEnabled || _lastShortcutEnabled;
         // Both exits below are "started": the disabled branch must also adopt
         // later settings toggles, so the flag is set before either return.
         _started = true;
@@ -123,27 +230,86 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
             return;
         }
 
-        bool enabled = _settingsService.Settings.DesktopAutoOrganizationEnabled;
+        bool generalEnabled = IsGeneralAutoOrganizationActive;
+        bool shortcutEnabled = IsShortcutAutoUpdateActive;
+        bool enabled = generalEnabled || shortcutEnabled;
+
+        if (!_settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled)
+        {
+            _shortcutSessionBaselineUtc = null;
+        }
+        else
+        {
+            _shortcutSessionBaselineUtc ??=
+                _settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateBaselineUtc ?? _utcNow();
+        }
+
         if (!enabled && _lastEnabled)
         {
             DisableFeature();
             _lastEnabled = false;
+            _lastGeneralEnabled = false;
+            _lastShortcutEnabled = false;
             return;
         }
 
         if (enabled && !_lastEnabled)
         {
             _lastEnabled = true;
+            _lastGeneralEnabled = generalEnabled;
+            _lastShortcutEnabled = shortcutEnabled;
             ActivateEnabledCycle();
+            return;
         }
+
+        if (enabled && (generalEnabled != _lastGeneralEnabled || shortcutEnabled != _lastShortcutEnabled))
+        {
+            bool generalTurnedOn = generalEnabled && !_lastGeneralEnabled;
+            bool shortcutTurnedOn = shortcutEnabled && !_lastShortcutEnabled;
+            _lastGeneralEnabled = generalEnabled;
+            _lastShortcutEnabled = shortcutEnabled;
+            SyncPublicWatcherState();
+
+            if (generalTurnedOn || shortcutTurnedOn)
+            {
+                DateTimeOffset subCutoff = ResolveActivationCutoff(generalTurnedOn, shortcutTurnedOn);
+                if (!ReconcileBaselinePair(BaselineReconciliationMode.SinceCutoff, subCutoff))
+                {
+                    ScheduleWatcherRecovery();
+                }
+
+                _states.ResumeDeferred(_utcNow());
+                SignalRetryPump();
+            }
+        }
+    }
+
+    private DateTimeOffset ResolveActivationCutoff(bool includeGeneral, bool includeShortcut)
+    {
+        DateTimeOffset now = _utcNow();
+        DateTimeOffset? generalCutoff = includeGeneral
+            ? (_settingsService.Settings.DesktopOrganization.DesktopAutoOrganizationBaselineUtc ?? now)
+            : null;
+        DateTimeOffset? shortcutCutoff = includeShortcut
+            ? (_settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateBaselineUtc ??
+               _shortcutSessionBaselineUtc ??
+               now)
+            : null;
+
+        return (generalCutoff, shortcutCutoff) switch
+        {
+            ({ } g, { } s) => g < s ? g : s,
+            ({ } g, null) => g,
+            (null, { } s) => s,
+            _ => now
+        };
     }
 
     private void ActivateEnabledCycle()
     {
         BeginEnabledCycle();
         EnsureRetryPumpStarted();
-        DateTimeOffset cutoff =
-            _settingsService.Settings.DesktopAutoOrganizationBaselineUtc ?? _utcNow();
+        DateTimeOffset cutoff = ResolveActivationCutoff(_lastGeneralEnabled, _lastShortcutEnabled);
         // Notifications are live before the first enumeration. The second
         // complete capture closes the remaining enumerate/commit race.
         EnableWatcherOrScheduleRecovery();
@@ -212,11 +378,19 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
     private void DisposeWatcher()
     {
         FileSystemWatcher? watcher;
+        FileSystemWatcher? publicWatcher;
         lock (_watcherSync)
         {
             watcher = Interlocked.Exchange(ref _watcher, null);
+            publicWatcher = Interlocked.Exchange(ref _publicWatcher, null);
         }
 
+        DetachAndDisposeWatcher(watcher);
+        DetachAndDisposeWatcher(publicWatcher);
+    }
+
+    private void DetachAndDisposeWatcher(FileSystemWatcher? watcher)
+    {
         if (watcher is null)
         {
             return;
@@ -236,6 +410,59 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         watcher.Renamed -= OnRenamed;
         watcher.Error -= OnWatcherError;
         watcher.Dispose();
+    }
+
+    private void SyncPublicWatcherState()
+    {
+        if (!IsPublicDesktopMonitoringWanted || !Directory.Exists(_publicDesktopPath))
+        {
+            FileSystemWatcher? stalePublic;
+            lock (_watcherSync)
+            {
+                stalePublic = Interlocked.Exchange(ref _publicWatcher, null);
+            }
+
+            DetachAndDisposeWatcher(stalePublic);
+            return;
+        }
+
+        try
+        {
+            lock (_watcherSync)
+            {
+                ThrowIfDisposed();
+                if (_publicWatcher is null)
+                {
+                    var watcher = new FileSystemWatcher(_publicDesktopPath)
+                    {
+                        IncludeSubdirectories = false,
+                        NotifyFilter = NotifyFilters.FileName |
+                                       NotifyFilters.Size |
+                                       NotifyFilters.LastWrite,
+                        InternalBufferSize = WatcherBufferSizeBytes,
+                        EnableRaisingEvents = false
+                    };
+                    watcher.Created += OnCreatedOrChanged;
+                    watcher.Changed += OnCreatedOrChanged;
+                    watcher.Deleted += OnDeleted;
+                    watcher.Renamed += OnRenamed;
+                    watcher.Error += OnPublicWatcherError;
+                    Volatile.Write(ref _publicWatcher, watcher);
+                }
+
+                _publicWatcher!.EnableRaisingEvents = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[DesktopAutoOrganization] Public desktop watcher unavailable: {ex.Message}");
+        }
+    }
+
+    private void OnPublicWatcherError(object sender, ErrorEventArgs e)
+    {
+        App.Log($"[DesktopAutoOrganization] Public desktop watcher fault: {e.GetException().Message}");
+        SyncPublicWatcherState();
     }
 
     private void EnsureRetryPumpStarted()
@@ -313,6 +540,7 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         {
             FileSystemWatcher watcher = EnsureWatcherCreated();
             watcher.EnableRaisingEvents = true;
+            SyncPublicWatcherState();
         }
         catch (Exception ex)
         {
@@ -345,14 +573,29 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
             {
                 try
                 {
-                    if (File.Exists(path) &&
-                        File.GetCreationTimeUtc(path) > cutoff.Value.UtcDateTime)
+                    if (!File.Exists(path))
+                    {
+                        continue;
+                    }
+
+                    DateTime creationUtc = File.GetCreationTimeUtc(path);
+                    bool createdAfterCutoff = creationUtc > cutoff.Value.UtcDateTime;
+                    bool shortcutUpdatedAfterCutoff =
+                        IsShortcutAutoUpdateActive &&
+                        DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(path) &&
+                        File.GetLastWriteTimeUtc(path) > cutoff.Value.UtcDateTime;
+                    if (createdAfterCutoff || shortcutUpdatedAfterCutoff)
                     {
                         candidates.Add(path);
                     }
                 }
                 catch (Exception ex)
                 {
+                    if (IsUnderPublicDesktop(path))
+                    {
+                        continue;
+                    }
+
                     App.Log($"[DesktopAutoOrganization] Baseline metadata failed for '{path}': {ex}");
                     // Metadata failure means this capture is not complete.
                     return false;
@@ -473,6 +716,27 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
                 paths.Add(Path.GetFullPath(path));
             }
 
+            if (IsPublicDesktopMonitoringWanted && Directory.Exists(_publicDesktopPath))
+            {
+                try
+                {
+                    foreach (string publicPath in Directory.GetFileSystemEntries(
+                                 _publicDesktopPath,
+                                 "*",
+                                 SearchOption.TopDirectoryOnly))
+                    {
+                        if (DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(publicPath))
+                        {
+                            paths.Add(Path.GetFullPath(publicPath));
+                        }
+                    }
+                }
+                catch (Exception publicEx)
+                {
+                    App.Log($"[DesktopAutoOrganization] Public desktop baseline skipped: {publicEx.Message}");
+                }
+            }
+
             return true;
         }
         catch (Exception ex)
@@ -486,13 +750,15 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
     private void OnCreatedOrChanged(object sender, FileSystemEventArgs e)
     {
         ObserveActivity(e.FullPath);
-        bool bypassBaseline = e.ChangeType == WatcherChangeTypes.Created;
+        bool bypassBaseline = e.ChangeType == WatcherChangeTypes.Created ||
+            (IsShortcutAutoUpdateActive &&
+             DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(e.FullPath));
         if (!TryBufferBaselineEvent(e.FullPath, bypassBaseline))
         {
             Queue(
                 e.FullPath,
                 bypassBaseline,
-                preserveRetryAttempts: !bypassBaseline);
+                preserveRetryAttempts: e.ChangeType != WatcherChangeTypes.Created);
         }
     }
 
@@ -540,7 +806,7 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
     private void ScheduleWatcherRecovery()
     {
         if (_disposed ||
-            !_settingsService.Settings.DesktopAutoOrganizationEnabled ||
+            !IsAnyMonitoringWanted ||
             Interlocked.Exchange(ref _watcherRecoveryScheduled, 1) != 0)
         {
             return;
@@ -555,7 +821,7 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         {
             while (!_disposed &&
                    !cancellationToken.IsCancellationRequested &&
-                   _settingsService.Settings.DesktopAutoOrganizationEnabled)
+                   IsAnyMonitoringWanted)
             {
                 int attempt = Interlocked.Increment(ref _watcherRecoveryAttempts);
                 TimeSpan delay = TimeSpan.FromMilliseconds(
@@ -569,6 +835,7 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
                     FileSystemWatcher watcher = EnsureWatcherCreated();
                     watcher.EnableRaisingEvents = false;
                     watcher.EnableRaisingEvents = true;
+                    SyncPublicWatcherState();
                     // Compare against the last complete baseline so only files
                     // from the unhealthy window are queued.
                     if (!ReconcileBaselinePair(BaselineReconciliationMode.SincePreviousBaseline))
@@ -593,7 +860,7 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         {
             Volatile.Write(ref _watcherRecoveryScheduled, 0);
             if (!_disposed &&
-                _settingsService.Settings.DesktopAutoOrganizationEnabled &&
+                IsAnyMonitoringWanted &&
                 Volatile.Read(ref _watcher)?.EnableRaisingEvents != true)
             {
                 ScheduleWatcherRecovery();
@@ -606,13 +873,27 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         bool bypassBaseline = false,
         bool preserveRetryAttempts = false)
     {
-        if (_disposed || !_settingsService.Settings.DesktopAutoOrganizationEnabled)
+        bool generalEnabled = IsGeneralAutoOrganizationActive;
+        bool shortcutEnabled = IsShortcutAutoUpdateActive;
+        if (_disposed || (!generalEnabled && !shortcutEnabled))
         {
             return;
         }
 
         string? fullPath = NormalizePath(path);
         if (fullPath is null)
+        {
+            return;
+        }
+
+        bool isPublicItem = IsUnderPublicDesktop(fullPath);
+        bool isShortcutCandidate = DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(fullPath);
+        if (isPublicItem && (!shortcutEnabled || !isShortcutCandidate))
+        {
+            return;
+        }
+
+        if (!generalEnabled && !isShortcutCandidate)
         {
             return;
         }
@@ -624,11 +905,14 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
 
         DesktopAutoOrganizationWorkItem workItem =
             _states.BeginPending(fullPath, preserveRetryAttempts);
+        TimeSpan settleDelay = !generalEnabled || isPublicItem
+            ? TimeSpan.FromSeconds(DesktopAutoOrganizationPolicy.DefaultDelaySeconds)
+            : DesktopAutoOrganizationPolicy.GetDelay(_settingsService.Settings);
         // The configured wait replaces the old settle grace, so it must not
         // consume the transient-failure retry budget.
         if (_states.MarkDeferred(
                 workItem,
-                _utcNow().Add(DesktopAutoOrganizationPolicy.GetDelay(_settingsService.Settings)),
+                _utcNow().Add(settleDelay),
                 countAttempt: false))
         {
             SignalRetryPump();
@@ -660,8 +944,13 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         try
         {
             await WaitForDirectoryQuietAsync(workItem.Path, cancellationToken);
+            bool generalEnabled = IsGeneralAutoOrganizationActive;
+            bool shortcutEnabled = IsShortcutAutoUpdateActive;
+            bool isPublicDesktopItem = IsUnderPublicDesktop(workItem.Path);
+            bool isShortcutCandidate = DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(workItem.Path);
+
             if (_disposed ||
-                !_settingsService.Settings.DesktopAutoOrganizationEnabled ||
+                (!generalEnabled && !shortcutEnabled) ||
                 !_states.TryTransition(
                     workItem,
                     DesktopAutoOrganizationItemState.Settling,
@@ -670,8 +959,16 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
                 return;
             }
 
-            DesktopOrganizationFileSnapshot item =
-                _scanner.CreateAutoOrganizationSnapshot(workItem.Path);
+            if ((isPublicDesktopItem && (!shortcutEnabled || !isShortcutCandidate)) ||
+                (!generalEnabled && !isShortcutCandidate))
+            {
+                MarkIgnored(workItem);
+                return;
+            }
+
+            DesktopOrganizationFileSnapshot item = isPublicDesktopItem
+                ? _scanner.CreatePublicShortcutOrganizationSnapshot(workItem.Path)
+                : _scanner.CreateAutoOrganizationSnapshot(workItem.Path);
             if (!item.IsEligible)
             {
                 DesktopAutoOrganizationItemState excludedState =
@@ -734,17 +1031,143 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
                 return;
             }
 
+            if (shortcutEnabled && isShortcutCandidate)
+            {
+                if (!isPublicDesktopItem && _isDesktopRenameActive())
+                {
+                    App.Log(
+                        $"[DesktopAutoOrganization] Deferred shortcut '{workItem.Path}' while desktop inline rename is active.");
+                    Defer(workItem, DesktopAutoOrganizationRetryKind.Persistent);
+                    return;
+                }
+
+                DesktopShortcutAutoUpdateResult? shortcutUpdateResult = null;
+                await DesktopOrganizationTransaction.OperationGate.WaitAsync(cancellationToken);
+                try
+                {
+                    if (!_states.IsCurrent(workItem, DesktopAutoOrganizationItemState.Processing))
+                    {
+                        return;
+                    }
+
+                    if (!File.Exists(workItem.Path))
+                    {
+                        MarkMissing(workItem);
+                        return;
+                    }
+
+                    if (!TryCaptureFileFingerprint(workItem.Path, out StableFileFingerprint shortcutFingerprint))
+                    {
+                        if (File.Exists(workItem.Path))
+                        {
+                            Defer(workItem, DesktopAutoOrganizationRetryKind.Persistent);
+                        }
+                        else
+                        {
+                            MarkMissing(workItem);
+                        }
+
+                        return;
+                    }
+
+                    if (stable.Fingerprint != shortcutFingerprint)
+                    {
+                        Queue(workItem.Path, bypassBaseline: true);
+                        return;
+                    }
+
+                    if (!isPublicDesktopItem && _isDesktopRenameActive())
+                    {
+                        Defer(workItem, DesktopAutoOrganizationRetryKind.Persistent);
+                        return;
+                    }
+
+                    shortcutUpdateResult = await _organizerService.ShortcutAutoUpdate.TryUpdateMatchingShortcutsAsync(
+                        workItem.Path,
+                        isPublicDesktopItem
+                            ? DesktopOrganizationSourceScope.Public
+                            : DesktopOrganizationSourceScope.Personal,
+                        _organizerService.RecordShortcutAutoUpdateHistoryAsync,
+                        cancellationToken);
+                    if (shortcutUpdateResult is not null)
+                    {
+                        moveSucceeded = true;
+                        _states.MarkTerminal(workItem, DesktopAutoOrganizationItemState.Completed);
+                        if (shortcutUpdateResult.DesktopSourceRemoved)
+                        {
+                            RemoveFromBaseline(workItem.Path);
+                        }
+                        else
+                        {
+                            _baseline.Add(workItem.Path);
+                        }
+                    }
+                }
+                finally
+                {
+                    DesktopOrganizationTransaction.OperationGate.Release();
+                }
+
+                if (shortcutUpdateResult is not null)
+                {
+                    foreach (string widgetId in shortcutUpdateResult.UpdatedShortcuts
+                                 .Select(u => u.Widget.Id)
+                                 .Distinct(StringComparer.Ordinal))
+                    {
+                        try
+                        {
+                            await _widgetManager.RefreshFileWidgetAsync(widgetId);
+                        }
+                        catch (Exception ex)
+                        {
+                            App.Log($"[DesktopAutoOrganization] Refresh failed after shortcut update '{workItem.Path}': {ex}");
+                        }
+                    }
+
+                    try
+                    {
+                        MatchedWidgetShortcut primary = shortcutUpdateResult.UpdatedShortcuts[0];
+                        int distinctWidgetCount = shortcutUpdateResult.UpdatedShortcuts
+                            .Select(u => u.Widget.Id)
+                            .Distinct(StringComparer.Ordinal)
+                            .Count();
+                        ShortcutAutoUpdated?.Invoke(new DesktopShortcutAutoUpdateCompleted(
+                            shortcutUpdateResult.History.Id,
+                            shortcutUpdateResult.ShortcutDisplayName,
+                            shortcutUpdateResult.DesktopShortcutPath,
+                            shortcutUpdateResult.SourceScope,
+                            primary.Widget.Id,
+                            primary.Widget.Name,
+                            distinctWidgetCount,
+                            shortcutUpdateResult.DesktopSourceRemoved,
+                            shortcutUpdateResult.RequiresPublicDesktopCleanup));
+                    }
+                    catch (Exception ex)
+                    {
+                        App.Log($"[DesktopAutoOrganization] Shortcut update notification failed for '{workItem.Path}': {ex}");
+                    }
+
+                    return;
+                }
+            }
+
+            if (!IsGeneralAutoOrganizationActive || isPublicDesktopItem)
+            {
+                MarkIgnored(workItem);
+                return;
+            }
+
             DesktopOrganizationRule? rule = _ruleResolver.Resolve(
                 item,
-                _settingsService.Settings.DesktopOrganizationRules,
-                _settingsService.Settings.Widgets);
+                _settingsService.Settings.DesktopOrganization.DesktopOrganizationRules,
+                _settingsService.Settings.WidgetLayout.Widgets);
             if (rule is null)
             {
                 MarkIgnored(workItem);
                 return;
             }
 
-            target = _settingsService.Settings.Widgets.FirstOrDefault(widget =>
+            target = _settingsService.Settings.WidgetLayout.Widgets.FirstOrDefault(widget =>
                 string.Equals(widget.Id, rule.TargetWidgetId, StringComparison.Ordinal));
             if (target is null)
             {
@@ -1155,7 +1578,7 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                if (!_settingsService.Settings.DesktopAutoOrganizationEnabled)
+                if (!IsAnyMonitoringWanted)
                 {
                     await _retrySignal.WaitAsync(cancellationToken);
                     continue;
@@ -1289,3 +1712,14 @@ public sealed record DesktopAutoOrganizationCompleted(
     string FileName,
     string TargetWidgetId,
     string TargetWidgetName);
+
+public sealed record DesktopShortcutAutoUpdateCompleted(
+    string HistoryId,
+    string ShortcutDisplayName,
+    string DesktopShortcutPath,
+    DesktopOrganizationSourceScope SourceScope,
+    string PrimaryWidgetId,
+    string PrimaryWidgetName,
+    int UpdatedWidgetCount,
+    bool DesktopSourceRemoved,
+    bool RequiresPublicDesktopCleanup);

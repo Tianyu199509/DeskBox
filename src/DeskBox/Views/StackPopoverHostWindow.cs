@@ -54,6 +54,7 @@ internal sealed partial class StackPopoverHostWindow : Window
     private long _suppressForegroundSwitchDismissUntilTick;
 
     private readonly Win32Helper.SubclassProc _inputSubclassProc;
+    private readonly WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     private bool _inputSubclassInstalled;
 
     private static readonly UIntPtr InputSubclassId = new(0xDDB2);
@@ -65,6 +66,7 @@ internal sealed partial class StackPopoverHostWindow : Window
 
         _inputSubclassProc = CallbackDepth.WrapSubclassProc(InputSubclassProc);
         WindowHandle = WindowNative.GetWindowHandle(this);
+        _wheelAndFocusGuard = WindowWheelAndFocusGuard.Attach(this, WindowHandle, () => _hostRoot);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(WindowHandle);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         WindowShellState.TryHideFromSwitchers(_appWindow);
@@ -271,6 +273,7 @@ internal sealed partial class StackPopoverHostWindow : Window
             }
             SyncBackdropElementCornerRadius();
             Content = _hostRoot;
+            _wheelAndFocusGuard?.NotifyContentRootChanged();
             return;
         }
 
@@ -773,6 +776,7 @@ internal sealed partial class StackPopoverHostWindow : Window
 
         ReleaseActiveBackdrop();
         DisposeMaterialBackdrop();
+        _wheelAndFocusGuard?.Dispose();
         _backdropElement = null;
         _hostRoot = null;
         _content = null;

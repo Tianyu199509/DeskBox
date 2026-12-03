@@ -382,6 +382,27 @@ public sealed class SearchPopupVisualContractTests
         Assert.Contains("ToggleSortHeaderPreference()", cmdPaletteCode, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SearchBox_ExposesAlwaysVisibleCloseButton_WiredToHidePopup()
+    {
+        string root = FindRepositoryRoot();
+        string popupXaml = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SearchPopupWindow.xaml"));
+        string popupCode = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SearchPopupWindow.xaml.cs"));
+
+        var doc = System.Xml.Linq.XDocument.Parse(popupXaml);
+        System.Xml.Linq.XNamespace xNs = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var closeButton = doc.Descendants()
+            .SingleOrDefault(el => (string?)el.Attribute(xNs + "Name") == "ClosePopupButton");
+
+        Assert.NotNull(closeButton);
+        Assert.Equal("ClosePopupButton_Click", (string?)closeButton!.Attribute("Click"));
+        Assert.NotEqual("Collapsed", (string?)closeButton.Attribute("Visibility"));
+        Assert.DoesNotContain("ClearQueryButton", popupXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearQueryButton", popupCode, StringComparison.Ordinal);
+        Assert.Contains("ClosePopupButton_Click(object sender, RoutedEventArgs e) => HidePopup();", popupCode, StringComparison.Ordinal);
+        Assert.Contains("ToolTipService.SetToolTip(ClosePopupButton, _localizationService.T(\"Common.Close\"));", popupCode, StringComparison.Ordinal);
+    }
+
     private static int CountOccurrences(string content, string needle)
     {
         int count = 0;

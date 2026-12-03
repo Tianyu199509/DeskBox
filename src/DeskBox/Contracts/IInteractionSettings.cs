@@ -15,12 +15,21 @@ public static class WidgetLayerModes
 
 /// <summary>
 /// Canonical click-raise scope values for Dynamic widget layering: raising only
-/// the clicked widget (<see cref="Single"/>) or raising all visible widgets as
-/// one group when any part of a widget is clicked (<see cref="Group"/>).
+/// the clicked widget (<see cref="Single"/>), raising visible widgets on the
+/// active display (<see cref="CurrentDisplay"/>), or raising visible widgets
+/// across all displays (<see cref="AllDisplays"/>).
 /// </summary>
 public static class DynamicClickRaiseScopes
 {
     public const string Single = "Single";
+    public const string CurrentDisplay = "CurrentDisplay";
+    public const string AllDisplays = "AllDisplays";
+
+    /// <summary>
+    /// Legacy pre-schema-20 alias for cross-display group raise; migrated to
+    /// <see cref="CurrentDisplay"/> on upgrade and normalized to
+    /// <see cref="AllDisplays"/> when supplied programmatically.
+    /// </summary>
     public const string Group = "Group";
 }
 
@@ -61,7 +70,8 @@ public readonly record struct InteractionSettingsSnapshot(
     bool ShowHoverButtons,
     string WidgetHoverButtonActions,
     bool IdleWorkingSetTrimEnabled,
-    bool ImmediateHiddenWorkingSetTrimEnabled);
+    bool ImmediateHiddenWorkingSetTrimEnabled,
+    bool EnableShellContextMenu = true);
 
 /// <summary>
 /// Settings-page writes for the interaction section: autostart reflection,
@@ -94,7 +104,8 @@ public sealed record InteractionPresentationSettings(
     double SnapSpacing,
     bool DoubleClickToOpen,
     bool KeepWidgetsVisibleOnShowDesktop,
-    bool FileItemContextMenuEnabled);
+    bool FileItemContextMenuEnabled,
+    bool ShellContextMenuEnabled = true);
 
 /// <summary>
 /// Immutable presentation snapshot of the global-hotkey card, computed by
@@ -144,4 +155,5 @@ public interface IInteractionSettings
 
     void SetIdleWorkingSetTrimEnabled(bool value);
     void SetImmediateHiddenWorkingSetTrimEnabled(bool value);
+    void SetEnableShellContextMenu(bool value);
 }

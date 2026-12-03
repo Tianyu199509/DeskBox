@@ -80,6 +80,7 @@ public sealed partial class DesktopOrganizationTransaction
                         {
                             Directory.CreateDirectory(target.TargetDirectoryPath);
                             createdDirectories.Add(target.TargetDirectoryPath);
+                            (journal.CreatedDirectories ??= []).Add(target.TargetDirectoryPath);
                         }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
@@ -254,10 +255,13 @@ public sealed partial class DesktopOrganizationTransaction
 
                 AddRulesForNewTargets(
                     committedPlan,
-                    settings.DesktopOrganizationRules);
+                    settings.DesktopOrganizationRules,
+                    settings.WidgetLayout.Widgets,
+                    settings.WidgetLayout.DeletedWidgetIds);
                 OrganizationHistoryEntry history = CreateHistory(
                     committedPlan,
-                    journal);
+                    journal,
+                    createdDirectories);
                 if (history.Items.Count > 0)
                 {
                     var previous = historyEntries.FirstOrDefault(entry => entry.Id == history.Id);
@@ -266,7 +270,10 @@ public sealed partial class DesktopOrganizationTransaction
                         OrganizationHistoryPolicy.MergeRetryHistory(history, previous);
                         foreach (var target in previous.Targets)
                         {
+                            var mergedTarget = history.Targets.FirstOrDefault(candidate => candidate.WidgetId == target.WidgetId);
+                            bool combinedDirCreated = target.DirectoryWasCreated || (mergedTarget?.DirectoryWasCreated == true);
                             history.Targets.RemoveAll(candidate => candidate.WidgetId == target.WidgetId);
+                            target.DirectoryWasCreated = combinedDirCreated;
                             history.Targets.Add(target);
                         }
                         historyEntries.Remove(previous);
@@ -651,10 +658,25 @@ public sealed partial class DesktopOrganizationTransaction
 
     private static void AddRulesForNewTargets(
         DesktopOrganizationPlan plan,
-        ICollection<DesktopOrganizationRule> rules)
+        ICollection<DesktopOrganizationRule> rules,
+        IReadOnlyCollection<WidgetConfig>? widgets = null,
+        IReadOnlyCollection<string>? deletedWidgetIds = null)
     {
+        HashSet<string>? deletedSet = deletedWidgetIds is { Count: > 0 }
+            ? deletedWidgetIds.ToHashSet(StringComparer.Ordinal)
+            : null;
+        HashSet<string>? liveFileWidgetIds = widgets is not null
+            ? widgets
+                .Where(w => w.WidgetKind == WidgetKind.File &&
+                            (deletedSet is null || !deletedSet.Contains(w.Id)))
+                .Select(w => w.Id)
+                .ToHashSet(StringComparer.Ordinal)
+            : null;
+
         var activeCategories = rules
-            .Where(rule => rule.IsEnabled)
+            .Where(rule => liveFileWidgetIds is not null
+                ? !string.IsNullOrWhiteSpace(rule.TargetWidgetId) && liveFileWidgetIds.Contains(rule.TargetWidgetId)
+                : rule.IsEnabled)
             .SelectMany(rule => rule.CategoryIds)
             .Where(categoryId => !string.IsNullOrWhiteSpace(categoryId))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -683,8 +705,10 @@ public sealed partial class DesktopOrganizationTransaction
 
     private static OrganizationHistoryEntry CreateHistory(
         DesktopOrganizationPlan plan,
-        DesktopOrganizationRecoveryJournal journal)
+        DesktopOrganizationRecoveryJournal journal,
+        IReadOnlyCollection<string> createdDirectories)
     {
+        var createdDirSet = new HashSet<string>(createdDirectories, StringComparer.OrdinalIgnoreCase);
         var targetsById = plan.Targets.ToDictionary(target => target.TargetWidgetId, StringComparer.Ordinal);
         return new OrganizationHistoryEntry
         {
@@ -698,7 +722,8 @@ public sealed partial class DesktopOrganizationTransaction
                 WidgetId = target.TargetWidgetId,
                 WidgetName = target.SuggestedDisplayName,
                 DirectoryPath = target.TargetDirectoryPath,
-                WasCreated = target.CreatesWidget
+                WasCreated = target.CreatesWidget,
+                DirectoryWasCreated = createdDirSet.Contains(target.TargetDirectoryPath)
             }).ToList(),
             Items = journal.Items
                 .Where(item => item.Completed)

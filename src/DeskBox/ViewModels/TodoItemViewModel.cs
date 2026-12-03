@@ -31,6 +31,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
     private bool _isRecurringHistoryLead;
     private bool _isRecurringHistoryExpanded;
     private int _recurringHistoryItemCount;
+    private string? _activeRecurringHistoryGroupKey;
     private bool _isDetailSelected;
     private bool _isFirstTodayGroupItem;
     private bool _isStepsExpanded;
@@ -707,6 +708,11 @@ public sealed partial class TodoItemViewModel : ObservableObject
 
     public bool IsRecurringHistoryLead => _isRecurringHistoryLead;
 
+    internal string? ActiveRecurringHistoryGroupKey => _activeRecurringHistoryGroupKey;
+
+    internal bool IsRecurringHistoryChild =>
+        !string.IsNullOrEmpty(_activeRecurringHistoryGroupKey) && !_isRecurringHistoryLead;
+
     public bool IsRecurringHistoryExpanded => _isRecurringHistoryExpanded;
 
     public int RecurringHistoryItemCount => _recurringHistoryItemCount;
@@ -803,8 +809,13 @@ public sealed partial class TodoItemViewModel : ObservableObject
         }
     }
 
-    internal void UpdateRecurringHistoryState(bool isLead, bool isExpanded, int itemCount)
+    internal void UpdateRecurringHistoryState(
+        bool isLead,
+        bool isExpanded,
+        int itemCount,
+        string? groupKey = null)
     {
+        _activeRecurringHistoryGroupKey = groupKey;
         bool changed = false;
         if (_isRecurringHistoryLead != isLead)
         {

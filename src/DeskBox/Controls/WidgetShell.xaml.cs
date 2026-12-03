@@ -178,9 +178,20 @@ public sealed partial class WidgetShell : UserControl
 
         switcher.MemberInvoked += (_, e) => GroupMemberInvoked?.Invoke(this, e);
         switcher.RemoveMemberRequested += (_, e) => GroupMemberRemoveRequested?.Invoke(this, e);
-        switcher.DetachMemberRequested += (_, e) => GroupMemberDetachRequested?.Invoke(this, e);
+        switcher.DetachMemberRequested += (_, e) =>
+        {
+            if (GroupMemberDetachRequested is { } handler)
+            {
+                handler(this, e);
+            }
+            else
+            {
+                e.Complete(false);
+            }
+        };
         switcher.DetachDragStarted += (_, e) => GroupMemberDetachDragStarted?.Invoke(this, e);
         switcher.DetachDragCompleted += (_, e) => GroupMemberDetachDragCompleted?.Invoke(this, e);
+        switcher.DetachPreviewUpdated += (_, e) => GroupMemberDetachPreviewUpdated?.Invoke(this, e);
         switcher.ReorderRequested += (_, e) =>
         {
             if (GroupMemberReorderRequested is { } handler)
@@ -529,6 +540,7 @@ public sealed partial class WidgetShell : UserControl
     public event EventHandler<WidgetGroupMemberEventArgs>? GroupMemberDetachRequested;
     public event EventHandler<WidgetGroupMemberEventArgs>? GroupMemberDetachDragStarted;
     public event EventHandler<WidgetGroupMemberEventArgs>? GroupMemberDetachDragCompleted;
+    public event EventHandler<WidgetGroupDetachPreviewEventArgs>? GroupMemberDetachPreviewUpdated;
     public event EventHandler<WidgetGroupReorderEventArgs>? GroupMemberReorderRequested;
     public event EventHandler? GroupDissolveRequested;
     public event EventHandler? GroupPickerOpened;
@@ -583,6 +595,7 @@ public sealed partial class WidgetShell : UserControl
         };
         Loaded += (_, _) =>
         {
+            AttachShellCompositorPressureTracking();
             ApplyChromeMode();
             ApplyCompactAdaptiveLayout();
             ApplyFullBleedOverlayTheme();
@@ -605,6 +618,7 @@ public sealed partial class WidgetShell : UserControl
             UpdateCompactGroupPositionRail(_groupPresentation);
         Unloaded += (_, _) =>
         {
+            DetachShellCompositorPressureTracking();
             StopTitleBarClickCollapse();
             StopCompactMarquee();
             ReleaseCompactMarqueeDelayTimer();
@@ -627,6 +641,7 @@ public sealed partial class WidgetShell : UserControl
         }
 
         _isHostVisualActivityEnabled = true;
+        ReconcileShellCompositorPressureState(resyncIfUnparked: false);
         if (!IsLoaded)
         {
             return;
@@ -644,6 +659,7 @@ public sealed partial class WidgetShell : UserControl
         }
 
         _isHostVisualActivityEnabled = false;
+        ReconcileShellCompositorPressureState(resyncIfUnparked: false);
         StopCompactMarquee();
         StopCompactVisualTimers();
         StopCompactVinylRotation();
@@ -834,6 +850,7 @@ public sealed partial class WidgetShell : UserControl
             if (CompactTitleMarqueeClone is null)
             {
                 _ = FindName(nameof(CompactTitleMarqueeClone));
+                ApplyCompactExplicitForegroundIfActive();
             }
 
             return CompactTitleMarqueeClone!;
@@ -842,6 +859,7 @@ public sealed partial class WidgetShell : UserControl
         if (CompactSummaryMarqueeClone is null)
         {
             _ = FindName(nameof(CompactSummaryMarqueeClone));
+            ApplyCompactExplicitForegroundIfActive();
         }
 
         return CompactSummaryMarqueeClone!;
@@ -937,6 +955,8 @@ public sealed partial class WidgetShell : UserControl
         {
             CompactNextButton.CornerRadius = cornerRadius;
         }
+
+        ApplyCompactExplicitForegroundIfActive();
     }
 
     private void EnsureOverlayChromeLayer()
@@ -1375,8 +1395,9 @@ public sealed partial class WidgetShell : UserControl
         // The compact pager dots are a selected-position indicator, so they
         // draw the neutral interaction tone; the theme-flip subscription
         // re-resolves it because the color is copied at paint time.
-        var railBrush = SharedBrushCache.GetOrCreate(
-            NeutralInteractionBrush.Line(this));
+        var railBrush = _hasCompactExplicitForeground && _compactExplicitPrimaryBrush is not null
+            ? SharedBrushCache.GetOrCreate(_compactExplicitPrimaryBrush.Color)
+            : SharedBrushCache.GetOrCreate(NeutralInteractionBrush.Line(this));
         foreach (WidgetGroupPositionRailSlot slot in slots)
         {
             bool active = slot.IsActive;
@@ -1694,6 +1715,7 @@ public sealed partial class WidgetShell : UserControl
             Canvas.GetZIndex(ShellContentPresenter) + 1);
         OutgoingContentPresenter.Margin = ShellContentPresenter.Margin;
         OutgoingContentPresenter.Opacity = 1;
+        OutgoingContentPresenter.IsHitTestVisible = false;
         OutgoingContentPresenter.Visibility = ShellContentPresenter.Visibility;
         _isContentSnapshotTransitionActive = true;
         return true;
@@ -1746,6 +1768,7 @@ public sealed partial class WidgetShell : UserControl
             Canvas.GetZIndex(ShellContentPresenter) + 1);
         OutgoingContentPresenter.Margin = ShellContentPresenter.Margin;
         OutgoingContentPresenter.Opacity = 1;
+        OutgoingContentPresenter.IsHitTestVisible = false;
         OutgoingContentPresenter.Visibility = ShellContentPresenter.Visibility;
         // Stage the initialized incoming member in the live presenter without
         // exposing it. The manager may wait for a presented frame and persist
@@ -2007,55 +2030,12 @@ public sealed partial class WidgetShell : UserControl
             incomingDurationMs,
             incomingBeginTimeMs);
 
-        var completion = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan completionFallbackDelay = TimeSpan.FromMilliseconds(
             Math.Max(250, profile.DurationMilliseconds + 250));
-        EventHandler<object>? storyboardCompleted = null;
-        bool settled = false;
-        void Settle(bool cancelled)
-        {
-            if (settled)
-            {
-                return;
-            }
-
-            settled = true;
-            if (storyboardCompleted is not null)
-            {
-                storyboard.Completed -= storyboardCompleted;
-            }
-            storyboard.Stop();
-            storyboard.Children.Clear();
-            SetContentTransitionVisuals(incomingVisible: !cancelled);
-            if (cancelled)
-            {
-                completion.TrySetCanceled(cancellationToken);
-            }
-            else
-            {
-                completion.TrySetResult();
-            }
-        }
-
-        async Task RunCompletionFallbackAsync()
-        {
-            await Task.Delay(completionFallbackDelay).ConfigureAwait(false);
-            DispatcherQueue.TryEnqueue(() => Settle(cancelled: false));
-        }
-
-        storyboardCompleted = (_, _) => Settle(cancelled: false);
-        storyboard.Completed += storyboardCompleted;
-        CancellationTokenRegistration registration = cancellationToken.Register(
-            () => DispatcherQueue.TryEnqueue(() => Settle(cancelled: true)));
-        _ = completion.Task.ContinueWith(
-            _ => registration.Dispose(),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-        storyboard.Begin();
-        _ = RunCompletionFallbackAsync();
-        return completion.Task;
+        return RunContentTransitionStoryboardAsync(
+            storyboard,
+            completionFallbackDelay,
+            cancellationToken);
     }
 
     private static void AddTransitionAnimation(
@@ -2347,6 +2327,7 @@ public sealed partial class WidgetShell : UserControl
         WidgetCompactExpansionAnchor expansionAnchor,
         double stableWindowWidth = double.NaN)
     {
+        bool isRtl = FlowDirection == FlowDirection.RightToLeft;
         if (!_isCompactDeferredContentPresentationActive &&
             contentWidth > 0 &&
             contentHeight > 0)
@@ -2359,7 +2340,7 @@ public sealed partial class WidgetShell : UserControl
                 WidgetCompactExpansionAnchor.RightBottom;
             ShellContentPresenter.Width = contentWidth;
             ShellContentPresenter.Height = contentHeight;
-            ShellContentPresenter.HorizontalAlignment = anchorsRight
+            ShellContentPresenter.HorizontalAlignment = (isRtl ? !anchorsRight : anchorsRight)
                 ? HorizontalAlignment.Right
                 : HorizontalAlignment.Left;
             ShellContentPresenter.VerticalAlignment = anchorsBottom
@@ -2384,11 +2365,13 @@ public sealed partial class WidgetShell : UserControl
         if (titleFreeze.ShouldFreeze)
         {
             TitleBarGrid.Width = titleFreeze.Width;
-            TitleBarGrid.HorizontalAlignment = titleFreeze.AlignRight
+            TitleBarGrid.HorizontalAlignment = (isRtl ? !titleFreeze.AlignRight : titleFreeze.AlignRight)
                 ? HorizontalAlignment.Right
                 : HorizontalAlignment.Left;
             _isTransitionTitleBarLayoutFrozen = true;
         }
+
+        FreezeCollapsedChromeForTransition(expansionAnchor, stableWindowWidth);
     }
 
     private void RestoreTransitionContentLayout()
@@ -2408,6 +2391,8 @@ public sealed partial class WidgetShell : UserControl
             TitleBarGrid.HorizontalAlignment = HorizontalAlignment.Stretch;
             _isTransitionTitleBarLayoutFrozen = false;
         }
+
+        RestoreCollapsedChromeAfterTransition();
     }
 
     public void SetCollapsed(bool collapsed, string contentMode)
@@ -3635,19 +3620,34 @@ public sealed partial class WidgetShell : UserControl
     internal void ClearCompactBitmaps()
     {
         if (_compactPresentation is { } current &&
-            (current.Thumbnail is not null || current.IconImage is not null))
+            (current.Thumbnail is not null ||
+             current.IconImage is not null ||
+             current.UseFullBleedBackground ||
+             current.UseLightForeground is not null))
         {
             _compactPresentation = current with
             {
                 Thumbnail = null,
                 IconImage = null,
-                UseFullBleedBackground = false
+                UseFullBleedBackground = false,
+                UseLightForeground = null
             };
         }
 
         if (CollapsedChromeLayer is null)
         {
             return;
+        }
+
+        if (_compactPresentation is not null)
+        {
+            ApplyCompactForegroundTheme(_compactPresentation);
+        }
+        else
+        {
+            CollapsedChromeLayer.RequestedTheme = ElementTheme.Default;
+            ApplyCompactExplicitForeground(null);
+            ApplyFullBleedOverlayTheme();
         }
 
         CompactFullBleedBackground.Source = null;
@@ -4488,7 +4488,7 @@ public sealed partial class WidgetShell : UserControl
             return;
         }
 
-        bool isDark = NeutralInteractionBrush.IsDarkTheme(this);
+        bool isDark = UsesLightCompactForeground();
 
         byte channel = isDark ? (byte)0x00 : (byte)0xFF;
         bool useUniformOverlay = _compactPresentation?.UseUniformFullBleedOverlay == true;
@@ -4581,22 +4581,6 @@ public sealed partial class WidgetShell : UserControl
         {
             CompactColorField.Opacity = 0;
         }
-    }
-
-    private void ApplyCompactForegroundTheme(WidgetCompactPresentation presentation)
-    {
-        if (CollapsedChromeLayer is null)
-        {
-            return;
-        }
-
-        CollapsedChromeLayer.RequestedTheme = presentation.UseLightForeground switch
-        {
-            true => ElementTheme.Dark,
-            false => ElementTheme.Light,
-            null => ElementTheme.Default
-        };
-        ApplyLeftDragAffordanceTheme();
     }
 
     private void ApplyEdgeGlow(WidgetCompactPresentation p)
@@ -6093,29 +6077,11 @@ public sealed partial class WidgetShell : UserControl
         return WindowsCompatibilityService.ShouldAnimate;
     }
 
-    private static bool TextMarqueeAnimationsEnabled()
-    {
-        return Application.Current is not App app ||
-            app.SettingsService is null ||
-            PerformanceSettingsPolicy.Resolve(app.SettingsService.Settings)
-                .AllowTextMarqueeAnimations;
-    }
+    private bool TextMarqueeAnimationsEnabled() => CanRunShellTextMarqueeAnimations();
 
-    private static bool VinylRotationAnimationsEnabled()
-    {
-        return Application.Current is not App app ||
-            app.SettingsService is null ||
-            PerformanceSettingsPolicy.Resolve(app.SettingsService.Settings)
-                .AllowVinylRotationAnimations;
-    }
+    private bool VinylRotationAnimationsEnabled() => CanRunShellVinylRotationAnimations();
 
-    private static bool CompactAmbientAnimationsEnabled()
-    {
-        return Application.Current is not App app ||
-            app.SettingsService is null ||
-            PerformanceSettingsPolicy.Resolve(app.SettingsService.Settings)
-                .AllowCompactAmbientAnimations;
-    }
+    private bool CompactAmbientAnimationsEnabled() => CanRunShellCompactAmbientAnimations();
 
     private void CollapseButton_Click(object sender, RoutedEventArgs e) => CollapseRequested?.Invoke(this, e);
 
@@ -6205,7 +6171,8 @@ public sealed partial class WidgetShell : UserControl
 
     private void CompactTextRollViewport_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is FrameworkElement viewport)
+        if (sender is FrameworkElement viewport &&
+            !ShouldSkipCompactViewportClipDuringTransition(viewport, e))
         {
             UpdateElementRectangleClip(viewport, e.NewSize);
         }
@@ -6213,7 +6180,8 @@ public sealed partial class WidgetShell : UserControl
 
     private void CompactIdentityDimLayer_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is FrameworkElement viewport)
+        if (sender is FrameworkElement viewport &&
+            !ShouldSkipCompactViewportClipDuringTransition(viewport, e))
         {
             UpdateElementRectangleClip(viewport, e.NewSize);
         }
@@ -6305,9 +6273,9 @@ public sealed partial class WidgetShell : UserControl
         _capturedCompactShowSummary =
             CompactSummaryViewport.Visibility == Visibility.Visible &&
             !string.IsNullOrEmpty(_capturedCompactSummary);
-        _capturedCompactTitleForeground = CompactTitleText.Foreground;
-        _capturedCompactSummaryForeground = CompactSummaryText.Foreground;
-        _capturedCompactSeparatorBrush = CompactTextSeparator.Background;
+        _capturedCompactTitleForeground = CreateImmutableCompactBrushSnapshot(CompactTitleText.Foreground);
+        _capturedCompactSummaryForeground = CreateImmutableCompactBrushSnapshot(CompactSummaryText.Foreground);
+        _capturedCompactSeparatorBrush = CreateImmutableCompactBrushSnapshot(CompactTextSeparator.Background);
         _capturedCompactTitleMaxWidth =
             CompactTitleViewport.MaxWidth > 0 && !double.IsInfinity(CompactTitleViewport.MaxWidth)
                 ? CompactTitleViewport.MaxWidth
@@ -6845,6 +6813,17 @@ public sealed partial class WidgetShell : UserControl
 
     private void ShellRoot_Drop(object sender, DragEventArgs e)
     {
+        EndShellDragSession(notifyCompact: false);
+        CompactDropCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void NotifyHostedSurfaceDropCompleted()
+    {
+        if (!_isShellDragActive)
+        {
+            return;
+        }
+
         EndShellDragSession(notifyCompact: false);
         CompactDropCompleted?.Invoke(this, EventArgs.Empty);
     }

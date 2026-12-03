@@ -26,16 +26,26 @@ internal static class NativeFileOpenDialog
         new("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7");
     private static readonly Guid FileOpenDialogInterfaceId =
         new("D57C7288-D4AD-4768-BE02-9D969532D960");
+    private static readonly Guid FileSaveDialogClassId =
+        new("C0B4E2F3-BA21-4773-8DBA-335EC946EB8B");
+    private static readonly Guid FileSaveDialogInterfaceId =
+        new("84BCCD23-5FDE-4CDB-AEA4-AF64B83D78AB");
     private static readonly Guid ShellItemInterfaceId =
         new("43826D1E-E718-42EE-BC55-A1E261C37BFE");
 
+    private const uint FosOverwritePrompt = 0x00000002;
     private const uint FosForceFileSystem = 0x00000040;
     private const uint FosAllowMultiSelect = 0x00000200;
     private const uint FosPathMustExist = 0x00000800;
     private const uint FosFileMustExist = 0x00001000;
+    private const uint FosNoReadOnlyReturn = 0x00008000;
     private const uint FosNoDereferenceLinks = 0x00100000;
     private const uint FosPickFolders = 0x00000020;
     private const uint SigdnFileSysPath = 0x80058000;
+
+    internal readonly record struct FileSaveTypeChoice(
+        string Label,
+        IReadOnlyList<string> Extensions);
 
     /// <summary>COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE.</summary>
     private const uint StaCoInitializationFlags = 0x2 | 0x4;
@@ -105,6 +115,24 @@ internal static class NativeFileOpenDialog
         return new FileOpenDialogNative(dialogPointer);
     }
 
+    private static FileOpenDialogNative CreateSaveDialog()
+    {
+        Guid classId = FileSaveDialogClassId;
+        Guid interfaceId = FileSaveDialogInterfaceId;
+        int hr = CoCreateInstance(
+            ref classId,
+            IntPtr.Zero,
+            1, // CLSCTX_INPROC_SERVER
+            ref interfaceId,
+            out IntPtr dialogPointer);
+        if (hr != 0)
+        {
+            Marshal.ThrowExceptionForHR(hr);
+        }
+
+        return new FileOpenDialogNative(dialogPointer);
+    }
+
     /// <summary>
     /// Runs a modal folder-picker operation on a dedicated background STA
     /// thread, creating and destroying a same-thread invisible popup owner
@@ -120,6 +148,7 @@ internal static class NativeFileOpenDialog
 
         _ = Win32Helper.AllowSetForegroundWindow((uint)Environment.ProcessId);
         (int anchorX, int anchorY) = ComputeDialogOwnerAnchor(referenceOwnerHwnd);
+        bool topMost = ShouldUseTopMostDialogOwner(referenceOwnerHwnd);
 
         var completion = new TaskCompletionSource<T>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,7 +163,7 @@ internal static class NativeFileOpenDialog
                 T result;
                 try
                 {
-                    IntPtr staOwnerHwnd = CreateStaDialogOwnerWindow(anchorX, anchorY);
+                    IntPtr staOwnerHwnd = CreateStaDialogOwnerWindow(anchorX, anchorY, topMost);
                     try
                     {
                         if (dialogKind == DedicatedStaDialogKind.File)
@@ -234,17 +263,24 @@ internal static class NativeFileOpenDialog
 
         (int anchorX, int anchorY) = ComputeDialogOwnerAnchor(referenceOwnerHwnd);
         string themeToken = ResolvePickerThemeToken(referenceOwnerHwnd);
+        List<string> args =
+        [
+            "--pick-folder",
+            anchorX.ToString(CultureInfo.InvariantCulture),
+            anchorY.ToString(CultureInfo.InvariantCulture),
+            "--theme",
+            themeToken,
+            "--watch-stdin"
+        ];
+        if (ShouldUseTopMostDialogOwner(referenceOwnerHwnd))
+        {
+            args.Add("--topmost");
+        }
+
         IReadOnlyList<string> results = await RunProxyPickerAsync(
             proxyPath,
             DedicatedStaDialogKind.Folder,
-            [
-                "--pick-folder",
-                anchorX.ToString(CultureInfo.InvariantCulture),
-                anchorY.ToString(CultureInfo.InvariantCulture),
-                "--theme",
-                themeToken,
-                "--watch-stdin"
-            ])
+            args)
             .ConfigureAwait(false);
         return results.Count > 0 ? results[0] : null;
     }
@@ -288,6 +324,11 @@ internal static class NativeFileOpenDialog
             themeToken,
             "--watch-stdin"
         ];
+        if (ShouldUseTopMostDialogOwner(referenceOwnerHwnd))
+        {
+            args.Add("--topmost");
+        }
+
         if (!allowMultiSelect)
         {
             args.Add("--single");
@@ -314,6 +355,105 @@ internal static class NativeFileOpenDialog
             proxyPath,
             DedicatedStaDialogKind.File,
             args).ConfigureAwait(false);
+    }
+
+    public static async Task<string?> PickSaveFileOutOfProcessAsync(
+        IntPtr referenceOwnerHwnd,
+        string? defaultFolder,
+        string? suggestedFileName,
+        string? defaultFileExtension,
+        IReadOnlyList<FileSaveTypeChoice>? fileTypeChoices)
+    {
+        (string Label, string Spec)[] normalizedChoices = NormalizeSaveFilterChoices(fileTypeChoices);
+        string normalizedDefaultExt = (defaultFileExtension ?? string.Empty).Trim().TrimStart('.');
+
+        string proxyPath = Path.Combine(
+            AppContext.BaseDirectory,
+            DeskBox.Helpers.ShellThumbnailProxy.ExecutableName);
+        if (!File.Exists(proxyPath))
+        {
+            return await RunOnDedicatedStaAsync(
+                referenceOwnerHwnd,
+                staOwnerHwnd => ShowPickSaveFile(
+                    staOwnerHwnd,
+                    defaultFolder,
+                    suggestedFileName,
+                    normalizedDefaultExt,
+                    normalizedChoices),
+                DedicatedStaDialogKind.File).ConfigureAwait(false);
+        }
+
+        (int anchorX, int anchorY) = ComputeDialogOwnerAnchor(referenceOwnerHwnd);
+        string themeToken = ResolvePickerThemeToken(referenceOwnerHwnd);
+        List<string> args =
+        [
+            "--pick-save",
+            anchorX.ToString(CultureInfo.InvariantCulture),
+            anchorY.ToString(CultureInfo.InvariantCulture),
+            "--theme",
+            themeToken,
+            "--watch-stdin"
+        ];
+        if (ShouldUseTopMostDialogOwner(referenceOwnerHwnd))
+        {
+            args.Add("--topmost");
+        }
+        if (!string.IsNullOrWhiteSpace(defaultFolder))
+        {
+            args.Add("--default-folder");
+            args.Add(defaultFolder);
+        }
+
+        if (!string.IsNullOrWhiteSpace(suggestedFileName))
+        {
+            args.Add("--default-name");
+            args.Add(suggestedFileName);
+        }
+
+        if (!string.IsNullOrWhiteSpace(normalizedDefaultExt))
+        {
+            args.Add("--default-ext");
+            args.Add(normalizedDefaultExt);
+        }
+
+        foreach ((string label, string spec) in normalizedChoices)
+        {
+            args.Add("--filter-choice");
+            args.Add(label);
+            args.Add(spec);
+        }
+
+        IReadOnlyList<string> results = await RunProxyPickerAsync(
+            proxyPath,
+            DedicatedStaDialogKind.File,
+            args).ConfigureAwait(false);
+        return results.Count > 0 ? results[0] : null;
+    }
+
+    internal static (string Label, string Spec)[] NormalizeSaveFilterChoices(
+        IReadOnlyList<FileSaveTypeChoice>? fileTypeChoices)
+    {
+        if (fileTypeChoices is null || fileTypeChoices.Count == 0)
+        {
+            return [];
+        }
+
+        var list = new List<(string Label, string Spec)>(fileTypeChoices.Count);
+        foreach (FileSaveTypeChoice choice in fileTypeChoices)
+        {
+            string spec = NormalizeFileFilterSpec(choice.Extensions, out _);
+            if (string.IsNullOrWhiteSpace(spec))
+            {
+                continue;
+            }
+
+            string label = string.IsNullOrWhiteSpace(choice.Label)
+                ? spec
+                : choice.Label.Trim();
+            list.Add((label, spec));
+        }
+
+        return list.ToArray();
     }
 
     internal static string NormalizeFileFilterSpec(
@@ -422,6 +562,9 @@ internal static class NativeFileOpenDialog
         {
             startInfo.ArgumentList.Add(arg);
         }
+
+        const uint AsfwAny = 0xFFFF_FFFFu;
+        _ = Win32Helper.AllowSetForegroundWindow(AsfwAny);
 
         using var process = new Process { StartInfo = startInfo };
         bool started;
@@ -548,8 +691,30 @@ internal static class NativeFileOpenDialog
             return false;
         }
 
+        if ((Win32Helper.GetWindowLong(foundDialog, Win32Helper.GWL_EXSTYLE) & Win32Helper.WS_EX_TOPMOST) != 0)
+        {
+            const uint raiseFlags = Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE;
+            _ = Win32Helper.SetWindowPos(foundDialog, Win32Helper.HWND_TOPMOST, 0, 0, 0, 0, raiseFlags);
+        }
+
         _ = Win32Helper.AllowSetForegroundWindow(targetPid);
         return Win32Helper.SetForegroundWindow(foundDialog);
+    }
+
+    internal static bool ShouldUseTopMostDialogOwner(IntPtr referenceOwnerHwnd)
+    {
+        if (referenceOwnerHwnd == IntPtr.Zero || !Win32Helper.IsWindow(referenceOwnerHwnd))
+        {
+            return false;
+        }
+
+        int exStyle = Win32Helper.GetWindowLong(referenceOwnerHwnd, Win32Helper.GWL_EXSTYLE);
+        if ((exStyle & Win32Helper.WS_EX_TOPMOST) != 0)
+        {
+            return true;
+        }
+
+        return DeskBox.Views.WidgetEditorPopoverWindow.HasOpenPopoverForOwner(referenceOwnerHwnd);
     }
 
     private static bool TryActivateActiveDialog(IntPtr activeOwner)
@@ -567,15 +732,27 @@ internal static class NativeFileOpenDialog
             return false;
         }
 
+        if ((Win32Helper.GetWindowLong(activeOwner, Win32Helper.GWL_EXSTYLE) & Win32Helper.WS_EX_TOPMOST) != 0)
+        {
+            const uint raiseFlags = Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE;
+            _ = Win32Helper.SetWindowPos(dialogs[0], Win32Helper.HWND_TOPMOST, 0, 0, 0, 0, raiseFlags);
+        }
+
         return Win32Helper.SetForegroundWindow(dialogs[0]);
     }
 
-    private static IntPtr CreateStaDialogOwnerWindow(int x, int y)
+    private static IntPtr CreateStaDialogOwnerWindow(int x, int y, bool topMost)
     {
+        int exStyle = Win32Helper.WS_EX_TOOLWINDOW |
+            Win32Helper.WS_EX_LAYERED |
+            Win32Helper.WS_EX_TRANSPARENT;
+        if (topMost)
+        {
+            exStyle |= Win32Helper.WS_EX_TOPMOST;
+        }
+
         IntPtr hwnd = Win32Helper.CreateWindowEx(
-            Win32Helper.WS_EX_TOOLWINDOW |
-                Win32Helper.WS_EX_LAYERED |
-                Win32Helper.WS_EX_TRANSPARENT,
+            exStyle,
             "STATIC",
             "DeskBox FolderPicker Host",
             Win32Helper.WS_POPUP,
@@ -594,12 +771,17 @@ internal static class NativeFileOpenDialog
 
         _ = Win32Helper.SetLayeredWindowAttributes(hwnd, 0, 0, Win32Helper.LWA_ALPHA);
         _ = Win32Helper.ShowWindow(hwnd, Win32Helper.SW_SHOWNORMAL);
-        if (!Win32Helper.SetForegroundWindow(hwnd))
+        const uint flags = Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE;
+        if (topMost)
+        {
+            _ = Win32Helper.SetWindowPos(hwnd, Win32Helper.HWND_TOPMOST, 0, 0, 0, 0, flags);
+            _ = Win32Helper.SetForegroundWindow(hwnd);
+        }
+        else if (!Win32Helper.SetForegroundWindow(hwnd))
         {
             // Briefly pulse TOPMOST -> NOTOPMOST so the owned #32770 dialog rises
             // above existing windows on cold-start without remaining permanently sticky
             // above unrelated applications if the user switches away.
-            const uint flags = Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE;
             _ = Win32Helper.SetWindowPos(hwnd, Win32Helper.HWND_TOPMOST, 0, 0, 0, 0, flags);
             _ = Win32Helper.SetWindowPos(hwnd, Win32Helper.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         }
@@ -873,6 +1055,86 @@ internal static class NativeFileOpenDialog
         return paths;
     }
 
+    public static string? ShowPickSaveFile(
+        IntPtr ownerHwnd,
+        string? defaultFolder,
+        string? suggestedFileName,
+        string? normalizedDefaultExtension,
+        IReadOnlyList<(string Label, string Spec)> filterChoices)
+    {
+        using var dialog = CreateSaveDialog();
+        uint options = FosForceFileSystem |
+            FosPathMustExist |
+            FosOverwritePrompt |
+            FosNoReadOnlyReturn;
+        Marshal.ThrowExceptionForHR(dialog.SetOptions(options));
+        if (filterChoices.Count > 0)
+        {
+            Marshal.ThrowExceptionForHR(dialog.SetFilterChoices(filterChoices));
+        }
+
+        if (!string.IsNullOrWhiteSpace(normalizedDefaultExtension))
+        {
+            Marshal.ThrowExceptionForHR(dialog.SetDefaultExtension(normalizedDefaultExtension));
+        }
+
+        if (!string.IsNullOrWhiteSpace(suggestedFileName))
+        {
+            Marshal.ThrowExceptionForHR(dialog.SetFileName(suggestedFileName));
+        }
+
+        int hr;
+        if (!string.IsNullOrWhiteSpace(defaultFolder))
+        {
+            Guid shellItemId = ShellItemInterfaceId;
+            hr = CreateShellItemFromParsingName(
+                defaultFolder,
+                IntPtr.Zero,
+                ref shellItemId,
+                out IntPtr folderItem);
+            if (hr == 0 && folderItem != IntPtr.Zero)
+            {
+                dialog.SetDefaultFolder(folderItem);
+                Marshal.Release(folderItem);
+            }
+        }
+
+        hr = dialog.Show(ownerHwnd);
+        if (IsUserCancelled(hr))
+        {
+            return null;
+        }
+
+        Marshal.ThrowExceptionForHR(hr);
+        Marshal.ThrowExceptionForHR(dialog.GetResult(out IntPtr item));
+        if (item == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            hr = ShellItemNative.GetDisplayName(item, SigdnFileSysPath, out IntPtr name);
+            if (hr != 0 || name == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            try
+            {
+                return Marshal.PtrToStringUni(name) is { Length: > 0 } path ? path : null;
+            }
+            finally
+            {
+                CoTaskMemFree(name);
+            }
+        }
+        finally
+        {
+            Marshal.Release(item);
+        }
+    }
+
     /// <summary>An owned native wrapper avoids RCWs and works in Native AOT too.</summary>
     private sealed unsafe class FileOpenDialogNative(IntPtr pointer) : IDisposable
     {
@@ -933,6 +1195,74 @@ internal static class NativeFileOpenDialog
 
         public int SetDefaultFolder(IntPtr folder) =>
             ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Table[11])(pointer, folder);
+
+        public int SetFilterChoices(IReadOnlyList<(string Label, string Spec)> choices)
+        {
+            var allocated = new List<IntPtr>(choices.Count * 2);
+            try
+            {
+                var filters = new ComDlgFilterSpecNative[choices.Count];
+                for (int i = 0; i < choices.Count; i++)
+                {
+                    IntPtr wideLabel = Marshal.StringToCoTaskMemUni(choices[i].Label);
+                    allocated.Add(wideLabel);
+                    IntPtr wideSpec = Marshal.StringToCoTaskMemUni(choices[i].Spec);
+                    allocated.Add(wideSpec);
+                    filters[i] = new ComDlgFilterSpecNative
+                    {
+                        PszName = wideLabel,
+                        PszSpec = wideSpec,
+                    };
+                }
+
+                fixed (ComDlgFilterSpecNative* filterPtr = filters)
+                {
+                    int hr = ((delegate* unmanaged[Stdcall]<IntPtr, uint, ComDlgFilterSpecNative*, int>)Table[4])(
+                        pointer,
+                        (uint)filters.Length,
+                        filterPtr);
+                    if (hr < 0)
+                    {
+                        return hr;
+                    }
+
+                    return ((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)Table[5])(pointer, 1u);
+                }
+            }
+            finally
+            {
+                foreach (IntPtr mem in allocated)
+                {
+                    Marshal.FreeCoTaskMem(mem);
+                }
+            }
+        }
+
+        public int SetFileName(string fileName)
+        {
+            IntPtr wide = Marshal.StringToCoTaskMemUni(fileName);
+            try
+            {
+                return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Table[15])(pointer, wide);
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(wide);
+            }
+        }
+
+        public int SetDefaultExtension(string extensionWithoutDot)
+        {
+            IntPtr wide = Marshal.StringToCoTaskMemUni(extensionWithoutDot);
+            try
+            {
+                return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Table[22])(pointer, wide);
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(wide);
+            }
+        }
 
         public int GetResults(out IntPtr results)
         {

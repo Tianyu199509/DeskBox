@@ -260,32 +260,57 @@ public sealed class PowerToysPeekPreviewService
     }
 
     /// <summary>
-    /// Every activation is parented to the Explorer shell's standard-user
-    /// integrity via ShellUnelevatedLaunch — the same hand-down the
-    /// updater uses. For an elevated DeskBox this avoids spawning an
-    /// elevated Peek whose activation redirect into the runner's
-    /// standard-integrity instance is unverified cross-integrity
-    /// territory (and can strand a second preview window). For an
-    /// unelevated DeskBox it inherits the live shell environment, which
-    /// is exactly what the Explorer-hosted backend of
-    /// Win32Helper.OpenFileOrChooseApp prefers for the same reason. There
-    /// is deliberately no bare-spawn fallback: without a shell window
-    /// there is no standard-integrity parent to inherit, and this passive
-    /// forwarder must not cold-start Peek on its own.
+    /// Launches Peek directly via <see cref="ProcessStartInfo.ArgumentList"/>
+    /// when DeskBox already matches the desktop shell's integrity (normal
+    /// standard-user session or fully elevated desktop), and delegates to
+    /// Explorer's <c>IShellDispatch2::ShellExecute</c> COM automation only when
+    /// DeskBox is elevated above a standard-user shell so Peek stays at Medium
+    /// integrity without PPID spoofing.
     /// </summary>
     private static bool ActivateResolvedExecutable(string executablePath, string path)
     {
-        bool started = ShellUnelevatedLaunch.TryStartAtShellIntegrity(
-            executablePath,
-            BuildShellIntegrityArguments(path),
-            message => App.Log($"[Peek] {message}"));
+        bool started;
+        if (ShellUnelevatedLaunch.ShouldRestartAtShellIntegrity())
+        {
+            started = PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
+                executablePath,
+                BuildShellIntegrityArguments(path),
+                Path.GetDirectoryName(executablePath),
+                message => App.Log($"[Peek] {message}"));
+        }
+        else
+        {
+            started = TryStartDirect(executablePath, path);
+        }
+
         if (!started)
         {
             InvalidateCachedRunningPid();
-            App.Log($"[Peek] Shell-integrity activation failed for '{path}'.");
+            App.Log($"[Peek] Activation failed for '{path}'.");
         }
 
         return started;
+    }
+
+    private static bool TryStartDirect(string executablePath, string path)
+    {
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = executablePath,
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty
+            };
+            startInfo.ArgumentList.Add(path);
+            using Process? process = Process.Start(startInfo);
+            return process is not null;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Peek] Direct start failed: {ex.Message}");
+            return false;
+        }
     }
 
     // ── Process probes ──

@@ -370,13 +370,20 @@ public sealed partial class DesktopOrganizationTransaction
         // Keep widgets that a committed retry still uses, or that acquired
         // other files since the interrupted operation.
         createdIds.ExceptWith(history?.Targets.Select(target => target.WidgetId) ?? []);
+        var createdDirs = new HashSet<string>(
+            journal.CreatedDirectories ?? [],
+            StringComparer.OrdinalIgnoreCase);
         var removable = _settingsService.Settings.Widgets.Where(widget => createdIds.Contains(widget.Id) &&
             !string.IsNullOrWhiteSpace(widget.MappedFolderPath) && IsEmptyDirectory(widget.MappedFolderPath)).ToList();
         foreach (var widget in removable)
         {
             _settingsService.Settings.Widgets.Remove(widget);
             _settingsService.Settings.DesktopOrganizationRules.RemoveAll(rule => rule.TargetWidgetId == widget.Id);
-            RemoveEmptyCreatedDirectories([widget.MappedFolderPath!]);
+            if (!string.IsNullOrWhiteSpace(widget.MappedFolderPath) &&
+                createdDirs.Contains(widget.MappedFolderPath))
+            {
+                RemoveEmptyCreatedDirectories([widget.MappedFolderPath]);
+            }
         }
     }
 

@@ -105,3 +105,11 @@ korean.DependencyDownloadFailed=%1 다운로드에 실패했습니다.%n기본 U
 korean.DependencyInstallStartFailed=%1 설치 관리자를 관리자 권한으로 시작하지 못했습니다. Windows 프롬프트를 허용한 후 다시 시도하세요.
 korean.DependencyInstallFailed=%1 설치에 실패했습니다. 종료 코드: %2.%n이 Windows 버전이 지원되는지 확인하거나, 종속성을 직접 설치한 후 DeskBox 설치 프로그램을 다시 실행하세요.
 korean.RuntimeDependencyComment=이 설치 프로그램은 필요에 따라 .NET 10 Runtime과 Windows App Runtime 2.7를 감지하여 다운로드합니다.
+
+turkish.DependencyDownloadCancelled=İndirme iptal edildi.
+turkish.DependencyDownloadFailedSummary=DeskBox bağımlılıkları indirilemedi.
+turkish.DependencyInstallFailedSummary=DeskBox bağımlılıkları kurulamadı.
+turkish.DependencyDownloadFailed=%1 indirilemedi.%nBirincil URL: %2%nYedek URL: %3%nHata: %4
+turkish.DependencyInstallStartFailed=%1 yükleyicisi yönetici izniyle başlatılamadı. Lütfen Windows istemine izin verip yeniden deneyin.
+turkish.DependencyInstallFailed=%1 kurulumu başarısız oldu. Çıkış kodu: %2.%nBu Windows sürümünün desteklendiğini doğrulayın veya bağımlılığı elle kurup DeskBox kurulumunu tekrar çalıştırın.
+turkish.RuntimeDependencyComment=Bu yükleyici gerektiğinde .NET 10 Runtime ve Windows App Runtime 2.7 bileşenlerini algılayıp indirir.

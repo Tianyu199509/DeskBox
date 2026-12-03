@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using DeskBox.Models;
 
 namespace DeskBox.Services;
 
@@ -24,6 +25,54 @@ public static partial class AiContextBudgetResolver
     private const int DefaultExtendedContextTokens = 131_072;
     private const int DefaultLocalContextTokens = 32_768;
     internal const int OllamaAssumedContextTokens = 16_384;
+    public const int EstimatedTokensPerImage = 1_200;
+
+    public static int EstimateImageTokens(int imageCount) =>
+        Math.Clamp(imageCount, 0, StudioReferenceImageAttachment.MaxAttachmentsPerTurn) * EstimatedTokensPerImage;
+
+    public static int CountAttachedImages(
+        IReadOnlyList<AiChatImagePart>? userImages,
+        IReadOnlyList<AiChatTurnMessage>? structuredTurns = null,
+        IReadOnlyList<AiChatTurnMessage>? prefixMessages = null)
+    {
+        int count = CountValidParts(userImages);
+        if (prefixMessages is { Count: > 0 })
+        {
+            foreach (AiChatTurnMessage msg in prefixMessages)
+            {
+                count += CountValidParts(msg.Images);
+            }
+        }
+
+        if (structuredTurns is { Count: > 0 })
+        {
+            foreach (AiChatTurnMessage msg in structuredTurns)
+            {
+                count += CountValidParts(msg.Images);
+            }
+        }
+
+        return count;
+
+        static int CountValidParts(IReadOnlyList<AiChatImagePart>? parts)
+        {
+            if (parts is not { Count: > 0 })
+            {
+                return 0;
+            }
+
+            int valid = 0;
+            for (int i = 0; i < parts.Count && valid < StudioReferenceImageAttachment.MaxAttachmentsPerTurn; i++)
+            {
+                if (parts[i] is { Base64Data: { } b64 } && !string.IsNullOrWhiteSpace(b64))
+                {
+                    valid++;
+                }
+            }
+
+            return valid;
+        }
+    }
 
     [GeneratedRegex(
         @"(?:maximum\s+context\s+length|context\s+length|context\s+window|max_seq_len|max_model_len|limit)\s*(?:is|of|:|=)?\s*(?<tokens>\d{4,7})\b",
@@ -39,7 +88,8 @@ public static partial class AiContextBudgetResolver
         ResolvedAiInvocation resolved,
         int? runtimeOrDiscoveredContextTokens = null,
         int estimatedPromptChars = 0,
-        bool forceCompact = false)
+        bool forceCompact = false,
+        int attachedImageCount = 0)
     {
         ArgumentNullException.ThrowIfNull(resolved);
 
@@ -88,9 +138,10 @@ public static partial class AiContextBudgetResolver
             baseMaxOut = AiChatTransportClient.IsStrict8kStudioEndpoint(resolved) ? 8_192 : 16_384;
         }
 
-        int inputTokens = Math.Max(1_024, (Math.Max(0, estimatedPromptChars) / 3) + 1_200);
+        int imageTokens = Math.Max(0, attachedImageCount) * EstimatedTokensPerImage;
+        int inputTokens = Math.Max(1_024, (Math.Max(0, estimatedPromptChars) / 3) + 1_200) + imageTokens;
         int maxOut = baseMaxOut;
-        if (effectiveContext <= 65_536)
+        if (effectiveContext <= 65_536 || imageTokens > 0)
         {
             maxOut = Math.Clamp(Math.Min(baseMaxOut, effectiveContext - inputTokens - 512), 2_048, 32_768);
         }

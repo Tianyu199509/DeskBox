@@ -43,7 +43,8 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
             music.MusicShowLyrics,
             music.MusicShowCapsuleLyrics,
             music.MusicLocalLyricsFolder ?? string.Empty,
-            SettingsService.NormalizeMusicSpectrumStyle(music.MusicSpectrumStyle));
+            SettingsService.NormalizeMusicSpectrumStyle(music.MusicSpectrumStyle),
+            music.MusicSpectrumLiveAudioCapture);
     }
 
     public WeatherPresentationSettings ReadWeatherPresentation()
@@ -193,6 +194,20 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         return true;
     }
 
+    public bool SetMusicSpectrumLiveAudioCapture(bool value)
+    {
+        ThrowIfStopped();
+        MusicSettingsSlice music = _settings.Settings.Music;
+        if (music.MusicSpectrumLiveAudioCapture == value)
+        {
+            return false;
+        }
+
+        music.MusicSpectrumLiveAudioCapture = value;
+        _settings.SaveDebounced();
+        return true;
+    }
+
     public void ResetMusicPresentationPreferences(bool scheduleSave = true)
     {
         ThrowIfStopped();
@@ -208,6 +223,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
                 music.MusicSpectrumStyle,
                 SettingsService.MusicSpectrumStyleAuto,
                 StringComparison.Ordinal) ||
+            music.MusicSpectrumLiveAudioCapture ||
             !string.Equals(
                 music.MusicDisplayMode,
                 SettingsService.MusicDisplayModeAuto,
@@ -219,6 +235,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         music.MusicShowCapsuleLyrics = true;
         music.MusicLocalLyricsFolder = string.Empty;
         music.MusicSpectrumStyle = SettingsService.MusicSpectrumStyleAuto;
+        music.MusicSpectrumLiveAudioCapture = false;
         music.MusicDisplayMode = SettingsService.MusicDisplayModeAuto;
         if (scheduleSave && changed)
         {

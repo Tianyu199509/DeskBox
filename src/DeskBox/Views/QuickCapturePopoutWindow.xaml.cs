@@ -19,6 +19,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Storage;
 using Windows.System;
 using WinRT.Interop;
@@ -117,6 +118,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
 
         _windowSubclassProc = CallbackDepth.WrapSubclassProc(WindowSubclassProc);
         _hWnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => RootGrid);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         AppBranding.ApplyWindowIcon(_appWindow);
@@ -154,6 +156,12 @@ public sealed partial class QuickCapturePopoutWindow : Window
         PopoutMarkdownView.AttachmentOpenRequested += PopoutMarkdownView_AttachmentOpenRequested;
         _readerDoubleTappedHandler = new DoubleTappedEventHandler(ReaderEditorHost_DoubleTapped);
         ReaderEditorHost.AddHandler(UIElement.DoubleTappedEvent, _readerDoubleTappedHandler, handledEventsToo: true);
+        RootGrid.DragStarting += OnIntraWindowDragStarting;
+        RootGrid.DropCompleted += OnIntraWindowDropCompleted;
+        PopoutMarkdownEditor.DragStarting += OnIntraWindowDragStarting;
+        PopoutMarkdownEditor.DropCompleted += OnIntraWindowDropCompleted;
+        PopoutMarkdownView.DragStarting += OnIntraWindowDragStarting;
+        PopoutMarkdownView.DropCompleted += OnIntraWindowDropCompleted;
 
         PopoutMarkdownEditor.TextResolver = _localizationService.T;
         PopoutMarkdownEditor.EditorTextChanged += PopoutMarkdownEditor_EditorTextChanged;
@@ -180,6 +188,10 @@ public sealed partial class QuickCapturePopoutWindow : Window
         ApplyEditorSettings();
         ApplyLocalizedText();
         UpdateAlwaysOnTopVisual();
+        lock (s_openWindowsGate)
+        {
+            s_openWindows.Add(this);
+        }
 
         if (_isQuickJotMode)
         {
@@ -1107,14 +1119,34 @@ public sealed partial class QuickCapturePopoutWindow : Window
         await _saveGate.WaitAsync();
         try
         {
-            await PersistQuickJotPayloadCoreAsync(body, filesSnapshot, _appearancePreset, _contentFormat);
+            await PersistQuickJotPayloadCoreAsync(
+                body,
+                filesSnapshot,
+                _appearancePreset,
+                _contentFormat,
+                createdItem =>
+                {
+                    _item = createdItem;
+                    _itemId = createdItem.Id;
+                });
             _pendingQuickJotAttachments.Clear();
             DisposeStagedQuickJotDropBatches();
             SetEditorText(string.Empty);
         }
         catch (Exception ex)
         {
-            _quickJotCommitted = false;
+            if (_item is null)
+            {
+                _quickJotCommitted = false;
+            }
+            else
+            {
+                // Primary item was already created before a secondary step failed;
+                // keep _quickJotCommitted = true so OnWindowClosed does not create a duplicate card.
+                _pendingQuickJotAttachments.Clear();
+                DisposeStagedQuickJotDropBatches();
+            }
+
             App.Log($"[QuickCapturePopout] Quick Jot commit failed: {ex.Message}");
         }
         finally
@@ -1129,7 +1161,8 @@ public sealed partial class QuickCapturePopoutWindow : Window
         string body,
         IReadOnlyList<DroppedFilePath> filesSnapshot,
         QuickCaptureAppearancePreset appearance,
-        TextContentFormat format)
+        TextContentFormat format,
+        Action<QuickCaptureItem>? onItemCreated = null)
     {
         if (filesSnapshot.Count > 0)
         {
@@ -1141,15 +1174,28 @@ public sealed partial class QuickCapturePopoutWindow : Window
             if (regularPaths.Length > 0)
             {
                 created = await _quickCaptureService.AddItemWithAttachmentsAsync(regularPaths, copyLinked, pin: false);
+                if (created is not null)
+                {
+                    onItemCreated?.Invoke(created);
+                }
             }
 
             if (managedPaths.Length > 0)
             {
                 try
                 {
-                    created = created is null
-                        ? await _quickCaptureService.AddItemWithAttachmentsAsync(managedPaths, copyToManagedStorage: true, pin: false)
-                        : await _quickCaptureService.AddAttachmentsAsync(created.Id, managedPaths, copyToManagedStorage: true) ?? created;
+                    if (created is null)
+                    {
+                        created = await _quickCaptureService.AddItemWithAttachmentsAsync(managedPaths, copyToManagedStorage: true, pin: false);
+                        if (created is not null)
+                        {
+                            onItemCreated?.Invoke(created);
+                        }
+                    }
+                    else
+                    {
+                        created = await _quickCaptureService.AddAttachmentsAsync(created.Id, managedPaths, copyToManagedStorage: true) ?? created;
+                    }
                 }
                 finally
                 {
@@ -1173,12 +1219,16 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
         else if (!string.IsNullOrWhiteSpace(body))
         {
-            await _quickCaptureService.AddDetailedItemWithResultAsync(
+            QuickCaptureWriteResult res = await _quickCaptureService.AddDetailedItemWithResultAsync(
                 null,
                 body,
                 appearance,
                 pin: false,
                 contentFormat: format);
+            if (res.Saved && res.Item is not null)
+            {
+                onItemCreated?.Invoke(res.Item);
+            }
         }
     }
 
@@ -1292,8 +1342,49 @@ public sealed partial class QuickCapturePopoutWindow : Window
                dataView.Contains(StandardDataFormats.Text);
     }
 
+    private bool _isIntraWindowDragActive;
+
+    private void OnIntraWindowDragStarting(UIElement sender, DragStartingEventArgs args)
+    {
+        _isIntraWindowDragActive = true;
+    }
+
+    private void OnIntraWindowDropCompleted(UIElement sender, DropCompletedEventArgs args)
+    {
+        _isIntraWindowDragActive = false;
+    }
+
+    private bool IsSelfNoteDrag(DataPackageView? dataView)
+    {
+        if (_isIntraWindowDragActive && Win32Helper.IsAnyMouseButtonDown())
+        {
+            return true;
+        }
+
+        if (_isIntraWindowDragActive && !Win32Helper.IsAnyMouseButtonDown())
+        {
+            _isIntraWindowDragActive = false;
+        }
+
+        if (dataView is null || string.IsNullOrWhiteSpace(_itemId))
+        {
+            return false;
+        }
+
+        IReadOnlyList<QuickCaptureItem>? draggedItems = DeskBoxDragData.TryGetQuickCaptureDragItems(dataView);
+        return draggedItems is { Count: > 0 } &&
+               draggedItems.All(entry => string.Equals(entry.Id, _itemId, StringComparison.Ordinal));
+    }
+
     private void RootGrid_DragOver(object sender, DragEventArgs e)
     {
+        if (IsSelfNoteDrag(e.DataView))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            e.Handled = true;
+            return;
+        }
+
         if (DeskBoxDragData.TryGetTodoDragItems(e.DataView) is { Count: > 0 })
         {
             e.AcceptedOperation = DeskBoxDragData.ResolveInternalMetadataOperation(e.AllowedOperations);
@@ -1321,6 +1412,13 @@ public sealed partial class QuickCapturePopoutWindow : Window
 
     private async void RootGrid_Drop(object sender, DragEventArgs e)
     {
+        if (IsSelfNoteDrag(e.DataView))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            e.Handled = true;
+            return;
+        }
+
         if (!CanImportExternalDrop(e.DataView))
         {
             return;
@@ -1399,6 +1497,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
         catch (Exception ex)
         {
+            e.AcceptedOperation = DataPackageOperation.None;
             App.Log($"[QuickCapturePopout] Drop failed: {ex.Message}");
         }
         finally
@@ -1839,6 +1938,79 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
     }
 
+    private static readonly Lock s_openWindowsGate = new();
+    private static readonly HashSet<QuickCapturePopoutWindow> s_openWindows = [];
+
+    internal static QuickCapturePopoutWindow? TryFindOpenByHandle(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        lock (s_openWindowsGate)
+        {
+            foreach (QuickCapturePopoutWindow candidate in s_openWindows)
+            {
+                if (!candidate._isClosed && candidate._hWnd == hwnd)
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    internal async Task<bool> AcceptElevatedDroppedFilesAsync(
+        IReadOnlyList<string> paths,
+        bool forceManagedCopy = false)
+    {
+        if (_isClosed || paths.Count == 0)
+        {
+            return false;
+        }
+
+        DroppedFilePath[] files = paths
+            .Where(static p => !string.IsNullOrWhiteSpace(p) && (File.Exists(p) || Directory.Exists(p)))
+            .Select(p => new DroppedFilePath(
+                p,
+                Path.GetFileName(p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                ForceManagedCopy: forceManagedCopy))
+            .ToArray();
+        if (files.Length == 0)
+        {
+            return false;
+        }
+
+        await AttachDroppedFilesAsync(files);
+        return true;
+    }
+
+    private void AllowElevatedLegacyFileDrops()
+    {
+        if (_hWnd == IntPtr.Zero || !Win32Helper.IsWindow(_hWnd))
+        {
+            return;
+        }
+
+        Win32Helper.AllowShellDragDropMessages(_hWnd);
+        _ = Win32Helper.EnumChildWindows(
+            _hWnd,
+            static (childWindow, _) =>
+            {
+                Span<char> className = stackalloc char[128];
+                int length = Win32Helper.GetClassName(childWindow, className);
+                if (length > 0 && className[..length].SequenceEqual("Microsoft.UI.Content.DesktopChildSiteBridge"))
+                {
+                    Win32Helper.AllowShellDragDropMessageFilterOnly(childWindow);
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+    }
+
     private void InstallMinimumSizeHook()
     {
         _isSubclassInstalled = Win32Helper.SetWindowSubclass(
@@ -1846,6 +2018,10 @@ public sealed partial class QuickCapturePopoutWindow : Window
             _windowSubclassProc,
             WindowSubclassId,
             UIntPtr.Zero);
+        if (DragDropPermissionService.IsCurrentProcessElevatedCached())
+        {
+            AllowElevatedLegacyFileDrops();
+        }
     }
 
     private void RemoveMinimumSizeHook()
@@ -1867,6 +2043,54 @@ public sealed partial class QuickCapturePopoutWindow : Window
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (message == Win32Helper.WM_DROPFILES)
+        {
+            IReadOnlyList<string> rawPaths = Win32Helper.GetDroppedFilePathsAndScreenPoint(
+                (IntPtr)wParam,
+                hWnd,
+                out _,
+                out _);
+            IReadOnlyList<string> stagedPaths =
+                DropStagingFileOps.StageExternalTempDropPathsWithOrigins(
+                    rawPaths,
+                    hasShellIdList: false,
+                    out _,
+                    out bool stagedAny,
+                    out _);
+            if (stagedPaths.Count > 0)
+            {
+                _ = DispatcherQueue.TryEnqueue(async () =>
+                {
+                    try
+                    {
+                        await AcceptElevatedDroppedFilesAsync(stagedPaths, forceManagedCopy: stagedAny);
+                    }
+                    finally
+                    {
+                        if (!_isQuickJotMode && !stagedAny)
+                        {
+                            DropStagingFileOps.CleanupConsumedStagedPaths(stagedPaths);
+                        }
+                    }
+                });
+            }
+
+            return IntPtr.Zero;
+        }
+
+        if (message == 0x0210u /* WM_PARENTNOTIFY */ &&
+            ((uint)wParam & 0xFFFFu) == 1u /* WM_CREATE */ &&
+            DragDropPermissionService.IsCurrentProcessElevatedCached())
+        {
+            _ = DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_isClosed)
+                {
+                    AllowElevatedLegacyFileDrops();
+                }
+            });
+        }
+
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {
             int minW = _isQuickJotMode ? QuickJotMinWidth : PopoutMinWidth;
@@ -1897,6 +2121,11 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
 
         _isClosed = true;
+        lock (s_openWindowsGate)
+        {
+            s_openWindows.Remove(this);
+        }
+
         _autoSaveTimer.Stop();
         _autoSaveTimer.Tick -= AutoSaveTimer_Tick;
         _boundsSaveTimer.Stop();
@@ -1951,6 +2180,13 @@ public sealed partial class QuickCapturePopoutWindow : Window
             ReaderEditorHost.RemoveHandler(UIElement.DoubleTappedEvent, _readerDoubleTappedHandler);
             _readerDoubleTappedHandler = null;
         }
+
+        RootGrid.DragStarting -= OnIntraWindowDragStarting;
+        RootGrid.DropCompleted -= OnIntraWindowDropCompleted;
+        PopoutMarkdownEditor.DragStarting -= OnIntraWindowDragStarting;
+        PopoutMarkdownEditor.DropCompleted -= OnIntraWindowDropCompleted;
+        PopoutMarkdownView.DragStarting -= OnIntraWindowDragStarting;
+        PopoutMarkdownView.DropCompleted -= OnIntraWindowDropCompleted;
 
         PopoutMarkdownView.AttachmentOpenRequested -= PopoutMarkdownView_AttachmentOpenRequested;
         PopoutMarkdownView.TaskToggleRequested -= PopoutMarkdownView_TaskToggleRequested;

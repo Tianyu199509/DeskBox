@@ -40,6 +40,7 @@ public sealed partial class FileSurfaceContent
         StackPopoverJoinFromSurface,
         OtherWidgetStackPopover,
         OtherWidgetWindow,
+        OtherQuickCapturePopoutWindow,
         OutboundExternal,
         Blocked,
     }
@@ -129,6 +130,8 @@ public sealed partial class FileSurfaceContent
         public WidgetItem? TargetChildItem { get; set; }
 
         public ContentWidgetWindow? HoveredOtherWindow { get; set; }
+
+        public QuickCapturePopoutWindow? HoveredQuickCapturePopoutWindow { get; set; }
 
         public FileSurfaceContent? HoveredOtherStackPopoverOwner { get; set; }
 
@@ -544,7 +547,7 @@ public sealed partial class FileSurfaceContent
             activeSession.PointerId == pointerId)
         {
             if (!_isDisposed &&
-                !IsLoaded &&
+                (!IsLoaded || (activeSession.CaptureHost is FrameworkElement captureElement && !captureElement.IsLoaded)) &&
                 IsSessionDragButtonDown(activeSession))
             {
                 // Tab switch inside a Widget Group detaches CaptureHost while
@@ -1224,6 +1227,13 @@ public sealed partial class FileSurfaceContent
         }
 
         ClearHoveredOtherWindow(session);
+        session.HoveredQuickCapturePopoutWindow = null;
+
+        if (session.SourcePaths.Length > 0 &&
+            QuickCapturePopoutWindow.TryFindOpenByHandle(rootHwnd) is { } popoutWindow)
+        {
+            return EvaluateOtherQuickCapturePopoutHover(session, popoutWindow, out canDrop);
+        }
 
         // 4. Non-DeskBox window (Desktop, File Explorer, or third-party app).
         if (session.SourcePaths.Length > 0 &&
@@ -2363,6 +2373,7 @@ public sealed partial class FileSurfaceContent
                 case ElevatedDragTargetRoute.SameSurfaceRecycleBinDrop:
                 case ElevatedDragTargetRoute.OtherWidgetStackPopover:
                 case ElevatedDragTargetRoute.OtherWidgetWindow:
+                case ElevatedDragTargetRoute.OtherQuickCapturePopoutWindow:
                 case ElevatedDragTargetRoute.OutboundExternal:
                     QueueElevatedAsyncDropCommit(session, route, releaseX, releaseY);
                     break;
@@ -3063,6 +3074,14 @@ public sealed partial class FileSurfaceContent
                             session.SourcePaths,
                             session.FromStackPopover);
                     }
+                }
+                break;
+
+            case ElevatedDragTargetRoute.OtherQuickCapturePopoutWindow:
+                if (session.HoveredQuickCapturePopoutWindow is { IsClosed: false } targetPopout)
+                {
+                    session.HoveredQuickCapturePopoutWindow = null;
+                    await targetPopout.AcceptElevatedDroppedFilesAsync(session.SourcePaths);
                 }
                 break;
 
@@ -4015,86 +4034,5 @@ public sealed partial class FileSurfaceContent
                 CancelAndResetTrackedImport();
             }
         }
-    }
-
-    private async Task ReconcilePartialElevatedOutboundResultsAsync(
-        IReadOnlyList<FileService.FileTransferResult> completedResults,
-        bool move,
-        bool isDesktop,
-        IReadOnlyDictionary<string, HashSet<string>?> preExistingMergeSnapshots)
-    {
-        if (completedResults.Count == 0)
-        {
-            return;
-        }
-
-        string[] destinations = completedResults
-            .Select(static item => item.DestinationPath)
-            .Where(static path => !string.IsNullOrWhiteSpace(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (isDesktop && destinations.Length > 0)
-        {
-            SuppressDesktopDragOutArrivals(destinations);
-        }
-
-        if (!move)
-        {
-            return;
-        }
-
-        await ViewModel.RecordSubfolderMoveUndoAsync(
-            completedResults,
-            preExistingMergeSnapshots,
-            sourceWidgetId: WidgetId);
-    }
-
-    private async Task StageElevatedOutboundClipboardAsync(string[] validPaths)
-    {
-        if (validPaths.Length == 0)
-        {
-            return;
-        }
-
-        string clipboardText = string.Join(Environment.NewLine, validPaths);
-        DeskBoxClipboardWriteScope.MarkWrite(
-            text: clipboardText,
-            paths: validPaths);
-        bool shellClipboardSet =
-            ShellClipboardHelper.TrySetFileDropList(validPaths, cut: false);
-        if (!shellClipboardSet)
-        {
-            var package = new DataPackage
-            {
-                RequestedOperation = DataPackageOperation.Copy,
-            };
-            IReadOnlyList<IStorageItem> storageItems =
-                await _fileService.GetStorageItemsAsync(validPaths);
-            if (storageItems.Count > 0)
-            {
-                package.SetStorageItems(storageItems);
-            }
-            else
-            {
-                package.SetText(clipboardText);
-            }
-
-            package.Properties["DeskBoxSourceWidgetId"] = WidgetId;
-            package.Properties["DeskBoxSourcePaths"] = validPaths;
-            Clipboard.SetContent(package);
-            Clipboard.Flush();
-        }
-
-        _cutClipboardPaths = [];
-        ApplyCutState();
-        ShowFeedback(new WidgetFeedbackRequest(
-            _localizationService.Format(
-                "Widget.ElevatedDragOut.BridgeClipboardReady",
-                validPaths.Length),
-            WidgetFeedbackSeverity.Info,
-            "elevated-outbound-clipboard-bridge"));
-        App.Log(
-            $"[DragProtocol] stage=ElevatedOutboundClipboardStaged widget={WidgetId} " +
-            $"count={validPaths.Length} shell={shellClipboardSet}");
     }
 }

@@ -216,6 +216,7 @@ public static class DeskBoxProtocolActivationService
         {
             case "startup":
             case "wakeup":
+            case "shell-queue":
             {
                 intent = new DeskBoxProtocolIntent(DeskBoxProtocolAction.BackgroundStartup);
                 return true;
@@ -307,13 +308,52 @@ public static class DeskBoxProtocolActivationService
             return;
         }
 
+        string trimmed = protocolUri.Trim();
+        if (IsBackgroundOnlyProtocolUri(trimmed) && HasNonBackgroundPendingProtocolUri())
+        {
+            return;
+        }
+
         try
         {
-            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(PendingProtocolUriPath, protocolUri.Trim());
+            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(PendingProtocolUriPath, trimmed);
         }
         catch
         {
             // Ignore best-effort IPC handoff write failure
+        }
+    }
+
+    public static void StorePendingProtocolUriIfEmpty(string protocolUri)
+    {
+        if (string.IsNullOrWhiteSpace(protocolUri) || HasNonBackgroundPendingProtocolUri())
+        {
+            return;
+        }
+
+        StorePendingProtocolUri(protocolUri);
+    }
+
+    private static bool IsBackgroundOnlyProtocolUri(string rawUri) =>
+        TryParseProtocolUri(rawUri, out DeskBoxProtocolIntent? intent, out _) &&
+        intent?.Action == DeskBoxProtocolAction.BackgroundStartup;
+
+    private static bool HasNonBackgroundPendingProtocolUri()
+    {
+        try
+        {
+            string path = PendingProtocolUriPath;
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            string existing = File.ReadAllText(path).Trim();
+            return !string.IsNullOrWhiteSpace(existing) && !IsBackgroundOnlyProtocolUri(existing);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -326,8 +366,18 @@ public static class DeskBoxProtocolActivationService
                 return null;
             }
 
+            DateTimeOffset markerTimestampUtc = new(File.GetLastWriteTimeUtc(PendingProtocolUriPath), TimeSpan.Zero);
             string raw = File.ReadAllText(PendingProtocolUriPath, Encoding.UTF8).Trim();
             CustomWidgetStorageFileOps.DeleteFileIfExists(PendingProtocolUriPath);
+            if (StartupLaunchPolicy.IsForwardedMarkerStaleForCurrentBoot(
+                    markerTimestampUtc,
+                    DateTimeOffset.UtcNow,
+                    Environment.TickCount64,
+                    TimeSpan.FromMinutes(5)))
+            {
+                return null;
+            }
+
             return string.IsNullOrWhiteSpace(raw) ? null : raw;
         }
         catch

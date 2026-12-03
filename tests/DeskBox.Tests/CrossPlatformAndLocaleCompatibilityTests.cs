@@ -317,6 +317,7 @@ public sealed class CrossPlatformAndLocaleCompatibilityTests
             "budget - نسخة.xlsx",
             "budget - प्रतिलिपि.xlsx",
             "budget - প্রতিলিপি.xlsx",
+            "budget - Kopya.xlsx",
         ];
 
         foreach (string expected in expectedCandidates)
@@ -372,6 +373,7 @@ public sealed class CrossPlatformAndLocaleCompatibilityTests
         Assert.Equal("bn", LocalizationService.ResolveApiLanguageCode("bn-BD"));
         Assert.Equal("ru", LocalizationService.ResolveApiLanguageCode("ru-RU"));
         Assert.Equal("ko", LocalizationService.ResolveApiLanguageCode("ko-KR"));
+        Assert.Equal("tr", LocalizationService.ResolveApiLanguageCode("tr-TR"));
         Assert.Equal("en", LocalizationService.ResolveApiLanguageCode("en-US"));
 
         var localizedSocketError = new HttpRequestException(
@@ -405,6 +407,7 @@ public sealed class CrossPlatformAndLocaleCompatibilityTests
     [InlineData("fa-IR")]
     [InlineData("sv-SE")]
     [InlineData("th-TH")]
+    [InlineData("tr-TR")]
     public void NonAsciiNegativeSignAndNonGregorianCultures_PreserveIconIndicesRtfMonitorKeysAndTodoDates(string cultureName)
     {
         CultureInfo prevCulture = CultureInfo.CurrentCulture;
@@ -459,6 +462,42 @@ public sealed class CrossPlatformAndLocaleCompatibilityTests
             var futureDue = new DateTimeOffset(localToday.AddDays(3));
             DateTimeOffset futureMinDate = DeskBox.Controls.WidgetContents.TodoWidgetContent.ResolveCustomDuePickerMinDate(futureDue, localToday);
             Assert.Equal(localToday.Date, futureMinDate.Date);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = prevCulture;
+            CultureInfo.CurrentUICulture = prevUiCulture;
+        }
+    }
+
+    [Fact]
+    public void TurkishCulture_PreservesAsciiCasingInLocalizationTextTransformAndCitySearch()
+    {
+        CultureInfo prevCulture = CultureInfo.CurrentCulture;
+        CultureInfo prevUiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo trTr = CultureInfo.GetCultureInfo("tr-TR");
+            CultureInfo.CurrentCulture = trTr;
+            CultureInfo.CurrentUICulture = trTr;
+
+            var localization = TestServices.CreateLocalizationService(SettingsService.LanguageTurkish);
+            Assert.Equal(SettingsService.LanguageTurkish, LocalizationService.NormalizeCultureCode(trTr.Name));
+            Assert.Equal(SettingsService.LanguageTurkish, LocalizationService.NormalizeCultureCode("tr"));
+            Assert.Equal(SettingsService.LanguageTurkish, localization.CurrentCultureName);
+            Assert.Equal("tr", localization.ApiLanguageCode);
+            Assert.Equal("Türkçe", localization.GetLanguageDisplayName(SettingsService.LanguageTurkish));
+            Assert.Equal("Çıkış", localization.T("Tray.Exit"));
+
+            CustomWidgetTransformResult upperResult = CustomWidgetUtilityEngine.ExecuteTextTransform("iI", "upper", cultureName: "tr-TR");
+            Assert.True(upperResult.Succeeded);
+            Assert.Equal("II", upperResult.ResultText);
+
+            CustomWidgetTransformResult lowerResult = CustomWidgetUtilityEngine.ExecuteTextTransform("iI", "lower", cultureName: "tr-TR");
+            Assert.True(lowerResult.Succeeded);
+            Assert.Equal("ii", lowerResult.ResultText);
+
+            Assert.Equal("istanbul", CitySearchService.NormalizeSearchText("İSTANBUL"));
         }
         finally
         {

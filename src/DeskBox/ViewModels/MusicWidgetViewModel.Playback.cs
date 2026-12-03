@@ -230,6 +230,7 @@ public sealed partial class MusicWidgetViewModel
         }
 
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        _unchangedPausedProbeCount = 0;
         _pendingCommandTargetState = targetState;
         _pendingCommandTargetUntilUtc = nowUtc + PendingPlayPauseSettleWindow;
 
@@ -286,6 +287,7 @@ public sealed partial class MusicWidgetViewModel
         }
 
         ++_playPauseCommandGeneration;
+        _unchangedPausedProbeCount = 0;
         ClearPendingPlayPauseIntent();
         await _musicSessionService.TryPreviousAsync(_preferredSessionId);
         ScheduleDebouncedMediaRefresh(isUserInitiated: true);
@@ -299,6 +301,7 @@ public sealed partial class MusicWidgetViewModel
         }
 
         ++_playPauseCommandGeneration;
+        _unchangedPausedProbeCount = 0;
         ClearPendingPlayPauseIntent();
         await _musicSessionService.TryNextAsync(_preferredSessionId);
         ScheduleDebouncedMediaRefresh(isUserInitiated: true);
@@ -545,6 +548,7 @@ public sealed partial class MusicWidgetViewModel
         }
 
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        _unchangedPausedProbeCount = 0;
         _timelineExtrapolator.ApplyManualSeek(target, nowUtc);
         Position = target;
         UpdateLyricActiveLineAndScheduleTimer();
@@ -575,6 +579,20 @@ public sealed partial class MusicWidgetViewModel
         _isSeeking = true;
     }
 
+    public void CancelSeek()
+    {
+        if (!_isSeeking)
+        {
+            return;
+        }
+
+        _isSeeking = false;
+        if (!_isDisposed)
+        {
+            SeekValue = Math.Clamp(Position.TotalSeconds, 0, SeekMaximum);
+        }
+    }
+
     public async Task CommitSeekAsync()
     {
         if (_isDisposed || !_isSeeking)
@@ -599,6 +617,7 @@ public sealed partial class MusicWidgetViewModel
         }
 
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        _unchangedPausedProbeCount = 0;
         _timelineExtrapolator.ApplyManualSeek(targetPosition, nowUtc);
         Position = targetPosition;
         UpdateLyricActiveLineAndScheduleTimer();

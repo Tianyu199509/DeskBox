@@ -435,7 +435,10 @@ public partial class App
     /// </summary>
     internal void SyncApplicationRestartRegistration(bool enabled)
     {
-        if (DeskBoxDataPathService.Current.IsDevelopmentRoot || IsShuttingDown)
+        if (DeskBoxDataPathService.Current.IsDevelopmentRoot ||
+            IsShuttingDown ||
+            AppDistributionService.Current.IsStorePackageIdentity ||
+            AppDistributionService.Current.IsMicrosoftStore)
         {
             return;
         }

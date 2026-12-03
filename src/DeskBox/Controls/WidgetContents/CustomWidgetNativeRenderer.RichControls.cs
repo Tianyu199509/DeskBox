@@ -168,6 +168,24 @@ public sealed partial class CustomWidgetNativeRenderer
         return 0;
     }
 
+    internal static bool IsBoundedVirtualItemsBinding(string? rawBinding)
+    {
+        if (string.IsNullOrWhiteSpace(rawBinding))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> trimmed = rawBinding.AsSpan().Trim();
+        if (trimmed.StartsWith("${".AsSpan(), StringComparison.Ordinal) && trimmed.EndsWith("}".AsSpan(), StringComparison.Ordinal))
+        {
+            trimmed = trimmed[2..^1].Trim();
+        }
+
+        return trimmed.Equals("$sys.topProcesses".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("$sys.processes".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("$countdown.progressBars".AsSpan(), StringComparison.OrdinalIgnoreCase);
+    }
+
     private FrameworkElement BuildItemsGrid(
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx)
@@ -211,8 +229,12 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             gridPanel.ChildrenTransitions = CreateRepositionTransitions();
 
+            bool hasExplicitViewportHeight = spec.Height.HasValue || spec.MaxHeight.HasValue;
             bool wrapScroll = spec.MaxLines <= 0 &&
-                              (spec.MaxItems <= 0 || spec.Height.HasValue || spec.MaxHeight.HasValue);
+                              (hasExplicitViewportHeight ||
+                               (spec.MaxItems <= 0 &&
+                                _unboundedScrollStackDepth == 0 &&
+                                !IsBoundedVirtualItemsBinding(spec.Items)));
             resultElement = BuildRetainedCollectionView(
                 spec,
                 ctx,
@@ -1503,9 +1525,10 @@ public sealed partial class CustomWidgetNativeRenderer
             IsTextSelectionEnabled = !_isNodeSelectionEnabled,
             TextWrapping = spec.WrapText ? TextWrapping.Wrap : TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            FontSize = spec.FontSize is > 0 ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value) : BodyFontSize,
+            FontSize = TryResolveExplicitFontSize(spec, ctx, out double initialRichFs) ? initialRichFs : BodyFontSize,
             Foreground = ResolveSafeTextColorBrush(CustomWidgetExpressionEvaluator.Interpolate(spec.Color, ctx), "default")
         };
+        ApplyTextBlockLineHeight(richBlock, spec, ctx);
 
         if (spec.MaxLines > 0)
         {
@@ -1522,6 +1545,20 @@ public sealed partial class CustomWidgetNativeRenderer
                     : ta.Equals("justify", StringComparison.OrdinalIgnoreCase)
                         ? TextAlignment.Justify
                         : TextAlignment.Left;
+        }
+
+        bool hasDynamicRichFontSize = IsDynamicScalarExpression(spec.FontSizeExpression);
+        bool hasDynamicRichLineHeight = IsDynamicScalarExpression(spec.LineHeightExpression);
+        void SyncRichBlockTypography(CustomWidgetEvaluationContext evalCtx)
+        {
+            if (hasDynamicRichFontSize && TryResolveExplicitFontSize(spec, evalCtx, out double liveFs) && Math.Abs(richBlock.FontSize - liveFs) > 0.05)
+            {
+                richBlock.FontSize = liveFs;
+            }
+            if (hasDynamicRichFontSize || hasDynamicRichLineHeight)
+            {
+                ApplyTextBlockLineHeight(richBlock, spec, evalCtx);
+            }
         }
 
         void ApplyRunStyling(
@@ -1570,6 +1607,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             void ApplyComputedSpans(CustomWidgetEvaluationContext evalCtx)
             {
+                SyncRichBlockTypography(evalCtx);
                 richBlock.Inlines.Clear();
                 foreach (ResolvedRichTextRunSpec runSpec in ResolveComputedRichTextRuns(spec, evalCtx))
                 {
@@ -1604,6 +1642,7 @@ public sealed partial class CustomWidgetNativeRenderer
             richBlock.Inlines.Add(singleRun);
             RegisterRetainedPatcher(liveCtx =>
             {
+                SyncRichBlockTypography(liveCtx);
                 string next = CustomWidgetExpressionEvaluator.Interpolate(rawFallback, liveCtx);
                 if (!string.Equals(singleRun.Text, next, StringComparison.Ordinal))
                 {
@@ -1620,9 +1659,12 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 Text = CustomWidgetExpressionEvaluator.Interpolate(spanSpec.Text, ctx)
             };
+            double? initialSpanFs = TryResolveExplicitSpanFontSize(spanSpec, ctx, out double resolvedSpanFs)
+                ? resolvedSpanFs
+                : null;
             ApplyRunStyling(
                 run,
-                spanSpec.FontSize,
+                initialSpanFs,
                 spanSpec.Monospace,
                 spanSpec.FontFamily,
                 spanSpec.Bold,
@@ -1667,12 +1709,17 @@ public sealed partial class CustomWidgetNativeRenderer
             richBlock.Inlines.Add(topInline);
 
             CustomWidgetTextSpanSpec capturedSpan = spanSpec;
+            bool hasDynamicSpanFs = IsDynamicScalarExpression(capturedSpan.FontSizeExpression);
             spanUpdaters.Add(liveCtx =>
             {
                 string nextText = CustomWidgetExpressionEvaluator.Interpolate(capturedSpan.Text, liveCtx);
                 if (!string.Equals(run.Text, nextText, StringComparison.Ordinal))
                 {
                     run.Text = nextText;
+                }
+                if (hasDynamicSpanFs && TryResolveExplicitSpanFontSize(capturedSpan, liveCtx, out double liveSpanFs) && Math.Abs(run.FontSize - liveSpanFs) > 0.05)
+                {
+                    run.FontSize = liveSpanFs;
                 }
                 if (!string.IsNullOrWhiteSpace(capturedSpan.Color) && capturedSpan.Color.Contains('$'))
                 {
@@ -1683,6 +1730,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
         RegisterRetainedPatcher(liveCtx =>
         {
+            SyncRichBlockTypography(liveCtx);
             foreach (Action<CustomWidgetEvaluationContext> update in spanUpdaters)
             {
                 update(liveCtx);
@@ -1725,8 +1773,8 @@ public sealed partial class CustomWidgetNativeRenderer
         var codeTb = new TextBlock
         {
             FontFamily = MonoFontFamily,
-            FontSize = spec.FontSize is > 0
-                ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value)
+            FontSize = TryResolveExplicitFontSize(spec, ctx, out double explicitCodeFs)
+                ? explicitCodeFs
                 : Math.Max(10.0, BodyFontSize - 0.5),
             Foreground = ResolveCurrentCodeBrush(ctx),
             IsTextSelectionEnabled = !_isNodeSelectionEnabled,
@@ -1889,9 +1937,18 @@ public sealed partial class CustomWidgetNativeRenderer
             };
         }
 
+        bool hasDynamicCodeFontSize = IsDynamicScalarExpression(spec.FontSizeExpression);
         RegisterRetainedPatcher(liveCtx =>
         {
             capturedClickCtx = liveCtx;
+            if (hasDynamicCodeFontSize && TryResolveExplicitFontSize(spec, liveCtx, out double liveCodeFs) && Math.Abs(codeTb.FontSize - liveCodeFs) > 0.05)
+            {
+                codeTb.FontSize = liveCodeFs;
+                if (gutterTb is not null)
+                {
+                    gutterTb.FontSize = liveCodeFs;
+                }
+            }
             if (langHeaderTb is not null)
             {
                 string nextHdr = CustomWidgetExpressionEvaluator.Interpolate(rawHeaderSpec, liveCtx).Trim();
@@ -2157,8 +2214,8 @@ public sealed partial class CustomWidgetNativeRenderer
             centerStack.Children.Add(topTitleTb);
         }
 
-        double centerValueFontSize = spec.FontSize is > 0
-            ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value)
+        double centerValueFontSize = TryResolveExplicitFontSize(spec, ctx, out double explicitGaugeFs)
+            ? explicitGaugeFs
             : Math.Clamp(Math.Round(size * 0.18), CaptionFontSize, HeroFontSize);
         var valueTb = new TextBlock
         {

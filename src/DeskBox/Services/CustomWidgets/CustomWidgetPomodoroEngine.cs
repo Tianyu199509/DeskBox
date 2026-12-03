@@ -1607,6 +1607,7 @@ public static class CustomWidgetPomodoroEngine
             "hi" => h > 0 ? $"{h} घं {m} मि" : $"{m} मि",
             "ar" => h > 0 ? $"{h} س {m} د" : $"{m} د",
             "bn" => h > 0 ? $"{h} ঘ {m} মি" : $"{m} মি",
+            "tr" => h > 0 ? $"{h} sa {m} dk" : $"{m} dk",
             _ => h > 0 ? $"{h}h {m}m" : $"{m}m"
         };
     }

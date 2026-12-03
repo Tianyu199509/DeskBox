@@ -11,9 +11,11 @@ public abstract partial class WidgetWindowBase
     private static readonly UIntPtr GroupWheelSubclassId = new(0xDDB4);
     private bool _groupingInitialized;
     private bool _groupPickerInteractionOpen;
+    private IDisposable? _groupDetachCompactInteractionLease;
     private string? _groupDetachDragMemberId;
     private int _groupDetachDragOffsetX;
     private int _groupDetachDragOffsetY;
+    private double _groupDetachStartDpiScale = 1.0;
     private SizeInt32 _groupDetachPreviewSize;
     private CancellationTokenSource? _groupDetachPreviewCancellation;
     private WidgetDetachPlacementPreviewWindow? _groupDetachPlacementPreview;
@@ -40,6 +42,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.GroupMemberDetachRequested += WidgetShellControl_GroupMemberDetachRequested;
         WidgetShellControl.GroupMemberDetachDragStarted += WidgetShellControl_GroupMemberDetachDragStarted;
         WidgetShellControl.GroupMemberDetachDragCompleted += WidgetShellControl_GroupMemberDetachDragCompleted;
+        WidgetShellControl.GroupMemberDetachPreviewUpdated += WidgetShellControl_GroupMemberDetachPreviewUpdated;
         WidgetShellControl.GroupMemberReorderRequested += WidgetShellControl_GroupMemberReorderRequested;
         WidgetShellControl.GroupDissolveRequested += WidgetShellControl_GroupDissolveRequested;
         WidgetShellControl.GroupPickerOpened += WidgetShellControl_GroupPickerOpened;
@@ -115,16 +118,14 @@ public abstract partial class WidgetWindowBase
 
         try
         {
-            Windows.Foundation.Point topLeft = element.TransformToVisual(null)
-                .TransformPoint(new Windows.Foundation.Point(0, 0));
+            Windows.Foundation.Rect rect = element.TransformToVisual(null)
+                .TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
             double scale = element.XamlRoot.RasterizationScale;
             PointInt32 windowPosition = AppWindow.Position;
-            int left = windowPosition.X + (int)Math.Floor(topLeft.X * scale);
-            int top = windowPosition.Y + (int)Math.Floor(topLeft.Y * scale);
-            int right = windowPosition.X +
-                (int)Math.Ceiling((topLeft.X + element.ActualWidth) * scale);
-            int bottom = windowPosition.Y +
-                (int)Math.Ceiling((topLeft.Y + element.ActualHeight) * scale);
+            int left = windowPosition.X + (int)Math.Floor(rect.Left * scale);
+            int top = windowPosition.Y + (int)Math.Floor(rect.Top * scale);
+            int right = windowPosition.X + (int)Math.Ceiling(rect.Right * scale);
+            int bottom = windowPosition.Y + (int)Math.Ceiling(rect.Bottom * scale);
             return new RectInt32(
                 left,
                 top,
@@ -145,12 +146,14 @@ public abstract partial class WidgetWindowBase
         }
 
         _groupingInitialized = false;
+        CloseGroupDetachPlacementPreview();
         RemoveGroupWheelSubclass();
         WidgetShellControl.GroupMemberInvoked -= WidgetShellControl_GroupMemberInvoked;
         WidgetShellControl.GroupMemberRemoveRequested -= WidgetShellControl_GroupMemberRemoveRequested;
         WidgetShellControl.GroupMemberDetachRequested -= WidgetShellControl_GroupMemberDetachRequested;
         WidgetShellControl.GroupMemberDetachDragStarted -= WidgetShellControl_GroupMemberDetachDragStarted;
         WidgetShellControl.GroupMemberDetachDragCompleted -= WidgetShellControl_GroupMemberDetachDragCompleted;
+        WidgetShellControl.GroupMemberDetachPreviewUpdated -= WidgetShellControl_GroupMemberDetachPreviewUpdated;
         WidgetShellControl.GroupMemberReorderRequested -= WidgetShellControl_GroupMemberReorderRequested;
         WidgetShellControl.GroupDissolveRequested -= WidgetShellControl_GroupDissolveRequested;
         WidgetShellControl.GroupPickerOpened -= WidgetShellControl_GroupPickerOpened;
@@ -276,30 +279,41 @@ public abstract partial class WidgetWindowBase
         }
 
         bool isCollapsed = WidgetShellControl.IsCollapsed;
+        bool isRtl = RootElement.FlowDirection == Microsoft.UI.Xaml.FlowDirection.RightToLeft;
+        var logicalPoint = new Windows.Foundation.Point(
+            (isRtl ? Math.Max(0, AppWindow.Size.Width - clientPoint.X) : clientPoint.X) / scale,
+            clientPoint.Y / scale);
         if (isCollapsed)
         {
             int compactLeftZoneWidth = Math.Max(
                 1,
                 (int)Math.Ceiling(60 * scale));
+            bool inPhysicalZone = isRtl
+                ? clientPoint.X >= Math.Max(0, AppWindow.Size.Width - compactLeftZoneWidth) &&
+                  clientPoint.X <= AppWindow.Size.Width
+                : clientPoint.X >= 0 && clientPoint.X <= compactLeftZoneWidth;
             if (!_nativeCompactGroupWheelEnabled ||
-                clientPoint.X < 0 ||
                 clientPoint.Y < 0 ||
-                clientPoint.X > compactLeftZoneWidth ||
-                clientPoint.Y > AppWindow.Size.Height)
+                !inPhysicalZone ||
+                clientPoint.Y > AppWindow.Size.Height ||
+                (RootElement.IsLoaded &&
+                 !WidgetShellControl.IsPointOverCompactGroupWheelZone(RootElement, logicalPoint)))
             {
                 return false;
             }
         }
         else
         {
-            int broadTitleHeight = Math.Max(
-                1,
-                (int)Math.Ceiling(72 * scale));
+            int titleHeightPixels = ResolveExpandedGroupWheelTitleHeightPixels(
+                WidgetShellControl.ActualTitleBarHeight,
+                scale);
             if (!_nativeGroupWheelEnabled ||
                 clientPoint.X < 0 ||
                 clientPoint.Y < 0 ||
                 clientPoint.X > AppWindow.Size.Width ||
-                clientPoint.Y > broadTitleHeight)
+                clientPoint.Y > titleHeightPixels ||
+                (RootElement.IsLoaded &&
+                 !WidgetShellControl.IsPointOverGroupTitleBar(RootElement, logicalPoint)))
             {
                 return false;
             }
@@ -311,18 +325,18 @@ public abstract partial class WidgetWindowBase
         {
             try
             {
-                var logicalPoint = new Windows.Foundation.Point(
+                var queuedLogicalPoint = new Windows.Foundation.Point(
                     capturedX / scale,
                     capturedY / scale);
                 if (WidgetShellControl.IsPointOverGroupTitleBar(
                         RootElement,
-                        logicalPoint))
+                        queuedLogicalPoint))
                 {
                     WidgetShellControl.HandleNativeGroupTitleWheel(delta);
                 }
                 else if (WidgetShellControl.IsPointOverCompactGroupWheelZone(
                         RootElement,
-                        logicalPoint))
+                        queuedLogicalPoint))
                 {
                     WidgetShellControl.HandleNativeCompactGroupWheel(delta);
                 }
@@ -332,6 +346,20 @@ public abstract partial class WidgetWindowBase
                 App.Log($"[WidgetGroup] Queued native wheel failed: {ex}");
             }
         });
+    }
+
+    internal static int ResolveExpandedGroupWheelTitleHeightPixels(
+        double actualTitleBarHeightDip,
+        double dpiScale)
+    {
+        const double FallbackTitleBarHeightDip = 40.0;
+        double effectiveDip = double.IsFinite(actualTitleBarHeightDip) && actualTitleBarHeightDip > 0.5
+            ? actualTitleBarHeightDip
+            : FallbackTitleBarHeightDip;
+        double safeScale = double.IsFinite(dpiScale) && dpiScale > 0
+            ? dpiScale
+            : 1.0;
+        return Math.Max(1, (int)Math.Ceiling(effectiveDip * safeScale));
     }
 
     protected void RefreshWidgetGroupPresentation(
@@ -396,6 +424,7 @@ public abstract partial class WidgetWindowBase
         // Group members share one persistent window. A behavior change or an
         // in-place member switch replaces Config without recreating that host,
         // so refresh the effective behavior and its hover recovery explicitly.
+        SynchronizeCompactStateAfterMemberSwitch();
         if (_lastEffectiveCollapseBehavior != EffectiveCollapseBehavior)
         {
             ApplyCompactTooltips();
@@ -467,15 +496,18 @@ public abstract partial class WidgetWindowBase
         {
             ClearGroupDetachDragAnchor();
             CloseGroupDetachPlacementPreview();
+            e.Complete(false);
             return;
         }
         if (!Win32Helper.GetCursorPos(out Win32Helper.POINT cursor))
         {
             ClearGroupDetachDragAnchor();
+            CloseGroupDetachPlacementPreview();
+            e.Complete(false);
             return;
         }
 
-        bool isOutside = IsCursorOutsideGroupWindow(cursor);
+        bool isOutside = e.IsTabsLiveDrag || IsCursorOutsideGroupWindow(cursor);
         PointInt32? detachedPosition = TryResolveDetachedPosition(
             e.WidgetId,
             cursor);
@@ -485,14 +517,27 @@ public abstract partial class WidgetWindowBase
         {
             ClearGroupDetachDragAnchor();
             CloseGroupDetachPlacementPreview();
+            e.Complete(false);
             return;
         }
 
         _groupDetachCommitInProgress = true;
         StopGroupDetachPreviewPolling();
+        double dropDpiScale = Win32Helper.GetDpiScaleForPoint(cursor.X, cursor.Y);
+        if (!double.IsFinite(dropDpiScale) || dropDpiScale <= 0)
+        {
+            dropDpiScale = _groupDetachStartDpiScale > 0 ? _groupDetachStartDpiScale : 1.0;
+        }
         SizeInt32 previewSize = _groupDetachPreviewSize is { Width: > 0, Height: > 0 }
             ? _groupDetachPreviewSize
             : AppWindow.Size;
+        if (_groupDetachStartDpiScale > 0 && Math.Abs(dropDpiScale - _groupDetachStartDpiScale) > 0.05)
+        {
+            double ratio = dropDpiScale / _groupDetachStartDpiScale;
+            previewSize = new SizeInt32(
+                Math.Max(1, (int)Math.Round(previewSize.Width * ratio)),
+                Math.Max(1, (int)Math.Round(previewSize.Height * ratio)));
+        }
         var detachedBounds = new RectInt32(
             detachedPosition.Value.X,
             detachedPosition.Value.Y,
@@ -500,9 +545,10 @@ public abstract partial class WidgetWindowBase
             previewSize.Height);
         _groupDetachPlacementPreview?.MarkCommitted(detachedBounds);
         ClearGroupDetachDragAnchor();
+        bool detached = false;
         try
         {
-            await manager.RemoveWidgetFromGroupAsync(
+            detached = await manager.RemoveWidgetFromGroupAsync(
                 e.WidgetId,
                 revealStandalone: true,
                 detachedPosition: detachedPosition);
@@ -518,7 +564,11 @@ public abstract partial class WidgetWindowBase
             WidgetDetachPlacementPreviewWindow? preview =
                 _groupDetachPlacementPreview;
             _groupDetachPlacementPreview = null;
+            // The standalone widget has presented its first frame by now; the
+            // silhouette fades out over it rather than vanishing.
             preview?.Hide();
+            ReleaseGroupDetachCompactInteractionLease();
+            e.Complete(detached);
         }
     }
 
@@ -547,6 +597,8 @@ public abstract partial class WidgetWindowBase
             AppWindow.Size) ?? AppWindow.Size;
         _groupDetachDragMemberId = e.WidgetId;
         _groupDetachPreviewSize = previewSize;
+        _groupDetachStartDpiScale = dpiScale;
+        _groupDetachCompactInteractionLease ??= AcquireCompactInteraction("group-detach-drag");
         // Anchor the cursor horizontally centered on the preview's simulated
         // title strip so dragging a right-side tab never projects a wide box
         // far off to the left.
@@ -555,7 +607,120 @@ public abstract partial class WidgetWindowBase
             (int)Math.Round(19 * dpiScale),
             12,
             Math.Max(12, previewSize.Height / 2));
-        StartGroupDetachPlacementPreview(cursor);
+        if (e.IsTabsLiveDrag)
+        {
+            PrepareTabsGroupDetachPlacementPreview();
+        }
+        else
+        {
+            StartGroupDetachPlacementPreview(cursor);
+        }
+    }
+
+    private void PrepareTabsGroupDetachPlacementPreview()
+    {
+        CloseGroupDetachPlacementPreview();
+        _groupDetachCommitInProgress = false;
+
+        try
+        {
+            App app = App.Current
+                ?? throw new InvalidOperationException("DeskBox application is unavailable.");
+            WidgetManager manager = app.WidgetManager
+                ?? throw new InvalidOperationException("Widget manager is unavailable.");
+            string caption = app.LocalizationService.T(
+                "Widget.Group.DetachDragCaption");
+            _groupDetachPlacementPreview = manager.AcquireWidgetDetachPlacementPreview(
+                BuildDetachPreviewAppearance(caption, _groupDetachDragMemberId));
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[WidgetGroup] Failed to prepare tabs detach preview: {ex}");
+        }
+    }
+
+    private void WidgetShellControl_GroupMemberDetachPreviewUpdated(
+        object? sender,
+        WidgetGroupDetachPreviewEventArgs e)
+    {
+        if (_groupDetachCommitInProgress ||
+            !string.Equals(e.WidgetId, _groupDetachDragMemberId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (Win32Helper.IsKeyDown(0x1B))
+        {
+            _groupDetachDragCanceled = true;
+        }
+
+        if (_groupDetachPlacementPreview is not { } preview)
+        {
+            if (!e.IsOutsideWindow || _groupDetachDragCanceled)
+            {
+                e.OnCollapsedToCapsule?.Invoke();
+                return;
+            }
+
+            PrepareTabsGroupDetachPlacementPreview();
+            preview = _groupDetachPlacementPreview;
+            if (preview is null)
+            {
+                return;
+            }
+        }
+
+        if (!Win32Helper.GetCursorPos(out Win32Helper.POINT cursor))
+        {
+            return;
+        }
+
+        double windowScale = RootElement.XamlRoot?.RasterizationScale ??
+            Win32Helper.GetDpiScaleForWindow(HWnd, xamlRoot: null);
+        if (!double.IsFinite(windowScale) || windowScale <= 0)
+        {
+            windowScale = _groupDetachStartDpiScale > 0 ? _groupDetachStartDpiScale : 1.0;
+        }
+
+        double currentDpi = Win32Helper.GetDpiScaleForPoint(cursor.X, cursor.Y);
+        if (!double.IsFinite(currentDpi) || currentDpi <= 0)
+        {
+            currentDpi = windowScale;
+        }
+
+        double startDpiScale = _groupDetachStartDpiScale > 0 ? _groupDetachStartDpiScale : windowScale;
+        SizeInt32 basePreviewSize = _groupDetachPreviewSize is { Width: > 0, Height: > 0 }
+            ? _groupDetachPreviewSize
+            : AppWindow.Size;
+        double logicalPreviewWidth = basePreviewSize.Width / startDpiScale;
+        double logicalPreviewHeight = basePreviewSize.Height / startDpiScale;
+        double logicalOffsetX = _groupDetachDragOffsetX / startDpiScale;
+        double logicalOffsetY = _groupDetachDragOffsetY / startDpiScale;
+
+        int scaledWidth = Math.Max(1, (int)Math.Round(logicalPreviewWidth * currentDpi));
+        int scaledHeight = Math.Max(1, (int)Math.Round(logicalPreviewHeight * currentDpi));
+        int scaledOffsetX = Math.Max(1, (int)Math.Round(logicalOffsetX * currentDpi));
+        int scaledOffsetY = Math.Max(1, (int)Math.Round(logicalOffsetY * currentDpi));
+        var expandedBounds = new RectInt32(
+            cursor.X - scaledOffsetX,
+            cursor.Y - scaledOffsetY,
+            scaledWidth,
+            scaledHeight);
+
+        PointInt32 windowPos = AppWindow.Position;
+        var capsuleScreenBounds = new RectInt32(
+            windowPos.X + (int)Math.Round(e.CapsuleRectInWindow.X * windowScale),
+            windowPos.Y + (int)Math.Round(e.CapsuleRectInWindow.Y * windowScale),
+            Math.Max(1, (int)Math.Round(e.CapsuleRectInWindow.Width * windowScale)),
+            Math.Max(1, (int)Math.Round(e.CapsuleRectInWindow.Height * windowScale)));
+
+        preview.UpdateMorph(
+            expandedBounds,
+            capsuleScreenBounds,
+            e.CapsuleCornerRadius,
+            currentDpi,
+            e.IsOutsideWindow && !_groupDetachDragCanceled,
+            e.OnCollapsedToCapsule);
     }
 
     private void WidgetShellControl_GroupMemberDetachDragCompleted(
@@ -599,6 +764,11 @@ public abstract partial class WidgetWindowBase
         SizeInt32 previewSize = _groupDetachPreviewSize is { Width: > 0, Height: > 0 }
             ? _groupDetachPreviewSize
             : sourceSize;
+        double startDpiScale = _groupDetachStartDpiScale > 0 ? _groupDetachStartDpiScale : 1.0;
+        double logicalPreviewWidth = previewSize.Width / startDpiScale;
+        double logicalPreviewHeight = previewSize.Height / startDpiScale;
+        double logicalOffsetX = _groupDetachDragOffsetX / startDpiScale;
+        double logicalOffsetY = _groupDetachDragOffsetY / startDpiScale;
         int offsetX = _groupDetachDragOffsetX;
         int offsetY = _groupDetachDragOffsetY;
         preview.Update(
@@ -624,7 +794,13 @@ public abstract partial class WidgetWindowBase
                     }
                     if (Win32Helper.GetCursorPos(out Win32Helper.POINT point))
                     {
-                        const int releaseMargin = 8;
+                        double currentDpi = Win32Helper.GetDpiScaleForPoint(point.X, point.Y);
+                        if (!double.IsFinite(currentDpi) || currentDpi <= 0)
+                        {
+                            currentDpi = startDpiScale;
+                        }
+
+                        int releaseMargin = Math.Max(1, (int)Math.Round(2 * currentDpi));
                         bool outside =
                             point.X < sourcePosition.X - releaseMargin ||
                             point.Y < sourcePosition.Y - releaseMargin ||
@@ -632,12 +808,16 @@ public abstract partial class WidgetWindowBase
                                 sourceSize.Width + releaseMargin ||
                             point.Y > sourcePosition.Y +
                                 sourceSize.Height + releaseMargin;
+                        int scaledWidth = Math.Max(1, (int)Math.Round(logicalPreviewWidth * currentDpi));
+                        int scaledHeight = Math.Max(1, (int)Math.Round(logicalPreviewHeight * currentDpi));
+                        int scaledOffsetX = Math.Max(1, (int)Math.Round(logicalOffsetX * currentDpi));
+                        int scaledOffsetY = Math.Max(1, (int)Math.Round(logicalOffsetY * currentDpi));
                         preview.Update(
                             new RectInt32(
-                                point.X - offsetX,
-                                point.Y - offsetY,
-                                previewSize.Width,
-                                previewSize.Height),
+                                point.X - scaledOffsetX,
+                                point.Y - scaledOffsetY,
+                                scaledWidth,
+                                scaledHeight),
                             outside && !_groupDetachDragCanceled);
                     }
 
@@ -675,6 +855,14 @@ public abstract partial class WidgetWindowBase
             _groupDetachPlacementPreview;
         _groupDetachPlacementPreview = null;
         preview?.Hide();
+        ReleaseGroupDetachCompactInteractionLease();
+    }
+
+    private void ReleaseGroupDetachCompactInteractionLease()
+    {
+        IDisposable? lease = _groupDetachCompactInteractionLease;
+        _groupDetachCompactInteractionLease = null;
+        lease?.Dispose();
     }
 
     private void WidgetShellControl_GroupTitlePointerPressed(
@@ -696,6 +884,7 @@ public abstract partial class WidgetWindowBase
         App? app = App.Current;
         WidgetManager? manager = app?.WidgetManager;
         if (_groupDetachPreviewWarmupQueued ||
+            app is not { } currentApp ||
             manager is null ||
             manager.HasWidgetDetachPlacementPreview)
         {
@@ -708,11 +897,9 @@ public abstract partial class WidgetWindowBase
             () =>
             {
                 _groupDetachPreviewWarmupQueued = false;
-                App? currentApp = App.Current;
-                WidgetManager? currentManager = currentApp?.WidgetManager;
+                WidgetManager? currentManager = currentApp.WidgetManager;
                 if (!_groupingInitialized ||
                     !WidgetShellControl.HasWidgetGroup ||
-                    currentApp is null ||
                     currentManager is null)
                 {
                     return;
@@ -767,7 +954,8 @@ public abstract partial class WidgetWindowBase
             MemberGlyph: member?.Glyph ?? WidgetShellControl.TitleGlyph,
             MemberIconKind: member?.IconKind ?? WidgetShellControl.TitleIconKind,
             MemberIconMode: WidgetShellControl.TitleIconMode,
-            MemberCustomEmoji: member?.CustomTitleIconEmoji ?? string.Empty);
+            MemberCustomEmoji: member?.CustomTitleIconEmoji ?? string.Empty,
+            FlowDirection: RootElement.FlowDirection);
     }
 
     private PointInt32? TryResolveDetachedPosition(
@@ -782,9 +970,20 @@ public abstract partial class WidgetWindowBase
             return null;
         }
 
+        double currentDpi = Win32Helper.GetDpiScaleForPoint(cursor.X, cursor.Y);
+        if (!double.IsFinite(currentDpi) || currentDpi <= 0 || _groupDetachStartDpiScale <= 0)
+        {
+            return new PointInt32(
+                cursor.X - _groupDetachDragOffsetX,
+                cursor.Y - _groupDetachDragOffsetY);
+        }
+
+        double ratio = currentDpi / _groupDetachStartDpiScale;
+        int scaledOffsetX = (int)Math.Round(_groupDetachDragOffsetX * ratio);
+        int scaledOffsetY = (int)Math.Round(_groupDetachDragOffsetY * ratio);
         return new PointInt32(
-            cursor.X - _groupDetachDragOffsetX,
-            cursor.Y - _groupDetachDragOffsetY);
+            cursor.X - scaledOffsetX,
+            cursor.Y - scaledOffsetY);
     }
 
     private void ClearGroupDetachDragAnchor()
@@ -792,6 +991,7 @@ public abstract partial class WidgetWindowBase
         _groupDetachDragMemberId = null;
         _groupDetachDragOffsetX = 0;
         _groupDetachDragOffsetY = 0;
+        _groupDetachStartDpiScale = 1.0;
         _groupDetachPreviewSize = default;
     }
 
@@ -799,7 +999,8 @@ public abstract partial class WidgetWindowBase
     {
         var position = AppWindow.Position;
         var size = AppWindow.Size;
-        const int releaseMargin = 8;
+        double dpiScale = Win32Helper.GetDpiScaleForPoint(cursor.X, cursor.Y);
+        int releaseMargin = Math.Max(1, (int)Math.Round(2 * (double.IsFinite(dpiScale) && dpiScale > 0 ? dpiScale : 1.0)));
         return cursor.X < position.X - releaseMargin ||
                cursor.Y < position.Y - releaseMargin ||
                cursor.X > position.X + size.Width + releaseMargin ||

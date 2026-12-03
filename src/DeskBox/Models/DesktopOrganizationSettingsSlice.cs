@@ -36,4 +36,19 @@ public sealed class DesktopOrganizationSettingsSlice
     /// desktop content is never processed merely by enabling the feature.
     /// </summary>
     public DateTimeOffset? DesktopAutoOrganizationBaselineUtc { get; set; }
+
+    /// <summary>
+    /// Whether newly created or updated shortcuts on the personal or public
+    /// desktop automatically replace matching shortcuts already stored in
+    /// DeskBox file widgets. Enabled by default and independent of general
+    /// desktop auto-organization.
+    /// </summary>
+    public bool DesktopShortcutAutoUpdateEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Baseline created when automatic shortcut replacement first activates so
+    /// pre-existing desktop shortcuts are left untouched until an app updates
+    /// or creates a new shortcut.
+    /// </summary>
+    public DateTimeOffset? DesktopShortcutAutoUpdateBaselineUtc { get; set; }
 }

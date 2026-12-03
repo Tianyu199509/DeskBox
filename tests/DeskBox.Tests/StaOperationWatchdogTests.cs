@@ -283,6 +283,47 @@ public sealed class StaOperationWatchdogTests
             "InteractiveShellTransferInactivityTimeout",
             transfer,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "InteractiveShellStartupTimeout",
+            transfer,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "DefaultCoInitializationFlags",
+            transfer,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "idleKeepAlive: TimeSpan.Zero",
+            transfer,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "SanitizeShellOwnerWindow(ownerWindowHandle)",
+            transfer,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StartupTimeout_AbandonsPreStartSilenceEarly_AndPromotesAfterMarkOperationStarted()
+    {
+        long clock = 1_000;
+        var watchdog = new StaOperationWatchdog(
+            inactivityTimeout: TimeSpan.FromSeconds(45),
+            clockMilliseconds: () => Volatile.Read(ref clock),
+            startupTimeout: TimeSpan.FromSeconds(10));
+
+        Assert.Equal(TimeSpan.FromSeconds(10), watchdog.EffectiveTimeout);
+        Assert.False(watchdog.ShouldAbandon(clock + 9_999, workerThread: null, out _));
+        Assert.True(watchdog.ShouldAbandon(clock + 10_000, workerThread: null, out _));
+
+        // PauseForUser (e.g. UAC or conflict dialog) suppresses abandonment indefinitely.
+        watchdog.PauseForUser();
+        Assert.False(watchdog.ShouldAbandon(clock + 120_000, workerThread: null, out _));
+
+        // ResumeAfterUser promotes to full 45s budget and resets the clock baseline.
+        clock = 121_000;
+        watchdog.ResumeAfterUser();
+        Assert.Equal(TimeSpan.FromSeconds(45), watchdog.EffectiveTimeout);
+        Assert.False(watchdog.ShouldAbandon(clock + 44_999, workerThread: null, out _));
+        Assert.True(watchdog.ShouldAbandon(clock + 45_000, workerThread: null, out _));
     }
 
     private static string GetRepoFile(string relativePath)

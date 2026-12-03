@@ -62,10 +62,10 @@ public sealed class ShellThumbnailProxyBatchTests
 
         Assert.Equal(1, failedCount);
         Assert.True(fulfilled[0] && fulfilled[1]);
-        Assert.Null(requests[0].Completion.Task.Result);
+        Assert.Null(await requests[0].Completion.Task);
         Assert.Equal(
             okPayload,
-            requests[1].Completion.Task.Result);
+            await requests[1].Completion.Task);
     }
 
     [Fact]

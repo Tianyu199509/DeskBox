@@ -60,6 +60,7 @@ public abstract partial class WidgetWindowBase : Window
     private BackdropSignature? _lastAppliedBackdropSignature;
     private SolidTintSystemBackdrop? _solidColorBackdrop;
     private ElementBackdropTargetBridge? _materialBackdropBridge;
+    private WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     protected SystemBackdropConfiguration? BackdropConfiguration;
     protected ICompositionSupportsSystemBackdrop? BackdropTarget;
     protected bool IsSolidColorBackdropActive { get; private set; }
@@ -215,6 +216,13 @@ public abstract partial class WidgetWindowBase : Window
             return true;
         }
 
+        if (HWnd != IntPtr.Zero &&
+            (Services.FileOpenPickerService.IsPickInFlightForOwner(HWnd) ||
+             Services.FolderPickerService.IsPickInFlightForOwner(HWnd)))
+        {
+            return true;
+        }
+
         if (HWnd != IntPtr.Zero && WidgetEditorPopoverWindow.HasOpenPopoverForOwner(HWnd))
         {
             return true;
@@ -336,9 +344,11 @@ public abstract partial class WidgetWindowBase : Window
             Math.Max(1, size.Height));
     }
 
-    public Task WaitForFirstPresentedFrameAsync(CancellationToken cancellationToken)
+    public Task WaitForFirstPresentedFrameAsync(
+        CancellationToken cancellationToken,
+        int requiredFrames = 2)
     {
-        return TrayAnimation.WaitForContentReadyAsync(cancellationToken);
+        return TrayAnimation.WaitForContentReadyAsync(cancellationToken, requiredFrames);
     }
 
     /// <summary>Called during ConfigureWindow to install subclass-specific hooks (e.g. file drop subclass).</summary>
@@ -374,6 +384,8 @@ public abstract partial class WidgetWindowBase : Window
         RootElement.ActualThemeChanged -= WidgetRootElement_ActualThemeChanged;
         WidgetShellControl.HostedContentChanged -= WidgetShellControl_HostedContentChanged;
         CleanupWidgetGrouping();
+        _wheelAndFocusGuard?.Dispose();
+        _wheelAndFocusGuard = null;
         CleanupWidgetCollapse();
         try { TrayAnimation?.Dispose(); }
         catch (Exception ex) { App.LogVerbose($"[Composition] Tray cleanup failed: {ex.Message}"); }

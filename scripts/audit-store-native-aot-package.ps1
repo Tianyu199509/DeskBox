@@ -311,6 +311,7 @@ $requiredFiles = @(
     "DeskBox.exe",
     "DeskBox.ThumbnailProxy.exe",
     "deskbox_native.dll",
+    "deskbox_shell_ext.dll",
     "deskbox_qjs.dll",
     "resources.pri",
     "Assets/Store/StoreLogo.png",
@@ -329,6 +330,7 @@ $requiredFiles = @(
     "Strings/ko-KR.json",
     "Strings/pt-BR.json",
     "Strings/ru-RU.json",
+    "Strings/tr-TR.json",
     "Strings/zh-CN.json",
     "Strings/zh-TW.json",
     "Assets/CustomWidgets/Templates/agent-hud/manifest.json",
@@ -356,6 +358,9 @@ $forbiddenPatterns = @(
     '(^|/)DeskBox\.deps\.json$',
     '(^|/)DeskBox\.runtimeconfig\.json$',
     '(^|/)DeskBox\.Updater(?:\.|/|$)',
+    '(^|/)DeskBox\.UIAccess.*',
+    '(^|/)DeskBox\.Shell\.msix$',
+    'SparseAppxManifest',
     '(^|/)DeskBox\.Settings(?:\.|/|$)',
     '(^|/)deskbox_search_core(?:\.|$)',
     '(^|/)EverythingSdk\.dll$',
@@ -387,10 +392,12 @@ foreach ($forbiddenFile in $forbiddenFiles) {
 $deskBoxExePath = Join-Path $layoutDirectory "DeskBox.exe"
 $thumbnailProxyPath = Join-Path $layoutDirectory "DeskBox.ThumbnailProxy.exe"
 $nativeDllPath = Join-Path $layoutDirectory "deskbox_native.dll"
+$shellExtDllPath = Join-Path $layoutDirectory "deskbox_shell_ext.dll"
 $qjsDllPath = Join-Path $layoutDirectory "deskbox_qjs.dll"
 $deskBoxPe = $null
 $thumbnailProxyPe = $null
 $nativeContract = $null
+$shellExtContract = $null
 $qjsContract = $null
 if (Test-Path -LiteralPath $deskBoxExePath -PathType Leaf) {
     $deskBoxPe = Get-PeFacts -Path $deskBoxExePath
@@ -448,7 +455,8 @@ $nativeExports = @(
     "deskbox_music_volume_v1",
     "deskbox_explorer_shell_launch_v1",
     "deskbox_quick_access_v1",
-    "deskbox_recycle_bin_v1"
+    "deskbox_recycle_bin_v1",
+    "deskbox_input_hook_v1"
 )
 if (Test-Path -LiteralPath $nativeDllPath -PathType Leaf) {
     . (Join-Path $PSScriptRoot "native-pe-contract.ps1")
@@ -486,20 +494,42 @@ if (Test-Path -LiteralPath $qjsDllPath -PathType Leaf) {
     }
 }
 
+$shellExtExports = @(
+    "DllCanUnloadNow",
+    "DllGetClassObject"
+)
+if (Test-Path -LiteralPath $shellExtDllPath -PathType Leaf) {
+    . (Join-Path $PSScriptRoot "native-pe-contract.ps1")
+    $shellExtContract = Get-DeskBoxNativePeContract `
+        -Path $shellExtDllPath `
+        -ExpectedPlatform $ExpectedPlatform `
+        -RequiredExports $shellExtExports
+    $shellExtVcImports = @(
+        $shellExtContract.ImportedModules |
+            Where-Object { $_ -match '^(?:VCRUNTIME|MSVCP|VCCORLIB|CONCRT|ucrtbase)' }
+    )
+    if ($shellExtVcImports.Count -gt 0) {
+        Add-AuditFailure "The static Rust shell extension Store module imports VC++/UCRT runtime DLLs: $($shellExtVcImports -join ', ')."
+    }
+}
+
 $publishHashMatch = $null
 if (-not [string]::IsNullOrWhiteSpace($ExpectedPublishDirectory)) {
     $resolvedPublishDirectory = [System.IO.Path]::GetFullPath($ExpectedPublishDirectory)
     $publishedExe = Join-Path $resolvedPublishDirectory "DeskBox.exe"
     $publishedThumbnailProxy = Join-Path $resolvedPublishDirectory "DeskBox.ThumbnailProxy.exe"
     $publishedNative = Join-Path $resolvedPublishDirectory "deskbox_native.dll"
+    $publishedShellExt = Join-Path $resolvedPublishDirectory "deskbox_shell_ext.dll"
     $publishedQjs = Join-Path $resolvedPublishDirectory "deskbox_qjs.dll"
     if (-not (Test-Path -LiteralPath $publishedExe -PathType Leaf) -or
         -not (Test-Path -LiteralPath $publishedThumbnailProxy -PathType Leaf) -or
         -not (Test-Path -LiteralPath $publishedNative -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $publishedShellExt -PathType Leaf) -or
         -not (Test-Path -LiteralPath $publishedQjs -PathType Leaf) -or
         -not (Test-Path -LiteralPath $deskBoxExePath -PathType Leaf) -or
         -not (Test-Path -LiteralPath $thumbnailProxyPath -PathType Leaf) -or
         -not (Test-Path -LiteralPath $nativeDllPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $shellExtDllPath -PathType Leaf) -or
         -not (Test-Path -LiteralPath $qjsDllPath -PathType Leaf)) {
         Add-AuditFailure "The expected Store AOT publish directory is incomplete: '$resolvedPublishDirectory'."
         $publishHashMatch = $false
@@ -509,6 +539,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedPublishDirectory)) {
             (Get-FileSha256 -Path $publishedExe) -eq (Get-FileSha256 -Path $deskBoxExePath) -and
             (Get-FileSha256 -Path $publishedThumbnailProxy) -eq (Get-FileSha256 -Path $thumbnailProxyPath) -and
             (Get-FileSha256 -Path $publishedNative) -eq (Get-FileSha256 -Path $nativeDllPath) -and
+            (Get-FileSha256 -Path $publishedShellExt) -eq (Get-FileSha256 -Path $shellExtDllPath) -and
             (Get-FileSha256 -Path $publishedQjs) -eq (Get-FileSha256 -Path $qjsDllPath)
         if (-not $publishHashMatch) {
             Add-AuditFailure "The Store package executable, thumbnail proxy, or Rust module differs from the audited publish output."
@@ -535,6 +566,7 @@ if (-not [string]::IsNullOrWhiteSpace($AppxSymPath)) {
                 "DeskBox.pdb",
                 "DeskBox.ThumbnailProxy.pdb",
                 "deskbox_native.pdb",
+                "deskbox_shell_ext.pdb",
                 "deskbox_qjs.pdb")) {
             if ($symbolEntries -notcontains $requiredSymbol) {
                 Add-AuditFailure "Required Native AOT symbol is missing from appxsym: '$requiredSymbol'."
@@ -607,6 +639,7 @@ $summary = [ordered]@{
     nativeAotExecutable = $deskBoxPe
     thumbnailProxy = $thumbnailProxyPe
     rustNative = $nativeContract
+    shellExt = $shellExtContract
     qjsNative = $qjsContract
     publishPayloadHashesMatch = $publishHashMatch
     requiredFiles = $requiredFiles

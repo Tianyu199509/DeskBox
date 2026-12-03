@@ -16,7 +16,7 @@ namespace DeskBox.Platform;
 /// of it — the IL2050 suppression silenced the analyzer, the runtime still
 /// refused the marshaling.
 /// </summary>
-internal static class ShellOpenWithInterop
+internal static partial class ShellOpenWithInterop
 {
     internal const uint AssocFilterRecommended = 0x1;
 
@@ -58,6 +58,10 @@ internal static class ShellOpenWithInterop
 
     // IAssocHandler — GetName(3), GetUIName(4), GetIconLocation(5),
     // IsRecommended(6), MakeDefault(7), Invoke(8), CreateInvoker(9).
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int AssocHandlerGetName(
+        IntPtr self, out IntPtr assocName);
+
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int AssocHandlerGetUIName(
         IntPtr self, out IntPtr uiDisplayName);
@@ -103,6 +107,16 @@ internal static class ShellOpenWithInterop
             out pceltFetched);
     }
 
+    /// <summary>IAssocHandler::GetName — slot 3.</summary>
+    internal static int HandlerGetName(
+        IntPtr handler,
+        out IntPtr assocName)
+    {
+        return ComVtable.Slot<AssocHandlerGetName>(handler, 3)(
+            handler,
+            out assocName);
+    }
+
     /// <summary>IAssocHandler::GetUIName — slot 4.</summary>
     internal static int HandlerGetUIName(
         IntPtr handler,
@@ -111,6 +125,45 @@ internal static class ShellOpenWithInterop
         return ComVtable.Slot<AssocHandlerGetUIName>(handler, 4)(
             handler,
             out uiDisplayName);
+    }
+
+    [LibraryImport("shlwapi.dll", EntryPoint = "SHLoadIndirectString", StringMarshalling = StringMarshalling.Utf16)]
+    private static unsafe partial int SHLoadIndirectString(
+        string pszSource,
+        char* pszOutBuf,
+        uint cchOutBuf,
+        IntPtr ppvReserved);
+
+    internal static unsafe string? TryResolveIndirectResourceString(string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return null;
+        }
+
+        string trimmed = source.Trim();
+        if (!trimmed.StartsWith('@'))
+        {
+            return Environment.ExpandEnvironmentVariables(trimmed).Trim('"');
+        }
+
+        char* buffer = stackalloc char[1024];
+        int hr = SHLoadIndirectString(trimmed, buffer, 1024, IntPtr.Zero);
+        if (hr >= 0)
+        {
+            string resolved = new(buffer);
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                return Environment.ExpandEnvironmentVariables(resolved.Trim()).Trim('"');
+            }
+        }
+
+        if (!trimmed.StartsWith("@{", StringComparison.Ordinal) && trimmed.Length > 1)
+        {
+            return Environment.ExpandEnvironmentVariables(trimmed[1..].Trim()).Trim('"');
+        }
+
+        return null;
     }
 
     /// <summary>IAssocHandler::GetIconLocation — slot 5.</summary>

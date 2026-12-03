@@ -334,21 +334,17 @@ public sealed class Win10PlatformCompatibilityTests : IDisposable
     }
 
     [Fact]
-    public void ShellUnelevatedLaunch_IncludesBothExplorerAndAdminSidsForOverTheShoulderUac()
+    public void UnelevatedRelaunch_DelegatesToExplorerComWithoutPpidSpoofing()
     {
-        string distinct = ShellUnelevatedLaunch.BuildProtectedProcessSddl(
-            "S-1-5-21-100-200-300-1001",
-            "S-1-5-21-100-200-300-500");
-        Assert.Equal(
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-21-100-200-300-1001)(A;;GA;;;S-1-5-21-100-200-300-500)S:(ML;;NW;;;S-1-16-8192)",
-            distinct);
+        string dragDropSource = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Services/DragDropPermissionService.cs"));
+        string updaterSource = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox.Updater/Program.cs"));
 
-        string same = ShellUnelevatedLaunch.BuildProtectedProcessSddl(
-            "S-1-5-21-100-200-300-1001",
-            "S-1-5-21-100-200-300-1001");
-        Assert.Equal(
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-21-100-200-300-1001)S:(ML;;NW;;;S-1-16-8192)",
-            same);
+        Assert.Contains("PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer", dragDropSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("TryStartAtShellIntegrity", dragDropSource, StringComparison.Ordinal);
+        Assert.Contains("PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer", updaterSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("TryStartAtShellIntegrity", updaterSource, StringComparison.Ordinal);
     }
 
     [Fact]

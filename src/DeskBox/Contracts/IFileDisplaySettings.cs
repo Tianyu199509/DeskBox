@@ -6,13 +6,15 @@ public readonly record struct FileDisplaySettingsSnapshot(
     bool HideShortcutArrowOverlay,
     bool ShowImageFilesAsIcons,
     bool ShowListItemDetails,
-    bool ShowFileItemPathTooltips);
+    bool ShowFileItemPathTooltips,
+    bool ShowFileWidgetScrollBar = true);
 
 /// <summary>
 /// Settings-page writes for the file-display section: file-name extension
 /// visibility (plus the shortcut-extension hiding that only applies while
 /// extensions are shown), the shortcut link-arrow overlay, image-file icon
-/// projection, list-item detail lines and file-item path tooltips. The
+/// projection, list-item detail lines, file-item path tooltips and vertical
+/// scrollbar auto-hide visibility. The
 /// settings shell keeps the XAML/AOT binding surface and the
 /// restoring-defaults / snapshot-application guards that decide whether a
 /// callback writes at all; this port owns only the raw persisted values with
@@ -31,4 +33,5 @@ public interface IFileDisplaySettings
     void SetShowImageFilesAsIcons(bool value);
     void SetShowListItemDetails(bool value);
     void SetShowFileItemPathTooltips(bool value);
+    void SetShowFileWidgetScrollBar(bool value);
 }

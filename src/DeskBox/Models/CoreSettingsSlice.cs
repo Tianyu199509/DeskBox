@@ -16,7 +16,7 @@ public sealed class CoreSettingsSlice
     public string TrayIconStyle { get; set; } = "Colorful";
 
 /// <summary>
-/// Display language. Valid values: <c>"System"</c>, <c>"zh-CN"</c>, <c>"zh-TW"</c>, <c>"en-US"</c>, <c>"ja-JP"</c>, <c>"de-DE"</c>, <c>"pt-BR"</c>, <c>"hi-IN"</c>, <c>"es-ES"</c>, <c>"fr-FR"</c>, <c>"ar-SA"</c>, <c>"bn-BD"</c>, <c>"ru-RU"</c>, <c>"ko-KR"</c>.
+/// Display language. Valid values: <c>"System"</c>, <c>"zh-CN"</c>, <c>"zh-TW"</c>, <c>"en-US"</c>, <c>"ja-JP"</c>, <c>"de-DE"</c>, <c>"pt-BR"</c>, <c>"hi-IN"</c>, <c>"es-ES"</c>, <c>"fr-FR"</c>, <c>"ar-SA"</c>, <c>"bn-BD"</c>, <c>"ru-RU"</c>, <c>"ko-KR"</c>, <c>"tr-TR"</c>.
 /// </summary>
     public string Language { get; set; } = "System";
 
@@ -112,6 +112,9 @@ public sealed class CoreSettingsSlice
     /// This remains true after the user deletes or disables every file widget.
     /// </summary>
     public bool HasResolvedInitialFileWidgetSetup { get; set; }
+
+    /// <summary>Whether the native Explorer shell context menu ("Send to DeskBox") is enabled.</summary>
+    public bool EnableShellContextMenu { get; set; } = true;
 
     /// <summary>
     /// When the one-time fully-elevated-desktop informed notice (built-in

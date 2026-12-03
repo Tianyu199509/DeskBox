@@ -156,6 +156,8 @@ internal sealed class HookHealthWatchdog : IDisposable
     private readonly List<WatchSlot> _slots = new();
     private readonly List<MaintenanceSlot> _maintenanceSlots = new();
     private readonly object _slotsLock = new();
+    private WatchSlot[] _cachedWatchSlots = [];
+    private MaintenanceSlot[] _cachedMaintenanceSlots = [];
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _loop;
     private bool _disposed;
@@ -196,6 +198,7 @@ internal sealed class HookHealthWatchdog : IDisposable
         lock (_slotsLock)
         {
             _slots.Add(new WatchSlot { Resolve = resolve });
+            _cachedWatchSlots = _slots.ToArray();
         }
     }
 
@@ -204,6 +207,7 @@ internal sealed class HookHealthWatchdog : IDisposable
         lock (_slotsLock)
         {
             _maintenanceSlots.Add(new MaintenanceSlot { Resolve = resolve });
+            _cachedMaintenanceSlots = _maintenanceSlots.ToArray();
         }
     }
 
@@ -220,76 +224,117 @@ internal sealed class HookHealthWatchdog : IDisposable
                callbackSilentMs >= callbackSilentThresholdMs;
     }
 
-    private bool HasAnyActiveWatchOrMaintenanceTarget()
+    private void SnapshotActiveSlotTargets(
+        out WatchSlot[] watchSlots,
+        out MaintenanceSlot[] maintenanceSlots,
+        out bool anyWatchProbeWanted,
+        out bool anyMaintenanceWanted)
     {
-        lock (_slotsLock)
+        watchSlots = Volatile.Read(ref _cachedWatchSlots);
+        maintenanceSlots = Volatile.Read(ref _cachedMaintenanceSlots);
+        anyWatchProbeWanted = false;
+        anyMaintenanceWanted = false;
+
+        for (int i = 0; i < watchSlots.Length; i++)
         {
-            for (int i = 0; i < _slots.Count; i++)
+            try
             {
-                try
+                if (watchSlots[i].Resolve()?.HookProbeWanted == true)
                 {
-                    if (_slots[i].Resolve()?.HookProbeWanted == true)
-                    {
-                        return true;
-                    }
-                }
-                catch
-                {
-                    return true;
+                    anyWatchProbeWanted = true;
+                    break;
                 }
             }
-
-            for (int i = 0; i < _maintenanceSlots.Count; i++)
+            catch
             {
-                MaintenanceSlot slot = _maintenanceSlots[i];
-                try
-                {
-                    if (slot.Resolve()?.RegistrationMaintenanceWanted == true)
-                    {
-                        return true;
-                    }
-
-                    slot.AttemptInFlight = false;
-                }
-                catch
-                {
-                    return true;
-                }
+                anyWatchProbeWanted = true;
+                break;
             }
         }
 
-        return false;
+        for (int i = 0; i < maintenanceSlots.Length; i++)
+        {
+            MaintenanceSlot slot = maintenanceSlots[i];
+            try
+            {
+                if (slot.Resolve()?.RegistrationMaintenanceWanted == true)
+                {
+                    anyMaintenanceWanted = true;
+                }
+                else
+                {
+                    slot.AttemptInFlight = false;
+                }
+            }
+            catch
+            {
+                anyMaintenanceWanted = true;
+            }
+        }
     }
 
     internal Task RunCycleOnceAsync()
     {
-        if (!HasAnyActiveWatchOrMaintenanceTarget())
+        SnapshotActiveSlotTargets(
+            out WatchSlot[] watchSlots,
+            out MaintenanceSlot[] maintenanceSlots,
+            out bool anyWatchProbeWanted,
+            out bool anyMaintenanceWanted);
+        if (!anyWatchProbeWanted && !anyMaintenanceWanted)
         {
             return Task.CompletedTask;
         }
 
+        long nowTicks = Environment.TickCount64;
+        if (!anyWatchProbeWanted)
+        {
+            RunMaintenanceSlots(maintenanceSlots, nowTicks);
+            return Task.CompletedTask;
+        }
+
         bool inputKnown = Win32Helper.TryGetLastInputTickCount(out uint lastInputTick);
-        bool foregroundUipiBlocked = inputKnown && Win32Helper.IsForegroundHigherIntegrityThanCurrentProcess();
-        return RunCycleOnceAsync(inputKnown, lastInputTick, Environment.TickCount64, foregroundUipiBlocked);
+        bool? lazyForegroundUipiBlocked = null;
+        return RunCycleOnceCoreAsync(
+            watchSlots,
+            maintenanceSlots,
+            inputKnown,
+            lastInputTick,
+            nowTicks,
+            () => lazyForegroundUipiBlocked ??=
+                inputKnown &&
+                (Win32Helper.IsForegroundHigherIntegrityThanCurrentProcess() ||
+                 Win32Helper.IsFullscreenAppActive()));
     }
 
     /// <summary>
     /// One watchdog pass with an externally supplied clock/input snapshot so
     /// the decision logic can be exercised without real user input.
     /// </summary>
-    internal async Task RunCycleOnceAsync(
+    internal Task RunCycleOnceAsync(
         bool inputKnown,
         uint lastInputTick,
         long nowTicks,
         bool foregroundUipiBlocked = false)
     {
-        List<WatchSlot> slots;
-        List<MaintenanceSlot> maintenanceSlots;
-        lock (_slotsLock)
-        {
-            slots = new List<WatchSlot>(_slots);
-            maintenanceSlots = new List<MaintenanceSlot>(_maintenanceSlots);
-        }
+        WatchSlot[] watchSlots = Volatile.Read(ref _cachedWatchSlots);
+        MaintenanceSlot[] maintenanceSlots = Volatile.Read(ref _cachedMaintenanceSlots);
+        return RunCycleOnceCoreAsync(
+            watchSlots,
+            maintenanceSlots,
+            inputKnown,
+            lastInputTick,
+            nowTicks,
+            () => foregroundUipiBlocked);
+    }
+
+    private async Task RunCycleOnceCoreAsync(
+        WatchSlot[] slots,
+        MaintenanceSlot[] maintenanceSlots,
+        bool inputKnown,
+        uint lastInputTick,
+        long nowTicks,
+        Func<bool> isForegroundUipiBlocked)
+    {
 
         foreach (WatchSlot slot in slots)
         {
@@ -316,7 +361,7 @@ internal sealed class HookHealthWatchdog : IDisposable
 
             try
             {
-                await CheckTargetAsync(slot, target, inputKnown, lastInputTick, nowTicks, foregroundUipiBlocked)
+                await CheckTargetAsync(slot, target, inputKnown, lastInputTick, nowTicks, isForegroundUipiBlocked)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -334,7 +379,7 @@ internal sealed class HookHealthWatchdog : IDisposable
         bool inputKnown,
         uint lastInputTick,
         long nowTicks,
-        bool foregroundUipiBlocked = false)
+        Func<bool> isForegroundUipiBlocked)
     {
         if (!target.HookProbeWanted)
         {
@@ -353,14 +398,14 @@ internal sealed class HookHealthWatchdog : IDisposable
             dead = true;
         }
         else if (
-            foregroundUipiBlocked ||
             !inputKnown ||
             !IsDivergent(
                 lastInputTick,
                 target.LastHookCallbackTicks,
                 nowTicks,
                 _policy.RecentInputWindowMs,
-                _policy.CallbackSilentThresholdMs))
+                _policy.CallbackSilentThresholdMs) ||
+            isForegroundUipiBlocked())
         {
             return;
         }
@@ -427,7 +472,7 @@ internal sealed class HookHealthWatchdog : IDisposable
         }
     }
 
-    private void RunMaintenanceSlots(List<MaintenanceSlot> slots, long nowTicks)
+    private void RunMaintenanceSlots(MaintenanceSlot[] slots, long nowTicks)
     {
         foreach (MaintenanceSlot slot in slots)
         {
@@ -588,6 +633,23 @@ internal sealed class HookHealthWatchdog : IDisposable
         catch (Exception ex)
         {
             _log($"[HookWatchdog] Heartbeat of {target.MaintenanceName} failed: {ex.Message}");
+        }
+
+        // The heartbeat is the only periodic maintenance pass in the process, so it is where
+        // an idle UIAccess relay gets its retry. The relay's own state gates the attempt
+        // (support check, permanent-disable flag, a cooldown that doubles per failed start up
+        // to ten minutes, in-flight start); an active relay is left alone here because its
+        // rehook is driven by lifecycle recovery.
+        try
+        {
+            if (UIAccessRelayService.Current is { IsActive: false } idleRelay)
+            {
+                idleRelay.OnLifecycleRecoveryRequested();
+            }
+        }
+        catch (Exception ex)
+        {
+            _log($"[HookWatchdog] Relay recovery alongside {target.MaintenanceName} failed: {ex.Message}");
         }
     }
 

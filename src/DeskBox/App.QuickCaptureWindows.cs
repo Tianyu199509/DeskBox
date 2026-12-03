@@ -59,7 +59,116 @@ public partial class App
             clipboardPreviewImageResolver: clip =>
                 ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings)
                     ? EnsureClipboardHistoryService().ResolveThumbnailPath(clip)
-                    : null);
+                    : null,
+            clipboardProgressiveOcrTrigger: TriggerClipboardSearchOcrAsync);
+    }
+
+    private CancellationTokenSource? _globalSearchClipboardOcrCts;
+    private int _globalSearchClipboardOcrRunning;
+
+    internal void CancelGlobalSearchClipboardOcr()
+    {
+        if (Interlocked.Exchange(ref _globalSearchClipboardOcrCts, null) is { } cts)
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private static int CountPendingSearchOcrImages(IReadOnlyList<ClipboardHistoryItem> items)
+    {
+        int count = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (ClipboardHistoryService.IsEligibleForProgressiveSearchOcr(items[i]))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private Task TriggerClipboardSearchOcrAsync(CancellationToken unusedSearchToken)
+    {
+        _ = unusedSearchToken;
+        if (IsShuttingDown ||
+            !ClipboardOcrService.IsSupported ||
+            !ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (Volatile.Read(ref _globalSearchClipboardOcrRunning) == 1)
+        {
+            return Task.CompletedTask;
+        }
+
+        CancelGlobalSearchClipboardOcr();
+        var cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
+        _globalSearchClipboardOcrCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(350, token).ConfigureAwait(false);
+                if (IsShuttingDown ||
+                    token.IsCancellationRequested ||
+                    _searchPopupWindow is not { IsPopupVisible: true })
+                {
+                    return;
+                }
+
+                if (Interlocked.CompareExchange(ref _globalSearchClipboardOcrRunning, 1, 0) != 0)
+                {
+                    return;
+                }
+
+                try
+                {
+                    ClipboardHistoryService service = EnsureClipboardHistoryService();
+                    while (!IsShuttingDown &&
+                           !token.IsCancellationRequested &&
+                           _searchPopupWindow is { IsPopupVisible: true })
+                    {
+                        int beforePending = CountPendingSearchOcrImages(service.Items);
+                        if (beforePending == 0)
+                        {
+                            break;
+                        }
+
+                        _ = await service
+                            .ScanPendingImagesForSearchAsync(maxImages: 14, token)
+                            .ConfigureAwait(false);
+                        int afterPending = CountPendingSearchOcrImages(service.Items);
+                        if (afterPending == 0 || afterPending >= beforePending)
+                        {
+                            break;
+                        }
+                    }
+                }
+                finally
+                {
+                    Volatile.Write(ref _globalSearchClipboardOcrRunning, 0);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                _ = Interlocked.CompareExchange(ref _globalSearchClipboardOcrCts, null, cts);
+                cts.Dispose();
+            }
+        });
+
+        return Task.CompletedTask;
     }
 
     private async Task<IReadOnlyList<ClipboardHistoryItem>> GetClipboardItemsForSearchAsync(

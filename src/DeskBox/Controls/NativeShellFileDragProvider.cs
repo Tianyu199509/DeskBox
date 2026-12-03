@@ -114,10 +114,7 @@ internal static partial class NativeShellFileDragProvider
         IReadOnlyList<string> sourcePaths,
         Func<string, bool>? pathExists = null)
     {
-        pathExists ??= static path =>
-            DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(path) ||
-            File.Exists(path) ||
-            Directory.Exists(path);
+        pathExists ??= FileItemDragPackage.ExistsFileOrDirectoryCached;
         if (sourcePaths.Count == 0)
         {
             return false;
@@ -167,7 +164,7 @@ internal static partial class NativeShellFileDragProvider
         IReadOnlyList<string> sourcePaths,
         Func<string, bool>? fileExists = null)
     {
-        fileExists ??= File.Exists;
+        fileExists ??= FileItemDragPackage.ExistsFileCached;
         return sourcePaths.Count > 0 &&
                sourcePaths.All(path =>
                    !string.IsNullOrWhiteSpace(path) &&

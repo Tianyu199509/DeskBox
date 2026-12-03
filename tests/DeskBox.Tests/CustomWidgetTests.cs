@@ -28,7 +28,8 @@ public sealed class CustomWidgetTests
         Assert.Equal(14, CustomWidgetTemplates.BuiltInTemplateIds.Count);
         CustomWidgetTemplateBundle bundle = CustomWidgetTemplates.GetTemplateBundle(templateId);
         Assert.DoesNotContain("\"i18n\"", bundle.ManifestJson, StringComparison.Ordinal);
-        Assert.Equal(13, bundle.Locales.Locales.Count);
+        Assert.NotNull(bundle.Locales);
+        Assert.Equal(14, bundle.Locales!.Locales.Count);
         Assert.NotNull(bundle.Locales.Meta);
 
         CustomWidgetManifest rawManifest = CustomWidgetManifestParser.Parse(bundle.ManifestJson).Manifest!;
@@ -42,7 +43,7 @@ public sealed class CustomWidgetTests
         Assert.True(result.IsValid, string.Join("; ", result.Diagnostics.Select(d => $"{d.Path}: {d.Message}")));
         Assert.Empty(result.Diagnostics);
         Assert.NotNull(result.Manifest);
-        Assert.Equal(13, result.Manifest!.I18n.Count);
+        Assert.Equal(14, result.Manifest!.I18n.Count);
         Assert.Equal(1, result.Manifest.SchemaVersion);
         Assert.NotEmpty(result.Manifest.Name);
         Assert.NotNull(result.Manifest.Capsule);
@@ -509,7 +510,7 @@ public sealed class CustomWidgetTests
         Assert.Equal("deskbox.sys-pulse", manifest.Id);
         Assert.Equal("${$i18n.widgetName}", manifest.Name);
         Assert.Equal("系统监控", manifest.ResolveLocalizedName("zh-CN"));
-        Assert.Equal("1.0.0", manifest.Version);
+        Assert.Equal("1.0.1", manifest.Version);
         Assert.Equal("📊", manifest.Icon);
         Assert.Contains(manifest.Settings, s => s.Key == "modules" && s.Type == "moduleList");
         Assert.Contains(manifest.Settings, s => s.Key == "chartBackdrop" && s.DefaultValue == "grid");
@@ -575,7 +576,7 @@ public sealed class CustomWidgetTests
             await File.WriteAllTextAsync(store.ManifestPath, legacyV1);
 
             string loaded = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
-            Assert.Contains("\"version\": \"1.0.0\"", loaded, StringComparison.Ordinal);
+            Assert.Contains("\"version\": \"1.0.1\"", loaded, StringComparison.Ordinal);
             Assert.Contains("\"name\": \"${$i18n.widgetName}\"", loaded, StringComparison.Ordinal);
         }
         finally
@@ -1016,6 +1017,12 @@ public sealed class CustomWidgetTests
         Assert.Equal("TWD", CustomWidgetManifestParser.Parse(
             CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.AiPulseTemplateId, "zh-TW").ManifestJson)
             .Manifest!.Settings.Single(s => s.Key == "walletCurrency").DefaultValue);
+        Assert.Equal("TRY", CustomWidgetManifestParser.Parse(
+            CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.AiPulseTemplateId, "tr-TR").ManifestJson)
+            .Manifest!.Settings.Single(s => s.Key == "walletCurrency").DefaultValue);
+        Assert.Equal("₺", CustomWidgetAiMonitorEngine.GetCurrencySymbol("TRY"));
+        Assert.Equal("TRY", CustomWidgetAiMonitorEngine.NormalizeWalletCurrencyCodeOrNull("try"));
+        Assert.True(CustomWidgetAiMonitorEngine.ConvertCurrencyAmount(10, "USD", "TRY") > 10);
 
         // Wallet optimal-balance scaling fixes DeepSeek ¥1.55 showing 100% bar
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1064,7 +1071,7 @@ public sealed class CustomWidgetTests
                 runOnInitDryRun: true);
             Assert.Empty(compiled.HardDiagnostics);
             Assert.Empty(compiled.ActionableSoftDiagnostics);
-            Assert.Equal(13, rawBundle.Locales!.Locales.Count);
+            Assert.Equal(14, rawBundle.Locales!.Locales.Count);
         }
     }
 
@@ -1310,8 +1317,10 @@ public sealed class CustomWidgetTests
 
             Assert.Equal(freshClaudeSnap.PrimaryWindow!.UsedPercent, tailedClaudeSnap.PrimaryWindow!.UsedPercent, precision: 4);
             Assert.Equal(freshClaudeSnap.SecondaryWindow!.UsedPercent, tailedClaudeSnap.SecondaryWindow!.UsedPercent, precision: 4);
+            Assert.NotNull(freshCodexSnap.PrimaryWindow);
+            Assert.NotNull(tailedCodexSnap.PrimaryWindow);
             Assert.Equal(58.0, tailedCodexSnap.PrimaryWindow!.RemainingPercent);
-            Assert.Equal(freshCodexSnap.PrimaryWindow.RemainingPercent, tailedCodexSnap.PrimaryWindow.RemainingPercent);
+            Assert.Equal(freshCodexSnap.PrimaryWindow!.RemainingPercent, tailedCodexSnap.PrimaryWindow.RemainingPercent);
 
             CustomWidgetAiLocalSummary tailedSummary = CustomWidgetAiMonitorEngine.BuildLocalSummary(
                 claudeCache.Values,

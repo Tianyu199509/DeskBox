@@ -411,7 +411,8 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
             return -1;
         }
 
-        return DisplayText.IndexOf(_searchText, StringComparison.CurrentCultureIgnoreCase);
+        return SettingsSearchMatcher.FoldTurkishI(DisplayText)
+            .IndexOf(SettingsSearchMatcher.FoldTurkishI(_searchText), StringComparison.OrdinalIgnoreCase);
     }
 
     private string CreateDisplayText()
@@ -435,9 +436,403 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
         }
 
         string displayText = ContentFormat == TextContentFormat.Markdown
-            ? s_markdownService.ToPlainText(source)
+            ? StripMarkdownForPreview(source)
             : source;
         return isTruncated ? $"{displayText}…" : displayText;
+    }
+
+    internal static string StripMarkdownForPreview(string? markdown)
+    {
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return string.Empty;
+        }
+
+        string source = markdown.Contains('\0', StringComparison.Ordinal)
+            ? markdown.Replace("\0", string.Empty, StringComparison.Ordinal)
+            : markdown;
+        var sb = new System.Text.StringBuilder(source.Length);
+        bool inFence = false;
+        char fenceChar = '\0';
+        int lineStart = 0;
+
+        while (lineStart <= source.Length)
+        {
+            int lineEnd = source.IndexOf('\n', lineStart);
+            ReadOnlySpan<char> rawLine = lineEnd >= 0
+                ? source.AsSpan(lineStart, lineEnd - lineStart)
+                : source.AsSpan(lineStart);
+            if (!rawLine.IsEmpty && rawLine[^1] == '\r')
+            {
+                rawLine = rawLine[..^1];
+            }
+
+            ReadOnlySpan<char> trimmedStart = rawLine.TrimStart();
+            if (trimmedStart.Length >= 3 &&
+                ((trimmedStart[0] == '`' && trimmedStart[1] == '`' && trimmedStart[2] == '`') ||
+                 (trimmedStart[0] == '~' && trimmedStart[1] == '~' && trimmedStart[2] == '~')))
+            {
+                if (!inFence)
+                {
+                    inFence = true;
+                    fenceChar = trimmedStart[0];
+                }
+                else if (trimmedStart[0] == fenceChar)
+                {
+                    inFence = false;
+                }
+            }
+            else if (inFence)
+            {
+                AppendCollapsedHorizontalWhitespace(sb, rawLine);
+                AppendSingleNewline(sb);
+            }
+            else if (!trimmedStart.IsEmpty)
+            {
+                ReadOnlySpan<char> content = StripMarkdownLinePrefix(trimmedStart, out string? prefixToken);
+                if (prefixToken is not null)
+                {
+                    sb.Append(prefixToken);
+                }
+
+                AppendMarkdownInlinePlainText(sb, content);
+                AppendSingleNewline(sb);
+            }
+
+            if (lineEnd < 0)
+            {
+                break;
+            }
+
+            lineStart = lineEnd + 1;
+        }
+
+        string result = sb.ToString();
+        if (result.Contains('&', StringComparison.Ordinal))
+        {
+            result = System.Net.WebUtility.HtmlDecode(result);
+        }
+
+        return CollapsePreviewWhitespace(result);
+    }
+
+    private static ReadOnlySpan<char> StripMarkdownLinePrefix(
+        ReadOnlySpan<char> line,
+        out string? prefixToken)
+    {
+        prefixToken = null;
+        while (!line.IsEmpty && line[0] == '>')
+        {
+            line = line[1..].TrimStart();
+        }
+
+        int hashes = 0;
+        while (hashes < line.Length && hashes < 6 && line[hashes] == '#')
+        {
+            hashes++;
+        }
+
+        if (hashes > 0 && hashes < line.Length && char.IsWhiteSpace(line[hashes]))
+        {
+            return line[(hashes + 1)..].TrimStart();
+        }
+
+        bool strippedListMarker = false;
+        if (line.Length >= 2 &&
+            (line[0] is '-' or '*' or '+') &&
+            char.IsWhiteSpace(line[1]))
+        {
+            line = line[2..].TrimStart();
+            strippedListMarker = true;
+        }
+        else
+        {
+            int digits = 0;
+            while (digits < line.Length && char.IsAsciiDigit(line[digits]))
+            {
+                digits++;
+            }
+
+            if (digits > 0 &&
+                digits + 1 < line.Length &&
+                line[digits] is '.' or ')' &&
+                char.IsWhiteSpace(line[digits + 1]))
+            {
+                line = line[(digits + 2)..].TrimStart();
+                strippedListMarker = true;
+            }
+        }
+
+        if (strippedListMarker &&
+            line.Length >= 3 &&
+            line[0] == '[' &&
+            line[2] == ']' &&
+            (line.Length == 3 || char.IsWhiteSpace(line[3])))
+        {
+            char mark = line[1];
+            if (mark is ' ' or 'x' or 'X')
+            {
+                prefixToken = mark is 'x' or 'X' ? "\u2611 " : "\u2610 ";
+                return line.Length > 3 ? line[4..].TrimStart() : ReadOnlySpan<char>.Empty;
+            }
+        }
+
+        return line;
+    }
+
+    private static void AppendMarkdownInlinePlainText(
+        System.Text.StringBuilder sb,
+        ReadOnlySpan<char> span)
+    {
+        int i = 0;
+        while (i < span.Length)
+        {
+            char c = span[i];
+            if (c == '\\' && i + 1 < span.Length && char.IsPunctuation(span[i + 1]))
+            {
+                sb.Append(span[i + 1]);
+                i += 2;
+                continue;
+            }
+
+            if (c == '`')
+            {
+                int ticks = 1;
+                while (i + ticks < span.Length && span[i + ticks] == '`')
+                {
+                    ticks++;
+                }
+
+                int close = FindMatchingBackticks(span, i + ticks, ticks);
+                if (close >= 0)
+                {
+                    sb.Append(span.Slice(i + ticks, close - (i + ticks)));
+                    i = close + ticks;
+                    continue;
+                }
+            }
+
+            if (c == '!' && i + 1 < span.Length && span[i + 1] == '[' &&
+                TryReadMarkdownBracketLink(span, i + 1, out ReadOnlySpan<char> alt, out int afterImg))
+            {
+                AppendMarkdownInlinePlainText(sb, alt);
+                i = afterImg;
+                continue;
+            }
+
+            if (c == '[' &&
+                TryReadMarkdownBracketLink(span, i, out ReadOnlySpan<char> label, out int afterLink))
+            {
+                AppendMarkdownInlinePlainText(sb, label);
+                i = afterLink;
+                continue;
+            }
+
+            if (c is '*' or '_' or '~')
+            {
+                int run = 1;
+                while (i + run < span.Length && span[i + run] == c)
+                {
+                    run++;
+                }
+
+                if (c != '~' || run == 2)
+                {
+                    i += run;
+                    continue;
+                }
+            }
+
+            if (c == '|')
+            {
+                sb.Append(' ');
+                i++;
+                continue;
+            }
+
+            sb.Append(c);
+            i++;
+        }
+    }
+
+    private static int FindMatchingBackticks(ReadOnlySpan<char> span, int start, int ticks)
+    {
+        for (int idx = start; idx <= span.Length - ticks; idx++)
+        {
+            if (span[idx] != '`')
+            {
+                continue;
+            }
+
+            int count = 1;
+            while (idx + count < span.Length && span[idx + count] == '`')
+            {
+                count++;
+            }
+
+            if (count == ticks)
+            {
+                return idx;
+            }
+
+            idx += count - 1;
+        }
+
+        return -1;
+    }
+
+    private static bool TryReadMarkdownBracketLink(
+        ReadOnlySpan<char> span,
+        int openBracketIndex,
+        out ReadOnlySpan<char> label,
+        out int nextIndex)
+    {
+        label = default;
+        nextIndex = openBracketIndex;
+        int depth = 1;
+        int closeBracket = -1;
+        for (int i = openBracketIndex + 1; i < span.Length; i++)
+        {
+            if (span[i] == '\\' && i + 1 < span.Length)
+            {
+                i++;
+                continue;
+            }
+
+            if (span[i] == '[')
+            {
+                depth++;
+            }
+            else if (span[i] == ']' && --depth == 0)
+            {
+                closeBracket = i;
+                break;
+            }
+        }
+
+        if (closeBracket < 0 || closeBracket + 1 >= span.Length || span[closeBracket + 1] != '(')
+        {
+            return false;
+        }
+
+        int parenDepth = 1;
+        for (int j = closeBracket + 2; j < span.Length; j++)
+        {
+            if (span[j] == '\\' && j + 1 < span.Length)
+            {
+                j++;
+                continue;
+            }
+
+            if (span[j] == '(')
+            {
+                parenDepth++;
+            }
+            else if (span[j] == ')' && --parenDepth == 0)
+            {
+                label = span.Slice(openBracketIndex + 1, closeBracket - openBracketIndex - 1);
+                nextIndex = j + 1;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AppendCollapsedHorizontalWhitespace(
+        System.Text.StringBuilder sb,
+        ReadOnlySpan<char> span)
+    {
+        bool prevSpace = false;
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (char.IsWhiteSpace(c))
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+                prevSpace = false;
+            }
+        }
+    }
+
+    private static void AppendSingleNewline(System.Text.StringBuilder sb)
+    {
+        while (sb.Length > 0 && sb[^1] == ' ')
+        {
+            sb.Length--;
+        }
+
+        if (sb.Length > 0 && sb[^1] != '\n')
+        {
+            sb.Append('\n');
+        }
+    }
+
+    private static string CollapsePreviewWhitespace(string text)
+    {
+        if (text.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new System.Text.StringBuilder(text.Length);
+        bool prevSpace = false;
+        bool prevNewline = true;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\r')
+            {
+                continue;
+            }
+
+            if (c == '\n')
+            {
+                while (sb.Length > 0 && sb[^1] == ' ')
+                {
+                    sb.Length--;
+                }
+
+                if (!prevNewline && sb.Length > 0)
+                {
+                    sb.Append('\n');
+                    prevNewline = true;
+                }
+
+                prevSpace = false;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c))
+            {
+                if (!prevSpace && !prevNewline)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+
+                continue;
+            }
+
+            sb.Append(c);
+            prevSpace = false;
+            prevNewline = false;
+        }
+
+        while (sb.Length > 0 && (sb[^1] == ' ' || sb[^1] == '\n'))
+        {
+            sb.Length--;
+        }
+
+        return sb.ToString();
     }
 
     public void ReleaseAttachmentThumbnails()

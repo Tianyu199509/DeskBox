@@ -27,6 +27,7 @@ public sealed class SearchEngineService : IDisposable
     private readonly Func<CancellationToken, Task<IReadOnlyList<ClipboardHistoryItem>>>? _clipboardItemsProvider;
     private readonly Func<string, double>? _frecencyBoostProvider;
     private readonly Func<ClipboardHistoryItem, string?>? _clipboardPreviewImageResolver;
+    private readonly Func<CancellationToken, Task>? _clipboardProgressiveOcrTrigger;
     private readonly string? _customWidgetsRootDataDirectory;
     private readonly object _deskBoxContentRefreshLock = new();
     private readonly object _settingsCatalogLock = new();
@@ -52,7 +53,8 @@ public sealed class SearchEngineService : IDisposable
         Func<CancellationToken, Task<IReadOnlyList<ClipboardHistoryItem>>>? clipboardItemsProvider = null,
         Func<string, double>? frecencyBoostProvider = null,
         Func<ClipboardHistoryItem, string?>? clipboardPreviewImageResolver = null,
-        string? customWidgetsRootDataDirectory = null)
+        string? customWidgetsRootDataDirectory = null,
+        Func<CancellationToken, Task>? clipboardProgressiveOcrTrigger = null)
     {
         _settingsService = settingsService;
         _localizationService = localizationService;
@@ -61,6 +63,7 @@ public sealed class SearchEngineService : IDisposable
         _clipboardItemsProvider = clipboardItemsProvider;
         _frecencyBoostProvider = frecencyBoostProvider;
         _clipboardPreviewImageResolver = clipboardPreviewImageResolver;
+        _clipboardProgressiveOcrTrigger = clipboardProgressiveOcrTrigger;
         _customWidgetsRootDataDirectory = customWidgetsRootDataDirectory;
         _quickCaptureService.Changed += OnQuickCaptureChanged;
         _localizationService.LanguageChanged += OnLanguageChanged;
@@ -73,6 +76,33 @@ public sealed class SearchEngineService : IDisposable
     public EverythingSearchService EverythingProvider => _everythingSearchService;
 
     public event Action? ResultsChanged;
+
+    internal static void NotifyClipboardOcrUpdated()
+    {
+        SearchEngineService[] snapshot;
+        lock (s_activeInstancesLock)
+        {
+            var alive = new List<SearchEngineService>(s_activeInstances.Count);
+            for (int i = s_activeInstances.Count - 1; i >= 0; i--)
+            {
+                if (s_activeInstances[i].TryGetTarget(out SearchEngineService? instance) && !instance._isDisposed)
+                {
+                    alive.Add(instance);
+                }
+                else
+                {
+                    s_activeInstances.RemoveAt(i);
+                }
+            }
+
+            snapshot = alive.ToArray();
+        }
+
+        foreach (SearchEngineService service in snapshot)
+        {
+            service.ResultsChanged?.Invoke();
+        }
+    }
 
     private void OnQuickCaptureChanged() => Interlocked.Exchange(ref _deskBoxContentDirty, 1);
 
@@ -1041,6 +1071,22 @@ public sealed class SearchEngineService : IDisposable
                 await _clipboardItemsProvider(cancellationToken).ConfigureAwait(false);
             if (clipItems.Count > 0)
             {
+                if ((parsed.Scope == SearchInlineScope.Clipboard ||
+                     (parsed.Scope == SearchInlineScope.None &&
+                      searchSlice.SearchIncludeClipboard &&
+                      parsed.EffectiveQuery.Trim().Length >= 2)) &&
+                    !string.IsNullOrWhiteSpace(parsed.EffectiveQuery) &&
+                    ClipboardOcrService.IsSupported &&
+                    _clipboardProgressiveOcrTrigger is not null &&
+                    clipItems.Any(static item =>
+                        !item.IsSensitive &&
+                        !item.OcrAttempted &&
+                        string.IsNullOrWhiteSpace(item.OcrText) &&
+                        (item.Kind == ClipboardItemKind.Image || ClipboardClassifier.IsSinglePreviewableImageFile(item))))
+                {
+                    _ = _clipboardProgressiveOcrTrigger(cancellationToken);
+                }
+
                 combined.AddRange(SearchClipboardItems(clipItems, parsed, cancellationToken));
             }
         }
@@ -1239,21 +1285,30 @@ public sealed class SearchEngineService : IDisposable
             return false;
         }
 
-        ReadOnlySpan<char> querySpan = query.AsSpan();
-        ReadOnlySpan<char> primary = (clip.TextContent ?? clip.Summary ?? string.Empty).AsSpan();
+        string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
+        ReadOnlySpan<char> querySpan = foldedQuery.AsSpan();
+        ReadOnlySpan<char> primary = SettingsSearchMatcher.FoldTurkishI(clip.TextContent ?? clip.Summary ?? string.Empty).AsSpan();
         if (!primary.IsEmpty && primary.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        ReadOnlySpan<char> urlTitle = (clip.UrlTitle ?? string.Empty).AsSpan();
+        ReadOnlySpan<char> urlTitle = SettingsSearchMatcher.FoldTurkishI(clip.UrlTitle ?? string.Empty).AsSpan();
         if (!urlTitle.IsEmpty && urlTitle.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        ReadOnlySpan<char> note = (clip.Note ?? string.Empty).AsSpan();
+        ReadOnlySpan<char> note = SettingsSearchMatcher.FoldTurkishI(clip.Note ?? string.Empty).AsSpan();
         if (!note.IsEmpty && note.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        ReadOnlySpan<char> ocrText = !clip.IsSensitive && !string.IsNullOrEmpty(clip.OcrText)
+            ? SettingsSearchMatcher.FoldTurkishI(clip.OcrText).AsSpan()
+            : ReadOnlySpan<char>.Empty;
+        if (!ocrText.IsEmpty && ocrText.Contains(querySpan, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -1266,7 +1321,8 @@ public sealed class SearchEngineService : IDisposable
         // Preserve cross-field space-separated matching without concatenating large TextContent onto LOH.
         int windowLen = Math.Max(1, querySpan.Length - 1);
         ReadOnlySpan<char> primaryTail = primary.Length > windowLen ? primary[^windowLen..] : primary;
-        int joinLen = primaryTail.Length + 1 + urlTitle.Length + 1 + note.Length;
+        ReadOnlySpan<char> ocrTail = ocrText.Length > windowLen ? ocrText[^windowLen..] : ocrText;
+        int joinLen = primaryTail.Length + 1 + urlTitle.Length + 1 + note.Length + (ocrTail.IsEmpty ? 0 : 1 + ocrTail.Length);
         if (joinLen <= 512)
         {
             Span<char> joinBuf = stackalloc char[joinLen];
@@ -1278,10 +1334,16 @@ public sealed class SearchEngineService : IDisposable
             pos += urlTitle.Length;
             joinBuf[pos++] = ' ';
             note.CopyTo(joinBuf[pos..]);
+            pos += note.Length;
+            if (!ocrTail.IsEmpty)
+            {
+                joinBuf[pos++] = ' ';
+                ocrTail.CopyTo(joinBuf[pos..]);
+            }
             return joinBuf.Contains(querySpan, StringComparison.OrdinalIgnoreCase);
         }
 
-        int totalLen = primaryTail.Length + 1 + urlTitle.Length + 1 + note.Length;
+        int totalLen = joinLen;
         char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(totalLen);
         try
         {
@@ -1294,6 +1356,12 @@ public sealed class SearchEngineService : IDisposable
             pos += urlTitle.Length;
             joinSpan[pos++] = ' ';
             note.CopyTo(joinSpan[pos..]);
+            pos += note.Length;
+            if (!ocrTail.IsEmpty)
+            {
+                joinSpan[pos++] = ' ';
+                ocrTail.CopyTo(joinSpan[pos..]);
+            }
             return joinSpan.Contains(querySpan, StringComparison.OrdinalIgnoreCase);
         }
         finally
@@ -2147,9 +2215,10 @@ public sealed class SearchEngineService : IDisposable
             }
             else
             {
-                bool titleMatches = document.Title.Contains(query, StringComparison.OrdinalIgnoreCase);
-                bool bodyMatches = document.BodyText?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
-                bool auxiliaryMatches = document.AuxiliaryText?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+                string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
+                bool titleMatches = SettingsSearchMatcher.FoldTurkishI(document.Title).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase);
+                bool bodyMatches = document.BodyText is not null && SettingsSearchMatcher.FoldTurkishI(document.BodyText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase);
+                bool auxiliaryMatches = document.AuxiliaryText is not null && SettingsSearchMatcher.FoldTurkishI(document.AuxiliaryText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase);
 
                 score = 1;
                 if (titleMatches)
@@ -2375,10 +2444,13 @@ public sealed class SearchEngineService : IDisposable
             }
 
             int matchScore = SettingsSearchMatcher.GetScore(effectiveQuery, name, string.Empty, id);
-            if (name.Contains(effectiveQuery, StringComparison.OrdinalIgnoreCase) ||
+            bool nameMatches = SettingsSearchMatcher.FoldTurkishI(name).Contains(
+                SettingsSearchMatcher.FoldTurkishI(effectiveQuery),
+                StringComparison.OrdinalIgnoreCase);
+            if (nameMatches ||
                 matchScore != SettingsSearchMatcher.NoMatch)
             {
-                double baseScore = name.Contains(effectiveQuery, StringComparison.OrdinalIgnoreCase)
+                double baseScore = nameMatches
                     ? ComputeTextRelevance(name, effectiveQuery) + 8
                     : SettingsSearchMatcher.ConvertMatchScoreToSearchRelevance(matchScore) + 4;
                 results.Add(new SearchResultItem
@@ -2597,17 +2669,19 @@ public sealed class SearchEngineService : IDisposable
 
     private static double ComputeTextRelevance(string text, string query)
     {
-        if (text.Equals(query, StringComparison.OrdinalIgnoreCase))
+        string foldedText = SettingsSearchMatcher.FoldTurkishI(text);
+        string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
+        if (foldedText.Equals(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return 100;
         }
 
-        if (text.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+        if (foldedText.StartsWith(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return 80;
         }
 
-        if (text.Contains(query, StringComparison.OrdinalIgnoreCase))
+        if (foldedText.Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return 50;
         }

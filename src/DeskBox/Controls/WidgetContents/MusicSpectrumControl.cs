@@ -42,6 +42,8 @@ public enum MusicSpectrumMode
 public sealed partial class MusicSpectrumControl : Grid
 {
     private const int FrameIntervalMs = 32; // ~31 fps smooth updates
+    private const int SilenceProbeIntervalMs = 250;
+    internal const float SustainedSilenceSleepSeconds = 2.5f;
     internal const int MaxSupportedBars = 160;
     private const int LedRowCount = 5;
     internal const int DefaultSilkAnchorCount = 15; // 14 cubic Bezier segments at baseline width
@@ -105,6 +107,7 @@ public sealed partial class MusicSpectrumControl : Grid
     private double _progressRatio;
     private int _lastPlayheadIndex = -2;
     private double _silkPhase;
+    private float _silkShimmerWeight;
 
     private LinearGradientBrush? _barFillBrush;
     private SolidColorBrush? _capFillBrush;
@@ -121,7 +124,10 @@ public sealed partial class MusicSpectrumControl : Grid
     private long _visibilityCallbackToken;
     private bool _visibilityCallbackRegistered;
     private long _lastTickTimestamp;
+    private float _matchedSilenceSeconds;
+    private bool _isSilenceSleeping;
     private bool _shouldAnimate;
+    private bool _enableLiveAudioCapture;
     private bool _isBuilt;
     private bool _isDisposed;
 
@@ -336,11 +342,20 @@ public sealed partial class MusicSpectrumControl : Grid
         }
     }
 
+    internal static bool ShouldAcquireCapture(
+        bool isDisposed,
+        bool isLoaded,
+        bool isVisible,
+        bool shouldAnimate,
+        bool enableLiveAudioCapture = true) =>
+        !isDisposed && isLoaded && isVisible && shouldAnimate && enableLiveAudioCapture;
+
     public void SetPlaybackState(
         bool shouldAnimate,
         string? sourceAppUserModelId,
         string? sourceDisplayName,
-        bool immediate = false)
+        bool immediate = false,
+        bool enableLiveAudioCapture = false)
     {
         if (_isDisposed)
         {
@@ -348,24 +363,42 @@ public sealed partial class MusicSpectrumControl : Grid
         }
 
         _shouldAnimate = shouldAnimate;
+        _enableLiveAudioCapture = enableLiveAudioCapture;
         _sourceAppUserModelId = sourceAppUserModelId;
         _sourceDisplayName = sourceDisplayName;
+        _matchedSilenceSeconds = 0.0f;
+        _isSilenceSleeping = false;
+        SetFrameTimerInterval(FrameIntervalMs);
 
-        if (shouldAnimate)
+        bool canAnimate = !_isDisposed && IsLoaded && Visibility == Visibility.Visible && shouldAnimate;
+        bool canCapture = ShouldAcquireCapture(
+            _isDisposed,
+            IsLoaded,
+            Visibility == Visibility.Visible,
+            shouldAnimate,
+            enableLiveAudioCapture);
+        if (canAnimate)
         {
             EnsureVisualTreeInitialized();
-            if (_captureSubscription is null)
+            if (canCapture)
             {
-                _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
-                    sourceAppUserModelId,
-                    sourceDisplayName);
+                if (_captureSubscription is null)
+                {
+                    _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
+                        sourceAppUserModelId,
+                        sourceDisplayName);
+                }
+                else
+                {
+                    MusicSpectrumService.Shared.UpdateSubscriptionSource(
+                        _captureSubscription,
+                        sourceAppUserModelId,
+                        sourceDisplayName);
+                }
             }
             else
             {
-                MusicSpectrumService.Shared.UpdateSubscriptionSource(
-                    _captureSubscription,
-                    sourceAppUserModelId,
-                    sourceDisplayName);
+                ReleaseCaptureSubscription();
             }
 
             StartFrameTimer();
@@ -373,7 +406,10 @@ public sealed partial class MusicSpectrumControl : Grid
         }
 
         ReleaseCaptureSubscription();
-        _fft.Reset();
+        if (!shouldAnimate)
+        {
+            _fft.Reset();
+        }
 
         if (!_isBuilt)
         {
@@ -381,10 +417,13 @@ public sealed partial class MusicSpectrumControl : Grid
             return;
         }
 
-        if (immediate || !IsLoaded)
+        if (immediate || !IsLoaded || Visibility != Visibility.Visible)
         {
             StopFrameTimer();
-            SnapToIdle();
+            if (!shouldAnimate)
+            {
+                SnapToIdle();
+            }
         }
     }
 
@@ -422,14 +461,39 @@ public sealed partial class MusicSpectrumControl : Grid
 
     private void OnVisibilityChanged(DependencyObject sender, DependencyProperty dp)
     {
-        if (_isDisposed || Visibility != Visibility.Visible)
+        if (_isDisposed)
         {
+            return;
+        }
+
+        if (Visibility != Visibility.Visible)
+        {
+            ReleaseCaptureSubscription();
+            StopFrameTimer();
             return;
         }
 
         EnsureVisualTreeInitialized();
         SyncBrushes();
-        if (!_shouldAnimate)
+        if (!_isDisposed && IsLoaded && _shouldAnimate)
+        {
+            if (ShouldAcquireCapture(_isDisposed, IsLoaded, isVisible: true, _shouldAnimate, _enableLiveAudioCapture))
+            {
+                if (_captureSubscription is null)
+                {
+                    _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
+                        _sourceAppUserModelId,
+                        _sourceDisplayName);
+                }
+            }
+            else
+            {
+                ReleaseCaptureSubscription();
+            }
+
+            StartFrameTimer();
+        }
+        else if (!_shouldAnimate)
         {
             SnapToIdle();
         }
@@ -448,13 +512,20 @@ public sealed partial class MusicSpectrumControl : Grid
             SyncBrushes();
         }
 
-        if (_shouldAnimate)
+        if (!_isDisposed && IsLoaded && Visibility == Visibility.Visible && _shouldAnimate)
         {
-            if (_captureSubscription is null)
+            if (ShouldAcquireCapture(_isDisposed, IsLoaded, Visibility == Visibility.Visible, _shouldAnimate, _enableLiveAudioCapture))
             {
-                _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
-                    _sourceAppUserModelId,
-                    _sourceDisplayName);
+                if (_captureSubscription is null)
+                {
+                    _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
+                        _sourceAppUserModelId,
+                        _sourceDisplayName);
+                }
+            }
+            else
+            {
+                ReleaseCaptureSubscription();
             }
 
             StartFrameTimer();
@@ -1281,6 +1352,15 @@ public sealed partial class MusicSpectrumControl : Grid
         }
     }
 
+    private void SetFrameTimerInterval(int intervalMs)
+    {
+        if (_frameTimer is not null &&
+            Math.Abs(_frameTimer.Interval.TotalMilliseconds - intervalMs) > 0.5)
+        {
+            _frameTimer.Interval = TimeSpan.FromMilliseconds(intervalMs);
+        }
+    }
+
     private void StopFrameTimer()
     {
         if (_frameTimer is { IsRunning: true })
@@ -1329,10 +1409,59 @@ public sealed partial class MusicSpectrumControl : Grid
 
         if (_shouldAnimate)
         {
+            if (!_enableLiveAudioCapture)
+            {
+                _matchedSilenceSeconds = 0.0f;
+                if (_isSilenceSleeping)
+                {
+                    _isSilenceSleeping = false;
+                    SetFrameTimerInterval(FrameIntervalMs);
+                }
+
+                _fft.ComputeBands(
+                    ReadOnlySpan<float>.Empty,
+                    48000,
+                    isPlaying: true,
+                    captureAvailable: false,
+                    deltaTimeSeconds: dt,
+                    outputBands24: _bands24);
+
+                TickActiveFrame(dt);
+                return;
+            }
+
             _ = MusicSpectrumService.Shared.ReadLatestSamples(
                 _pcmScratch,
                 out int sampleRate,
                 out bool captureAvailable);
+
+            if (captureAvailable && MusicSpectrumService.Shared.IsMatchedSessionSilent)
+            {
+                _matchedSilenceSeconds = Math.Min(10.0f, _matchedSilenceSeconds + dt);
+                if (_matchedSilenceSeconds >= SustainedSilenceSleepSeconds)
+                {
+                    if (!_isSilenceSleeping)
+                    {
+                        if (TickSettlingFrame(dt))
+                        {
+                            SnapToIdle();
+                            _isSilenceSleeping = true;
+                            SetFrameTimerInterval(SilenceProbeIntervalMs);
+                        }
+                    }
+
+                    return;
+                }
+            }
+            else
+            {
+                _matchedSilenceSeconds = 0.0f;
+                if (_isSilenceSleeping)
+                {
+                    _isSilenceSleeping = false;
+                    SetFrameTimerInterval(FrameIntervalMs);
+                }
+            }
 
             _fft.ComputeBands(
                 _pcmScratch,
@@ -1391,9 +1520,31 @@ public sealed partial class MusicSpectrumControl : Grid
 
         if (_mode == MusicSpectrumMode.AuroraSilk)
         {
-            _silkPhase += dt * 2.6;
+            bool hasSignal = false;
+            for (int i = 0; i < count; i++)
+            {
+                if (targetSlice[i] >= 0.002f)
+                {
+                    hasSignal = true;
+                    break;
+                }
+            }
+
             float backAttack = 1.0f - MathF.Exp(-dt * 14.0f);
             float backRelease = 1.0f - MathF.Exp(-dt * 5.0f);
+            if (hasSignal)
+            {
+                _silkPhase += dt * 2.6;
+                _silkShimmerWeight += (1.0f - _silkShimmerWeight) * backAttack;
+            }
+            else
+            {
+                _silkShimmerWeight += (0.0f - _silkShimmerWeight) * backRelease;
+                if (_silkShimmerWeight < 0.002f)
+                {
+                    _silkShimmerWeight = 0.0f;
+                }
+            }
 
             for (int i = 0; i < count; i++)
             {
@@ -1403,7 +1554,9 @@ public sealed partial class MusicSpectrumControl : Grid
                 _smoothedBars[i] = next;
 
                 int mirrored = (count - 1) - i;
-                float shimmer = 0.06f * MathF.Sin((float)_silkPhase + (i * 0.55f));
+                float shimmer = _silkShimmerWeight > 0.0f
+                    ? (0.06f * _silkShimmerWeight * MathF.Sin((float)_silkPhase + (i * 0.55f)))
+                    : 0.0f;
                 float backDesired = Math.Clamp(0.08f + (0.78f * targetSlice[mirrored]) + shimmer, 0.05f, 1.0f);
                 float backPrev = _secondarySmoothedBars[i];
                 _secondarySmoothedBars[i] = backPrev + ((backDesired - backPrev) * (backDesired > backPrev ? backAttack : backRelease));

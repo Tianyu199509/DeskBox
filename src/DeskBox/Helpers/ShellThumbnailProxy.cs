@@ -85,24 +85,36 @@ internal static class ShellThumbnailProxy
 
     public static Task<bool> HasRegisteredThumbnailProviderAsync(string path)
     {
-        string extension = Path.GetExtension(path);
-        if (string.IsNullOrWhiteSpace(extension) ||
-            IsExcludedExtension(extension))
-        {
-            return Task.FromResult(false);
-        }
-
-        if (s_registeredProviderByExtension.TryGetValue(
-                extension,
-                out bool cached))
+        if (TryGetCachedRegisteredThumbnailProvider(path, out bool cached))
         {
             return Task.FromResult(cached);
         }
 
+        string extension = Path.GetExtension(path);
         return Task.Run(() => s_registeredProviderByExtension.GetOrAdd(
             extension,
             QueryRegisteredThumbnailProvider));
     }
+
+    internal static bool TryGetCachedRegisteredThumbnailProvider(
+        string path,
+        out bool hasRegisteredProvider)
+    {
+        string extension = Path.GetExtension(path);
+        if (string.IsNullOrWhiteSpace(extension) ||
+            IsExcludedExtension(extension))
+        {
+            hasRegisteredProvider = false;
+            return true;
+        }
+
+        return s_registeredProviderByExtension.TryGetValue(
+            extension,
+            out hasRegisteredProvider);
+    }
+
+    internal static bool IsExcludedThumbnailExtension(string extension) =>
+        IsExcludedExtension(extension);
 
     public static async Task<byte[]?> TryLoadAsync(
         string path,
@@ -148,6 +160,12 @@ internal static class ShellThumbnailProxy
         bool normalizeIconPayload = true)
     {
         string normalizedPath = NormalizePath(path);
+        if (mode == ShellImageMode.Thumbnail &&
+            ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(normalizedPath))
+        {
+            return null;
+        }
+
         string failureKey = BuildFailureKey(normalizedPath, mode);
         if (IsRecentFailure(failureKey, mode))
         {
@@ -189,12 +207,21 @@ internal static class ShellThumbnailProxy
             if (!s_transientTimeoutFailures.TryRemove(failureKey, out _))
             {
                 RecordFailure(failureKey);
+                if (mode == ShellImageMode.Thumbnail)
+                {
+                    ShellNoThumbnailLedger.Current.RecordNoThumbnail(normalizedPath);
+                }
             }
 
             App.LogVerbose(
                 $"[ShellThumbnailProxy] No usable image mode={mode} " +
                 $"path={normalizedPath}");
             return null;
+        }
+
+        if (mode == ShellImageMode.Thumbnail)
+        {
+            ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
         }
 
         if (normalizeIconPayload &&
@@ -257,15 +284,18 @@ internal static class ShellThumbnailProxy
             System.Globalization.CultureInfo.InvariantCulture));
 
         using var process = new Process { StartInfo = startInfo };
+        string failureKey = BuildFailureKey(normalizedPath, mode);
         try
         {
             if (!process.Start())
             {
+                s_transientTimeoutFailures[failureKey] = 1;
                 return null;
             }
         }
         catch (Exception ex)
         {
+            s_transientTimeoutFailures[failureKey] = 1;
             App.Log(
                 $"[ShellThumbnailProxy] Start failed mode={mode} " +
                 $"path={normalizedPath}: " +
@@ -285,7 +315,7 @@ internal static class ShellThumbnailProxy
         }
         catch (OperationCanceledException)
         {
-            s_transientTimeoutFailures[BuildFailureKey(normalizedPath, mode)] = 1;
+            s_transientTimeoutFailures[failureKey] = 1;
             TryKill(process);
             await ObserveExitAsync(process);
             await ObserveOutputAsync(outputTask, errorTask);
@@ -305,6 +335,7 @@ internal static class ShellThumbnailProxy
         }
         catch (Exception ex)
         {
+            s_transientTimeoutFailures[failureKey] = 1;
             TryKill(process);
             App.Log(
                 $"[ShellThumbnailProxy] Invalid proxy output " +
@@ -314,6 +345,14 @@ internal static class ShellThumbnailProxy
 
         if (process.ExitCode != 0)
         {
+            // Exit code 4 is the native proxy's clean Err(...) exit when a
+            // Shell thumbnail handler reports no embedded thumbnail; any other
+            // non-zero code indicates an abnormal process abort (e.g. R6016).
+            if (process.ExitCode != 4)
+            {
+                s_transientTimeoutFailures[failureKey] = 1;
+            }
+
             App.LogVerbose(
                 $"[ShellThumbnailProxy] Proxy exited {process.ExitCode} " +
                 $"mode={mode} path={normalizedPath} error={error.Trim()}");
@@ -599,6 +638,7 @@ internal static class ShellThumbnailProxy
     public static void Invalidate(string path)
     {
         string normalizedPath = NormalizePath(path);
+        ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
         foreach (ShellImageMode mode in new[]
                  {
                      ShellImageMode.Thumbnail,

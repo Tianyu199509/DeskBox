@@ -82,6 +82,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
     private EventHandler<object>? _contentReadyRenderingHandler;
     private DispatcherQueueTimer? _contentReadyFallbackTimer;
     private int _contentReadyFrameCount;
+    private int _contentReadyTargetFrames = 2;
     private long _contentReadyGeneration;
     private Action? _contentReadyAction;
 
@@ -296,12 +297,13 @@ public sealed class WidgetTrayAnimationController : IDisposable
         }
     }
 
-    public void PlayAfterContentReady(Action action)
+    public void PlayAfterContentReady(Action action, int requiredFrames = 2)
     {
         CancelContentReadyCallback();
         long generation = Generation;
         _contentReadyGeneration = generation;
         _contentReadyFrameCount = 0;
+        _contentReadyTargetFrames = Math.Max(1, requiredFrames);
         _contentReadyAction = action;
         _contentReadyRenderingHandler = OnContentReadyRenderingFrame;
         CompositionTarget.Rendering += _contentReadyRenderingHandler;
@@ -343,14 +345,20 @@ public sealed class WidgetTrayAnimationController : IDisposable
     /// window. The first frame commits its XAML surface; the second confirms
     /// that the surface can replace an already-visible group member.
     /// </summary>
-    public async Task WaitForContentReadyAsync(CancellationToken cancellationToken = default)
+    public async Task WaitForContentReadyAsync(
+        CancellationToken cancellationToken = default,
+        int requiredFrames = 2)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (requiredFrames <= 0)
+        {
+            return;
+        }
 
         var completion = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         Action readyAction = () => completion.TrySetResult();
-        PlayAfterContentReady(readyAction);
+        PlayAfterContentReady(readyAction, requiredFrames);
         try
         {
             await completion.Task.WaitAsync(cancellationToken);
@@ -1030,7 +1038,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
 
         // The first frame commits the newly shown XAML surface while the HWND
         // is still outside the work area. Start moving on the following frame.
-        if (++_contentReadyFrameCount < 2)
+        if (++_contentReadyFrameCount < _contentReadyTargetFrames)
         {
             return;
         }
@@ -1056,6 +1064,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
 
         _contentReadyAction = null;
         _contentReadyFrameCount = 0;
+        _contentReadyTargetFrames = 2;
     }
 
     public void StopAndRestoreWindowPosition()

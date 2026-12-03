@@ -201,7 +201,7 @@ public sealed class OutboundShellDragEngineTests
     {
         string stringsDir = TestPaths.FromRepository("src/DeskBox/Strings");
         string[] localeFiles = Directory.GetFiles(stringsDir, "*.json");
-        Assert.Equal(13, localeFiles.Length);
+        Assert.Equal(14, localeFiles.Length);
 
         foreach (string file in localeFiles)
         {

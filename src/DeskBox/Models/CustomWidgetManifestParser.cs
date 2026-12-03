@@ -152,6 +152,7 @@ public static partial class CustomWidgetManifestParser
         "system.control", "system.openSetting",
         "deskbox.search", "app.openSearch",
         "source.refresh", "refreshSource",
+        "window.resize", "ui.resize",
         "script.run"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
@@ -257,8 +258,13 @@ public static partial class CustomWidgetManifestParser
                     Code: CustomWidgetDiagnosticCodes.IncompatibleAppVersion));
             }
 
-            CustomWidgetSizeSpec minSize = ParseSize(root, "minSize", 260, 220);
+            CustomWidgetSizeSpec minSize = ParseSize(
+                root,
+                "minSize",
+                (int)DeskBox.Services.SettingsService.MinWidgetWidth,
+                (int)DeskBox.Services.SettingsService.MinWidgetHeight);
             CustomWidgetSizeSpec defaultSize = ParseSize(root, "defaultSize", 360, 460);
+            CustomWidgetAutoSizeSpec autoSize = ParseAutoSize(root, diagnostics);
 
             if (root.TryGetProperty("i18n", out _))
             {
@@ -353,7 +359,7 @@ public static partial class CustomWidgetManifestParser
                         diagnostics,
                         depth: 0,
                         settingOptionsByKey);
-                    ValidateRootViewLayout(view, defaultSize, diagnostics);
+                    ValidateRootViewLayout(view, defaultSize, autoSize, diagnostics);
                 }
 
                 foreach (string declaredElemId in flatGraph.Elements.Keys)
@@ -416,6 +422,7 @@ public static partial class CustomWidgetManifestParser
                 Capabilities = capabilities,
                 MinSize = minSize,
                 DefaultSize = defaultSize,
+                AutoSize = autoSize,
                 Settings = settings,
                 State = state,
                 StateJson = stateJson,
@@ -1037,6 +1044,9 @@ public static partial class CustomWidgetManifestParser
                 InspectExpression(act.Volume, $"{actPath}.volume");
                 InspectExpression(act.DueIso, $"{actPath}.dueIso");
                 InspectExpression(act.Priority, $"{actPath}.priority");
+                InspectExpression(act.Width, $"{actPath}.width");
+                InspectExpression(act.Height, $"{actPath}.height");
+                InspectExpression(act.Fit, $"{actPath}.fit");
                 if (act.Headers is not null)
                 {
                     foreach ((string hk, string hv) in act.Headers)
@@ -1235,6 +1245,8 @@ public static partial class CustomWidgetManifestParser
             InspectExpression(node.TextColor, $"{path}.textColor");
             InspectExpression(node.BorderColor, $"{path}.borderColor");
             InspectExpression(node.BorderWidth, $"{path}.borderWidth");
+            InspectExpression(node.FontSizeExpression, $"{path}.fontSize");
+            InspectExpression(node.LineHeightExpression, $"{path}.lineHeight");
             InspectExpression(node.FontWeight, $"{path}.fontWeight");
             InspectExpression(node.OpacityExpression, $"{path}.opacity");
             InspectExpression(node.CenterTitle, $"{path}.centerTitle");
@@ -1261,6 +1273,7 @@ public static partial class CustomWidgetManifestParser
                 CustomWidgetTextSpanSpec sp = node.Spans[i];
                 InspectExpression(sp.Text, $"{path}.spans[{i}].text");
                 InspectExpression(sp.Color, $"{path}.spans[{i}].color");
+                InspectExpression(sp.FontSizeExpression, $"{path}.spans[{i}].fontSize");
                 InspectExpression(sp.Href, $"{path}.spans[{i}].href");
             }
 
@@ -1610,8 +1623,14 @@ public static partial class CustomWidgetManifestParser
             return new(defaultWidth, defaultHeight);
         }
 
-        int width = Math.Clamp(GetInt(sizeEl, "width", defaultWidth), 180, 1200);
-        int height = Math.Clamp(GetInt(sizeEl, "height", defaultHeight), 80, 1200);
+        int width = Math.Clamp(
+            GetInt(sizeEl, "width", defaultWidth),
+            (int)DeskBox.Services.SettingsService.MinWidgetWidth,
+            1200);
+        int height = Math.Clamp(
+            GetInt(sizeEl, "height", defaultHeight),
+            (int)DeskBox.Services.SettingsService.MinWidgetHeight,
+            1200);
         return new(width, height);
     }
 
@@ -2386,9 +2405,130 @@ public static partial class CustomWidgetManifestParser
         }
     }
 
+    private static CustomWidgetAutoSizeSpec ParseAutoSize(
+        JsonElement root,
+        List<CustomWidgetValidationDiagnostic> diagnostics)
+    {
+        string propName = "autoSize";
+        JsonElement autoSizeEl = default;
+        if (!root.TryGetProperty("autoSize", out autoSizeEl) &&
+            !root.TryGetProperty("sizeToContent", out autoSizeEl) &&
+            !root.TryGetProperty("fitToContent", out autoSizeEl))
+        {
+            return CustomWidgetAutoSizeSpec.None;
+        }
+
+        if (root.TryGetProperty("sizeToContent", out _) && !root.TryGetProperty("autoSize", out _))
+        {
+            propName = "sizeToContent";
+        }
+        else if (root.TryGetProperty("fitToContent", out _) && !root.TryGetProperty("autoSize", out _))
+        {
+            propName = "fitToContent";
+        }
+
+        static string? TryNormalizeAutoSizeMode(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return "none";
+            }
+
+            ReadOnlySpan<char> m = raw.AsSpan().Trim();
+            if (m.Equals("height", StringComparison.OrdinalIgnoreCase) ||
+                m.Equals("content", StringComparison.OrdinalIgnoreCase) ||
+                m.Equals("vertical", StringComparison.OrdinalIgnoreCase) ||
+                m.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
+                m.Equals("true", StringComparison.OrdinalIgnoreCase))
+            {
+                return "height";
+            }
+
+            if (m.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+                m.Equals("fixed", StringComparison.OrdinalIgnoreCase) ||
+                m.Equals("false", StringComparison.OrdinalIgnoreCase))
+            {
+                return "none";
+            }
+
+            return null;
+        }
+
+        switch (autoSizeEl.ValueKind)
+        {
+            case JsonValueKind.True:
+                return new CustomWidgetAutoSizeSpec("height");
+
+            case JsonValueKind.False:
+            case JsonValueKind.Null:
+            case JsonValueKind.Undefined:
+                return CustomWidgetAutoSizeSpec.None;
+
+            case JsonValueKind.String:
+            {
+                string? rawStr = autoSizeEl.GetString();
+                string? normalized = TryNormalizeAutoSizeMode(rawStr);
+                if (normalized is null)
+                {
+                    diagnostics.Add(new(
+                        $"$.{propName}",
+                        $"Unsupported autoSize mode '{rawStr}'. Supported values: \"height\", \"none\", or {{ \"mode\": \"height\", \"minHeight\": 80, \"maxHeight\": 680 }}.",
+                        IsError: false));
+                    return CustomWidgetAutoSizeSpec.None;
+                }
+
+                return new CustomWidgetAutoSizeSpec(normalized);
+            }
+
+            case JsonValueKind.Object:
+            {
+                string? rawMode = TryGetScalarAsString(autoSizeEl, "mode") ??
+                                  TryGetScalarAsString(autoSizeEl, "axis");
+                if (string.IsNullOrWhiteSpace(rawMode))
+                {
+                    rawMode = GetBool(autoSizeEl, "enabled", GetBool(autoSizeEl, "height", true))
+                        ? "height"
+                        : "none";
+                }
+
+                string? normalized = TryNormalizeAutoSizeMode(rawMode);
+                if (normalized is null)
+                {
+                    diagnostics.Add(new(
+                        $"$.{propName}.mode",
+                        $"Unsupported autoSize mode '{rawMode}'. Supported values: \"height\" or \"none\".",
+                        IsError: false));
+                    normalized = "none";
+                }
+
+                int minLimit = (int)DeskBox.Services.SettingsService.MinWidgetHeight;
+                int? minH = autoSizeEl.TryGetProperty("minHeight", out _)
+                    ? Math.Clamp(GetInt(autoSizeEl, "minHeight", minLimit), minLimit, 1200)
+                    : null;
+                int? maxH = autoSizeEl.TryGetProperty("maxHeight", out _)
+                    ? Math.Clamp(GetInt(autoSizeEl, "maxHeight", 1200), minLimit, 1600)
+                    : null;
+                if (minH.HasValue && maxH.HasValue && maxH.Value < minH.Value)
+                {
+                    maxH = minH;
+                }
+
+                return new CustomWidgetAutoSizeSpec(normalized, minH, maxH);
+            }
+
+            default:
+                diagnostics.Add(new(
+                    $"$.{propName}",
+                    $"Property '{propName}' must be \"height\", \"none\", a boolean, or an object {{ \"mode\": \"height\", \"minHeight\"?, \"maxHeight\"? }}.",
+                    IsError: false));
+                return CustomWidgetAutoSizeSpec.None;
+        }
+    }
+
     private static void ValidateRootViewLayout(
         CustomWidgetNodeSpec view,
         CustomWidgetSizeSpec defaultSize,
+        CustomWidgetAutoSizeSpec autoSize,
         List<CustomWidgetValidationDiagnostic> diagnostics)
     {
         string rootDiagPath = !string.IsNullOrWhiteSpace(view.NodePath) ? view.NodePath : "$.root";
@@ -2401,7 +2541,8 @@ public static partial class CustomWidgetManifestParser
                 Code: CustomWidgetStrictAuthoringRules.RootViewConditionalWhen));
         }
 
-        if (string.Equals(view.Type, "Stack", StringComparison.OrdinalIgnoreCase) &&
+        if (!autoSize.IsHeightAuto &&
+            string.Equals(view.Type, "Stack", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(view.Orientation, "vertical", StringComparison.OrdinalIgnoreCase) &&
             view.Children.Count >= 2)
         {

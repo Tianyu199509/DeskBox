@@ -592,4 +592,36 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
         public override void Write(byte[] buffer, int offset, int count) =>
             throw new NotSupportedException();
     }
+
+    [Fact]
+    public void Kernel32DecodeCodePageString_DecodesGbkAndDecisionSkipsShellProxyOnNonAsciiIconFile()
+    {
+        // GBK bytes for "D:\游戏\star.ico" ("游戏" = D3 CE CF B7 in CP936).
+        byte[] gbkBytes =
+        [
+            (byte)'D', (byte)':', (byte)'\\',
+            0xD3, 0xCE, 0xCF, 0xB7,
+            (byte)'\\', (byte)'s', (byte)'t', (byte)'a', (byte)'r', (byte)'.', (byte)'i', (byte)'c', (byte)'o'
+        ];
+        Assert.Equal(@"D:\游戏\star.ico", Kernel32NativeMethods.DecodeCodePageString(gbkBytes, 936));
+
+        string nonAsciiDir = Path.Combine(_tempRoot, "中文游戏");
+        Directory.CreateDirectory(nonAsciiDir);
+        string iconPath = Path.Combine(nonAsciiDir, "game.ico");
+        File.WriteAllBytes(iconPath, [0x00, 0x00, 0x01, 0x00]);
+
+        string urlPath = Path.Combine(_tempRoot, "game.url");
+        File.WriteAllText(
+            urlPath,
+            $"[InternetShortcut]\r\nURL=https://example.com\r\nIconFile={iconPath}\r\nIconIndex=0\r\n",
+            Encoding.UTF8);
+
+        (bool useShellProxyFirst, string? fallbackPath) =
+            IconHelper.ResolveInternetShortcutLoadDecisionForTests(
+                urlPath,
+                hideShortcutArrowOverlay: false);
+
+        Assert.False(useShellProxyFirst);
+        Assert.Equal(iconPath, fallbackPath);
+    }
 }

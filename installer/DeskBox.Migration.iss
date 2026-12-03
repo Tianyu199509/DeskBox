@@ -336,20 +336,40 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): string;
 var
   DependencyError: string;
+  MigrationError: string;
   Index: Integer;
   UnregisteredPath: string;
   StoppedAnyProcess: Boolean;
 begin
   Result := '';
+  if (PendingPerUserMigrationSourcePath <> '') and
+     IsAdminInstallMode and
+     IsPerUserProfileInstallPath(WizardDirValue) then
+  begin
+    Result := FmtMessage(ExpandConstant('{cm:PerUserUpgradeScopeMismatch}'), [WizardDirValue]);
+    Exit;
+  end;
+
   PreExistingInstallDirDetected :=
     FileExists(AddBackslash(WizardDirValue) + 'DeskBox.InstallManifest.txt') or
     FileExists(AddBackslash(WizardDirValue) + DeskBoxLegacyExeName);
-  StoppedAnyProcess := DirectInstallUpgrade or PreExistingInstallDirDetected;
+  StoppedAnyProcess :=
+    DirectInstallUpgrade or
+    PreExistingInstallDirDetected or
+    (PendingPerUserMigrationSourcePath <> '');
 
-  // Close the DeskBox process belonging to the target install directory as well as
-  // any unregistered portable/unpacked DeskBox.exe holding the single-instance mutex.
+  // Close the DeskBox process belonging to the target install directory, any
+  // per-user source install being migrated to Program Files, and any unregistered
+  // DeskBox.exe holding the single-instance mutex.
   if not StopDeskBoxProcessesAtPath(WizardDirValue) then
     Log('DeskBox path-scoped process shutdown failed; Setup will continue with Restart Manager handling file locks.');
+
+  if (PendingPerUserMigrationSourcePath <> '') and
+     (not SameInstallPath(PendingPerUserMigrationSourcePath, WizardDirValue)) then
+  begin
+    if not StopDeskBoxProcessesAtPath(PendingPerUserMigrationSourcePath) then
+      Log('DeskBox migration-source process shutdown failed for: ' + PendingPerUserMigrationSourcePath);
+  end;
 
   for Index := 0 to GetArrayLength(RunningUnregisteredProcessPaths) - 1 do
   begin
@@ -362,10 +382,23 @@ begin
     end;
   end;
 
-  // Give the process time to fully exit before Restart Manager / post-install launch runs.
+  // Give the process time to fully exit before Restart Manager / migration uninstall runs.
   if StoppedAnyProcess then
     Sleep(2000);
   Log('DeskBox process termination completed.');
+
+  if PendingPerUserMigrationSourcePath <> '' then
+  begin
+    PendingPerUserMigrationAutoStart := DetectPerUserAutoStartForPath(PendingPerUserMigrationSourcePath);
+    if PendingPerUserMigrationAutoStart then
+      Log('DeskBox detected active autostart on the per-user install and will restore it after migration.');
+    if not MigrateOutOldPerUserInstallation(PendingPerUserMigrationSourcePath, MigrationError) then
+    begin
+      Result := MigrationError;
+      Exit;
+    end;
+    CleanupInstallAppCompatFlags(PendingPerUserMigrationSourcePath);
+  end;
 
   // DeskBox must continue to run at normal user integrity so Explorer drag and
   // drop remains available after an upgrade from older Program Files builds.

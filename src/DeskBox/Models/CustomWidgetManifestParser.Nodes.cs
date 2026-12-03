@@ -442,6 +442,9 @@ public static partial class CustomWidgetManifestParser
             BorderColor = TryGetString(el, "borderColor") ?? TryGetString(el, "stroke"),
             BorderWidth = TryGetScalarAsString(el, "borderWidth") ?? TryGetScalarAsString(el, "borderThickness"),
             FontSize = TryGetDouble(el, "fontSize"),
+            FontSizeExpression = TryGetScalarAsString(el, "fontSize"),
+            LineHeight = TryGetDouble(el, "lineHeight"),
+            LineHeightExpression = TryGetScalarAsString(el, "lineHeight"),
             FontWeight = TryGetScalarAsString(el, "fontWeight") ?? TryGetScalarAsString(el, "weight"),
             FontFamily = TryGetString(el, "fontFamily") ?? TryGetString(el, "font"),
             Opacity = TryGetDouble(el, "opacity"),
@@ -771,6 +774,7 @@ public static partial class CustomWidgetManifestParser
             string text = GetScalarAsString(item, "text", GetScalarAsString(item, "value", string.Empty));
             string? color = TryGetString(item, "color") ?? TryGetString(item, "textColor") ?? TryGetString(item, "fg");
             double? fontSize = TryGetDouble(item, "fontSize") ?? TryGetDouble(item, "size");
+            string? fontSizeExpression = TryGetScalarAsString(item, "fontSize") ?? TryGetScalarAsString(item, "size");
             string? fontWeight = TryGetScalarAsString(item, "fontWeight") ?? TryGetScalarAsString(item, "weight");
             string? fontFamily = TryGetString(item, "fontFamily") ?? TryGetString(item, "font");
             bool bold = GetBool(item, "bold", false);
@@ -794,7 +798,8 @@ public static partial class CustomWidgetManifestParser
                 monospace,
                 href,
                 bold,
-                onClick.Count > 0 ? onClick : null));
+                onClick.Count > 0 ? onClick : null,
+                fontSizeExpression));
             idx++;
         }
 
@@ -1358,7 +1363,10 @@ public static partial class CustomWidgetManifestParser
             ItemFieldsJson: itemFieldsJson,
             DueIso: TryGetScalarAsString(el, "dueIso") ?? TryGetScalarAsString(el, "dueDate") ?? TryGetScalarAsString(el, "due"),
             Priority: TryGetScalarAsString(el, "priority"),
-            ArgsJson: structuredArgsJson);
+            ArgsJson: structuredArgsJson,
+            Width: TryGetScalarAsString(el, "width") ?? TryGetScalarAsString(el, "w"),
+            Height: TryGetScalarAsString(el, "height") ?? TryGetScalarAsString(el, "h"),
+            Fit: TryGetScalarAsString(el, "fit") ?? TryGetScalarAsString(el, "autoSize") ?? TryGetScalarAsString(el, "sizeToContent"));
     }
 
     private static IReadOnlyList<string> ParseScalarArray(JsonElement el, string name)

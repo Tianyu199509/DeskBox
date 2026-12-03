@@ -699,6 +699,7 @@
 
             <Grid
                 x:Name="ExpandedHourlyForecastSection"
+                x:Load="{x:Bind IsExpandedHourlyForecastLoaded}"
                 Grid.Row="5"
                 Visibility="{x:Bind ViewModel.ForecastVisibility, Mode=OneWay}">
                 <Border
@@ -798,6 +799,7 @@
 
             <Border
                 x:Name="ExpandedWeekForecastSection"
+                x:Load="{x:Bind IsExpandedWeekForecastLoaded}"
                 Grid.Row="5"
                 Padding="0,2,0,0"
                 BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"

@@ -90,6 +90,7 @@ public sealed class TodoWidgetStore
             return Normalize(new TodoWidgetData());
         }
 
+        string? inferredDataDirectory = TryInferDataDirectoryFromStorePath(_storePath);
         bool unparseableFuture = false;
         TodoWidgetData loaded = await ResilientJsonStore.LoadAsync(
             _storePath,
@@ -101,10 +102,11 @@ public sealed class TodoWidgetStore
                 static d => d.Version,
                 parsed => Normalize(
                     parsed,
-                    forceDowngradeDueTimeRecovery: parsed is { Version: >= 4 } && !HasPersistedHasDueTimeProperty(json)),
+                    forceDowngradeDueTimeRecovery: parsed is { Version: >= 4 } && !HasPersistedHasDueTimeProperty(json),
+                    currentDataDirectory: inferredDataDirectory),
                 static ver => new TodoWidgetData { Version = ver },
                 out unparseableFuture),
-            () => Normalize(new TodoWidgetData()),
+            () => Normalize(new TodoWidgetData(), currentDataDirectory: inferredDataDirectory),
             nameof(TodoWidgetStore)).ConfigureAwait(false);
         _hasUnparseableFutureSchema = unparseableFuture;
 
@@ -122,7 +124,7 @@ public sealed class TodoWidgetStore
             return;
         }
 
-        data = Normalize(data);
+        data = Normalize(data, currentDataDirectory: TryInferDataDirectoryFromStorePath(_storePath));
         data.Version = 4;
         // Stream the UTF-8 directly into the temp file instead of paying the
         // transient whole-document string on every save.
@@ -185,7 +187,10 @@ public sealed class TodoWidgetStore
         }
     }
 
-    private static TodoWidgetData Normalize(TodoWidgetData? data, bool forceDowngradeDueTimeRecovery = false)
+    private static TodoWidgetData Normalize(
+        TodoWidgetData? data,
+        bool forceDowngradeDueTimeRecovery = false,
+        string? currentDataDirectory = null)
     {
         bool migrateLegacyDueTime = (data is not null && data.Version < 4) || forceDowngradeDueTimeRecovery;
         bool treatMidnightAsAllDay = forceDowngradeDueTimeRecovery && data is { Version: >= 4 };
@@ -243,7 +248,7 @@ public sealed class TodoWidgetStore
             item.Steps ??= [];
             item.Attachments ??= [];
             NormalizeSteps(item.Steps);
-            NormalizeAttachments(item.Attachments);
+            NormalizeAttachments(item.Attachments, currentDataDirectory);
             item.ReminderOffsetMinutes = TodoReminderOptions.NormalizeOffsetMinutes(item.ReminderOffsetMinutes);
             item.GeneratedNextItemId = string.IsNullOrWhiteSpace(item.GeneratedNextItemId)
                 ? null
@@ -479,7 +484,26 @@ public sealed class TodoWidgetStore
         }
     }
 
-    private static void NormalizeAttachments(List<TodoAttachment> attachments)
+    private static string? TryInferDataDirectoryFromStorePath(string storePath)
+    {
+        try
+        {
+            string? widgetDir = Path.GetDirectoryName(Path.GetFullPath(storePath));
+            string? widgetsRoot = string.IsNullOrWhiteSpace(widgetDir) ? null : Path.GetDirectoryName(widgetDir);
+            if (!string.IsNullOrWhiteSpace(widgetsRoot) &&
+                string.Equals(Path.GetFileName(widgetsRoot), "widgets", StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.GetDirectoryName(widgetsRoot);
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private static void NormalizeAttachments(List<TodoAttachment> attachments, string? currentDataDirectory = null)
     {
         foreach (TodoAttachment attachment in attachments.Where(attachment => attachment is not null))
         {
@@ -493,6 +517,7 @@ public sealed class TodoWidgetStore
             attachment.Type = string.IsNullOrWhiteSpace(attachment.Type) ? "file" : attachment.Type.Trim();
             attachment.StorageMode = TodoAttachment.NormalizeStorageMode(attachment.StorageMode);
             attachment.AddedAt = attachment.AddedAt == default ? DateTimeOffset.UtcNow : attachment.AddedAt;
+            AttachmentStorageService.HealManagedAttachment(attachment, currentDataDirectory);
         }
 
         attachments.RemoveAll(attachment => attachment is null || string.IsNullOrWhiteSpace(attachment.FilePath));

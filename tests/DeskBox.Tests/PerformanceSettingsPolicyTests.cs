@@ -189,8 +189,8 @@ public sealed class PerformanceSettingsPolicyTests
 
     [Theory]
     [InlineData(PerformanceSettingsPolicy.CacheBudgetSmall, 1)]
-    [InlineData(PerformanceSettingsPolicy.CacheBudgetBalanced, 1)]
-    [InlineData(PerformanceSettingsPolicy.CacheBudgetLarge, 2)]
+    [InlineData(PerformanceSettingsPolicy.CacheBudgetBalanced, 2)]
+    [InlineData(PerformanceSettingsPolicy.CacheBudgetLarge, 3)]
     public void CacheBudget_ControlsInactiveGroupContentRetention(
         string cacheBudget,
         int expectedCapacity)

@@ -12,27 +12,32 @@ internal static class GlanceImageStreamLoader
 {
     public static async Task LoadAsync(
         Microsoft.UI.Xaml.Media.Imaging.BitmapImage bitmap,
-        string path)
+        string sourcePath)
     {
         try
         {
             using Windows.Storage.Streams.IRandomAccessStream stream =
-                DeskBox.Platform.ClipboardStorageFileOps.OpenPlainUnvirtualizedReadStream(path);
+                DeskBox.Platform.ClipboardStorageFileOps.OpenPlainUnvirtualizedReadStream(sourcePath);
             await bitmap.SetSourceAsync(stream);
         }
         catch (Exception ex)
         {
             App.Log(
-                $"[GlanceImageStreamLoader] Streamed load failed for '{path}': {ex.Message}");
+                $"[GlanceImageStreamLoader] Streamed load failed for '{sourcePath}': {ex.Message}");
             try
             {
+                string resolved = DeskBox.Platform.Win32Helper.ResolveUnvirtualizedPhysicalPath(sourcePath);
+                string path = !string.Equals(resolved, sourcePath, StringComparison.OrdinalIgnoreCase) &&
+                              File.Exists(resolved)
+                    ? resolved
+                    : sourcePath;
                 bitmap.UriSource = new Uri(path, UriKind.Absolute);
             }
             catch (Exception uriEx)
             {
                 App.Log(
                     $"[GlanceImageStreamLoader] URI fallback failed for " +
-                    $"'{path}': {uriEx.Message}");
+                    $"'{sourcePath}': {uriEx.Message}");
             }
         }
     }

@@ -17,11 +17,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskbox-shell-ext"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "deskbox-thumbnail-proxy"
 version = "0.1.0"
 dependencies = [
  "windows",
  "windows-future",
+]
+
+[[package]]
+name = "deskbox-uiaccess"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

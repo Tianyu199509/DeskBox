@@ -962,18 +962,21 @@ internal static partial class StorageMigrationNativeMethods
     private static uint OnProgress(long total, long transferred, long streamSize, long streamTransferred,
         uint streamNumber, uint reason, IntPtr source, IntPtr destination, IntPtr context)
     {
-        var state = (CopyState)GCHandle.FromIntPtr(context).Target!;
+        CopyState? state = null;
         try
         {
+            if (context == IntPtr.Zero) return 2;
+            state = GCHandle.FromIntPtr(context).Target as CopyState;
+            if (state is null) return 2;
             if (state.Token.IsCancellationRequested) return 2; // PROGRESS_STOP preserves the partial copy.
             if (streamTransferred == streamSize && !FlushFileBuffers(destination))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
             state.Progress(transferred);
             return 0;
         }
         catch (Exception ex)
         {
-            state.Error = ex;
+            if (state is not null) state.Error = ex;
             return 2;
         }
     }

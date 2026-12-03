@@ -21,6 +21,7 @@ namespace DeskBox.Features.Interaction;
     nameof(HotkeyWarningText),
     nameof(IsDynamicLayerMode),
     nameof(LayerMode),
+    nameof(ShellContextMenuEnabled),
     nameof(ShowDesktopBehavior),
     nameof(SnapEnabled),
     nameof(SnapSpacing),

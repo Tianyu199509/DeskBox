@@ -32,6 +32,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DeskBoxDiagnosticsBundleService.cs"] = 1,
             ["src/DeskBox/Services/DesktopAutoOrganizationSuppressionRegistry.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganization/DesktopIconPositionLedgerStore.cs"] = 2,
+            ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 4,
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
@@ -61,8 +62,12 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             // current layout (batches 3d/R2) + boot-adoption deserialize +
             // snapshot serialize (batch R8 settings.snapshot).
             ["src/DeskBox/Services/SettingsService.cs"] = 10,
+            ["src/DeskBox/Services/ShellIntegration/ShellContextMenuCommandServer.cs"] = 1,
+            ["src/DeskBox/Services/ShellIntegration/ShellContextMenuStateWriter.cs"] = 1,
             // Startup session ledger: read-previous + write-current breadcrumb.
             ["src/DeskBox/Services/StartupSessionLedger.cs"] = 2,
+            // Bootstrap pointer store for custom AppData data-root relocation.
+            ["src/DeskBox/Services/Storage/AppDataRootBootstrapStore.cs"] = 3,
             // Crash event report serialization for the support package.
             ["src/DeskBox/Services/WindowsCrashEventCollector.cs"] = 1,
             ["src/DeskBox/Services/SyncOutboxStore.cs"] = 2,
@@ -94,8 +99,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(43, actual.Count);
-        Assert.Equal(144, actual.Values.Sum());
+        Assert.Equal(47, actual.Count);
+        Assert.Equal(153, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -108,6 +113,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/DeskBoxDataBackupService.cs",
             "src/DeskBox/Services/DeskBoxDiagnosticsBundleService.cs",
             "src/DeskBox/Services/DesktopOrganization/DesktopIconPositionLedgerStore.cs",
+            "src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs",
             "src/DeskBox/Services/DesktopOrganizationHistoryStore.cs",
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs",
             "src/DeskBox/Services/FeedbackService.cs",
@@ -124,7 +130,9 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/SearchRecommendationLayoutService.cs",
             "src/DeskBox/Services/SettingsIpcProtocol.cs",
             "src/DeskBox/Services/SettingsService.cs",
+            "src/DeskBox/Services/ShellIntegration/ShellContextMenuJsonContext.cs",
             "src/DeskBox/Services/StartupSessionLedger.cs",
+            "src/DeskBox/Services/Storage/AppDataRootBootstrapStore.cs",
             "src/DeskBox/Services/SyncRevisionsStore.cs",
             "src/DeskBox/Services/SyncStateStore.cs",
             "src/DeskBox/Services/TodoWidgetStore.cs",
@@ -143,7 +151,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(35, actualContextOwners.Length);
+        Assert.Equal(38, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
 
         // External AOT smoke sources must also stay reflection-free and source-generated.

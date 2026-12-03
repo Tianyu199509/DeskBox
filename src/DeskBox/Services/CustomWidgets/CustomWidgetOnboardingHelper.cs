@@ -506,7 +506,7 @@ public static partial class CustomWidgetOnboardingHelper
     [
         "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR",
         "de-DE", "es-ES", "fr-FR", "pt-BR", "ru-RU",
-        "ar-SA", "hi-IN", "bn-BD"
+        "ar-SA", "hi-IN", "bn-BD", "tr-TR"
     ];
 
     private static string AppendSuffixOnce(string baseTitle, string suffix)

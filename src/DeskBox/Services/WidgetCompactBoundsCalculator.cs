@@ -24,6 +24,37 @@ public static class WidgetCompactBoundsCalculator
     public const double SmartDetailHeight = 52;
     public const double StandardWidthThreshold = 210;
     public const double WideWidthThreshold = 300;
+    public const double CornerAttachmentToleranceDips = 3;
+
+    /// <summary>
+    /// Checks whether a free-arrangement capsule shares at least one corner
+    /// pivot with its expanded panel within DPI rounding tolerance (#1444).
+    /// When <c>false</c> on the same monitor (e.g. legacy backup data, edge
+    /// clamping divergence, or prior mode transitions), collapsing or
+    /// re-expanding from the stale capsule would teleport the widget away from
+    /// its authoritative expanded placement.
+    /// </summary>
+    public static bool IsCompactPlacementAttachedToExpanded(
+        RectInt32 compactBounds,
+        RectInt32 expandedBounds,
+        double dpiScale = 1.0)
+    {
+        double scale = double.IsFinite(dpiScale) && dpiScale > 0 ? dpiScale : 1.0;
+        int tolerance = Math.Max(3, (int)Math.Ceiling(CornerAttachmentToleranceDips * scale));
+
+        long compactRight = (long)compactBounds.X + Math.Max(1, compactBounds.Width);
+        long compactBottom = (long)compactBounds.Y + Math.Max(1, compactBounds.Height);
+        long expandedRight = (long)expandedBounds.X + Math.Max(1, expandedBounds.Width);
+        long expandedBottom = (long)expandedBounds.Y + Math.Max(1, expandedBounds.Height);
+
+        bool sharesHorizontalCornerEdge =
+            Math.Abs((long)compactBounds.X - expandedBounds.X) <= tolerance ||
+            Math.Abs(compactRight - expandedRight) <= tolerance;
+        bool sharesVerticalCornerEdge =
+            Math.Abs((long)compactBounds.Y - expandedBounds.Y) <= tolerance ||
+            Math.Abs(compactBottom - expandedBottom) <= tolerance;
+        return sharesHorizontalCornerEdge && sharesVerticalCornerEdge;
+    }
 
     public static RectInt32 Calculate(
         RectInt32 expandedBounds,
@@ -58,16 +89,22 @@ public static class WidgetCompactBoundsCalculator
         double dpiScale,
         string? contentMode,
         bool alignToExpandedWidth = false,
-        string? heightContentMode = null)
+        string? heightContentMode = null,
+        string? expansionDirection = null)
     {
         double? compactWidth = alignToExpandedWidth
             ? config.Width
             : config.CompactWidth;
         if (config.CompactPlacement is not { } placement)
         {
+            string effectiveAnchor = expansionDirection is null
+                ? (config.PositionAnchor ?? WidgetPositionAnchors.LeftTop)
+                : WidgetCompactExpansionDirectionPolicy.ResolveDerivedPositionAnchor(
+                    config.PositionAnchor,
+                    expansionDirection);
             return Calculate(
                 expandedBounds,
-                config.PositionAnchor,
+                effectiveAnchor,
                 dpiScale,
                 contentMode,
                 config.WidgetKind,

@@ -106,6 +106,21 @@ public partial class WidgetItem : ObservableObject
 
     internal DateTime HydratedIconStamp { get; set; }
 
+    internal long LastWriteTimeUtcTicks { get; set; }
+
+    internal bool IsCloudUnhydrated { get; set; }
+
+    internal bool IsSharedTypeIcon { get; set; }
+
+    internal bool IsProvisionalIcon { get; set; }
+
+    internal int HydratedIconRequestSignature { get; set; }
+
+    internal string? ResolvedIconPath { get; set; }
+
+    internal Helpers.FileThumbnailStamp CaptureThumbnailStamp() =>
+        new(FileSize, LastWriteTimeUtcTicks, IsCloudUnhydrated);
+
     /// <summary>
     /// Shortcut-target freshness (internal, never bound): set once the
     /// shell link's stored target has been read; a failed (empty) read

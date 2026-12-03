@@ -37,7 +37,7 @@ Built on C#, WinUI 3, .NET 10 Native AOT, and a Rust native Shell layer, DeskBox
 | **Official Website** | Product overview, direct installer downloads, and documentation | [deskbox.fun](https://deskbox.fun) |
 | **Microsoft Store** | Store-signed MSIX package with Store updates — ideal for supporting ongoing maintenance | [Get it from Microsoft Store](https://apps.microsoft.com/store/detail/9PBZSNB4D69H) |
 
-- **Integrity verification**: Every GitHub Release installer ships alongside a matching `.sha256` sidecar file so you can verify package integrity before running Setup; see the [code signing and verification policy](docs/code-signing.md).
+- **Code signing & integrity verification**: Official Direct installers (`1.6.3+`) are Authenticode-signed (`CN=Tianyu Zhu`, Certum Code Signing CA with RFC 3161 timestamping) and ship alongside matching `.sha256` sidecars; see the [code signing and verification policy](docs/code-signing.md).
 - **System requirements**: **Windows 10 version 2004 (build 19041) or later** and **Windows 11 (22H2+ recommended)** on `x64` or native `ARM64` PCs. Supports standard `Program Files` or unelevated per-user installation and works fully offline.
 - **Release history**: See [CHANGELOG.md](CHANGELOG.md) for the complete version-by-version history.
 
@@ -121,7 +121,7 @@ DeskBox adopts Windows 11 native materials and rounded geometry so widgets blend
 | **Architectures** | `x64` (Intel / AMD) and native `ARM64` (Windows on ARM) |
 | **Stack** | C#, WinUI 3, .NET 10 Full Native AOT, Windows App SDK 2.7, Rust native Shell layer, QuickJS sandbox |
 | **Data model** | Local-first; no account or mandatory cloud sync |
-| **Languages (13)** | English, Simplified Chinese, Traditional Chinese, Japanese, German, Brazilian Portuguese, Hindi, Spanish, French, Arabic, Bengali, Russian, Korean |
+| **Languages (14)** | English, Simplified Chinese, Traditional Chinese, Japanese, German, Brazilian Portuguese, Hindi, Spanish, French, Arabic, Bengali, Russian, Korean, Turkish |
 | **Licensing** | [GPL-3.0-only](LICENSE) + [Commercial License](LICENSING.md) (dual-licensed) |
 
 ---
@@ -153,18 +153,25 @@ Publish retail Full Native AOT payloads via the authoritative script (compiles R
 .\scripts\publish-aot-retail.ps1 -Platform ARM64
 ```
 
-Compile offline installers with **Inno Setup 6.5 or newer** (do not substitute bare `dotnet publish`, as the installer requires `DeskBox.InstallManifest.txt` to clean up retired files safely):
+Build signed installers through the release scripts (`-SignThumbprint` selects the code-signing certificate; see [docs/code-signing.md](docs/code-signing.md)). The installer scripts refuse to compile an unsigned build:
 
 ```powershell
-ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-x64\publish .\installer\DeskBox.iss
-ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-arm64\publish .\installer\DeskBox.arm64.iss
+.\scripts\build-stage-7c1-distribution.ps1 -Platform x64 -SignThumbprint auto
+.\scripts\build-stage-7c1-distribution.ps1 -Platform ARM64 -SignThumbprint auto
 ```
 
-Expected outputs:
+For a local test build that is never distributed, compile with Inno Setup 6.5 or newer and state the unsigned output explicitly (do not substitute bare `dotnet publish`, as the installer requires `DeskBox.InstallManifest.txt` to clean up retired files safely):
+
+```powershell
+ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DDeskBoxAllowUnsignedOutput=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-x64\publish .\installer\DeskBox.iss
+ISCC.exe /DDeskBoxNativeAot=1 /DDeskBoxBundledRuntime=1 /DDeskBoxAllowUnsignedOutput=1 /DMyAppReleaseDir=..\.artifacts\aot-retail\win-arm64\publish .\installer\DeskBox.arm64.iss
+```
+
+Expected outputs (unsigned, scratch only — do not distribute):
 
 ```text
-Output\DeskBox_Setup_1.6.2_x64.exe
-Output\DeskBox_Setup_1.6.2_arm64.exe
+Output\DeskBox_Setup_1.6.3_x64.exe
+Output\DeskBox_Setup_1.6.3_arm64.exe
 ```
 
 ### Project Layout

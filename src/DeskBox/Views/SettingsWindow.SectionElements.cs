@@ -150,6 +150,30 @@ public sealed partial class SettingsWindow
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.TextBlock>("Maintenance", "BackupSnapshotSummaryText")!;
     private global::Microsoft.UI.Xaml.Controls.ListView BackupSnapshotsList =>
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.ListView>("Maintenance", "BackupSnapshotsList")!;
+    private global::CommunityToolkit.WinUI.Controls.SettingsExpander? StorageOverviewExpander =>
+        FindCreatedSectionElement<global::CommunityToolkit.WinUI.Controls.SettingsExpander>("Maintenance", "StorageOverviewExpander");
+    private global::CommunityToolkit.WinUI.Controls.SettingsCard? StorageOverviewLegacyCopyCard =>
+        FindCreatedSectionElement<global::CommunityToolkit.WinUI.Controls.SettingsCard>("Maintenance", "StorageOverviewLegacyCopyCard");
+    private global::Microsoft.UI.Xaml.Controls.InfoBar? StorageOverviewLegacyCopyInfoBar =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.InfoBar>("Maintenance", "StorageOverviewLegacyCopyInfoBar");
+    private global::Microsoft.UI.Xaml.Controls.Button? StorageOverviewCleanupLegacyCopyButton =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("Maintenance", "StorageOverviewCleanupLegacyCopyButton");
+    private global::CommunityToolkit.WinUI.Controls.SettingsCard? StorageOverviewFileWidgetCard =>
+        FindCreatedSectionElement<global::CommunityToolkit.WinUI.Controls.SettingsCard>("Maintenance", "StorageOverviewFileWidgetCard");
+    private global::CommunityToolkit.WinUI.Controls.SettingsCard? StorageOverviewAppDataCard =>
+        FindCreatedSectionElement<global::CommunityToolkit.WinUI.Controls.SettingsCard>("Maintenance", "StorageOverviewAppDataCard");
+    private global::Microsoft.UI.Xaml.Controls.Button? StorageOverviewChangeAppDataButton =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("Maintenance", "StorageOverviewChangeAppDataButton");
+    private global::Microsoft.UI.Xaml.Controls.Button? StorageOverviewResetAppDataButton =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("Maintenance", "StorageOverviewResetAppDataButton");
+    private global::CommunityToolkit.WinUI.Controls.SettingsCard? StorageOverviewBackupCard =>
+        FindCreatedSectionElement<global::CommunityToolkit.WinUI.Controls.SettingsCard>("Maintenance", "StorageOverviewBackupCard");
+    private global::Microsoft.UI.Xaml.Controls.Button? StorageOverviewResetBackupButton =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("Maintenance", "StorageOverviewResetBackupButton");
+    private global::CommunityToolkit.WinUI.Controls.SettingsCard? StorageOverviewExportCard =>
+        FindCreatedSectionElement<global::CommunityToolkit.WinUI.Controls.SettingsCard>("Maintenance", "StorageOverviewExportCard");
+    private global::Microsoft.UI.Xaml.Controls.Button? StorageOverviewResetExportButton =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("Maintenance", "StorageOverviewResetExportButton");
     private global::Microsoft.UI.Xaml.Controls.StackPanel AboutSection =>
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "AboutSection")!;
     private global::Microsoft.UI.Xaml.Controls.Grid AboutInfoGrid =>

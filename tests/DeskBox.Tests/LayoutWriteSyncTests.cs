@@ -19,11 +19,11 @@ public sealed class LayoutWriteSyncTests : IDisposable
     }
 
     [Fact]
-    public void ApplyExternalLayout_MergesSliceAndBroadcasts()
+    public async Task ApplyExternalLayout_MergesSliceAndBroadcasts()
     {
         var service = new SettingsService(_tempRoot);
         var authoritative = new SettingsService(_tempRoot);
-        authoritative.LoadAsync().GetAwaiter().GetResult();
+        await authoritative.LoadAsync();
         authoritative.Settings.Widgets.Add(new Models.WidgetConfig
         {
             Id = "w-main",
@@ -33,7 +33,7 @@ public sealed class LayoutWriteSyncTests : IDisposable
         string slice = authoritative.SerializeCurrentLayout();
 
         int changed = 0;
-        service.LoadAsync().GetAwaiter().GetResult();
+        await service.LoadAsync();
         service.SettingsChanged += () => changed++;
         Assert.DoesNotContain(service.Settings.Widgets, w => w.Id == "w-main");
 
@@ -125,10 +125,10 @@ public sealed class LayoutWriteSyncTests : IDisposable
     }
 
     [Fact]
-    public void AdoptExternalSnapshot_MirrorsTheMainGraphWithoutADiskLoad()
+    public async Task AdoptExternalSnapshot_MirrorsTheMainGraphWithoutADiskLoad()
     {
         var main = new SettingsService(_tempRoot);
-        main.LoadAsync().GetAwaiter().GetResult();
+        await main.LoadAsync();
         main.Settings.LastRunVersion = "adopt-roundtrip";
         main.Settings.Widgets.Add(new Models.WidgetConfig
         {

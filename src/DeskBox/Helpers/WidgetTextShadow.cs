@@ -113,8 +113,11 @@ public static class WidgetTextShadow
                     if (KnownAttachments[index].TryGetTarget(out ShadowAttachment? attachment))
                     {
                         if (!attachment.IsOutOfScope &&
+                            !attachment.IsPlacementExcluded &&
                             attachment.Sprite is null &&
-                            attachment.Element.IsLoaded)
+                            attachment.Element.IsLoaded &&
+                            (attachment.VisibilityChain is not List<UIElement> watchedChain ||
+                             IsAncestorChainVisible(watchedChain)))
                         {
                             attachment.RetryAttempts = 0;
                             Sync(attachment);
@@ -142,6 +145,7 @@ public static class WidgetTextShadow
             {
                 if (active)
                 {
+                    attachment.IsPlacementExcluded = false;
                     attachment.RetryAttempts = 0;
                 }
 
@@ -458,7 +462,11 @@ public static class WidgetTextShadow
         Attachments.AddOrUpdate(text, attachment);
         // Loaded and Unloaded can arrive out of order when an element is
         // re-parented; Sync reads IsLoaded instead of trusting the event.
-        attachment.LoadedHandler = (_, _) => Sync(attachment);
+        attachment.LoadedHandler = (_, _) =>
+        {
+            attachment.IsPlacementExcluded = false;
+            Sync(attachment);
+        };
         text.Loaded += attachment.LoadedHandler;
         text.Unloaded += attachment.LoadedHandler;
         KnownAttachments.Add(attachment.Weak);
@@ -512,10 +520,12 @@ public static class WidgetTextShadow
 
         if (!TryResolvePlacement(text, out Panel? panel, out List<UIElement>? chain))
         {
+            attachment.IsPlacementExcluded = true;
             Deactivate(attachment, deferred: false);
             return;
         }
 
+        attachment.IsPlacementExcluded = false;
         Activate(attachment, panel, chain);
     }
 
@@ -1153,6 +1163,8 @@ public static class WidgetTextShadow
         public bool IsScopeResolved { get; set; }
 
         public bool IsOutOfScope { get; set; }
+
+        public bool IsPlacementExcluded { get; set; }
 
         public bool RetryPending { get; set; }
 

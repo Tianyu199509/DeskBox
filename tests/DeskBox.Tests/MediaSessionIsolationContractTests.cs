@@ -131,7 +131,7 @@ public sealed class MediaSessionIsolationContractTests
     {
         string stringsDir = TestPaths.FromRepository("src/DeskBox/Strings");
         string[] localeFiles = Directory.GetFiles(stringsDir, "*.json", SearchOption.TopDirectoryOnly);
-        Assert.Equal(13, localeFiles.Length);
+        Assert.Equal(14, localeFiles.Length);
 
         foreach (string file in localeFiles)
         {

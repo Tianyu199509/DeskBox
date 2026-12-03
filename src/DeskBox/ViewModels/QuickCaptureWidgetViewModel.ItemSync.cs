@@ -84,13 +84,14 @@ public sealed partial class QuickCaptureWidgetViewModel
         var chips = new List<QuickCaptureFilterChipDescriptor>(tagCounts.Count + 1);
         foreach (var pair in tagCounts
                      .OrderByDescending(entry => entry.Value)
-                     .ThenBy(entry => entry.Key, StringComparer.CurrentCultureIgnoreCase)
+                     .ThenBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
                      .Take(16))
         {
-            bool selected = string.Equals(
-                ActiveTagFilter,
-                pair.Key,
-                StringComparison.CurrentCultureIgnoreCase);
+            bool selected = ActiveTagFilter is not null &&
+                string.Equals(
+                    SettingsSearchMatcher.FoldTurkishI(ActiveTagFilter),
+                    SettingsSearchMatcher.FoldTurkishI(pair.Key),
+                    StringComparison.OrdinalIgnoreCase);
             chips.Add(new QuickCaptureFilterChipDescriptor(
                 pair.Key,
                 $"#{pair.Key}",
@@ -109,12 +110,15 @@ public sealed partial class QuickCaptureWidgetViewModel
                 IsArchiveChip: true));
         }
 
-        FilterChips = chips;
+        if (!AreFilterChipsEqual(FilterChips, chips))
+        {
+            FilterChips = chips;
+        }
 
         bool canShowPinnedSortControls =
             SelectedView == QuickCaptureViewMode.Pinned &&
             !HasSearchText &&
-            !HasActiveFilter;
+            !ShowArchived;
 
         List<QuickCaptureItem> baseItems;
         if (ShowArchived)
@@ -156,6 +160,9 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
 
         SyncVisibleItems(visibleItems, canShowPinnedSortControls);
+        _lastProjectedData = data;
+        _lastProjectedView = SelectedView;
+        _lastProjectedFilterSignature = BuildProjectionFilterSignature();
         _cachedVisibleItemsSource = null;
         OnPropertyChanged(nameof(VisibleItemsSource));
 
@@ -342,7 +349,7 @@ public sealed partial class QuickCaptureWidgetViewModel
             return true;
         }
 
-        string keyword = searchText.Trim();
+        string keyword = SettingsSearchMatcher.FoldTurkishI(searchText.Trim());
         if (string.IsNullOrEmpty(keyword))
         {
             return true;
@@ -351,25 +358,64 @@ public sealed partial class QuickCaptureWidgetViewModel
         if (keyword.StartsWith('#') && keyword.Length > 1)
         {
             string tagQuery = keyword[1..];
-            if ((item.Tags ?? []).Any(tag => tag.Contains(tagQuery, StringComparison.CurrentCultureIgnoreCase)))
+            if ((item.Tags ?? []).Any(tag => SettingsSearchMatcher.FoldTurkishI(tag).Contains(tagQuery, StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }
         }
 
         bool matchesMetadata = (!string.IsNullOrWhiteSpace(item.Title) &&
-                                item.Title.Contains(keyword, StringComparison.CurrentCultureIgnoreCase)) ||
-                               (item.Tags ?? []).Any(tag => tag.Contains(keyword, StringComparison.CurrentCultureIgnoreCase));
+                                SettingsSearchMatcher.FoldTurkishI(item.Title).Contains(keyword, StringComparison.OrdinalIgnoreCase)) ||
+                               (item.Tags ?? []).Any(tag => SettingsSearchMatcher.FoldTurkishI(tag).Contains(keyword, StringComparison.OrdinalIgnoreCase));
 
         if (item.Type == QuickCaptureItemType.Image)
         {
             return matchesMetadata ||
-                   "Image".Contains(keyword, StringComparison.CurrentCultureIgnoreCase) ||
-                   _localizationService.T("QuickCapture.ImageItem").Contains(keyword, StringComparison.CurrentCultureIgnoreCase);
+                   "Image".Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                   SettingsSearchMatcher.FoldTurkishI(_localizationService.T("QuickCapture.ImageItem")).Contains(keyword, StringComparison.OrdinalIgnoreCase);
         }
 
         return matchesMetadata ||
-               item.Body.Contains(keyword, StringComparison.CurrentCultureIgnoreCase) ||
-               (item.Url?.Contains(keyword, StringComparison.CurrentCultureIgnoreCase) ?? false);
+               SettingsSearchMatcher.FoldTurkishI(item.Body).Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+               (item.Url is not null && SettingsSearchMatcher.FoldTurkishI(item.Url).Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private bool CanSkipImmediateRestoreProjection(
+        QuickCaptureStoreData data,
+        QuickCaptureViewMode targetView) =>
+        ReferenceEquals(_lastProjectedData, data) &&
+        _lastProjectedView == targetView &&
+        Volatile.Read(ref _windowRefreshDirty) == 0 &&
+        string.Equals(
+            _lastProjectedFilterSignature,
+            BuildProjectionFilterSignature(),
+            StringComparison.Ordinal);
+
+    private string BuildProjectionFilterSignature() =>
+        $"{_showArchived}\0{_activeTagFilter ?? string.Empty}\0{_searchText}";
+
+    private static bool AreFilterChipsEqual(
+        IReadOnlyList<QuickCaptureFilterChipDescriptor> left,
+        IReadOnlyList<QuickCaptureFilterChipDescriptor> right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (!EqualityComparer<QuickCaptureFilterChipDescriptor>.Default.Equals(left[i], right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

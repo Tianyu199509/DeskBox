@@ -63,6 +63,7 @@ public sealed class OrganizationHistoryEntry
             ? Localize("History.Title.CopyToManaged")
             : Localize("History.Title.MoveToManaged"),
         OrganizationActionType.MoveBackToDesktop => Localize("History.Title.MoveBackToDesktop"),
+        OrganizationActionType.ShortcutAutoUpdate => Localize("History.Title.ShortcutAutoUpdate"),
         _ => Localize("History.Title.DesktopOrganization")
     };
 
@@ -196,6 +197,9 @@ public sealed class OrganizationHistoryTarget
     public string DirectoryPath { get; set; } = string.Empty;
 
     public bool WasCreated { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DirectoryWasCreated { get; set; }
 }
 
 public static class OrganizationActionType
@@ -203,6 +207,7 @@ public static class OrganizationActionType
     public const string ManagedDrop = "ManagedDrop";
     public const string MoveBackToDesktop = "MoveBackToDesktop";
     public const string DesktopOrganization = "DesktopOrganization";
+    public const string ShortcutAutoUpdate = "ShortcutAutoUpdate";
 }
 
 /// <summary>

@@ -8,7 +8,7 @@
 
 use std::{
     collections::HashMap,
-    io::{self, BufRead, Write},
+    io::{self, BufRead},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -31,7 +31,10 @@ use windows::{
     },
     Win32::{
         Foundation::RPC_E_CHANGED_MODE,
-        System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        System::{
+            Threading::GetCurrentProcess,
+            WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        },
     },
     core::{IUnknown, Interface, Result as WinResult, RuntimeType},
 };
@@ -43,7 +46,24 @@ const CONTROL_COMMAND_TIMEOUT: Duration = Duration::from_millis(2500);
 const THUMBNAIL_READ_TIMEOUT: Duration = Duration::from_millis(2200);
 const MAX_THUMBNAIL_BYTES: u64 = 8 * 1024 * 1024;
 const DEFERRED_OBSERVED_PROMOTION_DELAY: Duration = Duration::from_millis(300);
-const LOOP_IDLE_POLL: Duration = Duration::from_millis(250);
+const INITIAL_IDLE_WORKING_SET_TRIM_DELAY: Duration = Duration::from_secs(12);
+const QUIET_IDLE_WORKING_SET_TRIM_DELAY: Duration = Duration::from_secs(30);
+const MIN_WORKING_SET_TRIM_INTERVAL: Duration = Duration::from_secs(120);
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn K32EmptyWorkingSet(hprocess: *mut core::ffi::c_void) -> i32;
+}
+
+fn try_trim_current_process_working_set() {
+    // SAFETY: GetCurrentProcess returns the pseudo-handle (-1) valid for the
+    // lifetime of the process; K32EmptyWorkingSet moves cold physical frames
+    // to the OS standby list without altering virtual allocations or WinRT state.
+    unsafe {
+        let handle = GetCurrentProcess();
+        let _ = K32EmptyWorkingSet(handle.0);
+    }
+}
 
 struct WinRtInitGuard {
     should_uninit: bool,
@@ -159,6 +179,12 @@ struct MediaServerState {
     observed: Vec<ObservedSession>,
     signal_tx: mpsc::Sender<LoopMessage>,
     deferred_promotion_deadline: Option<Instant>,
+}
+
+impl Drop for MediaServerState {
+    fn drop(&mut self) {
+        self.teardown();
+    }
 }
 
 impl MediaServerState {
@@ -981,16 +1007,25 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
 
     let mut pending_signals: Vec<SignalKind> = Vec::new();
     let mut shutting_down = false;
+    let mut idle_trim_deadline: Option<Instant> =
+        Some(Instant::now() + INITIAL_IDLE_WORKING_SET_TRIM_DELAY);
+    let mut last_trim_at: Option<Instant> = None;
 
     while !shutting_down {
-        let wait_duration = match state.deferred_promotion_deadline {
-            Some(deadline) => deadline
-                .saturating_duration_since(Instant::now())
-                .min(LOOP_IDLE_POLL),
-            None => LOOP_IDLE_POLL,
+        let next_deadline = match (state.deferred_promotion_deadline, idle_trim_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let recv_result = match next_deadline {
+            Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            None => rx
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
 
-        match rx.recv_timeout(wait_duration) {
+        match recv_result {
             Ok(first_msg) => {
                 process_message(first_msg, &mut state, &mut pending_signals, &mut shutting_down)?;
                 // Drain bursty messages so rapid WinRT callbacks coalesce cleanly.
@@ -1011,6 +1046,15 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
                         }
                     }
                 }
+
+                if !shutting_down {
+                    let now = Instant::now();
+                    let min_allowed = last_trim_at
+                        .map(|t| t + MIN_WORKING_SET_TRIM_INTERVAL)
+                        .unwrap_or(now);
+                    let quiet_due = now + QUIET_IDLE_WORKING_SET_TRIM_DELAY;
+                    idle_trim_deadline = Some(quiet_due.max(min_allowed));
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1026,12 +1070,22 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
             }
         }
 
+        let now = Instant::now();
         if !shutting_down
             && let Some(deadline) = state.deferred_promotion_deadline
-            && Instant::now() >= deadline
+            && now >= deadline
             && let Some(event_name) = state.run_deferred_promotion_check()
         {
             write_line(&format!(r#"{{"type":"event","name":"{event_name}"}}"#))?;
+        }
+
+        if !shutting_down
+            && let Some(trim_due) = idle_trim_deadline
+            && now >= trim_due
+        {
+            idle_trim_deadline = None;
+            last_trim_at = Some(now);
+            try_trim_current_process_working_set();
         }
     }
 
@@ -1069,11 +1123,10 @@ fn process_message(
 }
 
 fn write_line(line: &str) -> Result<(), String> {
-    let mut stdout = io::stdout().lock();
-    stdout
-        .write_all(line.as_bytes())
-        .and_then(|_| stdout.write_all(b"\n"))
-        .and_then(|_| stdout.flush())
+    let mut payload = Vec::with_capacity(line.len() + 1);
+    payload.extend_from_slice(line.as_bytes());
+    payload.push(b'\n');
+    crate::windows_proxy::write_stdout(&payload)
         .map_err(|error| format!("stdout write failed: {error}"))
 }
 

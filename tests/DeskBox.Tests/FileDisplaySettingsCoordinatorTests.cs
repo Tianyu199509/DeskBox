@@ -33,6 +33,7 @@ public sealed class FileDisplaySettingsCoordinatorTests : IDisposable
         editor.ShowImageFilesAsIcons = true;
         editor.ShowListItemDetails = true;
         editor.ShowFileItemPathTooltips = false;
+        editor.ShowFileWidgetScrollBar = false;
 
         Assert.True(settings.Settings.ShowFileExtensions);
         Assert.False(settings.Settings.HideShortcutExtensionWhenShowingFileExtensions);
@@ -40,13 +41,15 @@ public sealed class FileDisplaySettingsCoordinatorTests : IDisposable
         Assert.True(settings.Settings.ShowImageFilesAsIcons);
         Assert.True(settings.Settings.ShowListItemDetails);
         Assert.False(settings.Settings.ShowFileItemPathTooltips);
-        Assert.Equal(6, notified);
+        Assert.False(settings.Settings.ShowFileWidgetScrollBar);
+        Assert.Equal(7, notified);
 
         // Unchanged writes must not notify or save again; the icon-cache and
         // reprojection consumers only react to real SettingsChanged passes.
         editor.ShowFileExtensions = true;
         editor.ShowImageFilesAsIcons = true;
-        Assert.Equal(6, notified);
+        editor.ShowFileWidgetScrollBar = false;
+        Assert.Equal(7, notified);
     }
 
     [Fact]
@@ -61,6 +64,7 @@ public sealed class FileDisplaySettingsCoordinatorTests : IDisposable
         coordinator.SetShowImageFilesAsIcons(true);
         coordinator.SetShowListItemDetails(true);
         coordinator.SetShowFileItemPathTooltips(false);
+        coordinator.SetShowFileWidgetScrollBar(false);
         await settings.SaveAsync();
 
         var reloaded = new SettingsService(_root);
@@ -73,6 +77,7 @@ public sealed class FileDisplaySettingsCoordinatorTests : IDisposable
         Assert.True(snapshot.ShowImageFilesAsIcons);
         Assert.True(snapshot.ShowListItemDetails);
         Assert.False(snapshot.ShowFileItemPathTooltips);
+        Assert.False(snapshot.ShowFileWidgetScrollBar);
     }
 
     [Fact]
@@ -95,6 +100,7 @@ public sealed class FileDisplaySettingsCoordinatorTests : IDisposable
         Assert.True(reloaded.Settings.HideShortcutArrowOverlay);
         Assert.True(reloaded.Settings.HideShortcutExtensionWhenShowingFileExtensions);
         Assert.True(reloaded.Settings.ShowFileItemPathTooltips);
+        Assert.True(reloaded.Settings.ShowFileWidgetScrollBar);
     }
 
     [Fact]
@@ -111,10 +117,55 @@ public sealed class FileDisplaySettingsCoordinatorTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => coordinator.SetShowImageFilesAsIcons(true));
         Assert.Throws<ObjectDisposedException>(() => coordinator.SetShowListItemDetails(true));
         Assert.Throws<ObjectDisposedException>(() => coordinator.SetShowFileItemPathTooltips(false));
+        Assert.Throws<ObjectDisposedException>(() => coordinator.SetShowFileWidgetScrollBar(false));
         Assert.True(coordinator.IsStopped);
 
         await settings.SaveAsync();
         Assert.False(settings.Settings.ShowFileExtensions);
         Assert.True(settings.Settings.HideShortcutArrowOverlay);
+    }
+
+    [Fact]
+    public void ScrollBarPolicy_HonorsToggleOverflowAndActiveMouseDrag()
+    {
+        Assert.Equal(
+            Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled,
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ResolveOverflowScrollBarVisibility(
+                isIndicatorEnabled: true,
+                hasVerticalOverflow: false));
+        Assert.Equal(
+            Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled,
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ResolveOverflowScrollBarVisibility(
+                isIndicatorEnabled: false,
+                hasVerticalOverflow: false));
+        Assert.Equal(
+            Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Auto,
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ResolveOverflowScrollBarVisibility(
+                isIndicatorEnabled: true,
+                hasVerticalOverflow: true));
+        Assert.Equal(
+            Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Hidden,
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ResolveOverflowScrollBarVisibility(
+                isIndicatorEnabled: false,
+                hasVerticalOverflow: true));
+
+        Assert.True(
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ShouldDeferScrollBarAutoHide(
+                isDisposed: false,
+                isLoaded: true,
+                isIndicatorEnabled: true,
+                isAnyMouseButtonDown: true));
+        Assert.False(
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ShouldDeferScrollBarAutoHide(
+                isDisposed: false,
+                isLoaded: true,
+                isIndicatorEnabled: true,
+                isAnyMouseButtonDown: false));
+        Assert.False(
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.ShouldDeferScrollBarAutoHide(
+                isDisposed: false,
+                isLoaded: true,
+                isIndicatorEnabled: false,
+                isAnyMouseButtonDown: true));
     }
 }

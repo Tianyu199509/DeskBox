@@ -151,8 +151,18 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         OpenComposer(focus: true);
     }
 
+    private void EnsureInlineComposerRealized()
+    {
+        if (InlineComposerCard is null)
+        {
+            _ = FindName(nameof(InlineComposerCard));
+            Bindings.Update();
+        }
+    }
+
     public void OpenComposer(bool focus = true)
     {
+        EnsureInlineComposerRealized();
         if (!_isComposerOpen)
         {
             _isComposerOpen = true;
@@ -161,7 +171,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
             RaisePropertyChanged(nameof(ExpandedCardVisibility));
         }
 
-        if (focus)
+        if (focus && InlineComposerTextBox is not null)
         {
             DeskBox.Platform.InteractionBreadcrumbRecorder.Record("todo-quick-add", "open-composer");
             DeskBox.Helpers.ImeCompositionGuard.AttachAncestors(InlineComposerTextBox);
@@ -170,7 +180,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
             {
                 dispatcher.TryEnqueue(() =>
                 {
-                    if (_isComposerOpen)
+                    if (_isComposerOpen && InlineComposerTextBox is not null)
                     {
                         InlineComposerTextBox.Focus(FocusState.Programmatic);
                         InlineComposerTextBox.SelectionStart = InlineComposerTextBox.Text.Length;
@@ -196,7 +206,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 _viewModel.InputText = string.Empty;
                 _viewModel.ResetDraftComposerState(clearMetadata: true);
             }
-            else
+            else if (InlineComposerTextBox is not null)
             {
                 InlineComposerTextBox.Text = string.Empty;
             }
