@@ -21,7 +21,7 @@ public interface ISettingsMigration
 public sealed class SettingsMigrationPipeline
 {
     /// <summary>The current schema version that the application expects.</summary>
-    public const int CurrentSchemaVersion = 21;
+    public const int CurrentSchemaVersion = 22;
 
     private readonly List<ISettingsMigration> _migrations = [];
 
@@ -49,6 +49,7 @@ public sealed class SettingsMigrationPipeline
         _migrations.Add(new Migration_18_To_19());
         _migrations.Add(new Migration_19_To_20());
         _migrations.Add(new Migration_20_To_21());
+        _migrations.Add(new Migration_21_To_22());
     }
 
     /// <summary>
@@ -1025,6 +1026,28 @@ internal sealed class Migration_20_To_21 : ISettingsMigration
 
     public void Migrate(AppSettings settings)
     {
+    }
+}
+
+/// <summary>
+/// Schema v22 adds the clipboard recording switch. Profiles from before it
+/// recorded whenever the Clipboard widget or the quick-paste hotkey was on,
+/// so they keep recording; only new profiles start with the switch off.
+/// </summary>
+internal sealed class Migration_21_To_22 : ISettingsMigration
+{
+    public int FromVersion => 21;
+
+    public void Migrate(AppSettings settings)
+    {
+        bool widgetOn = FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Clipboard);
+        bool hotkeyOn = settings.Clipboard.ClipboardHotkeyEnabled;
+        settings.Clipboard.ClipboardRecordingEnabled = widgetOn || hotkeyOn;
+
+        // History without the widget is a deliberate setup in the new model (a new
+        // profile has the hotkey on but recording off), so it counts as hand-set and
+        // survives closing the widget later.
+        settings.Clipboard.ClipboardRecordingPinnedByUser = !widgetOn && hotkeyOn;
     }
 }
 

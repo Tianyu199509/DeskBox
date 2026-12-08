@@ -1889,7 +1889,7 @@ public partial class App : Application
             RunOptionalStartupStep("settings-ipc-server", StartSettingsIpcServer);
 
             RunOptionalStartupStep("todo-reminders", () => RefreshTodoReminderService());
-            if (ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
+            if (ClipboardRuntimePolicy.IsRuntimeNeeded(SettingsService.Settings))
             {
                 RunOptionalStartupStep("clipboard-runtime", ReconcileClipboardFeatureRuntime);
             }
@@ -7698,8 +7698,13 @@ public partial class App : Application
 
     private void StartClipboardFeatureMonitoring()
     {
-        EnsureClipboardHistoryService().StartMonitoring();
+        // The quick-paste hotkey works without recording (its popup offers to
+        // turn recording on); only the recording switch starts the listener.
         EnsureClipboardHotkeyService();
+        if (ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
+        {
+            EnsureClipboardHistoryService().StartMonitoring();
+        }
     }
 
     private void EnsureClipboardHotkeyService()
@@ -7747,7 +7752,9 @@ public partial class App : Application
             return Task.CompletedTask;
         }
 
-        if (IsShuttingDown || !ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
+        // The popup also opens while recording is off: it then offers to turn
+        // recording on, which is how quick-paste-only users opt in.
+        if (IsShuttingDown || !ClipboardRuntimePolicy.IsRuntimeNeeded(SettingsService.Settings))
         {
             return Task.CompletedTask;
         }
@@ -7918,16 +7925,26 @@ public partial class App : Application
             while (_clipboardRuntimeReconcilePending && !IsShuttingDown && _clipboardFeatureRuntime is not null)
             {
                 _clipboardRuntimeReconcilePending = false;
-                bool enabled = ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings);
-                if (enabled)
+                RepairClipboardWidgetRecording();
+                if (ClipboardRuntimePolicy.IsRuntimeNeeded(SettingsService.Settings))
                 {
                     await _clipboardFeatureRuntime.StartAsync();
+
+                    // The lease start runs once; later flips of the recording
+                    // switch only toggle the listener on the existing service.
+                    if (ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
+                    {
+                        EnsureClipboardHistoryService();
+                    }
+
+                    _clipboardHistoryService?.ApplyRecordingState();
                 }
                 else
                 {
                     await _clipboardFeatureRuntime.DisposeAsync();
                 }
 
+                NotifyIfRecordingStoppedWithWidget();
                 _clipboardHotkeyService?.RefreshRegistration();
             }
         }
@@ -7939,6 +7956,58 @@ public partial class App : Application
                 UiDispatch.RunOrDefer(ReconcileClipboardFeatureRuntime);
             }
         }
+    }
+
+    private (bool Recording, bool WidgetEnabled)? _lastSeenClipboardState;
+
+    /// <summary>
+    /// The Clipboard widget cannot work without recording: repairs a profile
+    /// that has the widget on but recording off without the user having
+    /// turned it off (a backup from before the switch, an incomplete state).
+    /// </summary>
+    private void RepairClipboardWidgetRecording()
+    {
+        bool repaired = false;
+        SettingsService.MutateGraphUnderLock(() =>
+        {
+            repaired = ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(SettingsService.Settings);
+        });
+        if (repaired)
+        {
+            Log("[Clipboard] Recording turned back on: the Clipboard widget is enabled.");
+            SettingsService.SaveDebounced();
+        }
+    }
+
+    /// <summary>
+    /// One-shot notice when the Clipboard widget took recording down with it:
+    /// both were on at the previous reconcile and both are off now. The linkage
+    /// only does that while the user never set the switch by hand.
+    /// </summary>
+    private void NotifyIfRecordingStoppedWithWidget()
+    {
+        var current =
+            (Recording: ClipboardRuntimePolicy.IsRecordingEnabled(SettingsService.Settings),
+             WidgetEnabled: FeatureWidgetSettings.IsEnabled(SettingsService.Settings, WidgetKind.Clipboard));
+        (bool Recording, bool WidgetEnabled)? previous = _lastSeenClipboardState;
+        _lastSeenClipboardState = current;
+        if (previous is not { Recording: true, WidgetEnabled: true } ||
+            current.Recording ||
+            current.WidgetEnabled ||
+            SettingsService.Settings.Clipboard.ClipboardRecordingPinnedByUser)
+        {
+            return;
+        }
+
+        DesktopToastHudService.Shared.TryShow(
+            new DesktopToastRequest(
+                HintId: "clipboard-recording-stopped-with-widget",
+                // Not a "Settings." key: those are purged from the resident process.
+                Message: LocalizationService.T("Clipboard.Recording.AutoOffNotice"),
+                Severity: DesktopToastSeverity.Info,
+                Priority: DesktopToastPriority.ContextualGuide,
+                DurationMs: 8000),
+            SettingsService);
     }
 
     private void ToggleTheme()

@@ -72,7 +72,6 @@ public sealed partial class ClipboardHistoryService : IDisposable
     private long _lastExternalCaptureSuccessTickMs;
     private long _lastExternalCaptureSkipTickMs;
     private bool _isMonitoring;
-    private bool _isPaused;
     private bool _isPasteQueueActive;
     private bool _isPasteQueueLiveCapture;
     private bool _isDisposed;
@@ -114,7 +113,13 @@ public sealed partial class ClipboardHistoryService : IDisposable
     public string? CurrentClipboardContentHash => _currentClipboardContentHash;
     public IReadOnlyList<ClipboardObservedApp> ObservedApps => _observedAppsSnapshot;
     public bool IsMonitoring => _isMonitoring;
-    public bool IsPaused => _isPaused;
+
+    /// <summary>
+    /// Off while the recording switch is off, whether it was flipped from the
+    /// widget's pause button, the settings switch or the quick-paste popup:
+    /// all three are the same persisted switch.
+    /// </summary>
+    public bool IsPaused => !_settingsService.Settings.Clipboard.ClipboardRecordingEnabled;
 
     public bool IsPasteQueueActive { get { lock (_pasteQueueGate) { return _isPasteQueueActive; } } }
     public bool IsPasteQueueLiveCapture { get { lock (_pasteQueueGate) { return _isPasteQueueActive && _isPasteQueueLiveCapture; } } }
@@ -234,17 +239,25 @@ public sealed partial class ClipboardHistoryService : IDisposable
         });
     }
 
-    public void SetPaused(bool paused)
+    /// <summary>
+    /// Follows the recording switch: keeps the capture listener on only while
+    /// recording is enabled and the shell is in use, and tells views so their
+    /// paused banner matches the switch.
+    /// </summary>
+    public void ApplyRecordingState()
     {
-        if (_isPaused == paused)
+        if (_isDisposed)
         {
             return;
         }
 
-        _isPaused = paused;
-        if (paused)
+        if (ClipboardRuntimePolicy.IsMonitoringActive(_settingsService.Settings))
         {
-            CancelCaptureDebounce();
+            StartMonitoring();
+        }
+        else
+        {
+            StopMonitoring();
         }
 
         ReconcileChordObserver();
@@ -1656,7 +1669,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
     private void OnNativeClipboardUpdate()
     {
-        if (_isDisposed || !_isMonitoring || _isPaused)
+        if (_isDisposed || !_isMonitoring || IsPaused)
         {
             return;
         }
@@ -1686,7 +1699,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                 return;
             }
 
-            if (debounceToken.IsCancellationRequested || _isDisposed || !_isMonitoring || _isPaused)
+            if (debounceToken.IsCancellationRequested || _isDisposed || !_isMonitoring || IsPaused)
             {
                 return;
             }
@@ -1699,7 +1712,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
             try
             {
-                while (!_isDisposed && _isMonitoring && !_isPaused)
+                while (!_isDisposed && _isMonitoring && !IsPaused)
                 {
                     Interlocked.Exchange(ref _capturePendingAfterInFlight, 0);
                     CancellationToken executionToken = _monitoringCts?.Token ?? CancellationToken.None;
@@ -3089,7 +3102,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
     private void ReconcileChordObserver()
     {
-        if (_isDisposed || !_isMonitoring || _isPaused)
+        if (_isDisposed || !_isMonitoring || IsPaused)
         {
             _chordObserver.Configure(observeDoubleCopy: false, observeExternalPaste: false);
             return;
@@ -3182,7 +3195,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
             }
         }
 
-        if (_isDisposed || (!isTestInvocation && !_isMonitoring) || _isPaused)
+        if (_isDisposed || (!isTestInvocation && !_isMonitoring) || IsPaused)
         {
             return false;
         }

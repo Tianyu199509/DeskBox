@@ -297,6 +297,8 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Empty(s.ClipboardExcludedApps);
         Assert.Equal(500, s.ClipboardMaxItems);
         Assert.Equal(30, s.ClipboardRetentionDays);
+        Assert.False(s.ClipboardRecordingEnabled);
+        Assert.False(s.ClipboardRecordingPinnedByUser);
         Assert.True(s.ClipboardHotkeyEnabled);
         Assert.Equal(HotkeyActivationKind.Chord, s.ClipboardHotkeyActivationKind);
         Assert.Equal((int)HotkeyModifierKeys.Alt, s.ClipboardHotkeyModifiers);
@@ -617,6 +619,8 @@ public sealed class SettingsSliceContractBaselineTests
         "clipboardExcludedApps",
         "clipboardMaxItems",
         "clipboardRetentionDays",
+        "clipboardRecordingEnabled",
+        "clipboardRecordingPinnedByUser",
         "clipboardHotkeyEnabled",
         "clipboardHotkeyActivationKind",
         "clipboardHotkeyModifiers",

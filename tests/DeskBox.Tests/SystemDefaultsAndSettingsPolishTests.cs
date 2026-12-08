@@ -39,7 +39,7 @@ public sealed class SystemDefaultsAndSettingsPolishTests : IDisposable
             WidgetAnimationSlideDirection = SettingsService.WidgetAnimationSlideDirectionLeft,
             DynamicClickRaiseScope = SettingsService.DynamicClickRaiseScopeSingle,
             FileStackOpenMode = SettingsService.FileStackOpenModeInline,
-            KeepCapsuleContentWarm = true
+            KeepCapsuleContentWarm = false
         };
         SettingsService.ApplyDefaultPreferences(restored);
 
@@ -48,11 +48,12 @@ public sealed class SystemDefaultsAndSettingsPolishTests : IDisposable
             // 1. 格子圆角：默认标准圆角
             Assert.Equal(SettingsService.WidgetCornerPreferenceRound, candidate.WidgetCornerPreference);
 
-            // 2. 性能与资源 - ResourceSaver 默认释放隐藏可重建缓存并开启胶囊闲置休眠
+            // 2. 性能与资源 - ResourceSaver 默认释放隐藏可重建缓存，但保留胶囊内容缓存
             EffectivePerformanceSettings perf = PerformanceSettingsPolicy.Resolve(candidate);
             Assert.Equal(PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable, perf.HiddenCacheCleanupScope);
-            Assert.False(perf.KeepCapsuleContentWarm);
-            Assert.False(PerformanceSettingsPolicy.ResolveEffectiveKeepCapsuleContentWarm(candidate));
+            Assert.True(perf.KeepCapsuleContentWarm);
+            Assert.True(candidate.Performance.KeepCapsuleContentWarm);
+            Assert.True(PerformanceSettingsPolicy.ResolveEffectiveKeepCapsuleContentWarm(candidate));
 
             // 4. 显示与隐藏动画：默认贴边滑出 + 向右 + 舒缓
             WidgetAnimationOptions anim = WidgetAnimationSettings.From(candidate);
@@ -79,16 +80,16 @@ public sealed class SystemDefaultsAndSettingsPolishTests : IDisposable
             static () => true);
 
         Assert.False(editor.KeepWarmCacheWhenHidden);
-        Assert.False(editor.KeepCapsuleContentWarm);
+        Assert.True(editor.KeepCapsuleContentWarm);
         Assert.Equal(
             PerformanceOptionKinds.HiddenCacheCleanupScopeAllRecreatable,
             editor.SelectedHiddenCacheCleanupScope);
 
-        editor.KeepCapsuleContentWarm = true;
-        Assert.True(settings.Settings.Performance.KeepCapsuleContentWarm);
-        Assert.Equal(PerformanceOptionKinds.ModeCustom, editor.SelectedPerformanceMode);
         editor.KeepCapsuleContentWarm = false;
         Assert.False(settings.Settings.Performance.KeepCapsuleContentWarm);
+        Assert.Equal(PerformanceOptionKinds.ModeCustom, editor.SelectedPerformanceMode);
+        editor.KeepCapsuleContentWarm = true;
+        Assert.True(settings.Settings.Performance.KeepCapsuleContentWarm);
 
         var legacyV15 = new AppSettings
         {

@@ -46,6 +46,11 @@ public static class FeatureWidgetSettings
         EnsureStateBag(settings);
         settings.FeatureWidgetEnabledStates[GetKey(kind)] = enabled;
         SetLegacyEnabled(settings, kind, enabled);
+        if (kind == WidgetKind.Clipboard)
+        {
+            // The widget cannot be enabled without recording; see ClipboardRecordingPolicy.
+            ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(settings.Clipboard, enabled);
+        }
     }
 
     public static bool Normalize(AppSettings settings)

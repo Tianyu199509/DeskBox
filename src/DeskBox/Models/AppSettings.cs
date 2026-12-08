@@ -996,6 +996,12 @@ public sealed class AppSettings
     /// <inheritdoc cref="ClipboardSettingsSlice.ClipboardRetentionDays"/>
     public int ClipboardRetentionDays { get => Clipboard.ClipboardRetentionDays; set => Clipboard.ClipboardRetentionDays = value; }
 
+    /// <inheritdoc cref="ClipboardSettingsSlice.ClipboardRecordingEnabled"/>
+    public bool ClipboardRecordingEnabled { get => Clipboard.ClipboardRecordingEnabled; set => Clipboard.ClipboardRecordingEnabled = value; }
+
+    /// <inheritdoc cref="ClipboardSettingsSlice.ClipboardRecordingPinnedByUser"/>
+    public bool ClipboardRecordingPinnedByUser { get => Clipboard.ClipboardRecordingPinnedByUser; set => Clipboard.ClipboardRecordingPinnedByUser = value; }
+
     /// <inheritdoc cref="ClipboardSettingsSlice.ClipboardHotkeyEnabled"/>
     public bool ClipboardHotkeyEnabled { get => Clipboard.ClipboardHotkeyEnabled; set => Clipboard.ClipboardHotkeyEnabled = value; }
 

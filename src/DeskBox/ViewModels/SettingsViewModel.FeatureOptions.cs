@@ -243,7 +243,7 @@ public partial class SettingsViewModel
                     break;
                 case WidgetKind.Clipboard:
                     _settingsService.MutateGraphUnderLock(() =>
-                        SettingsService.ApplyDefaultClipboardPreferences(_settingsService.Settings.Clipboard));
+                        ClipboardRecordingPolicy.ApplyDefaultClipboardPreferences(_settingsService.Settings));
                     break;
                 case WidgetKind.Search:
                     _settingsService.MutateGraphUnderLock(() =>

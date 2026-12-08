@@ -790,6 +790,11 @@ settings.FileWidget.ShowFileWidgetScrollBar = true;
 settings.CustomAccentColor = "#0078D4";
 settings.FocusClickedWidgetOnRaise = false;
         ApplyDefaultClipboardPreferences(settings.Clipboard, preserveExcludedApps: true);
+        // An enabled Clipboard widget keeps recording across a restore; see
+        // ClipboardRecordingPolicy.
+        ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(
+            settings.Clipboard,
+            FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Clipboard));
     }
 
     public SettingsService(ISettingsPersistenceSink? persistenceSink = null)
@@ -1534,6 +1539,10 @@ settings.FocusClickedWidgetOnRaise = false;
         }
         clipboard.ClipboardMaxItems = 500;
         clipboard.ClipboardRetentionDays = 30;
+        // New profiles do not record until the Clipboard widget (or its
+        // onboarding card) or the recording switch is turned on.
+        clipboard.ClipboardRecordingEnabled = false;
+        clipboard.ClipboardRecordingPinnedByUser = false;
         clipboard.ClipboardHotkeyEnabled = true;
         clipboard.ClipboardHotkeyActivationKind = HotkeyActivationKind.Chord;
         clipboard.ClipboardHotkeyModifiers = (int)HotkeyModifierKeys.Alt;
@@ -4443,6 +4452,14 @@ settings.FocusClickedWidgetOnRaise = false;
         if (clipboard.ClipboardRetentionDays is not (0 or 1 or 7 or 30 or 90))
         {
             clipboard.ClipboardRetentionDays = 30;
+            changed = true;
+        }
+
+        // The Clipboard widget cannot work without recording: a profile with the
+        // widget on but recording off that the user did not turn off gets recording
+        // back on. A hand-set off is respected.
+        if (ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(settings))
+        {
             changed = true;
         }
 
