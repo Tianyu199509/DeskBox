@@ -412,6 +412,7 @@ pub fn parse_primary_owner_payload(payload: &str) -> Option<PrimaryOwnerRecord> 
 }
 
 pub fn serialize_shell_ipc_command(
+    request_id: Option<&str>,
     action: &str,
     target_widget_id: Option<&str>,
     paths: &[String],
@@ -419,6 +420,10 @@ pub fn serialize_shell_ipc_command(
     let mut json = String::with_capacity(128 + paths.len() * 64);
     json.push_str("{\"schemaVersion\":1,\"action\":");
     json.push_str(&escape_json_string(action));
+    if let Some(id) = request_id {
+        json.push_str(",\"requestId\":");
+        json.push_str(&escape_json_string(id));
+    }
     json.push_str(",\"targetWidgetId\":");
     match target_widget_id {
         Some(id) if !id.is_empty() => json.push_str(&escape_json_string(id)),
@@ -638,11 +643,16 @@ mod tests {
     #[test]
     fn serializes_ipc_command_roundtrip() {
         let encoded = serialize_shell_ipc_command(
+            Some("00000000-0000-0000-0000-000000000001"),
             "send_to_widget",
             Some("w-42"),
             &["C:\\Users\\Alice\\Desktop\\Report.pdf".to_string()],
         );
         let parsed = parse_json(&encoded).expect("valid command json");
+        assert_eq!(
+            parsed.get("requestId").and_then(JsonValue::as_str),
+            Some("00000000-0000-0000-0000-000000000001")
+        );
         assert_eq!(
             parsed.get("action").and_then(JsonValue::as_str),
             Some("send_to_widget")

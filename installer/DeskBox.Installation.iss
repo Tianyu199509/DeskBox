@@ -21,6 +21,7 @@ type
   end;
 
 var
+  InstalledProxyCheckFailed: Boolean;
   DirectInstallUpgrade: Boolean;
   ExistingInstallPath: string;
   ExistingInstallCount: Integer;
@@ -1337,15 +1338,12 @@ begin
   Result := {#DeskBoxInstallerPeMachineHex};
 end;
 
-// Reads the PE machine field of an executable. Returns False when the file
-// is missing, too short, or not a PE image — callers treat that as
-// "unknown" and never block on it. TFileStream.Read stores each byte in the
-// corresponding character of the string, so high bytes survive as chars
-// U+0080..U+00FF and Ord() recovers the exact byte value.
+// Read the binary PE fields into preallocated byte strings. A zero-length
+// buffer cannot receive a TStream.Read, even for a healthy executable.
 function TryReadPeMachine(FileName: string; var Machine: Integer): Boolean;
 var
   Stream: TFileStream;
-  S: string;
+  S: AnsiString;
   PeOffset: Integer;
 begin
   Result := False;
@@ -1358,7 +1356,7 @@ begin
       if Stream.Size < $40 then
         Exit;
       Stream.Seek($3C, soFromBeginning);
-      S := '';
+      SetLength(S, 4);
       if Stream.Read(S, 4) <> 4 then
         Exit;
       PeOffset := Ord(S[1]) or (Ord(S[2]) shl 8) or (Ord(S[3]) shl 16) or
@@ -1366,7 +1364,7 @@ begin
       if (PeOffset < 0) or (PeOffset + 6 > Stream.Size) then
         Exit;
       Stream.Seek(PeOffset, soFromBeginning);
-      S := '';
+      SetLength(S, 6);
       if Stream.Read(S, 6) <> 6 then
         Exit;
       if (S[1] <> 'P') or (S[2] <> 'E') or (S[3] <> #0) or (S[4] <> #0) then
@@ -1380,6 +1378,34 @@ begin
     Result := False;
     Machine := 0;
   end;
+end;
+
+procedure VerifyInstalledThumbnailProxy;
+var
+  ProxyPath: string;
+  Machine: Integer;
+  ResultCode: Integer;
+  Output: TExecOutput;
+begin
+  InstalledProxyCheckFailed := True;
+  ProxyPath := ExpandConstant('{app}\DeskBox.ThumbnailProxy.exe');
+  if not TryReadPeMachine(ProxyPath, Machine) or (Machine <> ExpectedInstallerPeMachine) then
+    RaiseException('Missing or incompatible installed DeskBox.ThumbnailProxy.exe: ' + ProxyPath);
+  // The self-test writes a tiny BMP to stdout and requires a redirected pipe.
+  if not ExecAndCaptureOutput(ProxyPath, '--self-test', ExpandConstant('{app}'),
+    SW_HIDE, ewWaitUntilTerminated, ResultCode, Output) or (ResultCode <> 0) then
+    RaiseException(Format('DeskBox.ThumbnailProxy.exe self-test failed (%d): %s', [ResultCode, ProxyPath]));
+  InstalledProxyCheckFailed := False;
+end;
+
+function CanLaunchVerifiedDeskBox: Boolean;
+begin
+  Result := not InstalledProxyCheckFailed;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if InstalledProxyCheckFailed then Result := 12 else Result := 0;
 end;
 
 function HasStoreDeskBoxUnderRegistryRoot(RootKey: Integer; SubKeyPath: string; SourceLabel: string): Boolean;

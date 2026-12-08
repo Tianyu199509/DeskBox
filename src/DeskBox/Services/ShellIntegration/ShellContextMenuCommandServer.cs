@@ -22,11 +22,19 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
     private readonly string _pipeName;
     private readonly Func<ShellContextMenuCommandEnvelope, CancellationToken, Task> _commandHandler;
     private readonly Action<string>? _log;
-    private readonly Channel<ShellContextMenuCommandEnvelope> _commandChannel =
-        Channel.CreateUnbounded<ShellContextMenuCommandEnvelope>(new UnboundedChannelOptions
+    private readonly SemaphoreSlim _drainGate = new(1, 1);
+    // Only the command reader accesses this recent delivery history.
+    private readonly Queue<Guid> _recentRequests = new();
+    private readonly HashSet<Guid> _seenRequests = [];
+    private sealed record Command(ShellContextMenuCommandEnvelope Envelope, TaskCompletionSource<bool>? Receipt = null);
+    private readonly Channel<Command> _commandChannel =
+        Channel.CreateBounded<Command>(new BoundedChannelOptions(64)
         {
             SingleReader = true,
             SingleWriter = false,
+            // TryWrite declines a full queue. Explorer handles a missing ACK
+            // by writing its existing durable pending-import file.
+            FullMode = BoundedChannelFullMode.Wait,
         });
     private readonly CancellationTokenSource _cts = new();
     private readonly List<Task> _workers = [];
@@ -43,6 +51,7 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
         _pipeName = pipeName;
         _commandHandler = commandHandler;
         _log = log;
+        _workers.Add(Task.Run(() => RunDispatchLoopAsync(_cts.Token)));
     }
 
     public string PipeName => _pipeName;
@@ -54,7 +63,7 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
             return;
         }
 
-        _workers.Add(Task.Run(() => RunDispatchLoopAsync(_cts.Token)));
+
         for (int i = 0; i < ConcurrentAcceptLoops; i++)
         {
             _workers.Add(Task.Run(() => RunAcceptLoopAsync(_cts.Token)));
@@ -123,6 +132,13 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(queueDirectories);
 
+        await _drainGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await DrainFilesAsync(queueDirectories, cancellationToken).ConfigureAwait(false); }
+        finally { _drainGate.Release(); }
+    }
+
+    private async Task<int> DrainFilesAsync(IEnumerable<string> queueDirectories, CancellationToken cancellationToken)
+    {
         var candidateFiles = new List<FileInfo>();
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -193,21 +209,21 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _log?.Invoke($"[ShellMenu] Failed to read queued shell command '{file.FullName}': {ex.Message}");
-            }
-            finally
-            {
-                ShellIntegrationFileOps.TryDeletePendingQueueFile(file.FullName);
+                continue;
             }
 
             if (envelope is null)
             {
+                ShellIntegrationFileOps.TryDeletePendingQueueFile(file.FullName);
                 continue;
             }
 
             try
             {
-                await _commandHandler(envelope, cancellationToken).ConfigureAwait(false);
-                processed++;
+                var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                await _commandChannel.Writer.WriteAsync(new Command(envelope, receipt), cancellationToken).ConfigureAwait(false);
+                if (await receipt.Task.WaitAsync(_cts.Token).ConfigureAwait(false)) processed++;
+                ShellIntegrationFileOps.TryDeletePendingQueueFile(file.FullName);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -333,11 +349,13 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
                 }
 
                 ShellContextMenuCommandEnvelope? envelope = TryParseCommandEnvelope(segment);
-                if (envelope is not null && _commandChannel.Writer.TryWrite(envelope))
+                if (envelope is null) return;
+                if (_commandChannel.Writer.TryWrite(new Command(envelope)))
                 {
                     await pipe.WriteAsync(AckBytes, timeoutCts.Token).ConfigureAwait(false);
                     await pipe.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
                 }
+                else Interlocked.Increment(ref BackgroundWorkDiagnostics.DeclinedShellCommands);
             }
             catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
             {
@@ -360,15 +378,29 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
     {
         try
         {
-            await foreach (ShellContextMenuCommandEnvelope envelope in _commandChannel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (Command command in _commandChannel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                var envelope = command.Envelope;
+                if (envelope.RequestId is Guid id)
+                {
+                    if (!_seenRequests.Add(id))
+                    {
+                        Interlocked.Increment(ref BackgroundWorkDiagnostics.DuplicateShellCommands);
+                        command.Receipt?.TrySetResult(false);
+                        continue;
+                    }
+                    _recentRequests.Enqueue(id);
+                    if (_recentRequests.Count > 4096) _seenRequests.Remove(_recentRequests.Dequeue());
+                }
                 try
                 {
                     await _commandHandler(envelope, cancellationToken).ConfigureAwait(false);
+                    command.Receipt?.TrySetResult(true);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    _log?.Invoke($"[ShellMenu] Command '{envelope.Action}' execution failed: {ex.Message}");
+                    command.Receipt?.TrySetResult(false);
+                    _log?.Invoke($"[ShellMenu] Command '{envelope.Action}' failed: {ex.Message}");
                 }
             }
         }

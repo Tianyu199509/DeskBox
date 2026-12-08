@@ -36,4 +36,8 @@ public sealed record ShellContextMenuCommandEnvelope(
     [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
     [property: JsonPropertyName("action")] string Action,
     [property: JsonPropertyName("targetWidgetId")] string? TargetWidgetId,
-    [property: JsonPropertyName("paths")] string[]? Paths);
+    [property: JsonPropertyName("paths")] string[]? Paths)
+{
+    [JsonPropertyName("requestId")]
+    public Guid? RequestId { get; init; }
+}

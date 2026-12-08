@@ -456,7 +456,8 @@ public sealed class AppUpdateServiceTests : IDisposable
     [Fact]
     public void ReleaseNotesOnlyManifest_PointsAtGitHubTagForExactVersion()
     {
-        AppUpdateManifest manifest = AppUpdateService.CreateReleaseNotesOnlyManifest("1.5.9");
+        var direct = new AppDistributionService(AppDistributionChannel.Direct, false, null);
+        AppUpdateManifest manifest = AppUpdateService.CreateReleaseNotesOnlyManifest("1.5.9", direct);
 
         Assert.Equal("1.5.9", manifest.Version);
         Assert.Equal(
@@ -465,6 +466,19 @@ public sealed class AppUpdateServiceTests : IDisposable
         Assert.True(AppUpdateManifest.IsSafeReleaseNotesUrl(manifest.ReleaseNotesUrl));
         Assert.True(manifest.HasReleaseNotesOrUrl);
         Assert.False(AppUpdateService.IsManifestUsable(manifest));
+    }
+
+    [Theory]
+    [InlineData(AppDistributionChannel.Direct, "Other.Package_1.0.0.0_x64__example", false)]
+    [InlineData(AppDistributionChannel.Direct, "D1FC332A.DeskBoxWidgets_1.0.0.0_x64__example", true)]
+    [InlineData(AppDistributionChannel.MicrosoftStore, null, true)]
+    public void ReleaseNotesFallbackRespectsDeskBoxDeliveryChannel(
+        AppDistributionChannel channel, string? packageName, bool store)
+    {
+        var distribution = new AppDistributionService(channel, packageName is not null, packageName);
+        var manifest = AppUpdateService.CreateReleaseNotesOnlyManifest("1.6.3", distribution);
+        Assert.Equal(store ? "store" : "direct", manifest.Channel);
+        Assert.Equal(store ? "" : "https://github.com/Tianyu199509/DeskBox/releases/tag/v1.6.3", manifest.ReleaseNotesUrl);
     }
 
     public void Dispose()

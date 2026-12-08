@@ -24,6 +24,7 @@ internal sealed record DirectStartupTaskRegistration(
     string TaskName = "")
 {
     internal string? Xml { get; init; }
+    internal bool RunOnlyIfNetworkAvailable { get; init; }
 
     public string CommandLine =>
         $"\"{ExecutablePath}\" {Arguments}".TrimEnd();
@@ -196,6 +197,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
                registration.StartWhenAvailable &&
                !registration.DisallowStartIfOnBatteries &&
                !registration.StopIfGoingOnBatteries &&
+               !registration.RunOnlyIfNetworkAvailable &&
                !registration.RunOnlyIfIdle &&
                (string.IsNullOrWhiteSpace(registration.TriggerDelay) ||
                 string.Equals(
@@ -658,10 +660,13 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             XElement? parent,
             XNamespace ns,
             string name,
-            bool defaultValue = false) =>
-            bool.TryParse(Value(parent, ns, name), out bool value)
-                ? value
-                : defaultValue;
+            bool defaultValue = false) => Value(parent, ns, name) switch
+            {
+                "1" => true,
+                "0" => false,
+                string text when bool.TryParse(text, out bool value) => value,
+                _ => defaultValue
+            };
 
         string runLevel = Value(principal, ns, "RunLevel");
         if (string.IsNullOrWhiteSpace(runLevel))
@@ -695,13 +700,17 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             Value(settings, ns, "ExecutionTimeLimit"),
             Value(settings, ns, "MultipleInstancesPolicy"),
             BooleanValue(settings, ns, "StartWhenAvailable"),
-            BooleanValue(settings, ns, "DisallowStartIfOnBatteries"),
-            BooleanValue(settings, ns, "StopIfGoingOnBatteries"),
+            BooleanValue(settings, ns, "DisallowStartIfOnBatteries", defaultValue: true),
+            BooleanValue(settings, ns, "StopIfGoingOnBatteries", defaultValue: true),
             BooleanValue(settings, ns, "RunOnlyIfIdle"),
             Value(trigger, ns, "Delay"),
             Value(restartOnFailure, ns, "Interval"),
             restartCount,
-            Value(registrationInfo, ns, "URI").TrimStart('\\')) { Xml = taskXml };
+            Value(registrationInfo, ns, "URI").TrimStart('\\'))
+        {
+            Xml = taskXml,
+            RunOnlyIfNetworkAvailable = BooleanValue(settings, ns, "RunOnlyIfNetworkAvailable")
+        };
     }
 
     internal static bool PathsEqual(string? first, string? second)
@@ -745,6 +754,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             $"startWhenAvailable={registration.StartWhenAvailable} " +
             $"disallowBattery={registration.DisallowStartIfOnBatteries} " +
             $"stopOnBattery={registration.StopIfGoingOnBatteries} " +
+            $"networkRequired={registration.RunOnlyIfNetworkAvailable} " +
             $"runOnlyIfIdle={registration.RunOnlyIfIdle} " +
             $"delay='{registration.TriggerDelay}' " +
             $"restartInterval='{registration.RestartOnFailureInterval}' " +
@@ -788,6 +798,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             $"startWhenAvailable={registration.StartWhenAvailable} " +
             $"disallowBattery={!registration.DisallowStartIfOnBatteries} " +
             $"stopOnBattery={!registration.StopIfGoingOnBatteries} " +
+            $"networkUnrestricted={!registration.RunOnlyIfNetworkAvailable} " +
             $"runOnlyIfIdle={!registration.RunOnlyIfIdle} " +
             $"delay={triggerDelayOk} " +
             $"restart={IsRestartPolicySatisfied(registration)}";

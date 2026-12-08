@@ -377,7 +377,7 @@ public sealed class InstallerUninstallContractTests
         const string nativeSource =
             "Source: \"{#MyAppReleaseDir}\\deskbox_native.dll\"; DestDir: \"{app}\"; Flags: ignoreversion";
         const string nativeExclusions =
-            "Excludes: \"DeskBox.Updater.*,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
+            "Excludes: \"DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
 
         Assert.Contains("-p:DeskBoxRustNative=true", retailPublish, StringComparison.Ordinal);
         Assert.Contains(nativeExclusions, x64, StringComparison.Ordinal);
@@ -766,6 +766,7 @@ public sealed class InstallerUninstallContractTests
             Directory.CreateDirectory(Path.Combine(fakePublish, "Assets"));
             File.WriteAllText(Path.Combine(fakePublish, "DeskBox.exe"), "MZ");
             File.WriteAllText(Path.Combine(fakePublish, "DeskBox.Updater.exe"), "MZ");
+            File.WriteAllText(Path.Combine(fakePublish, "DeskBox.ThumbnailProxy.exe"), "MZ");
             File.WriteAllText(Path.Combine(fakePublish, "deskbox_native.dll"), "MZ");
             File.WriteAllText(Path.Combine(fakePublish, "DeskBox.InstallManifest.txt"), "DeskBox.exe");
             File.Copy(
@@ -825,21 +826,51 @@ public sealed class InstallerUninstallContractTests
                 Assert.Contains("_x64.exe", arm64RejectLogText, StringComparison.Ordinal);
                 Assert.Contains("仅适用于 ARM64 处理器电脑", arm64RejectLogText, StringComparison.Ordinal);
 
-                string x64InstallerExe = Directory.GetFiles(compiledInstallerDir, "*_x64.exe").Single();
-                string compatRejectLog = Path.Combine(tempRoot, "x64-win7compat.log");
-                var compatPsi = new System.Diagnostics.ProcessStartInfo
+                // Compatibility shims are host policy and can be silently ignored.
+                // Exercise Inno's real early version rejection with the shipped
+                // language tables, without ever starting an installable payload.
+                string installerDir = Path.Combine(repoRoot, "installer");
+                string retailScript = File.ReadAllText(Path.Combine(installerDir, "DeskBox.iss"));
+                Assert.Contains("MinVersion=10.0.19041", retailScript, StringComparison.Ordinal);
+                int languagesStart = retailScript.IndexOf("[Languages]", StringComparison.Ordinal);
+                int languagesEnd = retailScript.IndexOf("[Messages]", languagesStart, StringComparison.Ordinal);
+                string languages = retailScript[languagesStart..languagesEnd].Replace(
+                    "MessagesFile: \"Languages", $"MessagesFile: \"{installerDir}\\Languages", StringComparison.Ordinal);
+                string versionProbe = Path.Combine(tempRoot, "MinVersionProbe.iss");
+                File.WriteAllText(versionProbe, $$"""
+                    #define MyAppOutputBaseName "DeskBoxProbe"
+                    #define MyAppVersion "1.0"
+                    #define MyAppRuntimeArchitecture "x64"
+                    [Setup]
+                    AppName=DeskBoxMinVersionProbe
+                    AppVersion=1.0
+                    MinVersion=99.0
+                    CreateAppDir=no
+                    Uninstallable=no
+                    PrivilegesRequired=lowest
+                    OutputBaseFilename=MinVersionProbe
+                    {{languages}}
+                    [Messages]
+                    #include "{{Path.Combine(installerDir, "DeskBox.StartupErrorMessages.iss")}}"
+                    [Code]
+                    function InitializeSetup(): Boolean;
+                    begin
+                      Result := False;
+                    end;
+                    """, System.Text.Encoding.UTF8);
+                RunProcessOrThrow(isccPath, ["/Qp", $"/O{compiledInstallerDir}", versionProbe]);
+                string compatRejectLog = Path.Combine(tempRoot, "minversion.log");
+                using (var probe = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
-                    FileName = x64InstallerExe,
-                    Arguments = $"/CURRENTUSER /LANG=chinesesimplified /VERYSILENT /SUPPRESSMSGBOXES \"/LOG={compatRejectLog}\"",
+                    FileName = Path.Combine(compiledInstallerDir, "MinVersionProbe.exe"),
+                    Arguments = $"/LANG=chinesesimplified /VERYSILENT /SUPPRESSMSGBOXES \"/LOG={compatRejectLog}\"",
                     UseShellExecute = false,
                     CreateNoWindow = true
-                };
-                compatPsi.Environment["__COMPAT_LAYER"] = "WIN7RTM";
-                using (var compatProc = System.Diagnostics.Process.Start(compatPsi))
+                }))
                 {
-                    Assert.NotNull(compatProc);
-                    Assert.True(compatProc.WaitForExit(15000), "Compatibility-shim rejection probe timed out.");
-                    Assert.NotEqual(0, compatProc.ExitCode);
+                    Assert.NotNull(probe);
+                    Assert.True(probe.WaitForExit(15000), "Minimum-version probe timed out.");
+                    Assert.NotEqual(0, probe.ExitCode);
                 }
 
                 string compatRejectLogText = File.ReadAllText(compatRejectLog);

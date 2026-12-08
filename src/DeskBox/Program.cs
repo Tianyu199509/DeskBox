@@ -31,6 +31,26 @@ internal static class DeskBoxMainProgram
         }
 #endif
 
+        // A native startup failure can precede the App constructor and its log worker.
+        // Flush just these logon checkpoints so a WER process ID can be matched.
+        string? startupSource = null;
+        if (args.Contains("--startup", StringComparer.OrdinalIgnoreCase))
+        {
+            // Only log source values emitted by DeskBox, never arbitrary launch arguments.
+            string? sourceArgument = Array.Find(args, static arg => arg is
+                "--startup-source=scheduled-task" or "--startup-source=run" or "--startup-source=restart");
+            startupSource = sourceArgument?["--startup-source=".Length..] ?? "unspecified";
+        }
+
+        void LogStartupPhase(string phase)
+        {
+            if (startupSource is null)
+                return;
+            App.Log($"[Startup] pid={Environment.ProcessId} source={startupSource} phase={phase}");
+            App.DrainLogQueue();
+        }
+
+        LogStartupPhase("entry");
         if (TryEscapeUnexpectedSparsePackageIdentityBeforeXaml(args))
         {
             return 0;
@@ -44,6 +64,7 @@ internal static class DeskBoxMainProgram
         ComWrappersSupport.InitializeComWrappers();
         Application.Start(_params =>
         {
+            LogStartupPhase("xaml-dispatcher");
             var context = new DispatcherQueueSynchronizationContext(
                 DispatcherQueue.GetForCurrentThread());
             SynchronizationContext.SetSynchronizationContext(context);

@@ -1156,7 +1156,8 @@ fn dispatch_command_to_deskbox(
     target_widget_id: Option<&str>,
     paths: &[String],
 ) {
-    let payload = serialize_shell_ipc_command(action, target_widget_id, paths);
+    let request_id = unsafe { CoCreateGuid() }.ok().map(|guid| format!("{guid:?}"));
+    let payload = serialize_shell_ipc_command(request_id.as_deref(), action, target_widget_id, paths);
     if try_send_over_named_pipe(state, &payload) {
         return;
     }
