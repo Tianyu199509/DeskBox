@@ -42,15 +42,13 @@ public sealed class SettingsNoticeCardContractTests
         string search = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml");
 
-        var support = Assert.Single(System.Xml.Linq.XDocument.Parse(window).Descendants().Where(element =>
-            element.Name.LocalName == "SettingsCard" && (string?)element.Attribute("Click") == "ShowStoreSupportDialogButton_Click"));
-        Assert.Equal("{Binding StoreSupportCardVisibility}", (string?)support.Attribute("Visibility"));
-        Assert.Equal("Settings.About.StoreSupportTitle",
-            (string?)support.Attribute(System.Xml.Linq.XName.Get("Localized.HeaderKey", "using:DeskBox.Services")));
+        int storeNotice = CountOccurrences(window,
+            "svc:Localized.HeaderKey=\"Settings.About.Channel.Store\"");
         int cloudNoticeInfoBar = CountOccurrences(window,
             "svc:Localized.HeaderKey=\"Settings.CloudBackup.SyncNotice.Title\"");
         int cloudNoticeInfoTip = CountOccurrences(window,
             "svc:InfoTip.TitleKey=\"Settings.CloudBackup.SyncNotice.Title\"");
+        Assert.Equal(1, storeNotice);
         Assert.Equal(1, cloudNoticeInfoBar);
         Assert.Equal(1, cloudNoticeInfoTip);
 
