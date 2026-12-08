@@ -20,10 +20,10 @@ public sealed class ToggleSwitchAccessibleNameContractTests
         { "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml", 15 },
         { "src/DeskBox/Views/SettingsSections/GlanceWidgetSettingsSection.xaml", 7 },
         { "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 2 },
+        { "src/DeskBox/Views/SettingsSections/ClipboardSettingsSection.xaml", 8 },
         { "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 13 },
         { "src/DeskBox/Views/SettingsSections/DesktopOrganizationSettingsSection.xaml", 3 },
         { "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 2 },
-        { "src/DeskBox/Views/SettingsSections/ClipboardSettingsSection.xaml", 7 },
         { "src/DeskBox/Controls/WidgetContents/TodoWidgetContent.xaml", 1 },
         { "src/DeskBox/Views/OnboardingWindow.xaml", 8 },
     };
