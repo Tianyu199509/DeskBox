@@ -2009,6 +2009,26 @@ public static partial class CustomWidgetManifestParser
                     string.Equals(type, "httpJson", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(type, "rss", StringComparison.OrdinalIgnoreCase);
 
+                void AddLocalSource(CustomWidgetSourceSpec source)
+                {
+                    string? itemsPath = TryGetString(item, "itemsPath");
+                    var fieldMap = ParseStringDictionary(item, "fieldMap");
+                    if (string.IsNullOrWhiteSpace(source.TargetCollection) &&
+                        (!string.IsNullOrWhiteSpace(itemsPath) || fieldMap is { Count: > 0 }))
+                    {
+                        diagnostics.Add(new($"$.sources[{index}].targetCollection",
+                            "Local JSON row mappings require a target collection.", IsError: true));
+                        return;
+                    }
+
+                    list.Add(source with
+                    {
+                        ItemsPath = itemsPath,
+                        FieldMap = fieldMap,
+                        MaxItems = Math.Clamp(GetInt(item, "maxItems", 20), 1, 100)
+                    });
+                }
+
                 if (isNetworkSource)
                 {
                     int rawIntervalMs = CustomWidgetNetworkSecurity.DefaultNetworkSourceIntervalMs;
@@ -2101,7 +2121,7 @@ public static partial class CustomWidgetManifestParser
                     }
                     else
                     {
-                        list.Add(new CustomWidgetSourceSpec(
+                        AddLocalSource(new CustomWidgetSourceSpec(
                             Type: "fileText",
                             IntervalMs: intervalMs,
                             Id: sourceId,
@@ -2185,7 +2205,7 @@ public static partial class CustomWidgetManifestParser
                     }
                     else
                     {
-                        list.Add(new CustomWidgetSourceSpec(
+                        AddLocalSource(new CustomWidgetSourceSpec(
                             Type: "command",
                             IntervalMs: intervalMs,
                             Id: sourceId,

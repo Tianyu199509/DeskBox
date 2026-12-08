@@ -10,7 +10,10 @@ public sealed record CustomWidgetFileReadOutcome(
     string ResolvedPath,
     string Content,
     int LineCount,
-    long LastWriteUtcTicks);
+    long LastWriteUtcTicks)
+{
+    internal bool SharingViolation { get; init; }
+}
 
 public sealed record CustomWidgetFileWriteOutcome(
     bool Succeeded,
@@ -489,6 +492,19 @@ public static class CustomWidgetLocalFileEngine
         return true;
     }
 
+    internal static async Task<CustomWidgetFileReadOutcome> ReadSnapshotSourceAsync(
+        string rawPath, int tailLines, CancellationToken ct)
+    {
+        var result = await ReadTextSourceAsync(rawPath, tailLines, ct).ConfigureAwait(false);
+        for (int delayMs = 40; delayMs <= 160; delayMs *= 2)
+        {
+            if (!result.SharingViolation && !(result.Succeeded && result.Content.Length == 0)) break;
+            await Task.Delay(delayMs, ct).ConfigureAwait(false);
+            result = await ReadTextSourceAsync(rawPath, tailLines, ct).ConfigureAwait(false);
+        }
+        return result;
+    }
+
     public static async Task<CustomWidgetFileReadOutcome> ReadTextSourceAsync(
         string? rawPath,
         int tailLines = 0,
@@ -576,7 +592,10 @@ public static class CustomWidgetLocalFileEngine
         }
         catch (Exception ex)
         {
-            return new CustomWidgetFileReadOutcome(false, ex.Message, fullPath, string.Empty, 0, 0);
+            return new CustomWidgetFileReadOutcome(false, ex.Message, fullPath, string.Empty, 0, 0)
+            {
+                SharingViolation = ex is IOException && (ex.HResult & 0xffff) is 32 or 33
+            };
         }
     }
 

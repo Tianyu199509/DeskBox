@@ -1559,6 +1559,7 @@ public static partial class CustomWidgetCapabilityRegistry
                         "- Local File Sync (`LocalFileAccess` permission):\n" +
                         "  - Source: `{ \"id\": \"noteFile\", \"type\": \"fileText\", \"path\": \"${$settings.filePath}\", \"stateKey\": \"fileBody\", \"intervalMs\": 5000 }`\n" +
                         "  - Action: `{ \"type\": \"file.writeText\", \"path\": \"${$settings.filePath}\", \"text\": \"${state.fileBody}\", \"append\": false }`\n" +
+                        "  - For JSON files, use targetCollection with itemsPath (e.g. $.devices), optional fieldMap and stateMap. Empty arrays clear the list; invalid snapshots retain the last good data.\n" +
                         "  - Note: `command` source and `command.run` action are disabled in the Microsoft Store edition."
                 };
             }
