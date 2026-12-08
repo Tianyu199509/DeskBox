@@ -1,3 +1,4 @@
+using DeskBox.Contracts;
 using DeskBox.ViewModels;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -15,7 +16,7 @@ namespace DeskBox.Controls.WidgetContents;
 /// Weather widget content view. Adapts its layout based on the available size
 /// (Mini / Compact / Expanded) and supports switching between Today and Week views.
 /// </summary>
-public sealed partial class WeatherWidgetContent : UserControl, IDisposable
+public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleedCornerContent, IDisposable
 {
 #if DESKBOX_NATIVE_AOT && DESKBOX_AOT_SMOKE_HARNESS
     private static readonly bool s_keepAllLayoutsLoadedForAotSmoke =
@@ -141,6 +142,23 @@ public sealed partial class WeatherWidgetContent : UserControl, IDisposable
 
     private bool _isViewLoaded;
     private bool _isSynchronizingViewSelection;
+    private CornerRadius? _hostContentCornerRadius;
+    private bool _hostRoundsTopCorners = true;
+
+    public event Action? OuterCornerFillOpacityChanged;
+
+    public bool HasOpaqueOuterCornerFill => _viewModel.UsesRichSkin;
+
+    public void ApplyHostContentCornerRadius(CornerRadius contentCornerRadius)
+    {
+        _hostContentCornerRadius = contentCornerRadius;
+        if (contentCornerRadius.BottomLeft > 0 || contentCornerRadius.BottomRight > 0)
+        {
+            _hostRoundsTopCorners = contentCornerRadius.TopLeft > 0 || contentCornerRadius.TopRight > 0;
+        }
+
+        ApplyRichSkinCornerRadius();
+    }
 
     private void WeatherWidgetContent_Loaded(object sender, RoutedEventArgs e)
     {
@@ -343,10 +361,12 @@ public sealed partial class WeatherWidgetContent : UserControl, IDisposable
             UpdateRichSkinTextTheme();
             UpdateWeatherPalette();
         }
-        else if (e.PropertyName == nameof(WeatherWidgetViewModel.RichSkinVisibility))
+        else if (e.PropertyName is nameof(WeatherWidgetViewModel.RichSkinVisibility) or
+            nameof(WeatherWidgetViewModel.UsesRichSkin))
         {
             UpdateRichSkinTextTheme();
             UpdateWeatherPalette();
+            OuterCornerFillOpacityChanged?.Invoke();
         }
         else if (e.PropertyName == nameof(WeatherWidgetViewModel.WidgetCornerRadius))
         {
@@ -376,12 +396,40 @@ public sealed partial class WeatherWidgetContent : UserControl, IDisposable
 
     private void ApplyRichSkinCornerRadius()
     {
-        CornerRadius cornerRadius = _viewModel.WidgetCornerRadius;
+        CornerRadius cornerRadius = ResolveEffectiveSurfaceCornerRadius();
         RichBackdrop.CornerRadius = cornerRadius;
-        LoadingOverlay.CornerRadius = cornerRadius;
+        RichAtmosphereGlow.CornerRadius = cornerRadius;
+        if (LoadingOverlay.CornerRadius != default)
+        {
+            LoadingOverlay.CornerRadius = default;
+        }
 
-        double radius = Math.Max(0, cornerRadius.TopLeft);
-        RichGlossOverlay.CornerRadius = new CornerRadius(radius, radius, 0, 0);
+        LoadingOverlayBackdrop.CornerRadius = cornerRadius;
+        ErrorOverlayBackdrop.CornerRadius = cornerRadius;
+
+        RichGlossOverlay.CornerRadius = new CornerRadius(
+            Math.Max(0, cornerRadius.TopLeft),
+            Math.Max(0, cornerRadius.TopRight),
+            0,
+            0);
+    }
+
+    private CornerRadius ResolveEffectiveSurfaceCornerRadius()
+    {
+        CornerRadius vmRadius = _viewModel.WidgetCornerRadius;
+        if (_hostContentCornerRadius is not { } hostRadius)
+        {
+            return vmRadius;
+        }
+
+        if (Math.Abs(hostRadius.BottomLeft - vmRadius.BottomLeft) < 0.01)
+        {
+            return hostRadius;
+        }
+
+        double outer = Math.Max(0, vmRadius.BottomLeft);
+        double top = _hostRoundsTopCorners ? outer : 0;
+        return new CornerRadius(top, top, outer, outer);
     }
 
     private void UpdateRichSkinTextTheme()

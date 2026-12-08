@@ -71,7 +71,7 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
         Assert.Equal(
             PerformanceOptionKinds.HiddenCacheCleanupScopeAllRecreatable,
             editor.SelectedHiddenCacheCleanupScope);
-        Assert.False(editor.KeepCapsuleContentWarm);
+        Assert.True(editor.KeepCapsuleContentWarm);
         // The custom mode is only offered while selected.
         SettingsOption[] modes = [.. editor.AvailablePerformanceModeOptions];
         Assert.Equal(2, modes.Length);
@@ -239,19 +239,20 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
             PerformanceOptionKinds.ModeBalanced,
             performance.PerformanceMode);
 
-        // ResourceSaver disables capsule warm retention; toggling KeepCapsuleContentWarm
-        // explicitly switches the performance mode to Custom.
+        // ResourceSaver keeps capsule content warm; toggling KeepCapsuleContentWarm
+        // off explicitly switches the performance mode to Custom.
         editor.SelectedPerformanceMode = PerformanceOptionKinds.ModeResourceSaver;
-        Assert.False(performance.KeepCapsuleContentWarm);
-        Assert.False(editor.KeepCapsuleContentWarm);
-        editor.KeepCapsuleContentWarm = true;
         Assert.True(performance.KeepCapsuleContentWarm);
         Assert.True(editor.KeepCapsuleContentWarm);
+        editor.KeepCapsuleContentWarm = false;
+        Assert.False(performance.KeepCapsuleContentWarm);
+        Assert.False(editor.KeepCapsuleContentWarm);
         Assert.Equal(PerformanceOptionKinds.ModeCustom, editor.SelectedPerformanceMode);
         editor.SelectedPerformanceMode = PerformanceOptionKinds.ModeBalanced;
         Assert.Equal(
             PerformanceOptionKinds.ModeBalanced,
             performance.PerformanceMode);
+        Assert.True(performance.KeepCapsuleContentWarm);
     }
 
     [Fact]

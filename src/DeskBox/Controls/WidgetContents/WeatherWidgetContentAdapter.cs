@@ -9,9 +9,31 @@ namespace DeskBox.Controls.WidgetContents;
 public sealed class WeatherWidgetContentAdapter :
     WidgetContentAdapterBase,
     IWidgetResponsiveLayoutContent,
-    IWidgetFeedbackSource
+    IWidgetFeedbackSource,
+    IWidgetFullBleedCornerContent
 {
     private readonly LocalizationService _localizationService;
+    private CornerRadius? _hostContentCornerRadius;
+
+    public event Action? OuterCornerFillOpacityChanged;
+
+    public bool HasOpaqueOuterCornerFill => ViewModel.UsesRichSkin;
+
+    public void ApplyHostContentCornerRadius(CornerRadius contentCornerRadius)
+    {
+        _hostContentCornerRadius = contentCornerRadius;
+        (MaterializedView as WeatherWidgetContent)?.ApplyHostContentCornerRadius(contentCornerRadius);
+    }
+
+    protected override void OnViewMaterialized(FrameworkElement view)
+    {
+        base.OnViewMaterialized(view);
+        if (_hostContentCornerRadius is { } cornerRadius &&
+            view is WeatherWidgetContent weatherContent)
+        {
+            weatherContent.ApplyHostContentCornerRadius(cornerRadius);
+        }
+    }
 
     public WeatherWidgetContentAdapter(
         WidgetConfig config,
@@ -58,6 +80,17 @@ public sealed class WeatherWidgetContentAdapter :
         object? sender,
         System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName is nameof(WeatherWidgetViewModel.UsesRichSkin) or
+                nameof(WeatherWidgetViewModel.RichSkinVisibility))
+        {
+            OuterCornerFillOpacityChanged?.Invoke();
+            if (!string.IsNullOrEmpty(e.PropertyName))
+            {
+                return;
+            }
+        }
+
         if (e.PropertyName != nameof(WeatherWidgetViewModel.ShowRefreshStatus) ||
             !ViewModel.ShowRefreshStatus)
         {

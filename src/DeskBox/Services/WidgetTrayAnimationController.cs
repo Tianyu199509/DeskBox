@@ -687,7 +687,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
         _renderEasingIntensity = easingIntensity;
 
         _renderFrameRegistration = WidgetCompactAnimationCoordinator.Register(
-            OnRenderingFrame, GetAnimationFrameBudgetMilliseconds);
+            OnRenderingFrame, GetAnimationFrameBudgetMilliseconds, OnSingleAnimationDeadlineExpired);
         int deadlineMs = Math.Max(SingleAnimationMinDeadlineMs, durationMs + SingleAnimationDeadlineGraceMs);
         _renderDeadlineRegistration = WidgetCompactAnimationCoordinator.ScheduleDeadline(
             TimeSpan.FromMilliseconds(deadlineMs),

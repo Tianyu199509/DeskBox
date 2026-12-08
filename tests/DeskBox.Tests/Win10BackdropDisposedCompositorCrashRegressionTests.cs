@@ -7,6 +7,58 @@ namespace DeskBox.Tests;
 public sealed class Win10BackdropDisposedCompositorCrashRegressionTests
 {
     [Fact]
+    public void RejectedMaskUsesControllerBrushAndRetriesWithoutAnAppearanceChange()
+    {
+        RunOnStaWithCompositor(compositor =>
+        {
+            var target = new StrictElementCompositorBackdropTarget(compositor) { RejectMasks = true };
+            using var source = compositor.CreateColorBrush(Colors.CornflowerBlue);
+            int retryRequests = 0;
+            using var proxy = new MaskedBackdropTargetProxy(target, 12, 1, () => retryRequests++);
+            proxy.SystemBackdrop = source;
+            Assert.Same(source, target.SystemBackdrop);
+            proxy.RetryPendingBrush();
+            Assert.Equal(1, retryRequests);
+
+            target.RejectMasks = false;
+            proxy.UpdateParameters(12, 1);
+            var recovered = Assert.IsType<Windows.UI.Composition.CompositionMaskBrush>(target.SystemBackdrop);
+            Assert.Same(source, recovered.Source);
+        });
+    }
+
+    [Fact]
+    public void DeviceResetReleasesStaleMasksOnEveryActiveTarget()
+    {
+        RunOnStaWithCompositor(compositor =>
+        {
+            var first = new StrictElementCompositorBackdropTarget(compositor);
+            var second = new StrictElementCompositorBackdropTarget(compositor);
+            using var firstBrush = compositor.CreateColorBrush(Colors.Blue);
+            using var secondBrush = compositor.CreateColorBrush(Colors.Green);
+            int firstRetries = 0;
+            int secondRetries = 0;
+            using var firstProxy = new MaskedBackdropTargetProxy(first, 12, 1, () => firstRetries++);
+            using var secondProxy = new MaskedBackdropTargetProxy(second, 12, 1, () => secondRetries++);
+            firstProxy.SystemBackdrop = firstBrush;
+            secondProxy.SystemBackdrop = secondBrush;
+            var previousMask = Assert.IsType<Windows.UI.Composition.CompositionMaskBrush>(first.SystemBackdrop).Mask;
+            Assert.NotNull(previousMask);
+
+            RoundedBackdropMaskService.ResetThreadD3dState();
+            Assert.Same(firstBrush, first.SystemBackdrop);
+            Assert.Same(secondBrush, second.SystemBackdrop);
+            Assert.Equal(1, firstRetries);
+            Assert.Equal(1, secondRetries);
+            secondProxy.RetryPendingBrush();
+            var recovered = Assert.IsType<Windows.UI.Composition.CompositionMaskBrush>(second.SystemBackdrop);
+            Assert.Same(secondBrush, recovered.Source);
+            Assert.NotNull(recovered.Mask);
+            Assert.NotSame(previousMask, recovered.Mask);
+        });
+    }
+
+    [Fact]
     public void MaskedBackdropTargetProxy_NeverAppliesForeignCompositorBrush_AndReleasesMaskBeforeControllerCompositorClosure()
     {
         RunOnStaWithCompositor(threadCompositor =>
@@ -294,6 +346,7 @@ public sealed class Win10BackdropDisposedCompositorCrashRegressionTests
     {
         private Windows.UI.Composition.Compositor _expectedCompositor = expectedCompositor;
         private Windows.UI.Composition.CompositionBrush? _systemBackdrop;
+        public bool RejectMasks { get; set; }
 
         public void AllowCompositor(Windows.UI.Composition.Compositor compositor) =>
             _expectedCompositor = compositor;
@@ -303,6 +356,11 @@ public sealed class Win10BackdropDisposedCompositorCrashRegressionTests
             get => _systemBackdrop;
             set
             {
+                if (RejectMasks && value is Windows.UI.Composition.CompositionMaskBrush)
+                {
+                    throw new InvalidOperationException("Simulated mask assignment failure");
+                }
+
                 if (value is not null && !ReferenceEquals(value.Compositor, _expectedCompositor))
                 {
                     throw new InvalidOperationException(

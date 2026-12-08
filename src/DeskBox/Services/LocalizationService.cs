@@ -545,6 +545,8 @@ public sealed class LocalizationService
     [
         "AiSettings",
         "AutoStart",
+        "Border",
+        "BorderColor",
         "Capsule",
         "Clipboard",
         "CloudBackup",

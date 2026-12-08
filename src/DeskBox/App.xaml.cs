@@ -12,6 +12,7 @@ using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.Services;
+using DeskBox.Services.Display;
 using DeskBox.Views;
 // App carries DI instance members named Services and AppUpdateService, which
 // shadow the DeskBox.Services.AppUpdateService class name inside this file;
@@ -112,7 +113,8 @@ public partial class App : Application
         DeskBoxDataPathService.Current.RootPath,
         PendingUpdateInstallResultFileName);
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> s_logQueue = new();
-    private static readonly SemaphoreSlim s_logSignal = new(0);
+    private static readonly SemaphoreSlim s_logSignal = new(0, 1);
+    private static int s_logWakePending;
     private static readonly object s_logFileWriteGate = new();
     private static int s_logWorkerStarted;
     private static int s_pendingLogLineCount;
@@ -987,7 +989,8 @@ public partial class App : Application
 
             s_logQueue.Enqueue(line);
             EnsureLogWorkerStarted();
-            s_logSignal.Release();
+            if (Interlocked.Exchange(ref s_logWakePending, 1) == 0)
+                s_logSignal.Release();
         }
         catch
         {
@@ -1033,6 +1036,7 @@ public partial class App : Application
         while (true)
         {
             await s_logSignal.WaitAsync().ConfigureAwait(false);
+            Interlocked.Exchange(ref s_logWakePending, 0);
             DrainLogQueue();
         }
     }
@@ -1041,26 +1045,25 @@ public partial class App : Application
     {
         lock (s_logFileWriteGate)
         {
+            int remaining = Volatile.Read(ref s_pendingLogLineCount);
             var builder = new System.Text.StringBuilder();
-            while (s_logQueue.TryDequeue(out string? line))
+            while (remaining > 0)
             {
-                Interlocked.Decrement(ref s_pendingLogLineCount);
-                builder.Append(line);
-            }
-
-            if (builder.Length == 0)
-            {
-                return;
-            }
-
-            try
-            {
-                EnsureLogDirectory();
-                TryRotateLogFileIfNeeded();
-                File.AppendAllText(EffectiveLogPath, builder.ToString());
-            }
-            catch
-            {
+                builder.Clear();
+                while (remaining-- > 0 && s_logQueue.TryDequeue(out string? line))
+                {
+                    Interlocked.Decrement(ref s_pendingLogLineCount);
+                    builder.Append(line);
+                    if (builder.Length >= 32 * 1024) break;
+                }
+                if (builder.Length == 0) break;
+                try
+                {
+                    EnsureLogDirectory();
+                    TryRotateLogFileIfNeeded();
+                    File.AppendAllText(EffectiveLogPath, builder.ToString());
+                }
+                catch { }
             }
         }
     }
@@ -1747,7 +1750,8 @@ public partial class App : Application
                             await WidgetManager.RestoreWidgetPositionsAsync(generation, reasons);
                         if (restored) _displayTopologyTransitionCoordinator?.Gate.ClearCompletedRemovalGrace();
                         return restored;
-                    });
+                    },
+                    widgetManager.RecoverWidgetBackdrops);
                 InitializeTopologyGatePolling();
                 if (WidgetManager is not null)
                 {
@@ -2135,15 +2139,12 @@ public partial class App : Application
                         titleKey,
                         bodyKey,
                         TrayBalloonIconKind.Warning)));
-            MaterialCapabilityAdvisor.Initialize(OnMaterialCapabilitySettingsChanged);
             RunOptionalStartupStep("material-capability-advisor", () =>
-                MaterialCapabilityAdvisor.WarnIfMaterialDegraded(
-                    SettingsService.Settings.WidgetShell.WidgetMaterialType,
-                    (titleKey, bodyKey) => ShowSettingsNotification(
-                        titleKey,
-                        bodyKey,
-                        TrayBalloonIconKind.Warning,
-                        "AppearanceMaterialSettings")));
+            {
+                MaterialCapabilityAdvisor.SystemEffectsChanged += OnMaterialCapabilitySettingsChanged;
+                MaterialCapabilityAdvisor.StartWatchingSystemEffects();
+                RefreshMaterialCapabilityAdvisory();
+            });
 
             // Configure taskbar Jump List with quick actions
             SafeFireAndForget(
@@ -2427,6 +2428,9 @@ public partial class App : Application
             WidgetLayerService.InvalidateDesktopIconViewCache();
 
             RequestDisplayTopologyRestore("display-area-watcher");
+            // Monitor handles and work areas changed: cached occlusion state
+            // keyed by HMONITOR is stale, so re-derive it from a live snapshot.
+            _monitorOcclusionTracker?.ReconcileNow("display-topology");
             VirtualDisplayAdvisor.WarnIfPrimaryDisplayIsVirtual(
                 (titleKey, bodyKey) => ShowSettingsNotification(
                     titleKey,
@@ -2502,14 +2506,7 @@ public partial class App : Application
         {
             try
             {
-                if (Win32Helper.IsFullscreenAppActive())
-                {
-                    gate.Close(DisplayTopologyGateReason.FullscreenApp);
-                }
-                else
-                {
-                    gate.Open(DisplayTopologyGateReason.FullscreenApp);
-                }
+                SyncFullscreenAndTransientDisplayModeGates(gate);
 
                 if (gate.ClosedReasons.Contains(DisplayTopologyGateReason.RemovalGrace))
                 {
@@ -2540,14 +2537,7 @@ public partial class App : Application
 
         try
         {
-            if (Win32Helper.IsFullscreenAppActive())
-            {
-                gate.Close(DisplayTopologyGateReason.FullscreenApp);
-            }
-            else
-            {
-                gate.Open(DisplayTopologyGateReason.FullscreenApp);
-            }
+            SyncFullscreenAndTransientDisplayModeGates(gate);
         }
         catch (Exception ex)
         {
@@ -2683,6 +2673,11 @@ public partial class App : Application
                 gate.Open(DisplayTopologyGateReason.DisplayOff);
                 WidgetManager?.SetCustomWidgetsDisplayPowerOff(false);
                 break;
+        }
+
+        if (MonitorOcclusionSelfHealPolicy.IsReconcileLifecycleEvent(eventName))
+        {
+            _monitorOcclusionTracker?.ReconcileNow(eventName);
         }
 
         UpdateTopologyGatePollingTimerState();
@@ -5622,6 +5617,10 @@ public partial class App : Application
             var onboarding = new OnboardingWindow(
                 SettingsService,
                 LocalizationService,
+                _capsuleSettings ?? throw new InvalidOperationException("Capsule settings are not initialized."),
+                _appearanceSettings ?? throw new InvalidOperationException("Appearance settings are not initialized."),
+                GetAutoStartStatusAsync,
+                SetAutoStartEnabledAsync,
                 initialStep,
                 widgetManager: WidgetManager,
                 desktopShortcutService: ManagedStorageDesktopShortcutService,
@@ -7395,15 +7394,7 @@ public partial class App : Application
             }),
             // Observers stop before windows, so topology callbacks cannot
             // access partially closed surfaces. Each owner has its own step.
-            ShutdownStep.Sync("monitor-occlusion-tracker", () =>
-            {
-                if (_monitorOcclusionTracker is not null)
-                {
-                    _monitorOcclusionTracker.OccludedMonitorsChanged -= OnOccludedMonitorsChanged;
-                    _monitorOcclusionTracker.Dispose();
-                    _monitorOcclusionTracker = null;
-                }
-            }),
+            ShutdownStep.Sync("monitor-occlusion-tracker", StopMonitorOcclusionAndCompositorHooks),
             ShutdownStep.Sync("display-watcher", () => { _displayAreaWatcher?.Dispose(); _displayAreaWatcher = null; }),
             ShutdownStep.Sync("display-transition", () =>
             {
@@ -7519,6 +7510,7 @@ public partial class App : Application
             {
                 SettingsService.PersistenceFailed -= OnSettingsPersistenceFailed;
                 SettingsService.SettingsChanged -= OnMaterialCapabilitySettingsChanged;
+                MaterialCapabilityAdvisor.SystemEffectsChanged -= OnMaterialCapabilitySettingsChanged;
                 LocalizationService.LanguageChanged -= OnLanguageChanged;
             }),
             ShutdownStep.Sync("tray-icon", () => { _trayHost?.Dispose(); _trayHost = null; }),
@@ -7541,6 +7533,15 @@ public partial class App : Application
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
         Log($"Unhandled exception: {e.Exception}");
+        if (e.Exception is { } unhandled)
+        {
+            // NativeAOT trims the frames out of Exception.ToString(), so record
+            // the type and stack explicitly; without them a swallowed exception
+            // is impossible to trace back to its origin.
+            Log($"Unhandled exception detail: type={unhandled.GetType().FullName} hr=0x{unhandled.HResult:X8} " +
+                $"stack={unhandled.StackTrace} trail=[{string.Join(" ; ", DeskBox.Platform.InteractionBreadcrumbRecorder.Snapshot())}]");
+        }
+
         // Handled first: the runtime must not tear the process down while the
         // fatal path reports the failure to the user.
         e.Handled = true;

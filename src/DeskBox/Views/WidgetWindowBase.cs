@@ -74,7 +74,8 @@ public abstract partial class WidgetWindowBase : Window
     // ── Protected state: drag & resize ─────────────────────────
     protected bool IsDragging;
     protected bool HasMovedTitleBarDrag;
-    protected bool IsResizing;
+    private readonly WidgetResizeGesture _resizeGesture = new();
+    protected bool IsResizing => _resizeGesture.IsActive;
     protected bool IsApplyingBounds;
     protected string ResizeDirection = string.Empty;
     protected Win32Helper.POINT InitialPointerPt;
@@ -93,6 +94,10 @@ public abstract partial class WidgetWindowBase : Window
     private IDisposable? _interactiveResizeClockBoostLease;
     private BoundsInteractionFrameMetrics? _interactiveResizeFrameMetrics;
     private SizeInt32 _interactiveResizeMinimumSize;
+    // A resize keeps the bounds math of the state it started in: an expansion
+    // landing mid-gesture must not switch a capsule resize onto the expanded
+    // commit path while the window still carries capsule bounds.
+    private bool _resizeStartedInCompactBoundsState;
     private bool _isDisplayTopologyTransitionActive;
     private long _displayTopologyTransitionGeneration;
     private XamlRoot? _observedXamlRoot;
@@ -417,7 +422,7 @@ public abstract partial class WidgetWindowBase : Window
         // The owning display sets the cadence for this direct manipulation;
         // intermediate mouse reports never trigger extra layout or snap work.
         _interactiveResizeFrameRegistration ??=
-            WidgetCompactAnimationCoordinator.Register(ApplyPendingInteractiveResizeBounds, HWnd, paceToDisplay: true);
+            WidgetCompactAnimationCoordinator.Register(ApplyPendingInteractiveResizeBounds, HWnd, paceToDisplay: true, onFault: CancelPendingInteractiveResizeFrame);
     }
 
     private void ApplyPendingInteractiveResizeBounds()
@@ -456,8 +461,14 @@ public abstract partial class WidgetWindowBase : Window
 
     private void FlushPendingInteractiveResizeBounds()
     {
-        ApplyPendingInteractiveResizeBounds();
-        CancelPendingInteractiveResizeFrame();
+        try
+        {
+            ApplyPendingInteractiveResizeBounds();
+        }
+        finally
+        {
+            CancelPendingInteractiveResizeFrame();
+        }
     }
 
     private void CancelPendingInteractiveResizeFrame()

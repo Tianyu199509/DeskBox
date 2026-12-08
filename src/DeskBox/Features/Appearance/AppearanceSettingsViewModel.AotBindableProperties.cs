@@ -82,6 +82,7 @@ namespace DeskBox.Features.Appearance;
     nameof(ShowOpacitySlider),
     nameof(ShowPanoramaBackgroundOptions),
     nameof(ShowSystemTransparencyWarning),
+    nameof(ShowEnergySaverWarning),
     nameof(ShowUnifiedBackgroundOptions),
     nameof(SystemTransparencyStatusText),
     nameof(TextSize),

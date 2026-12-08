@@ -241,9 +241,7 @@ internal static class ShellLinkVtableInterop
                 return false;
             }
 
-            int saveResult = ComVtable.Slot<PersistFileSaveInvoker>(
-                persistFile,
-                PersistFileSaveSlot)(persistFile, shortcutPath, true);
+            int saveResult = SaveLink(link, persistFile, shortcutPath, remember: true);
             return saveResult >= 0;
         }
         catch
@@ -488,9 +486,7 @@ internal static class ShellLinkVtableInterop
                 return false;
             }
 
-            int saveResult = ComVtable.Slot<PersistFileSaveInvoker>(
-                persistFile,
-                PersistFileSaveSlot)(persistFile, shortcutPath, true);
+            int saveResult = SaveLink(link, persistFile, shortcutPath, remember: true);
             return saveResult >= 0 && File.Exists(shortcutPath);
         }
         catch
@@ -649,7 +645,6 @@ internal static class ShellLinkVtableInterop
         IntPtr link = IntPtr.Zero;
         IntPtr persistFile = IntPtr.Zero;
         IntPtr dataList = IntPtr.Zero;
-        IntPtr propStore = IntPtr.Zero;
         IntPtr textBuffer = IntPtr.Zero;
         try
         {
@@ -668,7 +663,7 @@ internal static class ShellLinkVtableInterop
                 ShellLinkStringBufferChars,
                 out iconIndex);
             string? headerIcon = iconHr >= 0
-                ? Marshal.PtrToStringUni(textBuffer)?.Trim()
+                ? Marshal.PtrToStringUni(textBuffer)
                 : null;
 
             Guid dataListIid = s_iidIShellLinkDataList;
@@ -684,102 +679,14 @@ internal static class ShellLinkVtableInterop
 
             if (!string.IsNullOrWhiteSpace(headerIcon))
             {
-                expandedIconLocation = Environment.ExpandEnvironmentVariables(headerIcon)
-                    .Trim()
-                    .Trim('"');
+                expandedIconLocation = ShortcutShellPath.Unquote(Environment.ExpandEnvironmentVariables(headerIcon));
             }
 
-            Guid propStoreIid = s_iidIPropertyStore;
-            if (ComVtable.QueryInterface(link, ref propStoreIid, out propStore) >= 0 &&
-                propStore != IntPtr.Zero)
+            if (dataList != IntPtr.Zero &&
+                ComVtable.Slot<ShellLinkDataListGetFlagsInvoker>(dataList, ShellLinkDataListGetFlagsSlot)(
+                    dataList, out uint flags) >= 0 && (flags & SldfHasDarwinId) == 0)
             {
-                PropertyKey key = new()
-                {
-                    FmtId = s_fmtidLinkTargetParsingPath,
-                    Pid = 2
-                };
-                int propHr = ComVtable.Slot<PropertyStoreGetValueInvoker>(
-                    propStore,
-                    PropertyStoreGetValueSlot)(propStore, ref key, out PropVariant pv);
-                if (propHr >= 0)
-                {
-                    try
-                    {
-                        if (pv.Vt == VtLpwstr && pv.PointerValue != IntPtr.Zero)
-                        {
-                            string? candidate = Marshal.PtrToStringUni(pv.PointerValue)?.Trim();
-                            if (!string.IsNullOrWhiteSpace(candidate))
-                            {
-                                string expandedCandidate = Environment.ExpandEnvironmentVariables(candidate);
-                                longTargetPath = StripExtendedPathPrefixIfQualified(expandedCandidate);
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        _ = PropVariantClear(ref pv);
-                    }
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(longTargetPath))
-            {
-                IntPtr pidl = IntPtr.Zero;
-                IntPtr shellItem = IntPtr.Zero;
-                IntPtr displayName = IntPtr.Zero;
-                try
-                {
-                    int idListResult = ComVtable.Slot<ShellLinkGetIdListInvoker>(
-                        link,
-                        ShellLinkGetIdListSlot)(link, out pidl);
-                    if (idListResult >= 0 && pidl != IntPtr.Zero)
-                    {
-                        Guid itemIid = s_iidIShellItem;
-                        SHCreateItemFromIDList(pidl, ref itemIid, out shellItem);
-                        if (shellItem != IntPtr.Zero)
-                        {
-                            int nameResult = ComVtable.Slot<ShellItemGetDisplayNameInvoker>(
-                                shellItem,
-                                ShellItemGetDisplayNameSlot)(
-                                shellItem,
-                                SigdnDesktopAbsoluteParsing,
-                                out displayName);
-                            if (nameResult >= 0 && displayName != IntPtr.Zero)
-                            {
-                                string? candidate = Marshal.PtrToStringUni(displayName)?.Trim();
-                                if (!string.IsNullOrWhiteSpace(candidate))
-                                {
-                                    candidate = StripExtendedPathPrefixIfQualified(candidate);
-                                    if (!string.IsNullOrWhiteSpace(candidate) &&
-                                        IsFilesystemLikePath(candidate))
-                                    {
-                                        longTargetPath = candidate;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    if (displayName != IntPtr.Zero)
-                    {
-                        Marshal.FreeCoTaskMem(displayName);
-                    }
-
-                    if (shellItem != IntPtr.Zero)
-                    {
-                        _ = Marshal.Release(shellItem);
-                    }
-
-                    if (pidl != IntPtr.Zero)
-                    {
-                        Marshal.FreeCoTaskMem(pidl);
-                    }
-                }
+                TryReadTargetEvidence(link, out longTargetPath);
             }
 
             return !string.IsNullOrWhiteSpace(expandedIconLocation) ||
@@ -796,11 +703,6 @@ internal static class ShellLinkVtableInterop
             if (textBuffer != IntPtr.Zero)
             {
                 Marshal.FreeCoTaskMem(textBuffer);
-            }
-
-            if (propStore != IntPtr.Zero)
-            {
-                _ = Marshal.Release(propStore);
             }
 
             if (dataList != IntPtr.Zero)
@@ -831,7 +733,7 @@ internal static class ShellLinkVtableInterop
         string originalShortcutPath,
         IReadOnlyList<(string OldPath, string NewPath)> movedEntries)
     {
-        if (!ShortcutFileExists(shortcutPath))
+        if (!HasSafeStoredFields(ResolveLoadableShortcutPath(shortcutPath)))
         {
             return false;
         }
@@ -862,116 +764,16 @@ internal static class ShellLinkVtableInterop
         using CoInitializeScope comScope = CoInitializeScope.Enter();
         IntPtr link = IntPtr.Zero;
         IntPtr persistFile = IntPtr.Zero;
-        IntPtr dataList = IntPtr.Zero;
-        IntPtr propStore = IntPtr.Zero;
-        IntPtr textBuffer = IntPtr.Zero;
         try
         {
-            if (!TryLoadShellLink(shortcutPath, out link, out persistFile))
-            {
+            if (!TryLoadShellLink(shortcutPath, out link, out persistFile) ||
+                !TryReadRebaseFields(link, out var original))
                 return false;
-            }
 
-            bool hasDarwinId = false;
-            string? expandedIconBlock = null;
-            Guid dataListIid = s_iidIShellLinkDataList;
-            if (ComVtable.QueryInterface(link, ref dataListIid, out dataList) >= 0 &&
-                dataList != IntPtr.Zero)
-            {
-                if (ComVtable.Slot<ShellLinkDataListGetFlagsInvoker>(
-                        dataList,
-                        ShellLinkDataListGetFlagsSlot)(dataList, out uint flags) >= 0 &&
-                    (flags & SldfHasDarwinId) != 0)
-                {
-                    hasDarwinId = true;
-                }
-
-                expandedIconBlock = TryReadExpandedDataBlockString(dataList, ExpSzIconSig);
-            }
-
-            textBuffer = Marshal.AllocCoTaskMem(ShellLinkStringBufferChars * sizeof(char));
-
-            string? rawTarget = null;
-            if (!hasDarwinId)
-            {
-                Marshal.WriteInt16(textBuffer, 0, 0);
-                int pathHr = ComVtable.Slot<ShellLinkGetPathInvoker>(
-                    link,
-                    ShellLinkGetPathSlot)(
-                    link,
-                    textBuffer,
-                    ShellLinkStringBufferChars,
-                    IntPtr.Zero,
-                    SlgpRawPath);
-                if (pathHr == 0)
-                {
-                    rawTarget = Marshal.PtrToStringUni(textBuffer)?.Trim();
-                }
-
-                // Recover paths > MAX_PATH via PKEY_Link_TargetParsingPath when
-                // GetPath truncated or returned empty on a filesystem link.
-                if (string.IsNullOrWhiteSpace(rawTarget) || rawTarget.Length >= 259)
-                {
-                    Guid propStoreIid = s_iidIPropertyStore;
-                    if (ComVtable.QueryInterface(link, ref propStoreIid, out propStore) >= 0 &&
-                        propStore != IntPtr.Zero)
-                    {
-                        PropertyKey key = new()
-                        {
-                            FmtId = s_fmtidLinkTargetParsingPath,
-                            Pid = 2
-                        };
-                        if (ComVtable.Slot<PropertyStoreGetValueInvoker>(
-                                propStore,
-                                PropertyStoreGetValueSlot)(propStore, ref key, out PropVariant pv) >= 0)
-                        {
-                            try
-                            {
-                                if (pv.Vt == VtLpwstr && pv.PointerValue != IntPtr.Zero)
-                                {
-                                    string? longCandidate = Marshal.PtrToStringUni(pv.PointerValue)?.Trim();
-                                    if (!string.IsNullOrWhiteSpace(longCandidate) &&
-                                        IsFilesystemLikePath(longCandidate))
-                                    {
-                                        rawTarget = longCandidate;
-                                    }
-                                }
-                            }
-                            finally
-                            {
-                                _ = PropVariantClear(ref pv);
-                            }
-                        }
-                    }
-                }
-            }
-
-            Marshal.WriteInt16(textBuffer, 0, 0);
-            string? rawWorkingDir = ComVtable.Slot<ShellLinkGetStringInvoker>(
-                link,
-                ShellLinkGetWorkingDirectorySlot)(
-                link,
-                textBuffer,
-                ShellLinkStringBufferChars) >= 0
-                ? Marshal.PtrToStringUni(textBuffer)?.Trim()
-                : null;
-
-            Marshal.WriteInt16(textBuffer, 0, 0);
-            int iconIndex = 0;
-            string? rawIconLocation = ComVtable.Slot<ShellLinkGetIconLocationInvoker>(
-                link,
-                ShellLinkGetIconLocationSlot)(
-                link,
-                textBuffer,
-                ShellLinkStringBufferChars,
-                out iconIndex) >= 0
-                ? Marshal.PtrToStringUni(textBuffer)?.Trim()
-                : null;
-            if (!string.IsNullOrWhiteSpace(expandedIconBlock))
-            {
-                rawIconLocation = expandedIconBlock;
-            }
-
+            string rawTarget = original.Target;
+            string rawWorkingDir = original.WorkingDirectory;
+            string rawIconLocation = original.Icon;
+            int iconIndex = original.IconIndex;
             string? updatedTarget = ComputeRebasedLinkField(
                 rawTarget,
                 originalShortcutDir,
@@ -997,55 +799,55 @@ internal static class ShellLinkVtableInterop
 
             if (updatedTarget is not null)
             {
-                if (!InvokeSetString(link, ShellLinkSetPathSlot, updatedTarget))
-                {
+                if (!SetRebasedTarget(link, updatedTarget, original.Target.Length >= 258))
                     return false;
-                }
-
                 IntPtr relPtr = Marshal.StringToCoTaskMemUni(shortcutPath);
                 try
                 {
-                    _ = ComVtable.Slot<ShellLinkSetRelativePathInvoker>(
-                        link,
-                        ShellLinkSetRelativePathSlot)(link, relPtr, 0);
+                    if (ComVtable.Slot<ShellLinkSetRelativePathInvoker>(link, ShellLinkSetRelativePathSlot)(link, relPtr, 0) < 0)
+                        return false;
                 }
-                finally
-                {
-                    Marshal.FreeCoTaskMem(relPtr);
-                }
+                finally { Marshal.FreeCoTaskMem(relPtr); }
             }
 
             if (updatedWorkingDir is not null)
             {
-                _ = InvokeSetString(
-                    link,
-                    ShellLinkSetWorkingDirectorySlot,
-                    updatedWorkingDir);
+                updatedWorkingDir = NormalizeWorkingDirectoryForShortcut(updatedWorkingDir);
+                if (!InvokeSetString(link, ShellLinkSetWorkingDirectorySlot, updatedWorkingDir)) return false;
             }
 
             if (updatedIconLocation is not null)
             {
-                if (dataList != IntPtr.Zero && !updatedIconLocation.Contains('%'))
+                if (!updatedIconLocation.Contains('%') && original.HasExpandedIcon)
                 {
-                    _ = ComVtable.Slot<ShellLinkDataListRemoveDataBlockInvoker>(
-                        dataList,
-                        ShellLinkDataListRemoveDataBlockSlot)(dataList, ExpSzIconSig);
+                    Guid iid = s_iidIShellLinkDataList;
+                    if (ComVtable.QueryInterface(link, ref iid, out IntPtr list) < 0) return false;
+                    try
+                    {
+                        if (ComVtable.Slot<ShellLinkDataListRemoveDataBlockInvoker>(list, ShellLinkDataListRemoveDataBlockSlot)(
+                            list, ExpSzIconSig) < 0) return false;
+                    }
+                    finally { Marshal.Release(list); }
                 }
 
                 IntPtr iconPtr = Marshal.StringToCoTaskMemUni(updatedIconLocation);
                 try
                 {
-                    _ = ComVtable.Slot<ShellLinkSetIconLocationInvoker>(
-                        link,
-                        ShellLinkSetIconLocationSlot)(link, iconPtr, iconIndex);
+                    if (ComVtable.Slot<ShellLinkSetIconLocationInvoker>(link, ShellLinkSetIconLocationSlot)(
+                        link, iconPtr, iconIndex) < 0) return false;
                 }
-                finally
-                {
-                    Marshal.FreeCoTaskMem(iconPtr);
-                }
+                finally { Marshal.FreeCoTaskMem(iconPtr); }
             }
 
-            string rawTempPath = $"{shortcutPath}.{Guid.NewGuid():N}.deskbox-tmp";
+            var expected = original with
+            {
+                Target = updatedTarget ?? rawTarget,
+                WorkingDirectory = updatedWorkingDir ?? rawWorkingDir,
+                Icon = updatedIconLocation ?? rawIconLocation
+            };
+            string token = $"{Guid.NewGuid():N}.deskbox-tmp";
+            string rawTempPath = Path.GetFileName(shortcutPath).Length + token.Length + 1 <= 255
+                ? $"{shortcutPath}.{token}" : Path.Combine(Path.GetDirectoryName(shortcutPath)!, token);
             string tempPath = rawTempPath.Length >= 248
                 ? StorageMigrationNativeMethods.Extended(rawTempPath)
                 : rawTempPath;
@@ -1054,10 +856,8 @@ internal static class ShellLinkVtableInterop
                 : shortcutPath;
             try
             {
-                int saveHr = ComVtable.Slot<PersistFileSaveInvoker>(
-                    persistFile,
-                    PersistFileSaveSlot)(persistFile, tempPath, false);
-                if (saveHr < 0 || !HasValidShellLinkHeader(tempPath))
+                int saveHr = SaveLink(link, persistFile, tempPath, remember: false);
+                if (saveHr < 0)
                 {
                     return false;
                 }
@@ -1069,7 +869,7 @@ internal static class ShellLinkVtableInterop
                 _ = Marshal.Release(link);
                 link = IntPtr.Zero;
 
-                return CommitRebasedShortcutFile(tempPath, commitTargetPath);
+                return CommitVerifiedRebase(tempPath, commitTargetPath, expected);
             }
             finally
             {
@@ -1082,21 +882,6 @@ internal static class ShellLinkVtableInterop
         }
         finally
         {
-            if (textBuffer != IntPtr.Zero)
-            {
-                Marshal.FreeCoTaskMem(textBuffer);
-            }
-
-            if (propStore != IntPtr.Zero)
-            {
-                _ = Marshal.Release(propStore);
-            }
-
-            if (dataList != IntPtr.Zero)
-            {
-                _ = Marshal.Release(dataList);
-            }
-
             if (persistFile != IntPtr.Zero)
             {
                 _ = Marshal.Release(persistFile);
@@ -1109,28 +894,260 @@ internal static class ShellLinkVtableInterop
         }
     }
 
-    private static bool HasValidShellLinkHeader(string path)
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SHGetPathFromIDListEx(IntPtr pidl, [Out] char[] path, uint count, uint flags);
+
+    private static string NormalizeTargetEvidence(string path) =>
+        StorageMigrationNativeMethods.TryExpandShortPath(path, out string expanded)
+            ? expanded : ShortcutShellPath.NormalizePrefix(path);
+
+    private static bool TryReadTargetEvidence(IntPtr link, out string? target)
+    {
+        target = null;
+        Guid iid = s_iidIPropertyStore;
+        if (ComVtable.QueryInterface(link, ref iid, out IntPtr store) >= 0 && store != IntPtr.Zero)
+        {
+            try
+            {
+                PropertyKey key = new() { FmtId = s_fmtidLinkTargetParsingPath, Pid = 2 };
+                if (ComVtable.Slot<PropertyStoreGetValueInvoker>(store, PropertyStoreGetValueSlot)(store, ref key, out var pv) >= 0)
+                {
+                    try
+                    {
+                        if (pv.Vt == VtLpwstr && Marshal.PtrToStringUni(pv.PointerValue) is { Length: > 0 } value &&
+                            IsFilesystemLikePath(value))
+                            target = NormalizeTargetEvidence(value);
+                    }
+                    finally { PropVariantClear(ref pv); }
+                }
+            }
+            finally { Marshal.Release(store); }
+        }
+
+        if (ComVtable.Slot<ShellLinkGetIdListInvoker>(link, ShellLinkGetIdListSlot)(link, out var pidl) < 0 || pidl == IntPtr.Zero)
+            return true;
+        try
+        {
+            char[] buffer = new char[32768];
+            if (!SHGetPathFromIDListEx(pidl, buffer, (uint)buffer.Length, 0)) return true;
+            int length = Array.IndexOf(buffer, '\0');
+            if (length <= 0) return true;
+            string path = NormalizeTargetEvidence(new string(buffer, 0, length));
+            if (target is not null && !string.Equals(target, path, StringComparison.OrdinalIgnoreCase) &&
+                !(target.Length is 258 or 259 && path.StartsWith(target, StringComparison.OrdinalIgnoreCase)))
+            {
+                target = null;
+                return false;
+            }
+            target = path;
+            return true;
+        }
+        finally { Marshal.FreeCoTaskMem(pidl); }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetHotkeyInvoker(IntPtr self, out ushort value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetShowCommandInvoker(IntPtr self, out int value);
+
+    internal readonly record struct RebaseFields(string Target, string WorkingDirectory, string Icon, int IconIndex,
+        string Arguments, string Description, ushort Hotkey, int ShowCommand, bool RunAsUser, bool HasExpandedIcon);
+
+    private static bool TryReadRebaseFields(IntPtr link, out RebaseFields fields)
+    {
+        fields = default;
+        Guid iid = s_iidIShellLinkDataList;
+        if (ComVtable.QueryInterface(link, ref iid, out IntPtr list) < 0 || list == IntPtr.Zero) return false;
+        const int capacity = 65537; // StringData can contain up to 65535 UTF-16 code units.
+        IntPtr buffer = Marshal.AllocCoTaskMem(capacity * sizeof(char));
+        try
+        {
+            string ReadString(int slot)
+            {
+                Marshal.WriteInt16(buffer, 0);
+                Marshal.ThrowExceptionForHR(ComVtable.Slot<ShellLinkGetStringInvoker>(link, slot)(link, buffer, capacity));
+                return Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            }
+            if (ComVtable.Slot<ShellLinkDataListGetFlagsInvoker>(list, ShellLinkDataListGetFlagsSlot)(list, out uint flags) < 0 ||
+                (flags & SldfHasDarwinId) != 0)
+                return false;
+            Marshal.WriteInt16(buffer, 0);
+            if (ComVtable.Slot<ShellLinkGetPathInvoker>(link, ShellLinkGetPathSlot)(
+                link, buffer, capacity, IntPtr.Zero, SlgpRawPath) < 0) return false;
+            string target = Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            if (!TryReadTargetEvidence(link, out string? verified)) return false;
+            if (verified is null)
+            {
+                if (target.Length == 0 || target.Length >= 258) return false;
+            }
+            else if (target.Length == 0)
+            {
+                target = verified;
+            }
+            else if (IsFilesystemLikePath(target) && !target.Contains('%'))
+            {
+                string full = NormalizeTargetEvidence(target);
+                bool couldBePrefix = target.Length is 258 or 259 &&
+                    verified.StartsWith(full, StringComparison.OrdinalIgnoreCase);
+                if (!couldBePrefix && !string.Equals(full, verified, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                target = verified;
+            }
+
+            Marshal.WriteInt16(buffer, 0);
+            if (ComVtable.Slot<ShellLinkGetIconLocationInvoker>(link, ShellLinkGetIconLocationSlot)(
+                    link, buffer, capacity, out int index) < 0 ||
+                ComVtable.Slot<GetHotkeyInvoker>(link, 12)(link, out ushort hotkey) < 0 ||
+                ComVtable.Slot<GetShowCommandInvoker>(link, 14)(link, out int show) < 0) return false;
+            string? block = TryReadExpandedDataBlockString(list, ExpSzIconSig);
+            string icon = block ?? Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            fields = new(target, ReadString(ShellLinkGetWorkingDirectorySlot), icon, index,
+                ReadString(10), ReadString(6), hotkey, show, (flags & 0x2000) != 0, block is not null);
+            return true;
+        }
+        finally { Marshal.FreeCoTaskMem(buffer); Marshal.Release(list); }
+    }
+
+    internal static bool CommitVerifiedRebase(string staged, string destination, RebaseFields expected) =>
+        HasSafeStoredFields(staged) && VerifyStagedFields(staged, expected) && CommitRebasedShortcutFile(staged, destination);
+
+    private static bool VerifyStagedFields(string tempPath, RebaseFields expected)
+    {
+        if (!TryLoadShellLink(tempPath, out var link, out var persist)) return false;
+        try
+        {
+            if (!TryReadRebaseFields(link, out var read)) return false;
+            return string.Equals(NormalizeTargetEvidence(read.Target), NormalizeTargetEvidence(expected.Target), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(read.WorkingDirectory, expected.WorkingDirectory, StringComparison.OrdinalIgnoreCase) &&
+                IconLocationMatches(read.Icon, expected.Icon) &&
+                read.IconIndex == expected.IconIndex && read.Arguments == expected.Arguments &&
+                read.Description == expected.Description && read.Hotkey == expected.Hotkey &&
+                read.ShowCommand == expected.ShowCommand && read.RunAsUser == expected.RunAsUser;
+        }
+        finally { Marshal.Release(persist); Marshal.Release(link); }
+    }
+
+    private static bool IconLocationMatches(string stored, string expected)
+    {
+        if (string.Equals(stored, expected, StringComparison.OrdinalIgnoreCase)) return true;
+        // IShellLink can store an absolute icon under the profile as %USERPROFILE%.
+        // Preserve an explicitly authored variable and accept Shell substitution
+        // only when it expands back to the exact absolute path we requested.
+        return Path.IsPathFullyQualified(expected) && !expected.Contains('%') &&
+            stored.Contains('%') && string.Equals(Environment.ExpandEnvironmentVariables(stored),
+                expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SetRebasedTarget(IntPtr link, string target, bool previousWasLong)
+    {
+        target = ShortcutShellPath.NormalizePrefix(target);
+        if (target.Length < 258)
+        {
+            if (!InvokeSetString(link, ShellLinkSetPathSlot, target)) return false;
+            if (previousWasLong) _ = TryStampLongTargetParsingPropertyOnLink(link, string.Empty);
+            return true;
+        }
+        if (TryParseDisplayNameWithLongPathFallback(target, out IntPtr pidl))
+        {
+            try
+            {
+                if (ComVtable.Slot<ShellLinkSetIdListInvoker>(link, ShellLinkSetIdListSlot)(link, pidl) < 0)
+                    return false;
+            }
+            finally { Marshal.FreeCoTaskMem(pidl); }
+        }
+        else if (!InvokeSetString(link, ShellLinkSetPathSlot, target)) return false;
+        // Some Shell versions expose a computed, read-only property. The staged
+        // readback below verifies the persisted PIDL/property against the requested target.
+        _ = TryStampLongTargetParsingPropertyOnLink(link, target);
+        return true;
+    }
+
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHCreateStreamOnFileEx(string fileName, uint mode, uint attributes,
+        [MarshalAs(UnmanagedType.Bool)] bool create, IntPtr template, out IntPtr stream);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int PersistStreamSaveInvoker(IntPtr self, IntPtr stream, int clearDirty);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int StreamCommitInvoker(IntPtr self, uint flags);
+
+    private static int SaveLink(IntPtr link, IntPtr persistFile, string path, bool remember)
+    {
+        if (path.Length < 260 && !path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return ComVtable.Slot<PersistFileSaveInvoker>(persistFile, PersistFileSaveSlot)(persistFile, path, remember);
+
+        // IPersistFile.Save can return S_OK after writing to a truncated filename.
+        // Serialize to a stream opened at the exact destination instead.
+        if (!remember) return WriteLinkStream(link, path);
+        string staged = Path.Combine(Path.GetDirectoryName(path)!, $"{Guid.NewGuid():N}.deskbox-tmp");
+        try
+        {
+            int saved = WriteLinkStream(link, staged);
+            if (saved < 0) return saved;
+            File.Move(staged, path, overwrite: true);
+            return 0;
+        }
+        finally { TryDeleteTempFile(staged); }
+    }
+
+    private static int WriteLinkStream(IntPtr link, string path)
+    {
+        Guid iid = new("00000109-0000-0000-C000-000000000046"); // IPersistStream
+        int hr = ComVtable.QueryInterface(link, ref iid, out var persist);
+        if (hr < 0) return hr;
+        try
+        {
+            const uint writeExclusive = 0x11;
+            hr = SHCreateStreamOnFileEx(StorageMigrationNativeMethods.Extended(path), writeExclusive,
+                0x80, true, IntPtr.Zero, out var stream);
+            if (hr < 0) return hr;
+            try
+            {
+                hr = ComVtable.Slot<PersistStreamSaveInvoker>(persist, 6)(persist, stream, 0);
+                return hr < 0 ? hr : ComVtable.Slot<StreamCommitInvoker>(stream, 8)(stream, 0);
+            }
+            finally { Marshal.Release(stream); }
+        }
+        finally { Marshal.Release(persist); }
+    }
+
+    // Check the persisted length before asking Shell to interpret StringData. COM getters
+    // can report success even when the original working directory exceeded their capacity.
+    private static bool HasSafeStoredFields(string path)
     {
         try
         {
-            using var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length < 76)
-            {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new BinaryReader(stream);
+            Span<byte> clsid = stackalloc byte[16];
+            if (stream.Length < 76 || reader.ReadUInt32() != 76 || stream.Read(clsid) != clsid.Length || new Guid(clsid) != s_clsidShellLink)
                 return false;
+            uint flags = reader.ReadUInt32();
+            stream.Position = 76;
+            if ((flags & 1) != 0) stream.Seek(reader.ReadUInt16(), SeekOrigin.Current); // LinkTargetIDList
+            if ((flags & 2) != 0)
+            {
+                long start = stream.Position;
+                uint size = reader.ReadUInt32();
+                if (size < 0x1C || size > stream.Length - start) return false;
+                stream.Position = start + size;
             }
-
-            Span<byte> headerSize = stackalloc byte[4];
-            return stream.Read(headerSize) == 4 &&
-                   BitConverter.ToUInt32(headerSize) == 0x0000004Cu;
+            int unit = (flags & 0x80) != 0 ? 2 : 1;
+            // NAME_STRING through ICON_LOCATION, in their on-disk order.
+            for (uint bit = 4; bit <= 0x40; bit <<= 1)
+            {
+                if ((flags & bit) == 0) continue;
+                int count = reader.ReadUInt16();
+                if ((bit == 0x10 && count >= 260) || count * unit > stream.Length - stream.Position)
+                    return false;
+                stream.Seek(count * unit, SeekOrigin.Current);
+            }
+            return stream.Position <= stream.Length;
         }
-        catch
-        {
-            return false;
-        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static bool CommitRebasedShortcutFile(string tempPath, string shortcutPath)
@@ -1275,7 +1292,7 @@ internal static class ShellLinkVtableInterop
         IntPtr shellLinkPtr,
         string normalizedTargetPath)
     {
-        if (shellLinkPtr == IntPtr.Zero || string.IsNullOrWhiteSpace(normalizedTargetPath))
+        if (shellLinkPtr == IntPtr.Zero)
         {
             return false;
         }
@@ -1296,10 +1313,10 @@ internal static class ShellLinkVtableInterop
                 FmtId = s_fmtidLinkTargetParsingPath,
                 Pid = 2
             };
-            targetValuePtr = Marshal.StringToCoTaskMemUni(normalizedTargetPath);
+            targetValuePtr = normalizedTargetPath.Length == 0 ? IntPtr.Zero : Marshal.StringToCoTaskMemUni(normalizedTargetPath);
             PropVariant pv = new()
             {
-                Vt = VtLpwstr,
+                Vt = targetValuePtr == IntPtr.Zero ? (ushort)0 : VtLpwstr,
                 PointerValue = targetValuePtr
             };
             int setHr = ComVtable.Slot<PropertyStoreSetValueInvoker>(
@@ -1424,7 +1441,7 @@ internal static class ShellLinkVtableInterop
                 text = text[..terminator];
             }
 
-            return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+            return string.IsNullOrWhiteSpace(text) ? null : ShortcutShellPath.Unquote(text);
         }
         catch
         {
@@ -1486,7 +1503,7 @@ internal static class ShellLinkVtableInterop
             return null;
         }
 
-        string trimmed = rawFieldValue.Trim().Trim('"');
+        string trimmed = ShortcutShellPath.Unquote(rawFieldValue);
         if (string.IsNullOrWhiteSpace(trimmed) ||
             trimmed.StartsWith("::", StringComparison.Ordinal) ||
             trimmed.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
@@ -1496,7 +1513,7 @@ internal static class ShellLinkVtableInterop
 
         bool hasEnvVars = trimmed.Contains('%');
         string candidate = hasEnvVars
-            ? Environment.ExpandEnvironmentVariables(trimmed).Trim().Trim('"')
+            ? ShortcutShellPath.Unquote(Environment.ExpandEnvironmentVariables(trimmed))
             : trimmed;
         if (string.IsNullOrWhiteSpace(candidate))
         {
@@ -1582,23 +1599,6 @@ internal static class ShellLinkVtableInterop
         return false;
     }
 
-    private static string StripExtendedPathPrefixIfQualified(string path)
-    {
-        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-        {
-            string unc = @"\\" + path[@"\\?\UNC\".Length..];
-            return Path.IsPathFullyQualified(unc) ? unc : path;
-        }
-
-        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
-        {
-            string trimmed = path[@"\\?\".Length..];
-            return Path.IsPathFullyQualified(trimmed) ? trimmed : path;
-        }
-
-        return path;
-    }
-
     private static bool IsFilesystemLikePath(string path)
     {
         return (path.Length >= 3 &&
@@ -1630,11 +1630,11 @@ internal static class ShellLinkVtableInterop
         string full;
         try
         {
-            full = Path.GetFullPath(path);
+            full = ShortcutShellPath.NormalizePrefix(Path.GetFullPath(path));
         }
         catch
         {
-            full = path.Trim().Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            full = ShortcutShellPath.Unquote(path).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
         }
 
         string? root = Path.GetPathRoot(full);
@@ -1654,28 +1654,22 @@ internal static class ShellLinkVtableInterop
             return string.Empty;
         }
 
-        string normalized = workingDirectory.Trim();
-        if (normalized.Length < 258)
+        string normalized = ShortcutShellPath.Unquote(workingDirectory);
+        if (normalized.Length < 260)
         {
             return normalized;
         }
+
+        normalized = ShortcutShellPath.NormalizePrefix(normalized);
+        if (normalized.Length < 260) return normalized;
 
         string extended = StorageMigrationNativeMethods.Extended(normalized);
         char[] buffer = new char[1024];
         uint written = GetShortPathNameW(extended, buffer, (uint)buffer.Length);
         if (written > 0 && written < buffer.Length)
         {
-            string shortPath = new(buffer, 0, (int)written);
-            if (shortPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-            {
-                shortPath = @"\\" + shortPath[@"\\?\UNC\".Length..];
-            }
-            else if (shortPath.StartsWith(@"\\?\", StringComparison.Ordinal))
-            {
-                shortPath = shortPath[@"\\?\".Length..];
-            }
-
-            if (shortPath.Length < 258)
+            string shortPath = ShortcutShellPath.NormalizePrefix(new string(buffer, 0, (int)written));
+            if (shortPath.Length < 260)
             {
                 return shortPath;
             }
@@ -1694,6 +1688,7 @@ internal static class ShellLinkVtableInterop
             return false;
         }
 
+        targetPath = ShortcutShellPath.NormalizePrefix(targetPath);
         int hr = Shell32NativeMethods.SHParseDisplayName(
             targetPath,
             IntPtr.Zero,

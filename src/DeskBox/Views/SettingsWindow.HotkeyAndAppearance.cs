@@ -285,6 +285,15 @@ public sealed partial class SettingsWindow
                 ? transparencyEnabled
                 : null;
         _appearanceSettingsViewModel.UpdateSystemEffectStates(transparencyOn);
+        _appearanceSettingsViewModel.UpdateEnergySaverState(MaterialCapabilityAdvisor.ReadEnergySaverActive());
+    }
+
+    private void OnSystemMaterialEffectsChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isClosed) RefreshSystemAppearanceStates();
+        });
     }
 
     private async void OpenSystemTransparencySettingsButton_Click(object sender, RoutedEventArgs e)

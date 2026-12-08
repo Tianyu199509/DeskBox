@@ -430,7 +430,7 @@ public sealed class SettingsSliceOwnershipContractTests
     };
 
     private static readonly Regex FacadePassthroughAccess = new(
-        @"(?<![A-Za-z])settings\.(?:" +
+        @"(?<![A-Za-z""])settings\.(?:" +
         string.Join('|', FacadeProperties.Select(p => p.Name).OrderByDescending(n => n.Length)) +
         @")\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);

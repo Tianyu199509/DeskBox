@@ -80,7 +80,7 @@ public static class PerformanceSettingsPolicy
     public const bool DefaultVinylRotationAnimationsEnabled = true;
     public const bool DefaultGlanceImageAutoRotationEnabled = true;
     public const bool DefaultCompactAmbientAnimationsEnabled = true;
-    public const bool DefaultKeepCapsuleContentWarm = false;
+    public const bool DefaultKeepCapsuleContentWarm = true;
 
     private static readonly EffectivePerformanceSettings s_resourceSaverPreset = new(
         ModeResourceSaver,
@@ -94,7 +94,7 @@ public static class PerformanceSettingsPolicy
         CleanupAfter2Minutes,
         CacheBudgetSmall,
         HiddenCacheCleanupScopeAllRecreatable,
-        KeepCapsuleContentWarm: false);
+        KeepCapsuleContentWarm: true);
 
     private static readonly EffectivePerformanceSettings s_balancedPreset = new(
         ModeBalanced,
@@ -202,9 +202,10 @@ public static class PerformanceSettingsPolicy
     public static bool ResolveEffectiveKeepCapsuleContentWarm(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        // Both presets keep collapsed capsule content warm; only a Custom
+        // mode honours the user's stored switch.
         return NormalizeMode(settings.Performance.PerformanceMode) switch
         {
-            ModeResourceSaver => false,
             ModeCustom => settings.Performance.KeepCapsuleContentWarm,
             _ => true
         };

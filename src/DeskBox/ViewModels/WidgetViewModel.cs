@@ -411,6 +411,7 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
         // ConfigureFolderWatchersAsync so cold-boot hibernated widgets and
         // non-Desktop File widgets never pay for unused watcher instances.
 
+        ShellThumbnailProxy.InstalledProxy.Recovered += OnIconProxyRecovered;
         _settingsService.SettingsChanged += OnSettingsChanged;
         _localizationService.LanguageChanged += OnLanguageChanged;
         InitializeStacks();
@@ -435,6 +436,7 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
         }
 
         _isDisposed = true;
+        ShellThumbnailProxy.InstalledProxy.Recovered -= OnIconProxyRecovered;
         Interlocked.Exchange(
             ref _folderNavigationCancellation,
             null)?.Cancel();
