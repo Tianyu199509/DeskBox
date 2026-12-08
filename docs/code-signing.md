@@ -93,10 +93,10 @@ After `Verify-DeskBoxSignedReleaseAssets.ps1` passes for a new release:
      -X64InstallerPath .\.artifacts\stage7c1-distribution\win-x64\direct-installer\DeskBox_Setup_1.6.3_x64.exe `
      -Arm64InstallerPath .\.artifacts\stage7c1-distribution\win-arm64\direct-installer\DeskBox_Setup_1.6.3_arm64.exe
 
-   winget validate --manifest .\.artifacts\winget\manifests\t\TianyuZhu\DeskBox\1.6.3\
-   wingetcreate submit .\.artifacts\winget\manifests\t\TianyuZhu\DeskBox\1.6.3\
+   winget validate --manifest .\.artifacts\winget\manifests\t\Tianyu199509\DeskBox\1.6.3\
+   wingetcreate submit .\.artifacts\winget\manifests\t\Tianyu199509\DeskBox\1.6.3\
    ```
-   `New-DeskBoxWingetManifest.ps1` verifies `Get-AuthenticodeSignature` on both installers before writing `TianyuZhu.DeskBox*.yaml` (and `.artifacts\scoop\deskbox.json`), refusing unsigned or self-signed builds.
+   `New-DeskBoxWingetManifest.ps1` verifies `Get-AuthenticodeSignature` on both installers before writing `Tianyu199509.DeskBox*.yaml` (and `.artifacts\scoop\deskbox.json`), refusing unsigned or self-signed builds.
 
 ## Windows 11 Smart App Control (SAC) Considerations
 
