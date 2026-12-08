@@ -136,3 +136,20 @@ public interface IWidgetInteractiveResizeContent
     void BeginInteractiveResize(double contentWidth, double contentHeight);
     void CompleteInteractiveResize(double contentWidth, double contentHeight);
 }
+
+/// <summary>
+/// Optional contract for content that renders its edge-to-edge surfaces with
+/// childless Direct2D anti-aliased <c>Border</c> elements so the shell does not
+/// impose a jagged <c>Grid.CornerRadius</c> geometric clip at rest and can inset
+/// the underlying material backdrop when the content fills all outer corners opaquely.
+/// </summary>
+public interface IWidgetFullBleedCornerContent
+{
+    bool OwnsAntiAliasedCornerSurfaces => true;
+
+    bool HasOpaqueOuterCornerFill { get; }
+
+    event Action? OuterCornerFillOpacityChanged;
+
+    void ApplyHostContentCornerRadius(CornerRadius contentCornerRadius);
+}
