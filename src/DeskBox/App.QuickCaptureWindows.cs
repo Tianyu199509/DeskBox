@@ -57,7 +57,7 @@ public partial class App
                 ? history.GetFrecencyBoost
                 : null,
             clipboardPreviewImageResolver: clip =>
-                ClipboardRuntimePolicy.IsHistoryInUse(SettingsService.Settings)
+                ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings)
                     ? EnsureClipboardHistoryService().ResolveThumbnailPath(clip)
                     : null,
             clipboardProgressiveOcrTrigger: TriggerClipboardSearchOcrAsync);
@@ -99,7 +99,7 @@ public partial class App
         _ = unusedSearchToken;
         if (IsShuttingDown ||
             !ClipboardOcrService.IsSupported ||
-            !ClipboardRuntimePolicy.IsHistoryInUse(SettingsService.Settings))
+            !ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
         {
             return Task.CompletedTask;
         }
@@ -175,7 +175,7 @@ public partial class App
         CancellationToken cancellationToken)
     {
         if (IsShuttingDown ||
-            !ClipboardRuntimePolicy.IsHistoryInUse(SettingsService.Settings))
+            !ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
         {
             return [];
         }
@@ -238,7 +238,7 @@ public partial class App
         {
             string clipId = actionId[clipboardCopyPrefix.Length..].Trim();
             if (!string.IsNullOrWhiteSpace(clipId) &&
-                ClipboardRuntimePolicy.IsHistoryInUse(SettingsService.Settings))
+                ClipboardRuntimePolicy.IsMonitoringActive(SettingsService.Settings))
             {
                 ClipboardHistoryService clipService = EnsureClipboardHistoryService();
                 IReadOnlyList<ClipboardHistoryItem> items = await clipService.GetItemsAsync();
