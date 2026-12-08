@@ -319,6 +319,12 @@ public sealed partial class PerformanceSettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool KeepCapsuleContentWarm { get; set; }
 
+    // Mirrors the capsule editor's IsCapsuleActive gate (pushed by the settings
+    // shell): the capsule keep-warm row only shows while some widget actually
+    // collapses into a capsule.
+    [ObservableProperty]
+    public partial bool IsCapsuleModeActive { get; set; }
+
     public IReadOnlyList<string> AvailableContinuousDecorativeAnimationOptions =>
         PerformanceOptionKinds.SupportedDecorativeAnimationOptions;
 

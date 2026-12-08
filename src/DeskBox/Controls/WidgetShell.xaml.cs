@@ -1625,6 +1625,8 @@ public sealed partial class WidgetShell : UserControl
                 HasMaterializedView: false
             };
         ShellContent = deferCollapsedViewAttachment ? null : content.View;
+        SyncContentCornerClip();
+        SyncMaterialBackdropCornerRadius();
         if (!_isCompactDeferredContentPresentationActive)
         {
             content.OnCompactStateChanged(_isCollapsed);
@@ -1706,6 +1708,7 @@ public sealed partial class WidgetShell : UserControl
             Stretch = Stretch.Fill,
             IsHitTestVisible = false
         };
+        SyncContentCornerClip();
         Grid.SetRow(OutgoingContentPresenter, Grid.GetRow(ShellContentPresenter));
         Grid.SetRowSpan(
             OutgoingContentPresenter,
@@ -1731,6 +1734,7 @@ public sealed partial class WidgetShell : UserControl
         _isContentSnapshotTransitionActive = false;
         OutgoingContentPresenter.Content = null;
         OutgoingContentPresenter.Visibility = Visibility.Collapsed;
+        SyncContentCornerClip();
     }
 
     public void BeginContentTransition(
@@ -1787,6 +1791,7 @@ public sealed partial class WidgetShell : UserControl
             _isContentSnapshotTransitionActive = false;
             OutgoingContentPresenter.Content = null;
             OutgoingContentPresenter.Visibility = Visibility.Collapsed;
+            SyncContentCornerClip();
         }
         finally
         {
@@ -1883,6 +1888,7 @@ public sealed partial class WidgetShell : UserControl
                 Stretch = Stretch.Fill,
                 IsHitTestVisible = false
             };
+            SyncContentCornerClip();
             Grid.SetRow(
                 OutgoingContentPresenter,
                 Grid.GetRow(ShellContentPresenter));
@@ -1935,6 +1941,7 @@ public sealed partial class WidgetShell : UserControl
         OutgoingContentPresenter.Opacity = 1;
         OutgoingContentPresenter.Content = null;
         OutgoingContentPresenter.Visibility = Visibility.Collapsed;
+        SyncContentCornerClip();
     }
 
     public Task AnimateContentTransitionAsync(
@@ -2215,6 +2222,8 @@ public sealed partial class WidgetShell : UserControl
         ShellContent = null;
         EndShellDragSession(notifyCompact: true);
         CompleteContentTransition();
+        SyncContentCornerClip();
+        SyncMaterialBackdropCornerRadius();
         if (hadContent)
         {
             HostedContentChanged?.Invoke(this, EventArgs.Empty);
@@ -2228,6 +2237,11 @@ public sealed partial class WidgetShell : UserControl
             fileSurface.ImportBusyChanged += HostedFileSurface_ImportBusyChanged;
             TitleBarGrid.IsHitTestVisible = !fileSurface.IsImportBusy;
         }
+
+        if (TryGetCornerSurfaceContent() is { } cornerContent)
+        {
+            cornerContent.OuterCornerFillOpacityChanged += OnHostedCornerFillOpacityChanged;
+        }
     }
 
     private void DetachHostedContentEvents()
@@ -2235,6 +2249,11 @@ public sealed partial class WidgetShell : UserControl
         if (_hostedContent is FileWidgetContentAdapter fileSurface)
         {
             fileSurface.ImportBusyChanged -= HostedFileSurface_ImportBusyChanged;
+        }
+
+        if (TryGetCornerSurfaceContent() is { } cornerContent)
+        {
+            cornerContent.OuterCornerFillOpacityChanged -= OnHostedCornerFillOpacityChanged;
         }
 
         TitleBarGrid.IsHitTestVisible = true;
@@ -3461,12 +3480,13 @@ public sealed partial class WidgetShell : UserControl
         CompactTitleIcon.LabelText = presentation.Title;
 
         bool useFullBleed = presentation.UseFullBleedBackground && presentation.Thumbnail is not null;
-        CompactFullBleedBackground.Source = useFullBleed ? presentation.Thumbnail : null;
+        CompactFullBleedBrush.ImageSource = useFullBleed ? presentation.Thumbnail : null;
         CompactFullBleedClip.Opacity = useFullBleed
             ? ResolveFullBleedBackgroundOpacity()
             : 1.0;
         ApplyFullBleedOverlayTheme();
         ApplyFullBleedVisibility(useFullBleed);
+        SyncMaterialBackdropCornerRadius();
 
         // Paused dim overlay: show when full-bleed but not playing
         bool showPausedDim = useFullBleed &&
@@ -3650,8 +3670,9 @@ public sealed partial class WidgetShell : UserControl
             ApplyFullBleedOverlayTheme();
         }
 
-        CompactFullBleedBackground.Source = null;
+        CompactFullBleedBrush.ImageSource = null;
         ApplyFullBleedVisibility(false);
+        SyncMaterialBackdropCornerRadius();
         CompactThumbnail.Source = null;
         CompactThumbnailHost.Visibility = Visibility.Collapsed;
         CompactThumbnailHost.ClearValue(Border.BorderBrushProperty);
@@ -4010,7 +4031,7 @@ public sealed partial class WidgetShell : UserControl
 
         // Full-bleed layers follow outer radius
         var outerCR = new CornerRadius(_compactOuterCornerRadius);
-        CompactFullBleedClip.CornerRadius = outerCR;
+        CompactFullBleedBackground.CornerRadius = outerCR;
         CompactPausedDim.CornerRadius = outerCR;
         CompactEdgeGlow.CornerRadius = outerCR;
         CompactColorField.CornerRadius = outerCR;
@@ -4052,9 +4073,11 @@ public sealed partial class WidgetShell : UserControl
         if (ShellRoot.CornerRadius != default) ShellRoot.CornerRadius = default;
 
         var outerCornerRadius = new CornerRadius(clamped);
+        var panoramaClipRadius = CustomBackgroundPanoramaHost?.Visibility == Visibility.Visible ? outerCornerRadius : default;
         if (BackgroundPlate.CornerRadius != outerCornerRadius) BackgroundPlate.CornerRadius = outerCornerRadius;
-        if (CustomBackgroundClipHost.CornerRadius != outerCornerRadius) CustomBackgroundClipHost.CornerRadius = outerCornerRadius;
+        if (CustomBackgroundClipHost.CornerRadius != panoramaClipRadius) CustomBackgroundClipHost.CornerRadius = panoramaClipRadius;
         if (CustomBackgroundColorLayer.CornerRadius != outerCornerRadius) CustomBackgroundColorLayer.CornerRadius = outerCornerRadius;
+        if (CustomBackgroundImageSurface.CornerRadius != outerCornerRadius) CustomBackgroundImageSurface.CornerRadius = outerCornerRadius;
         if (CustomBackgroundScrim.CornerRadius != outerCornerRadius) CustomBackgroundScrim.CornerRadius = outerCornerRadius;
         if (ShellOutlineBorder.CornerRadius != outerCornerRadius) ShellOutlineBorder.CornerRadius = outerCornerRadius;
         if (GroupDropPreview is { IsShowing: true }) GroupDropPreview.SetCornerRadius(outerCornerRadius);
@@ -4071,14 +4094,16 @@ public sealed partial class WidgetShell : UserControl
 
     private void SyncContentCornerClip()
     {
-        double clamped = Math.Max(0, _currentOuterSurfaceCornerRadius);
-        bool usesOverlay = ChromeMode is WidgetChromeMode.Overlay or WidgetChromeMode.Hidden;
-        var contentClipRadius = usesOverlay
-            ? new CornerRadius(clamped)
-            : new CornerRadius(0, 0, clamped, clamped);
-        if (ContentCornerClipHost.CornerRadius != contentClipRadius)
+        CornerRadius contentClipRadius = ResolveEffectiveContentCornerRadius();
+        if (TryGetCornerSurfaceContent() is { OwnsAntiAliasedCornerSurfaces: true } cornerContent)
         {
-            ContentCornerClipHost.CornerRadius = contentClipRadius;
+            cornerContent.ApplyHostContentCornerRadius(contentClipRadius);
+        }
+
+        CornerRadius hostClipRadius = ShouldClipContentHostGeometry() ? contentClipRadius : default;
+        if (ContentCornerClipHost.CornerRadius != hostClipRadius)
+        {
+            ContentCornerClipHost.CornerRadius = hostClipRadius;
         }
     }
 
@@ -4089,14 +4114,7 @@ public sealed partial class WidgetShell : UserControl
             MaterialBackdropSurface.CornerRadius = default;
         }
 
-        bool opaqueEdge = _currentOuterSurfaceCornerRadius > 0 &&
-            ((CustomBackgroundColorLayer.Visibility == Visibility.Visible &&
-              CustomBackgroundColorLayer.Background is SolidColorBrush fillBrush &&
-              fillBrush.Color.A >= 245) ||
-             (ShellOutlineBorder.BorderThickness.Left >= 1.0 &&
-              ShellOutlineBorder.BorderBrush is SolidColorBrush strokeBrush &&
-              strokeBrush.Color.A >= 245));
-        double concentricInset = opaqueEdge ? 1.0 : 0.0;
+        double concentricInset = HasOpaqueOuterCornerSurface() ? 1.0 : 0.0;
         var desiredMargin = new Thickness(concentricInset);
         if (MaterialBackdropSurface.Margin != desiredMargin)
         {
@@ -5282,6 +5300,7 @@ public sealed partial class WidgetShell : UserControl
         }
         bool usesOverlay = ChromeMode is WidgetChromeMode.Overlay or WidgetChromeMode.Hidden;
         SyncContentCornerClip();
+        SyncMaterialBackdropCornerRadius();
 
         if (usesOverlay)
         {
@@ -5353,6 +5372,7 @@ public sealed partial class WidgetShell : UserControl
         }
         bool usesOverlay = ChromeMode is WidgetChromeMode.Overlay or WidgetChromeMode.Hidden;
         SyncContentCornerClip();
+        SyncMaterialBackdropCornerRadius();
 
         if (usesOverlay)
         {
@@ -5474,18 +5494,17 @@ public sealed partial class WidgetShell : UserControl
 
             CustomBackgroundPanoramaHost.Visibility = Visibility.Collapsed;
         }
-        CustomBackgroundImage.Source = CustomBackgroundPanoramaSource is null
-            ? CustomBackgroundSource
-            : null;
-        CustomBackgroundImage.Stretch =
-            Services.WidgetBackgroundCustomization.NormalizeFit(CustomBackgroundFit) ==
-                Services.WidgetBackgroundCustomization.FitContain
-                ? Stretch.Uniform
-                : Stretch.UniformToFill;
-        CustomBackgroundImage.Visibility =
-            CustomBackgroundSource is not null && CustomBackgroundPanoramaSource is null
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+        bool isContainFit = Services.WidgetBackgroundCustomization.NormalizeFit(CustomBackgroundFit) ==
+            Services.WidgetBackgroundCustomization.FitContain;
+        bool showStaticImage = CustomBackgroundSource is not null && CustomBackgroundPanoramaSource is null;
+        CustomBackgroundImageBrush.ImageSource = showStaticImage && !isContainFit ? CustomBackgroundSource : null;
+        CustomBackgroundImageSurface.Visibility = showStaticImage && !isContainFit ? Visibility.Visible : Visibility.Collapsed;
+        CustomBackgroundImage.Source = showStaticImage && isContainFit ? CustomBackgroundSource : null;
+        CustomBackgroundImage.Visibility = showStaticImage && isContainFit ? Visibility.Visible : Visibility.Collapsed;
+        var panoramaClipRadius = CustomBackgroundPanoramaHost?.Visibility == Visibility.Visible
+            ? new CornerRadius(Math.Max(0, _currentOuterSurfaceCornerRadius))
+            : default;
+        if (CustomBackgroundClipHost.CornerRadius != panoramaClipRadius) CustomBackgroundClipHost.CornerRadius = panoramaClipRadius;
 
         // Theme-aware scrim: dark theme dims with black, light theme with
         // white, so foreground text keeps its contrast in both themes. High
@@ -5591,6 +5610,7 @@ public sealed partial class WidgetShell : UserControl
                 OverlayChromeLayer.Visibility = Visibility.Collapsed;
             }
             EnsureCollapsedChromeLayer().Visibility = Visibility.Visible;
+            SyncMaterialBackdropCornerRadius();
             return;
         }
 
@@ -5604,6 +5624,7 @@ public sealed partial class WidgetShell : UserControl
         ShellRoot.RowDefinitions[1].Height = new GridLength(1, GridUnitType.Star);
         bool usesOverlay = ChromeMode is WidgetChromeMode.Overlay or WidgetChromeMode.Hidden;
         SyncContentCornerClip();
+        SyncMaterialBackdropCornerRadius();
         bool isEditingTitle = TitleEditorContent is not null;
 
         bool usesGroupTabs = !usesOverlay && !isEditingTitle &&
@@ -5778,6 +5799,7 @@ public sealed partial class WidgetShell : UserControl
         bool isEditingTitle = TitleEditorContent is not null;
         bool usesOverlay = ChromeMode is WidgetChromeMode.Overlay or WidgetChromeMode.Hidden;
         SyncContentCornerClip();
+        SyncMaterialBackdropCornerRadius();
         bool showHandle = usesOverlay && !isEditingTitle && (isVisible || _isDragHandlePressed);
 
         if (usesOverlay)

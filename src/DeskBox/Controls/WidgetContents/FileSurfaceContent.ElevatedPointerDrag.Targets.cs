@@ -153,13 +153,12 @@ public sealed partial class FileSurfaceContent
             };
             IReadOnlyList<IStorageItem> storageItems =
                 await _fileService.GetStorageItemsAsync(validPaths);
-            if (storageItems.Count > 0)
+            if (!FileItemDragPackage.TrySetCompleteStorageItems(package, storageItems, validPaths.Length))
             {
-                package.SetStorageItems(storageItems);
-            }
-            else
-            {
-                package.SetText(clipboardText);
+                ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.ClipboardWrite"),
+                    WidgetFeedbackSeverity.Warning, "elevated-outbound-clipboard-incomplete"));
+                App.Log($"[DragProtocol] stage=ElevatedOutboundClipboardIncomplete expected={validPaths.Length} resolved={storageItems.Count}");
+                return;
             }
 
             package.Properties["DeskBoxSourceWidgetId"] = WidgetId;

@@ -104,6 +104,7 @@ public abstract partial class WidgetWindowBase
 
         if (CanReuseAppliedBackdrop(signature))
         {
+            (_materialBackdropBridge?.Target as MaskedBackdropTargetProxy)?.RetryPendingBrush();
             ApplySurfaceStyle();
             return;
         }
@@ -384,7 +385,8 @@ public abstract partial class WidgetWindowBase
 
         bool transparentHostReady =
             _solidColorBackdrop is not null &&
-            ReferenceEquals(SystemBackdrop, _solidColorBackdrop);
+            ReferenceEquals(SystemBackdrop, _solidColorBackdrop) &&
+            Win32Helper.IsTransparentWindowHostReady(HWnd);
 
         return SettingsService.IsMicaMaterial(signature.MaterialType)
             ? (transparentHostReady && MicaController is not null && MicaControllerAttached) ||
@@ -398,6 +400,37 @@ public abstract partial class WidgetWindowBase
                   IsSolidColorBackdropActive == (signature.EffectiveCornerRadius <= 0);
     }
 
+    internal void ReleaseBackdropForDisplayRecovery()
+    {
+        try
+        {
+            SuspendBackdropTargetsForHiddenWindow();
+        }
+        catch (Exception ex)
+        {
+            _lastAppliedBackdropSignature = null;
+            App.Log($"[Backdrop] Display recovery release failed hwnd=0x{HWnd:X}: {ex.Message}");
+        }
+    }
+
+    internal void RestoreBackdropAfterDisplayRecovery()
+    {
+        if (IsClosing || !Visible || IsHideAnimationRunning)
+        {
+            return;
+        }
+
+        try
+        {
+            ApplyBackdropPreference();
+            QueueBackdropRefresh();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Backdrop] Display recovery failed hwnd=0x{HWnd:X}: {ex.Message}");
+        }
+    }
+
     private bool _materialCornerHooked;
 
     private ElementBackdropTargetBridge EnsureMaterialBackdropBridge()
@@ -406,7 +439,8 @@ public abstract partial class WidgetWindowBase
         {
             _materialBackdropBridge = new ElementBackdropTargetBridge(
                 onTargetChanged: OnMaterialBackdropTargetChanged,
-                onTargetDisconnecting: OnMaterialBackdropTargetDisconnecting);
+                onTargetDisconnecting: OnMaterialBackdropTargetDisconnecting,
+                requestBrushRefresh: QueueBackdropRefresh);
         }
 
         if (!_materialCornerHooked)
@@ -678,6 +712,7 @@ public abstract partial class WidgetWindowBase
         if (MicaControllerAttached &&
             _attachedMicaSlot is { } existingSlot &&
             existingSlot.Key == desiredKey &&
+            existingSlot.Targets.Contains(BackdropTarget) &&
             ReferenceEquals(MicaController, existingSlot.Controller))
         {
             return true;
@@ -943,6 +978,7 @@ public abstract partial class WidgetWindowBase
         if (AcrylicControllerAttached &&
             _attachedAcrylicSlot is { Controller.IsClosed: false } existingSlot &&
             existingSlot.Key == desiredKey &&
+            existingSlot.Targets.Contains(BackdropTarget) &&
             ReferenceEquals(AcrylicController, existingSlot.Controller))
         {
             return true;

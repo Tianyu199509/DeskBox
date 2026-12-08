@@ -15,7 +15,7 @@ namespace DeskBox.Tests;
 public sealed class SettingsEntryRowHitAreaContractTests
 {
     [Theory]
-    [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 7)]
+    [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 9)]
     [InlineData("src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 0)]
     [InlineData("src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 0)]
     [InlineData("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 2)]
@@ -24,7 +24,14 @@ public sealed class SettingsEntryRowHitAreaContractTests
     {
         string xaml = ReadRepositoryFile(path);
 
-        int count = CountOccurrences(xaml, "IsClickEnabled=");
+        var entryRows = XDocument.Parse(xaml).Descendants()
+            .Where(row => row.Attribute("IsClickEnabled") is not null).ToArray();
+        Assert.All(entryRows, row =>
+        {
+            Assert.Equal("SettingsCard", row.Name.LocalName);
+            Assert.False(string.IsNullOrWhiteSpace((string?)row.Attribute("Click")));
+        });
+        int count = entryRows.Length;
         Assert.Equal(expectedCount, count);
 
         // The manual drill-down scaffolding must not come back.
@@ -160,18 +167,6 @@ public sealed class SettingsEntryRowHitAreaContractTests
             "\"FileStorageSettings\" or \"FileDisplaySettings\" or \"ManagedStorage\" or \"DesktopOrganizationSettings\" => \"AppearanceDetail\"",
             navigation,
             StringComparison.Ordinal);
-    }
-
-    private static int CountOccurrences(string content, string needle)
-    {
-        int count = 0;
-        int index = 0;
-        while ((index = content.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-        return count;
     }
 
     private static string ReadRepositoryFile(string relativePath)

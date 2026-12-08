@@ -994,9 +994,10 @@ internal static partial class StorageMigrationNativeMethods
         char* lpszLongPath,
         uint cchBuffer);
 
-    internal static unsafe bool TryExpandShortPathExceedingMaxPath(
-        string candidatePath,
-        out string expandedLongPath)
+    internal static bool TryExpandShortPathExceedingMaxPath(string candidatePath, out string expandedLongPath) =>
+        TryExpandShortPath(candidatePath, out expandedLongPath, minimumLength: 258);
+
+    internal static unsafe bool TryExpandShortPath(string candidatePath, out string expandedLongPath, int minimumLength = 0)
     {
         expandedLongPath = string.Empty;
         if (string.IsNullOrWhiteSpace(candidatePath) ||
@@ -1032,17 +1033,8 @@ internal static partial class StorageMigrationNativeMethods
                 return false;
             }
 
-            string resolved = new(buffer, 0, (int)length);
-            if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-            {
-                resolved = @"\\" + resolved[@"\\?\UNC\".Length..];
-            }
-            else if (resolved.StartsWith(@"\\?\", StringComparison.Ordinal))
-            {
-                resolved = resolved[@"\\?\".Length..];
-            }
-
-            if (resolved.Length < 258)
+            string resolved = ShortcutShellPath.NormalizePrefix(new string(buffer, 0, (int)length));
+            if (resolved.Length < minimumLength)
             {
                 return false;
             }

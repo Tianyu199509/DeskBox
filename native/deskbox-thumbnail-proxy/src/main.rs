@@ -697,8 +697,14 @@ mod windows_proxy {
                 Ok(0)
             }
             ProxyRequest::Extract { path, size, mode } => {
-                extract_shell_image(&path, size, mode)?;
-                Ok(0)
+                match extract_shell_image_payload(&path, size, mode) {
+                    Ok(bytes) => {
+                        write_stdout(&bytes)?;
+                        Ok(0)
+                    }
+                    Err(ImageExtractionError::NoThumbnail) => Ok(5),
+                    Err(ImageExtractionError::Failed(message)) => Err(message),
+                }
             }
             ProxyRequest::ExtractBatch => run_extract_batch(),
             ProxyRequest::ContextMenu {
@@ -1068,8 +1074,16 @@ mod windows_proxy {
             .map_err(|_| format!("invalid context menu {name} coordinate"))
     }
 
-    fn extract_shell_image(path: &Path, size: i32, mode: ExtractionMode) -> Result<(), String> {
-        write_stdout(&extract_shell_image_payload(path, size, mode)?)
+    #[derive(Debug)]
+    enum ImageExtractionError {
+        NoThumbnail,
+        Failed(String),
+    }
+
+    impl From<String> for ImageExtractionError {
+        fn from(message: String) -> Self {
+            Self::Failed(message)
+        }
     }
 
     /// Extracts one Shell image and returns its BMPv5 payload. COM is
@@ -1079,12 +1093,12 @@ mod windows_proxy {
         path: &Path,
         size: i32,
         mode: ExtractionMode,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, ImageExtractionError> {
         // IShellItemImageFactory supports both files and folders. Reject only
         // missing paths so directory icons (including desktop.ini overrides)
         // use the same high-resolution path as associated file-type icons.
         if !path.exists() {
-            return Err("Shell image source does not exist".to_string());
+            return Err("Shell image source does not exist".to_string().into());
         }
 
         let _com_guard = initialize_com()?;
@@ -1102,7 +1116,7 @@ mod windows_proxy {
 
         // SAFETY: The parsing name remains alive for the call and the generic
         // return type supplies the exact requested COM interface IID.
-        let factory_result: Result<Vec<u8>, String> = (|| {
+        let factory_result: Result<Vec<u8>, ImageExtractionError> = (|| {
             let factory: IShellItemImageFactory =
                 unsafe { SHCreateItemFromParsingName(PCWSTR(parsing_name.as_ptr()), None) }
                     .map_err(|error| format!("Shell item creation failed: {error}"))?;
@@ -1126,10 +1140,23 @@ mod windows_proxy {
             };
             // SAFETY: The returned bitmap is owned by the caller and released by
             // BitmapGuard after its pixels have been copied.
-            let bitmap = unsafe { factory.GetImage(SIZE { cx: size, cy: size }, flags) }
-                .map_err(|error| format!("Shell image extraction failed: {error}"))?;
+            let bitmap = unsafe { factory.GetImage(SIZE { cx: size, cy: size }, flags) }.map_err(
+                |error| {
+                    // WINCODEC_ERR_CODECNOTHUMBNAIL explicitly identifies missing artwork.
+                    // Access, provider, and RPC failures can recover without a file edit.
+                    if matches!(mode, ExtractionMode::Thumbnail)
+                        && error.code().0 as u32 == 0x8898_2F44
+                    {
+                        ImageExtractionError::NoThumbnail
+                    } else {
+                        ImageExtractionError::Failed(format!(
+                            "Shell image extraction failed: {error}"
+                        ))
+                    }
+                },
+            )?;
             let bitmap_guard = BitmapGuard(bitmap);
-            bitmap_to_bmp_bytes(bitmap_guard.0)
+            Ok(bitmap_to_bmp_bytes(bitmap_guard.0)?)
         })();
 
         match factory_result {
@@ -1765,7 +1792,8 @@ mod windows_proxy {
             drop(directory_guard);
             let frame = match payload {
                 Ok(bytes) => encode_batch_frame(index as u32, 0, &bytes),
-                Err(error) => {
+                Err(ImageExtractionError::NoThumbnail) => encode_batch_frame(index as u32, 2, &[]),
+                Err(ImageExtractionError::Failed(error)) => {
                     eprintln!("batch extract {index} failed: {error}");
                     encode_batch_frame(index as u32, 1, &[])
                 }

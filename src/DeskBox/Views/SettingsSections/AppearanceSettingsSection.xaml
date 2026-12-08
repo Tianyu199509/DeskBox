@@ -27,6 +27,17 @@
         <TextBlock x:Name="AppearanceTitleText" Style="{StaticResource SectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" svc:Localized.Key="Settings.Section.Appearance" />
         <StackPanel x:Name="AppearanceOverviewPanel" Margin="0,8,0,0" Spacing="4">
             <InfoBar
+                IsClosable="False"
+                IsOpen="{Binding ShowEnergySaverWarning}"
+                Visibility="{Binding ShowEnergySaverWarning, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                Severity="Informational"
+                svc:Localized.HeaderKey="Display.Material.BatterySaver.Title"
+                svc:Localized.DescriptionKey="Display.Material.BatterySaver.Body">
+                <InfoBar.ActionButton>
+                    <Button Click="OpenPowerSettings_Click" svc:Localized.Key="Display.Material.OpenPowerSettings" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+            <InfoBar
                 x:Name="Windows10CompatibilityInfoBar"
                 IsClosable="False"
                 IsOpen="{Binding Windows10Compatibility}"

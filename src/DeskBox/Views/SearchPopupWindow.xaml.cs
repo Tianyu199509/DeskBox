@@ -2482,7 +2482,13 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _heightSpringLastTimestamp = Stopwatch.GetTimestamp();
         _morphAnimationRegistration = WidgetCompactAnimationCoordinator.Register(
             OnMorphFrameRendered,
-            _hwnd);
+            _hwnd, onFault: RecoverFailedMorph);
+    }
+
+    private void RecoverFailedMorph()
+    {
+        try { SnapHeightMorphToTarget(); }
+        finally { StopHeightMorphTimer(); }
     }
 
     private double _cachedMorphChromeOverhead;

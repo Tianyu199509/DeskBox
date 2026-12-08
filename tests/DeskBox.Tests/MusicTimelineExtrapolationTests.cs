@@ -6,6 +6,28 @@ public sealed class MusicTimelineExtrapolationTests
 {
     private static readonly DateTimeOffset BaseUtc = new(2026, 10, 30, 10, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(MusicPlaybackState.Playing)]
+    [InlineData(MusicPlaybackState.Unknown)]
+    public void EmptySession_DoesNotInventElapsedTimeAcrossFullAndPartialUpdates(MusicPlaybackState state)
+    {
+        var clock = new MusicTimelineExtrapolator();
+        for (int i = 0; i < 3; i++)
+        {
+            var start = BaseUtc.AddSeconds(10 * i);
+            clock.ApplyFullSnapshot("player.exe", "", "", state, TimeSpan.Zero, TimeSpan.Zero, default, 1, start);
+            clock.ApplyPlaybackStateChange(state, 1, start.AddSeconds(2));
+            clock.ApplyTimelineSnapshot(state, TimeSpan.Zero, TimeSpan.Zero, default, 1, start.AddSeconds(3));
+            Assert.False(clock.HasPlaybackEvidence);
+            Assert.Equal(TimeSpan.Zero, clock.GetPosition(start.AddSeconds(9)));
+        }
+
+        var valid = BaseUtc.AddSeconds(30);
+        clock.ApplyTimelineSnapshot(state, TimeSpan.FromSeconds(4), TimeSpan.Zero, valid, 1, valid);
+        Assert.True(clock.HasPlaybackEvidence);
+        Assert.Equal(TimeSpan.FromSeconds(5), clock.GetPosition(valid.AddSeconds(1)));
+    }
+
     [Fact]
     public void ApplyFullSnapshot_ExtrapolatesFromSmtcLastUpdatedUtcAndPlaybackRate()
     {

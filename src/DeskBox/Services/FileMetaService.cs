@@ -180,7 +180,7 @@ public sealed class FileMetaService : IDisposable
             for (int i = 0; i < batchSize; i++)
             {
                 SearchResultItem target = targets[offset + i];
-                waveTasks.Add(ResolveRecommendationIconAsync(
+                Task Resolve() => ResolveRecommendationIconAsync(
                     target,
                     token,
                     hideShortcutArrowOverlay,
@@ -188,7 +188,8 @@ public sealed class FileMetaService : IDisposable
                     {
                         Interlocked.Increment(ref dirtyIconCount);
                         FlushProgress(force: false);
-                    }));
+                    });
+                waveTasks.Add(waveIndex == 0 ? Resolve() : ShellThumbnailProxy.StartPrefetch(Resolve));
             }
 
             try

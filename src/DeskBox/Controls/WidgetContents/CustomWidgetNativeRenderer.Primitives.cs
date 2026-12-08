@@ -2596,6 +2596,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
             if (resolvedUri is null)
             {
+                if (System.IO.Path.IsPathRooted(trimmed)) appliedSrc = "\0";
                 img.Source = null;
                 img.Visibility = Visibility.Collapsed;
                 fallbackHost.Visibility = Visibility.Visible;
@@ -2624,6 +2625,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     {
                         if (!ok && currentGen == loadGeneration)
                         {
+                            appliedSrc = "\0";
                             img.Source = null;
                             img.Visibility = Visibility.Collapsed;
                             fallbackHost.Visibility = Visibility.Visible;
@@ -2640,6 +2642,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
             catch
             {
+                appliedSrc = "\0";
                 img.Source = null;
                 img.Visibility = Visibility.Collapsed;
                 fallbackHost.Visibility = Visibility.Visible;

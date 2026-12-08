@@ -26,7 +26,7 @@ public sealed class PerformanceSettingsPolicyTests
         Assert.Equal(
             PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
             effective.HiddenCacheCleanupScope);
-        Assert.False(effective.KeepCapsuleContentWarm);
+        Assert.True(effective.KeepCapsuleContentWarm);
         Assert.True(effective.AllowTextMarqueeAnimations);
         Assert.True(effective.AllowVinylRotationAnimations);
         Assert.True(effective.AllowGlanceImageAutoRotation);
@@ -68,7 +68,9 @@ public sealed class PerformanceSettingsPolicyTests
         Assert.Equal(
             PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
             effective.HiddenCacheCleanupScope);
-        Assert.False(effective.KeepCapsuleContentWarm);
+        Assert.True(effective.KeepCapsuleContentWarm);
+        Assert.True(settings.Performance.KeepCapsuleContentWarm);
+        Assert.True(PerformanceSettingsPolicy.ResolveEffectiveKeepCapsuleContentWarm(settings));
         Assert.True(effective.AllowTextMarqueeAnimations);
         Assert.False(effective.AllowVinylRotationAnimations);
         Assert.True(effective.AllowGlanceImageAutoRotation);

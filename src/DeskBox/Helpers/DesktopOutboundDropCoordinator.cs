@@ -95,100 +95,12 @@ internal static class DesktopOutboundDropCoordinator
         return false;
     }
 
-    internal readonly record struct BoundedSourcePathProbeResult(
-        bool TimedOut,
-        string[] ExistingPaths);
+    private static readonly OutboundSourceAvailabilityProbe s_sourceAvailability =
+        new(path => File.Exists(path) || Directory.Exists(path));
 
-    internal static BoundedSourcePathProbeResult FilterExistingPathsWithBoundedNetworkProbe(
-        IReadOnlyList<string> sourcePaths,
-        int timeoutMs = 650)
-    {
-        if (sourcePaths.Count == 0)
-        {
-            return new BoundedSourcePathProbeResult(TimedOut: false, []);
-        }
-
-        var networkIndices = new List<int>();
-        var existsMask = new bool[sourcePaths.Count];
-        for (int i = 0; i < sourcePaths.Count; i++)
-        {
-            string? path = sourcePaths[i];
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                continue;
-            }
-
-            if (MightTouchNetworkPath(path))
-            {
-                networkIndices.Add(i);
-            }
-            else
-            {
-                existsMask[i] = File.Exists(path) || Directory.Exists(path);
-            }
-        }
-
-        if (networkIndices.Count > 0)
-        {
-            string[] networkSnapshot = new string[networkIndices.Count];
-            for (int k = 0; k < networkIndices.Count; k++)
-            {
-                networkSnapshot[k] = sourcePaths[networkIndices[k]];
-            }
-
-            bool[] networkExists = new bool[networkSnapshot.Length];
-            using var done = new ManualResetEventSlim(false);
-            var probeThread = new Thread(() =>
-            {
-                try
-                {
-                    for (int k = 0; k < networkSnapshot.Length; k++)
-                    {
-                        string candidate = networkSnapshot[k];
-                        networkExists[k] = File.Exists(candidate) || Directory.Exists(candidate);
-                    }
-                }
-                catch
-                {
-                }
-
-                try
-                {
-                    done.Set();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            })
-            {
-                IsBackground = true,
-                Name = "DeskBox.ShellDragUncReachabilityProbe",
-            };
-            probeThread.SetApartmentState(ApartmentState.STA);
-            probeThread.Start();
-
-            if (!done.Wait(timeoutMs))
-            {
-                return new BoundedSourcePathProbeResult(TimedOut: true, []);
-            }
-
-            for (int k = 0; k < networkIndices.Count; k++)
-            {
-                existsMask[networkIndices[k]] = Volatile.Read(ref networkExists[k]);
-            }
-        }
-
-        var existing = new List<string>(sourcePaths.Count);
-        for (int i = 0; i < sourcePaths.Count; i++)
-        {
-            if (existsMask[i])
-            {
-                existing.Add(sourcePaths[i]);
-            }
-        }
-
-        return new BoundedSourcePathProbeResult(TimedOut: false, [.. existing]);
-    }
+    internal static Task<bool> AreAllSourcesAvailableAsync(
+        IReadOnlyList<string> sourcePaths, int timeoutMs = 3000) =>
+        s_sourceAvailability.CheckAsync(sourcePaths, timeoutMs);
 
     internal static nint TryCreateShellDataObjectWithTimeout(
         IReadOnlyList<string> sourcePaths,
@@ -223,18 +135,12 @@ internal static class DesktopOutboundDropCoordinator
             return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
         }
 
-        // Warm and bound SMB / \\wsl / mapped-network / network-reparse reachability on
-        // a background STA thread so CreateShellDataObject itself always runs on the calling
-        // UI STA thread (keeping Shell COM proxies apartment-safe without freezing).
-        BoundedSourcePathProbeResult probe = FilterExistingPathsWithBoundedNetworkProbe(
-            sourcePaths,
-            timeoutMs);
-        if (probe.TimedOut || probe.ExistingPaths.Length != sourcePaths.Count)
+        if (!AreAllSourcesAvailableAsync(sourcePaths, timeoutMs).GetAwaiter().GetResult())
         {
             return 0;
         }
 
-        return TryCreateShellDataObjectSafe(probe.ExistingPaths, out resolvedPhysicalPaths);
+        return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
     }
 
     private static nint TryCreateShellDataObjectSafe(

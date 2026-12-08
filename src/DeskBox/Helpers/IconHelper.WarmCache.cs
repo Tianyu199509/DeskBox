@@ -6,10 +6,16 @@ namespace DeskBox.Helpers;
 
 public static partial class IconHelper
 {
+    internal enum IconLoadStatus { Ready, NoImage, RetryLater, ProxyUnavailable }
+
     internal readonly record struct ResolvedWidgetIconResult(
         BitmapImage? Icon,
         bool IsSharedTypeIcon,
-        string ResolvedPath = "");
+        string ResolvedPath = "",
+        IconLoadStatus Status = IconLoadStatus.Ready)
+    {
+        internal bool Retryable => Status is IconLoadStatus.RetryLater or IconLoadStatus.ProxyUnavailable;
+    }
 
     internal static bool IsSharedExtensionIconCandidate(
         string? path,
@@ -115,9 +121,9 @@ public static partial class IconHelper
         string extension = Path.GetExtension(path);
         string bitmapCacheKey =
             $"{normalizedCacheScope}|ext:{extension}:decode={normalizedDecodePixelWidth}";
-        if (!s_bitmapImageCache.TryGetValue(bitmapCacheKey, out Task<BitmapImage?>? bitmapTask) ||
+        if (!s_bitmapImageCache.TryGetValue(bitmapCacheKey, out var bitmapTask) ||
             !bitmapTask.IsCompletedSuccessfully ||
-            bitmapTask.Result is not { } sharedBitmap)
+            bitmapTask.Result is not { Retryable: false, Icon: { } sharedBitmap })
         {
             return false;
         }
@@ -314,7 +320,7 @@ public static partial class IconHelper
                 bool inspected = false;
                 for (LinkedListNode<string>? node = s_bitmapLru.Last; node is not null; node = node.Previous)
                 {
-                    if (!s_bitmapImageCache.TryGetValue(node.Value, out Task<BitmapImage?>? task))
+                    if (!s_bitmapImageCache.TryGetValue(node.Value, out var task))
                     {
                         continue;
                     }

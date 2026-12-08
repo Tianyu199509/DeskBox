@@ -98,6 +98,40 @@ public sealed class WidgetCornerSettingsContractTests
         Assert.DoesNotContain("SyncContentCornerClip(", syncBody, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void WeatherAndMusicFullBleedSurfaces_UseChildlessBordersAndDifferentiateTranslucentCoverTintFromOpaqueFill()
+    {
+        string shellXaml = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetShell.xaml"));
+        string shellCorners = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetShell.SurfaceCorners.cs"));
+        string weatherXaml = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/WeatherWidgetContent.xaml"));
+        string musicXaml = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/MusicWidgetContent.xaml"));
+        string musicCode = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/MusicWidgetContent.xaml.cs"));
+        string musicCorners = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/MusicWidgetContent.SurfaceCorners.cs"));
+        string spectrumCode = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/MusicSpectrumControl.cs"));
+
+        // Weather Rich skin layers are sibling childless Borders (no overflowing Ellipse child clip).
+        Assert.Contains("x:Name=\"RichBackdrop\"", weatherXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"RichAtmosphereGlow\"", weatherXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"RichGlossOverlay\"", weatherXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Margin=\"0,-105,-75,0\"", weatherXaml, StringComparison.Ordinal);
+
+        // Music ArtworkBackdrop ("根据封面取色") and its top gloss are sibling childless Borders,
+        // and bottom spectrum strips inset their X domain instead of setting Grid.CornerRadius.
+        Assert.Contains("x:Name=\"ArtworkBackdrop\"", musicXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"ArtworkBackdropGloss\"", musicXaml, StringComparison.Ordinal);
+        Assert.Contains("SetBottomCornerInset(outerRadius)", musicCode, StringComparison.Ordinal);
+        Assert.Contains("public void SetBottomCornerInset(double cornerRadiusDip)", spectrumCode, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"CompactFullBleedBrush\"", shellXaml, StringComparison.Ordinal);
+
+        // Translucent Music ArtworkBackdrop must NOT report HasOpaqueOuterCornerFill (preserving
+        // MaterialBackdropSurface at Margin=0), whereas MinimalLayout and Weather Rich skin do;
+        // Square (radius <= 0) must never apply concentric inset.
+        Assert.Contains("_isMinimalLayout && !IsLyricsOverlayActive", musicCorners, StringComparison.Ordinal);
+        Assert.DoesNotContain("UseArtworkBackdrop", musicCorners, StringComparison.Ordinal);
+        Assert.Contains("if (_currentOuterSurfaceCornerRadius <= 0)", shellCorners, StringComparison.Ordinal);
+        Assert.Contains("TryGetCornerSurfaceContent() is { HasOpaqueOuterCornerFill: true }", shellCorners, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(4.0)]
     [InlineData(8.0)]

@@ -27,6 +27,8 @@ internal sealed unsafe class MusicSpectrumService
     private const uint AudclntBufferFlagsSilent = 0x00000002;
     private const long LoopbackBufferDurationHns = 500_000; // 50 ms
     private const int CapturePollIntervalMs = 16;
+    private const int SilentMeterProbeIntervalMs = 250;
+    internal const int SilentCaptureHoldMs = 2500;
     private const long SessionMeterRefreshIntervalMs = 700;
 
     private static readonly Guid s_clsidMmDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
@@ -52,6 +54,13 @@ internal sealed unsafe class MusicSpectrumService
     private ManualResetEvent? _stopSignal;
     private Thread? _captureThread;
     private int _captureGeneration;
+    private int _runningWorkers;
+    private int _openCaptureStreams;
+
+    internal (int Subscriptions, int Workers, int Streams) GetCaptureCounts()
+    {
+        lock (_lifecycleGate) return (_subscriptions.Count, Volatile.Read(ref _runningWorkers), Volatile.Read(ref _openCaptureStreams));
+    }
 
     private MusicSpectrumService()
     {
@@ -123,7 +132,6 @@ internal sealed unsafe class MusicSpectrumService
 
     private void ReleaseSubscription(Subscription subscription)
     {
-        ManualResetEvent? signalToSet = null;
         lock (_lifecycleGate)
         {
             if (!_subscriptions.Remove(subscription) || _subscriptions.Count > 0)
@@ -132,26 +140,9 @@ internal sealed unsafe class MusicSpectrumService
             }
 
             _captureGeneration++;
-            signalToSet = _stopSignal;
-            _stopSignal = null;
-            _captureThread = null;
             _captureAvailable = false;
             _isMatchedSessionSilent = false;
-        }
-
-        lock (_bufferGate)
-        {
-            Array.Clear(_ringBuffer);
-            _ringWriteIndex = 0;
-            _ringAvailableCount = 0;
-        }
-
-        try
-        {
-            signalToSet?.Set();
-        }
-        catch (ObjectDisposedException)
-        {
+            _stopSignal?.Set();
         }
     }
 
@@ -206,6 +197,7 @@ internal sealed unsafe class MusicSpectrumService
     {
         int coInitHr = Ole32NativeMethods.CoInitializeEx(0, 0 /* COINIT_MULTITHREADED */);
         bool shouldUninitCom = coInitHr is 0 or 1;
+        Interlocked.Increment(ref _runningWorkers);
 
         try
         {
@@ -233,10 +225,25 @@ internal sealed unsafe class MusicSpectrumService
         {
             _captureAvailable = false;
             _isMatchedSessionSilent = false;
-            stopSignal.Dispose();
             if (shouldUninitCom)
             {
                 Ole32NativeMethods.CoUninitialize();
+            }
+            lock (_lifecycleGate)
+            {
+                lock (_bufferGate)
+                {
+                    Array.Clear(_ringBuffer);
+                    _ringWriteIndex = 0;
+                    _ringAvailableCount = 0;
+                }
+                Interlocked.Decrement(ref _runningWorkers);
+                _captureThread = null;
+                _stopSignal = null;
+                stopSignal.Dispose();
+                // A new visible consumer may have arrived while this worker was releasing COM.
+                if (_subscriptions.Count > 0 && generation != _captureGeneration)
+                    EnsureCaptureThreadRunningLocked();
             }
         }
     }
@@ -313,12 +320,15 @@ internal sealed unsafe class MusicSpectrumService
                 return false;
             }
 
+            if (!ShouldContinueCapture(generation)) return false;
+
             if (((delegate* unmanaged[Stdcall]<nint, int>)Vtbl(audioClient, 10))(audioClient) < 0)
             {
                 return false;
             }
 
             audioClientStarted = true;
+            Interlocked.Increment(ref _openCaptureStreams);
             _sampleRate = sampleRate;
             _captureAvailable = true;
             _isMatchedSessionSilent = false;
@@ -328,6 +338,7 @@ internal sealed unsafe class MusicSpectrumService
             long lastMeterRefreshMs = -SessionMeterRefreshIntervalMs;
             Stopwatch clock = Stopwatch.StartNew();
             long lastTickMs = 0;
+            long? silentSinceMs = null;
 
             while (ShouldContinueCapture(generation))
             {
@@ -360,7 +371,29 @@ internal sealed unsafe class MusicSpectrumService
                 }
 
                 bool playerActiveOnSharedMix = IsMatchedPlayerActive(matchedMeters, matchedMeterCount);
-                _isMatchedSessionSilent = matchedMeterCount > 0 && !playerActiveOnSharedMix;
+                bool matchedSilence = matchedMeterCount > 0 && !playerActiveOnSharedMix;
+                _isMatchedSessionSilent = matchedSilence;
+                if (sourceChanged || !matchedSilence) silentSinceMs = null;
+                if (matchedSilence) silentSinceMs ??= nowMs;
+                if (ShouldParkCapture(silentSinceMs, nowMs))
+                {
+                    if (audioClientStarted)
+                    {
+                        // Session peak meters are owned by the render endpoint and work
+                        // independently of our loopback client.
+                        StopCaptureStream(audioClient);
+                        audioClientStarted = false;
+                        ReleaseComPointer(ref captureClient);
+                        ReleaseComPointer(ref audioClient);
+                    }
+                    if (stopSignal.WaitOne(SilentMeterProbeIntervalMs)) break;
+                    continue;
+                }
+                if (!audioClientStarted)
+                {
+                    rebindImmediately = true;
+                    return false;
+                }
 
                 uint packetFrames = 0;
                 int hrPacket = ((delegate* unmanaged[Stdcall]<nint, uint*, int>)Vtbl(captureClient, 5))(
@@ -440,7 +473,7 @@ internal sealed unsafe class MusicSpectrumService
             _isMatchedSessionSilent = false;
             if (audioClientStarted && audioClient != 0)
             {
-                _ = ((delegate* unmanaged[Stdcall]<nint, int>)Vtbl(audioClient, 11))(audioClient); // Stop()
+                StopCaptureStream(audioClient);
             }
 
             ReleaseMeters(matchedMeters, ref matchedMeterCount);
@@ -454,6 +487,15 @@ internal sealed unsafe class MusicSpectrumService
             ReleaseComPointer(ref device);
             ReleaseComPointer(ref enumerator);
         }
+    }
+
+    internal static bool ShouldParkCapture(long? silentSinceMs, long nowMs) =>
+        silentSinceMs.HasValue && nowMs - silentSinceMs.Value >= SilentCaptureHoldMs;
+
+    private void StopCaptureStream(nint audioClient)
+    {
+        _ = ((delegate* unmanaged[Stdcall]<nint, int>)Vtbl(audioClient, 11))(audioClient);
+        Interlocked.Decrement(ref _openCaptureStreams);
     }
 
     private static bool TryGetDefaultRenderEndpoint(nint enumerator, out nint device)
@@ -818,24 +860,31 @@ internal sealed unsafe class MusicSpectrumService
             return true;
         }
 
+        bool missingReading = false;
         for (int i = 0; i < matchedCount; i++)
         {
             nint meter = matchedMeters[i];
             if (meter == 0)
             {
+                missingReading = true;
                 continue;
             }
 
             float peak = 0.0f;
-            if (((delegate* unmanaged[Stdcall]<nint, float*, int>)Vtbl(meter, 3))(meter, &peak) >= 0 &&
-                float.IsFinite(peak) &&
-                peak >= 0.00015f)
+            if (((delegate* unmanaged[Stdcall]<nint, float*, int>)Vtbl(meter, 3))(meter, &peak) < 0 ||
+                !float.IsFinite(peak))
+            {
+                missingReading = true;
+                continue;
+            }
+            if (peak >= 0.00015f)
             {
                 return true;
             }
         }
 
-        return false;
+        // Only park the loopback client when all matched meters confirmed silence.
+        return missingReading;
     }
 
     private static void ReleaseMeters(nint* matchedMeters, ref int matchedCount)

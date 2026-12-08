@@ -261,6 +261,35 @@ public static class WidgetCompactBoundsCalculator
         return usesSmartDetailLayout ? SmartDetailHeight : Height;
     }
 
+    /// <summary>
+    /// An expanded panel must stay taller than its own capsule by this margin
+    /// (DIP). At or below the capsule height the "expanded" window is only a
+    /// capsule-sized strip: no content fits and the expansion turns into a pure
+    /// position move.
+    /// </summary>
+    public const double MinExpandedHeightAboveCapsuleDips = 8;
+
+    public static double ResolveMinimumExpandedLogicalHeight(double capsuleLogicalHeight)
+    {
+        return Math.Max(1, capsuleLogicalHeight) + MinExpandedHeightAboveCapsuleDips;
+    }
+
+    internal static int MinimumExpandedPhysicalHeight(double capsuleHeight, double scale) =>
+        (int)Math.Ceiling(ResolveMinimumExpandedLogicalHeight(capsuleHeight) * scale);
+
+    /// <summary>
+    /// True when a persisted expanded height does not clear the capsule height,
+    /// i.e. capsule bounds were captured as the expanded size, or the panel was
+    /// resized below its capsule before the floor existed.
+    /// </summary>
+    public static bool IsExpandedHeightDegenerate(
+        double expandedLogicalHeight,
+        double capsuleLogicalHeight)
+    {
+        return double.IsFinite(expandedLogicalHeight) &&
+            expandedLogicalHeight < ResolveMinimumExpandedLogicalHeight(capsuleLogicalHeight);
+    }
+
     public static double ClampLogicalWidth(double width)
     {
         double finiteWidth = double.IsFinite(width) ? width : SummaryWidth;

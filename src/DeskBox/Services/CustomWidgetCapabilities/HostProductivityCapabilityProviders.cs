@@ -237,6 +237,7 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
     private int _musicRefreshPending;
     private int _musicRefreshPendingRebuild;
     private int _consecutiveEmptyMusicProbes;
+    private int _subscriptionGeneration;
     private IDisposable? _musicObserverSubscription;
 
     internal MusicCapabilityProvider(CustomWidgetViewModel vm) => _vm = vm;
@@ -250,6 +251,7 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
 
     public void Stop()
     {
+        Interlocked.Increment(ref _subscriptionGeneration);
         _musicObserverSubscription?.Dispose();
         _musicObserverSubscription = null;
         _consecutiveEmptyMusicProbes = 0;
@@ -277,22 +279,15 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
 
         if (!shouldRun)
         {
-            if (_musicTimer is not null)
-            {
-                _musicTimer.Stop();
-                _musicTimer.Tick -= OnMusicTimerTick;
-                _musicTimer = null;
-            }
-            _musicObserverSubscription?.Dispose();
-            _musicObserverSubscription = null;
-            _consecutiveEmptyMusicProbes = 0;
+            Stop();
             return;
         }
 
         _consecutiveEmptyMusicProbes = 0;
         if (_musicObserverSubscription is null && _vm.MusicSnapshotProviderOverride is null)
         {
-            _musicObserverSubscription = CustomWidgetHostSnapshotService.SubscribeMusicChanged((_, _) =>
+            int generation = Volatile.Read(ref _subscriptionGeneration);
+            _musicObserverSubscription = _vm.SystemControlServiceInternal.MusicSource.Subscribe((_, _) =>
             {
                 if (_vm.IsDisposedInternal)
                 {
@@ -301,7 +296,7 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
 
                 void WakeAndRefresh()
                 {
-                    if (_vm.IsDisposedInternal)
+                    if (_vm.IsDisposedInternal || generation != Volatile.Read(ref _subscriptionGeneration))
                     {
                         return;
                     }
@@ -393,10 +388,11 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
                 bool effectiveRebuild = triggerRebuild || Interlocked.Exchange(ref _musicRefreshPendingRebuild, 0) != 0;
                 triggerRebuild = false;
 
+                int generation = Volatile.Read(ref _subscriptionGeneration);
                 CustomWidgetMusicSnapshot next = _vm.MusicSnapshotProviderOverride is not null
                     ? await _vm.MusicSnapshotProviderOverride(CancellationToken.None)
-                    : await CustomWidgetHostSnapshotService.CaptureMusicSnapshotAsync();
-                if (_vm.IsDisposedInternal || !ManifestUsesMusic())
+                    : await _vm.SystemControlServiceInternal.MusicSource.ReadAsync();
+                if (_vm.IsDisposedInternal || !ManifestUsesMusic() || generation != Volatile.Read(ref _subscriptionGeneration))
                 {
                     return;
                 }
@@ -411,6 +407,8 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
                         !string.Equals(_musicSnapshot.Status, next.Status, StringComparison.Ordinal) ||
                         !string.Equals(_musicSnapshot.Title, next.Title, StringComparison.Ordinal) ||
                         !string.Equals(_musicSnapshot.Artist, next.Artist, StringComparison.Ordinal) ||
+                        _musicSnapshot.CoverRevision != next.CoverRevision ||
+                        _musicSnapshot.Album != next.Album || _musicSnapshot.SourceApp != next.SourceApp ||
                         !string.Equals(_musicSnapshot.CoverPath, next.CoverPath, StringComparison.Ordinal);
                     timelineChanged =
                         _musicSnapshot.PositionSeconds != next.PositionSeconds ||
@@ -456,7 +454,7 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
                 {
                     _consecutiveEmptyMusicProbes = 0;
                     if (_musicObserverSubscription is not null &&
-                        CustomWidgetHostSnapshotService.IsSharedMusicObserverConnected &&
+                        _vm.SystemControlServiceInternal.MusicSource.IsConnected &&
                         _musicTimer is { IsRunning: true })
                     {
                         _musicTimer.Stop();
@@ -466,7 +464,7 @@ internal sealed class MusicCapabilityProvider : ICustomWidgetCapabilityProvider
                 {
                     _consecutiveEmptyMusicProbes++;
                     if (_musicObserverSubscription is not null &&
-                        CustomWidgetHostSnapshotService.IsSharedMusicObserverConnected &&
+                        _vm.SystemControlServiceInternal.MusicSource.IsConnected &&
                         _consecutiveEmptyMusicProbes >= MaxIdleEmptyMusicProbesBeforeSleep &&
                         _musicTimer is { IsRunning: true })
                     {

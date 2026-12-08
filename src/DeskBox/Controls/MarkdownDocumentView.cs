@@ -61,7 +61,7 @@ public sealed partial class MarkdownDocumentView : UserControl
         IsHitTestVisible = false,
         Opacity = 0
     };
-    private int _shadowSnapshotGeneration;
+    private readonly MarkdownSnapshotQueue _shadowSnapshots;
     private bool _shadowSubscribed;
     private readonly ScrollViewer _scrollViewer = new();
     private readonly MarkdownDocumentService _markdownService;
@@ -98,6 +98,7 @@ public sealed partial class MarkdownDocumentView : UserControl
     internal MarkdownDocumentView(MarkdownDocumentService markdownService, bool enableWidgetShadow = true)
     {
         _markdownService = markdownService;
+        _shadowSnapshots = new(UpdateShadowMirrorAsync, static () => Task.Delay(80));
         _scrollViewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         _scrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         AutomationProperties.SetAccessibilityView(
@@ -661,7 +662,7 @@ public sealed partial class MarkdownDocumentView : UserControl
 
     private void ClearShadowMirrorSnapshot()
     {
-        ++_shadowSnapshotGeneration;
+        _shadowSnapshots.Clear();
         _shadowMirror.Source = null;
     }
 
@@ -673,57 +674,45 @@ public sealed partial class MarkdownDocumentView : UserControl
             return;
         }
 
-        int generation = ++_shadowSnapshotGeneration;
-        _ = UpdateShadowMirrorAsync(generation);
+        _shadowSnapshots.Request();
     }
 
     private async Task UpdateShadowMirrorAsync(int generation)
     {
-        if (!CanRenderShadowMirror())
-        {
-            _shadowMirror.Source = null;
-            return;
-        }
-
-        // Let the freshly built blocks settle through layout before
-        // measuring and capturing; width-driven re-renders are already
-        // debounced on top of this.
-        await Task.Delay(80);
-        if (generation != _shadowSnapshotGeneration ||
-            !CanRenderShadowMirror())
-        {
-            _shadowMirror.Source = null;
-            return;
-        }
-
-        double width = _documentText.ActualWidth;
-        double height = _documentText.ActualHeight;
-        if (width < 1 ||
-            height < 1 ||
-            width > MaxShadowMirrorRenderWidth ||
-            height > MaxShadowMirrorRenderHeight)
-        {
-            _shadowMirror.Source = null;
-            return;
-        }
-
-        if (!string.IsNullOrEmpty(_documentText.SelectedText))
-        {
-            // A selection highlight would bake an opaque rectangle into the
-            // captured alpha; keep the previous snapshot until selection
-            // clears (the next render refreshes it).
-            return;
-        }
-
         try
         {
+            if (!CanRenderShadowMirror())
+            {
+                _shadowMirror.Source = null;
+                return;
+            }
+
+            double width = _documentText.ActualWidth;
+            double height = _documentText.ActualHeight;
+            if (width < 1 ||
+                height < 1 ||
+                width > MaxShadowMirrorRenderWidth ||
+                height > MaxShadowMirrorRenderHeight)
+            {
+                _shadowMirror.Source = null;
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(_documentText.SelectedText))
+            {
+                // A selection highlight would bake an opaque rectangle into the
+                // captured alpha; keep the previous snapshot until selection
+                // clears (the next render refreshes it).
+                return;
+            }
+
             double renderScale = Math.Clamp(XamlRoot?.RasterizationScale ?? 1.0, 1.0, 1.5);
             var bitmap = new RenderTargetBitmap();
             await bitmap.RenderAsync(
                 _documentText,
                 Math.Max(1, (int)Math.Ceiling(width * renderScale)),
                 Math.Max(1, (int)Math.Ceiling(height * renderScale)));
-            if (generation != _shadowSnapshotGeneration ||
+            if (!_shadowSnapshots.IsCurrent(generation) ||
                 !CanRenderShadowMirror())
             {
                 return;
@@ -734,7 +723,10 @@ public sealed partial class MarkdownDocumentView : UserControl
         catch (Exception ex)
         {
             App.LogVerbose($"[MarkdownDocumentView] Shadow snapshot failed: {ex.Message}");
-            _shadowMirror.Source = null;
+            if (_shadowSnapshots.IsCurrent(generation))
+            {
+                _shadowMirror.Source = null;
+            }
         }
     }
 

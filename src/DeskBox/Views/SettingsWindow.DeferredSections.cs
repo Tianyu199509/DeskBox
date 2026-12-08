@@ -207,7 +207,6 @@ public sealed partial class SettingsWindow
             if (CapsuleModeSection is { } capsuleSettings)
             {
                 capsuleSettings.ViewModel = ViewModel;
-                capsuleSettings.Performance = _performanceSettingsViewModel;
                 capsuleSettings.DataContext = _capsuleSettingsViewModel;
             }
             if (WidgetGroupsEntryComboBox is { } widgetGroupsCombo)

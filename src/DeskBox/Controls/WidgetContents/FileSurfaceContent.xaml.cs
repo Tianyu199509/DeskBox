@@ -948,8 +948,24 @@ public sealed partial class FileSurfaceContent :
         await Task.Delay(TimeSpan.FromMilliseconds(48), cancellationToken);
     }
 
+    private XamlRoot? _iconXamlRoot;
+
+    private void ObserveIconRoot(XamlRoot? root)
+    {
+        if (ReferenceEquals(root, _iconXamlRoot)) return;
+        if (_iconXamlRoot is not null) _iconXamlRoot.Changed -= OnIconRootChanged;
+        _iconXamlRoot = root;
+        if (root is null) return;
+        root.Changed += OnIconRootChanged;
+        ViewModel.SetIconRasterizationScale(root.RasterizationScale);
+    }
+
+    private void OnIconRootChanged(XamlRoot root, XamlRootChangedEventArgs args) =>
+        ViewModel.SetIconRasterizationScale(root.RasterizationScale);
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        ObserveIconRoot(XamlRoot);
         HideInactiveScrollBars();
         ApplySelectionRectangleAppearance();
         UpdateEmptyState();
@@ -979,6 +995,8 @@ public sealed partial class FileSurfaceContent :
         {
             return;
         }
+
+        ObserveIconRoot(null);
 
         // When a Widget Group switches tabs while an outbound drag is in flight
         // from this surface, the leaf detaches from the visual tree before the
@@ -1671,7 +1689,7 @@ public sealed partial class FileSurfaceContent :
         _popoverFlyoutBandPromoter = null;
     }
 
-    private void Items_DragStarting(
+    private async void Items_DragStarting(
         UIElement sender,
         DragStartingEventArgs e)
     {
@@ -1853,31 +1871,70 @@ public sealed partial class FileSurfaceContent :
         _surfaceReorderPathSet = null;
         _surfaceReorderLastView = null;
 
-        if (draggedItem is WidgetStackItem stack)
+        WidgetStackItem? stack = draggedItem as WidgetStackItem;
+        WidgetItem[] selectedItems = stack is null
+            ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
+            : ExpandStackDragMembers(stack);
+        string[] paths = selectedItems.Select(item => item.Path).ToArray();
+        bool touchesNetwork = paths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath);
+        var deferral = touchesNetwork ? e.GetDeferral() : null;
+        string sessionId = _activeDragSessionId;
+        try
         {
-            PrepareCollapsedStackXamlDrag(e, stack, CancelDrag);
-            return;
-        }
+            if (touchesNetwork)
+            {
+                bool available = await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
+                if (_isDisposed || _activeDragSessionId != sessionId)
+                {
+                    e.Cancel = true;
+                    return;
+                }
 
-        WidgetItem[] selectedItems = resolvedItems
-            .Where(item => FileItemDragPackage.ExistsFileOrDirectoryCached(item.Path))
-            .ToArray();
+                if (!available)
+                {
+                    CancelDrag("network-selection-unavailable");
+                    ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.OperationIncomplete"),
+                        WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
+                    return;
+                }
+            }
+
+            if (stack is not null)
+            {
+                PrepareCollapsedStackXamlDrag(e, stack, selectedItems, CancelDrag, touchesNetwork);
+            }
+            else
+            {
+                PrepareSelectedFileDrag(sender, e, selectedItems, sessionId, fromStackPopover, touchesNetwork, CancelDrag);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[DragStart] File package preparation failed: {ex.Message}");
+            CancelDrag("prepare-exception");
+        }
+        finally
+        {
+            deferral?.Complete();
+        }
+    }
+
+    private void PrepareSelectedFileDrag(
+        object? sender,
+        DragStartingEventArgs e,
+        WidgetItem[] selectedItems,
+        string sessionId,
+        bool fromStackPopover,
+        bool networkReachabilityVerified,
+        Action<string> cancelDrag)
+    {
         if (TryBlockTransferMutation(selectedItems))
         {
             _activeDragSessionId = null;
-            CancelDrag("transfer-mutation-blocked");
+            cancelDrag("transfer-mutation-blocked");
             return;
         }
 
-        // The StorageItem broker call below is synchronous on the UI STA.
-        // Deep review R18 (item D): the native attach leg (existence probing
-        // + SHParseDisplayName + SHCreateDataObject) runs for EVERY drag and
-        // was never timed — only the rare broker fallback leg was. Both
-        // numbers now ride the protocol log; the closed decision record
-        // (whether to restructure) awaits real samples.
-        // NOTE: DragStartingEventArgs DOES offer GetDeferral since the event
-        // moved to per-item UIElement.DragStarting — the reason not to defer
-        // is "no data yet proving it matters", not "cannot".
         long storageBrokerMs = 0;
         long nativeShellMs = 0;
         var storageBrokerWatch = System.Diagnostics.Stopwatch.StartNew();
@@ -1899,12 +1956,14 @@ public sealed partial class FileSurfaceContent :
                 paths => paths.Count == 1
                     ? Path.GetFileName(paths[0])
                     : paths.Count.ToString(),
-                out FileItemDragPackageResult result);
+                out FileItemDragPackageResult result,
+                allowNativeShellDataObject: true,
+                networkReachabilityVerified: networkReachabilityVerified);
         if (!prepared)
         {
             nativeShellMs = nativeShellWatch.ElapsedMilliseconds;
             _activeDragSessionId = null;
-            CancelDrag($"prepare-failed items={selectedItems.Length}");
+            cancelDrag($"prepare-failed items={selectedItems.Length}");
             return;
         }
         nativeShellMs = nativeShellWatch.ElapsedMilliseconds;
@@ -1915,7 +1974,7 @@ public sealed partial class FileSurfaceContent :
             _activeDragSessionId = null;
             ShowTransferBlockedFeedback(
                 _fileService.TransferSessions.GetState(result.SourcePaths[0]));
-            CancelDrag("active-transfer-source");
+            cancelDrag("active-transfer-source");
             return;
         }
 
@@ -1923,8 +1982,7 @@ public sealed partial class FileSurfaceContent :
         {
             _activeDragSourcePaths = result.SourcePaths.ToArray();
             _activeDragHasStorageItems = result.HasStorageItems;
-            bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result) ||
-                (!WindowsCompatibilityService.IsWindows11OrLater && !result.UsesNativeShellDataObject);
+            bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result);
             bool isDefaultCopySpecialMedia = FileItemDragPackage.IsDefaultCopySpecialMediaSource(result);
             string managedDragOutAction = _settingsService.Settings.FileWidget.ManagedDragOutAction;
             bool isWin10MoveMode = !WindowsCompatibilityService.IsWindows11OrLater &&
@@ -1945,7 +2003,7 @@ public sealed partial class FileSurfaceContent :
                 isDefaultCopySpecialMedia: isDefaultCopySpecialMedia);
             _activeDragAllowedOperations = e.AllowedOperations;
             _activeDragContext = new DragSessionContext(
-                _activeDragSessionId,
+                sessionId,
                 _activeDragSourcePaths,
                 _activeDragHasStorageItems,
                 _activeDragAllowedOperations,
@@ -1958,10 +2016,10 @@ public sealed partial class FileSurfaceContent :
                     isDefaultCopySpecialMedia: isDefaultCopySpecialMedia,
                     controlPressed: win10CtrlCopyOverride,
                     oneShotCopyFallback: win10OneShotCopyFallback);
-            _sourceDragSession.Begin(_activeDragSessionId);
+            _sourceDragSession.Begin(sessionId);
             ArmOutboundModifierTipWatch(e.AllowedOperations, isPlatformDragSession: true);
             ActiveDeskBoxDragRegistry.Begin(
-                _activeDragSessionId,
+                sessionId,
                 WidgetId,
                 result.SourcePaths,
                 fromStackPopover,
@@ -2001,7 +2059,7 @@ public sealed partial class FileSurfaceContent :
             {
                 ActiveDeskBoxDragRegistry.End(_activeDragSessionId);
             }
-            CancelDrag("package-setup-exception");
+            cancelDrag("package-setup-exception");
         }
     }
 
@@ -8235,6 +8293,7 @@ public sealed partial class FileSurfaceContent :
         }
         SetItemsViewScrollingSuspended(false);
         CancelPendingSlowClickRename();
+        ObserveIconRoot(null);
         Loaded -= OnLoaded;
         Unloaded -= OnUnloaded;
         WindowsCompatibilityService.TextScaleFactorChanged -=

@@ -50,24 +50,6 @@ public sealed class SettingsAboutContactTests
                     element.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "Name")?.Value,
                     "SupportDialogContent",
                     StringComparison.Ordinal)));
-        var supportQrContainers = xamlDocument
-            .Descendants()
-            .Where(element =>
-                element.Name.LocalName == "Border" &&
-                element.Attributes().Any(attribute =>
-                    attribute.Name.LocalName == "Name" &&
-                    (string.Equals(attribute.Value, "WechatSupportQrContainer", StringComparison.Ordinal) ||
-                     string.Equals(attribute.Value, "AlipaySupportQrContainer", StringComparison.Ordinal))))
-            .ToArray();
-        var supportStoreButton = Assert.Single(xamlDocument
-            .Descendants()
-            .Where(element =>
-                element.Name.LocalName == "Button" &&
-                string.Equals(
-                    element.Attribute("Click")?.Value,
-                    "OpenMicrosoftStoreButton_Click",
-                    StringComparison.Ordinal)));
-
         Assert.Contains("Settings.About.FeedbackTitle", xaml, StringComparison.Ordinal);
         Assert.Contains("ShowFeedbackDialogButton_Click", xaml, StringComparison.Ordinal);
         Assert.Contains("Settings.About.FeedbackSendButton", xaml, StringComparison.Ordinal);
@@ -104,18 +86,47 @@ public sealed class SettingsAboutContactTests
         Assert.Null(supportDialogContent.Attribute("Width"));
         Assert.Equal("Stretch", supportDialogContent.Attribute("HorizontalAlignment")?.Value);
         Assert.Equal("480", supportDialogContent.Attribute("MaxWidth")?.Value);
-        Assert.Equal(2, supportQrContainers.Length);
-        Assert.All(supportQrContainers, container =>
+        var entry = Assert.Single(xamlDocument.Descendants().Where(element =>
+            element.Name.LocalName == "SettingsCard" && element.Attribute("Click")?.Value == "ShowStoreSupportDialogButton_Click"));
+        var name = System.Xml.Linq.XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml");
+        Assert.Contains(entry.Ancestors(), element => element.Attribute(name)?.Value == "GeneralSection");
+        Assert.Empty(entry.ElementsAfterSelf());
+        Assert.Equal("True", entry.Attribute("IsClickEnabled")?.Value);
+        Assert.Null(entry.Attribute("Margin"));
+        Assert.DoesNotContain(entry.Elements(), child => child.Name.LocalName == "SettingsCard.Background");
+        var cta = Assert.Single(entry.Elements().Where(element => element.Name.LocalName == "Button"));
+        Assert.Equal("{ThemeResource AccentButtonStyle}", cta.Attribute("Style")?.Value);
+        Assert.Equal("Normal", cta.Attribute("FontWeight")?.Value);
+        var qrFlyout = Assert.Single(supportDialogContent.Descendants().Where(element => element.Name.LocalName == "Flyout"));
+        Assert.Equal("Right", qrFlyout.Attribute("Placement")?.Value);
+        Assert.Contains(qrFlyout.Descendants(), element => element.Attribute("Click")?.Value == "CloseSupportQr_Click");
+        var qr = Assert.Single(qrFlyout.Descendants().Where(element => element.Name.LocalName == "Image"));
+        Assert.Null(qr.Attribute("Source"));
+        Assert.Equal("192", qr.Parent?.Attribute("Width")?.Value);
+        Assert.Equal("192", qr.Parent?.Attribute("Height")?.Value);
+        var paymentButtons = supportDialogContent.Descendants()
+            .Where(element => element.Attribute("Click")?.Value == "ShowSupportQr_Click").ToArray();
+        Assert.Equal(new[] { "WechatSupportOption", "AlipaySupportOption" },
+            paymentButtons.Select(element => element.Attribute(name)?.Value));
+        foreach (var button in paymentButtons)
         {
-            Assert.Equal("108", container.Attribute("Width")?.Value);
-            Assert.Equal("108", container.Attribute("Height")?.Value);
-        });
-        Assert.Equal("12,5,12,7", supportStoreButton.Attribute("Padding")?.Value);
-        // The store button lives in the notice InfoBar's action-button slot;
-        // the template places that slot on the right, so the button itself
-        // no longer carries an explicit HorizontalAlignment.
-        Assert.Equal("InfoBar.ActionButton", supportStoreButton.Parent?.Name.LocalName);
-        Assert.Equal("Center", supportStoreButton.Attribute("VerticalAlignment")?.Value);
+            var icon = Assert.Single(button.Elements());
+            var file = new Uri(icon.Attribute("Source")!.Value).AbsolutePath.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(root, "src/DeskBox", file)));
+        }
+        var storeCard = Assert.Single(supportDialogContent.Descendants().Where(element =>
+            element.Attribute("Click")?.Value == "OpenMicrosoftStoreButton_Click"));
+        Assert.Equal("SettingsCard", storeCard.Name.LocalName);
+        Assert.Null(storeCard.Attribute("Visibility"));
+        Assert.DoesNotContain(qrFlyout, storeCard.Ancestors());
+        Assert.True(System.Xml.Linq.XNode.DocumentOrderComparer.Compare(storeCard, paymentButtons[0]) < 0);
+        Assert.Contains(storeCard.Descendants(), element => element.Attribute(name)?.Value == "SupportStoreBadge");
+        foreach (string locale in Directory.GetFiles(Path.Combine(root, "src/DeskBox/Strings"), "*.json"))
+        {
+            string badge = $"store-badge-{Path.GetFileNameWithoutExtension(locale)}.png";
+            Assert.True(File.Exists(Path.Combine(root, "src/DeskBox/Assets/Support", badge)), badge);
+        }
+        Assert.Contains("CloseSupportDialog_Click", xaml, StringComparison.Ordinal);
         Assert.Contains("ShowStoreSupportDialogButton_Click", xaml, StringComparison.Ordinal);
         Assert.Contains("OpenMicrosoftStoreButton_Click", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain("ms-appx:///Assets/Support/support-wechat.png", xaml, StringComparison.Ordinal);
@@ -124,18 +135,20 @@ public sealed class SettingsAboutContactTests
         Assert.Equal(1, CountOccurrences(storeActions, "ms-appx:///Assets/Support/support-alipay.png"));
         Assert.Contains("https://apps.microsoft.com/detail/", viewModel, StringComparison.Ordinal);
         Assert.Contains("9PBZSNB4D69H", viewModel, StringComparison.Ordinal);
-        Assert.Contains("deskbox_about_support", viewModel, StringComparison.Ordinal);
-        Assert.Contains("?cid=", viewModel, StringComparison.Ordinal);
-        Assert.Contains("ms-windows-store://pdp/?ProductId=", viewModel, StringComparison.Ordinal);
-        Assert.Contains("&cid=", viewModel, StringComparison.Ordinal);
+        Assert.Equal(("ms-windows-store://pdp/?ProductId=9PBZSNB4D69H&cid=deskbox_support_badge",
+            "https://apps.microsoft.com/detail/9PBZSNB4D69H?cid=deskbox_support_badge"),
+            DeskBox.ViewModels.SettingsViewModel.SupportBadgeStoreLinks);
+        Assert.Equal(("ms-windows-store://pdp/?ProductId=9PBZSNB4D69H&cid=deskbox_update_policy",
+            "https://apps.microsoft.com/detail/9PBZSNB4D69H?cid=deskbox_update_policy"),
+            DeskBox.ViewModels.SettingsViewModel.UpdatePolicyStoreLinks);
         Assert.Contains("IsDirectInstallerUpdateDelivery ? Visibility.Visible : Visibility.Collapsed", aboutViewModel, StringComparison.Ordinal);
         Assert.Contains("AboutMeDialog.ShowAsync", dialogCode, StringComparison.Ordinal);
         Assert.Contains("SupportDeskBoxDialog.ShowAsync", storeActions, StringComparison.Ordinal);
         Assert.Contains("ViewModel.StoreSupportCardVisibility != Visibility.Visible", storeActions, StringComparison.Ordinal);
-        Assert.Contains("Launcher.LaunchUriAsync(new Uri(ViewModel.MicrosoftStoreAppLink))", storeActions, StringComparison.Ordinal);
-        Assert.Contains("ShellLaunchService.FireAndForgetOpenPath(ViewModel.MicrosoftStoreLink)", storeActions, StringComparison.Ordinal);
-        Assert.Contains("感谢每一位愿意使用和支持 DeskBox 的朋友", zhCn, StringComparison.Ordinal);
-        Assert.Contains("无论是否支持，DeskBox 都会继续认真维护，努力为大家带来更好的使用体验。", zhCn, StringComparison.Ordinal);
+        Assert.Contains("Launcher.LaunchUriAsync(new Uri(links.App))", storeActions, StringComparison.Ordinal);
+        Assert.Contains("ShellLaunchService.FireAndForgetOpenPath(links.Web)", storeActions, StringComparison.Ordinal);
+        Assert.Contains("如果 DeskBox 已经成了你每天都会用的小工具", zhCn, StringComparison.Ordinal);
+        Assert.Contains("能有人用得顺手，又愿意为它付一份小心意，对我来说是很实在的鼓励。", zhCn, StringComparison.Ordinal);
         Assert.DoesNotContain("不会解锁额外功能", zhCn, StringComparison.Ordinal);
         Assert.DoesNotContain("暂时不支持", zhCn, StringComparison.Ordinal);
         Assert.Contains("Assets\\Support\\*.png", project, StringComparison.Ordinal);

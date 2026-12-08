@@ -6,6 +6,69 @@ namespace DeskBox.Tests;
 
 public sealed class ShellThumbnailProxyContractTests
 {
+    [Fact]
+    public void Diagnostics_DistinguishMissingProxyFromPresentBinary()
+    {
+        var directory = Directory.CreateTempSubdirectory("DeskBox-ProxyDiagnostic-");
+        try
+        {
+            var missing = DeskBox.Services.ThumbnailProxyDiagnostic.Capture(directory.FullName);
+            Assert.Equal(unchecked((int)0x80070002), missing.FileReadError);
+            Assert.Null(missing.Sha256);
+            string source = GetBuiltProxyPath();
+            File.Copy(source, Path.Combine(directory.FullName, ShellThumbnailProxy.ExecutableName));
+            var present = DeskBox.Services.ThumbnailProxyDiagnostic.Capture(directory.FullName);
+            Assert.Null(present.FileReadError);
+            Assert.Equal(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "Arm64" : "Amd64", present.Machine);
+            Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source))), present.Sha256);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task MissingProxy_RecoversOnceAfterInstalledBinaryPassesSelfTest()
+    {
+        var directory = Directory.CreateTempSubdirectory("DeskBox-ProxyRecovery-");
+        string path = Path.Combine(directory.FullName, ShellThumbnailProxy.ExecutableName);
+        var health = new ShellThumbnailProxy.ProxyHealth(path);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int recoveries = 0;
+        health.Recovered += () => { Interlocked.Increment(ref recoveries); recovered.TrySetResult(); };
+        try
+        {
+            health.ReportFailure(new FileNotFoundException());
+            health.ReportFailure(new FileNotFoundException());
+            Assert.True(health.Unavailable);
+            File.Copy(GetBuiltProxyPath(), path);
+            await recovered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.False(health.Unavailable);
+            Assert.Equal(1, recoveries);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(96, 46, 48, 46, true)]
+    [InlineData(48, 16, 32, 16, true)]
+    [InlineData(96, 46, 48, 23, false)]
+    [InlineData(48, 16, 48, 16, false)]
+    public void SelectNativeFrame_RequiresStableArtworkOnSmallerCanvas(int canvas, int art, int frame, int frameArt, bool select)
+    {
+        var original = CreateBitmapPayload(canvas, canvas, 0, 0, art, art, 255);
+        var candidate = CreateBitmapPayload(frame, frame, 0, 0, frameArt, frameArt, 255);
+        var chosen = ShellThumbnailProxy.SelectNativeFrame(original, candidate);
+        if (!select) Assert.Null(chosen);
+        else Assert.Equal(frameArt == 16 ? 16 : frame, BitConverter.ToInt32(Assert.IsType<byte[]>(chosen), 18));
+    }
+
+    [Theory]
+    [InlineData(24, 1.0, 24)]
+    [InlineData(40, 1.25, 64)]
+    [InlineData(40, 1.75, 96)]
+    [InlineData(56, 2.5, 192)]
+    public void DecodeBucket_CoversPhysicalIconSize(double dip, double scale, int expected) =>
+        Assert.Equal(expected, DeskBox.Services.FileWidgetIconLayout.ResolveDecodePixelWidth(dip, scale));
+
     [Theory]
     [InlineData("program.exe")]
     [InlineData("library.dll")]

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using DeskBox.Services;
 using Microsoft.Win32;
 
 namespace DeskBox.Helpers;
@@ -67,21 +68,204 @@ internal static class ShellThumbnailProxy
         TimeSpan.FromMilliseconds(16500);
     private static readonly bool s_batchExtractionDisabled =
         Environment.GetEnvironmentVariable("DESKBOX_DISABLE_ICON_BATCH") == "1";
-    private static readonly ConcurrentQueue<ProxyBatchRequest> s_batchQueue = new();
+    private static readonly BatchQueue s_batchQueue = new(128);
+    // Recommendation waves behind the initial viewport share the regular
+    // icon cache. Carry their priority across the asynchronous resolvers.
+    private static readonly AsyncLocal<bool> s_prefetch = new();
+
+    internal static Task StartPrefetch(Func<Task> start)
+    {
+        bool previous = s_prefetch.Value;
+        s_prefetch.Value = true;
+        try { return start(); }
+        finally { s_prefetch.Value = previous; }
+    }
+
+    private static readonly SemaphoreSlim s_singleProcessSlots = new(8, 8);
     private static int s_batchDispatchScheduled;
     private static readonly ConcurrentDictionary<string, bool>
         s_registeredProviderByExtension = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, long>
         s_recentFailures = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, byte>
-        s_transientTimeoutFailures = new(StringComparer.OrdinalIgnoreCase);
-    private static int s_missingExecutableLogged;
+    internal static readonly ProxyHealth InstalledProxy = new(Path.Combine(AppContext.BaseDirectory, ExecutableName));
+
+    internal sealed class ProxyHealth(string executablePath)
+    {
+        private int _unavailable;
+        private int _lastFailure;
+        internal int LastFailure => Volatile.Read(ref _lastFailure);
+        internal bool Unavailable => Volatile.Read(ref _unavailable) != 0;
+        internal event Action? Recovered;
+
+        internal void ReportFailure(Exception error)
+        {
+            Volatile.Write(ref _lastFailure, error is System.ComponentModel.Win32Exception native ? native.NativeErrorCode : error.HResult);
+            if (Interlocked.Exchange(ref _unavailable, 1) != 0) return;
+            App.Log($"[ShellThumbnailProxy] Unavailable channel={AppDistributionService.Current.ChannelName} " +
+                $"process={Environment.ProcessPath} proxy={executablePath} architecture={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} " +
+                $"error=0x{error.HResult:X8} {error.Message}");
+            _ = Task.Run(RecoverAsync);
+        }
+
+        private async Task RecoverAsync()
+        {
+            int delaySeconds = 2;
+            do
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds)).ConfigureAwait(false);
+                delaySeconds = Math.Min(delaySeconds * 2, 60);
+            }
+            while (!File.Exists(executablePath) || !await ProbeAsync().ConfigureAwait(false));
+
+            Volatile.Write(ref _unavailable, 0);
+            App.Log("[ShellThumbnailProxy] Installed proxy recovered after successful self-test.");
+            Recovered?.Invoke();
+        }
+
+        private async Task<bool> ProbeAsync()
+        {
+            using var probe = new Process
+            {
+                StartInfo = new ProcessStartInfo(executablePath, "--self-test")
+                {
+                    UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
+                }
+            };
+            try
+            {
+                if (!probe.Start()) return false;
+                using var timeout = new CancellationTokenSource(ExtractionTimeout);
+                // A successful self-test writes a fixed 154-byte BMP, below the pipe capacity.
+                await probe.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                return probe.ExitCode == 0 &&
+                    IsVisibleBitmapPayload(await ReadBoundedOutputAsync(probe.StandardOutput.BaseStream, 4096));
+            }
+            catch (Exception)
+            {
+                TryKill(probe);
+                return false;
+            }
+        }
+    }
 
     internal sealed record ProxyBatchRequest(
         ShellImageMode Mode,
         string Path,
         int Size,
-        TaskCompletionSource<byte[]?> Completion);
+        TaskCompletionSource<ExtractionResult> Completion)
+    {
+        internal long ExpiresAt { get; init; }
+        internal LinkedListNode<ProxyBatchRequest>? PendingNode { get; set; }
+        internal void Defer() => Completion.TrySetResult(new(null, Transient: true));
+    }
+
+    // Capacity covers queued and currently extracting keys. Duplicate callers
+    // share the same deadline and the same transient/no-thumbnail outcome.
+    internal sealed class BatchQueue(int capacity)
+    {
+        private readonly object _gate = new();
+        private readonly LinkedList<ProxyBatchRequest> _visible = new();
+        private readonly LinkedList<ProxyBatchRequest> _prefetch = new();
+        private int Count => _visible.Count + _prefetch.Count + _inFlight;
+        private int _inFlight;
+        private readonly Dictionary<string, ProxyBatchRequest> _active = new(StringComparer.OrdinalIgnoreCase);
+
+        private static string Key(ShellImageMode mode, int size, string path) => $"{mode}:{size}:{path}";
+
+        internal ProxyBatchRequest? Admit(ShellImageMode mode, int size, string path, long now, bool prefetch = false)
+        {
+            lock (_gate)
+            {
+                string key = Key(mode, size, path);
+                if (_active.TryGetValue(key, out var existing))
+                {
+                    Interlocked.Increment(ref BackgroundWorkDiagnostics.MergedThumbnailRequests);
+                    if (!prefetch && existing.PendingNode is { } node && ReferenceEquals(node.List, _prefetch))
+                    {
+                        _prefetch.Remove(node);
+                        _visible.AddLast(node);
+                    }
+                    return existing;
+                }
+                if (Count >= capacity)
+                {
+                    Interlocked.Increment(ref BackgroundWorkDiagnostics.DeclinedThumbnailRequests);
+                    if (prefetch || _prefetch.First is not { } displaced) return null;
+                    DiscardQueued(displaced.Value);
+                }
+                var request = new ProxyBatchRequest(mode, path, size, new(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    ExpiresAt = now + (long)BatchWaiterSafetyTimeout.TotalMilliseconds
+                };
+                _active.Add(key, request);
+                request.PendingNode = (prefetch ? _prefetch : _visible).AddLast(request);
+                BackgroundWorkDiagnostics.ObserveThumbnailCount(Count);
+                return request;
+            }
+        }
+
+        internal void TakeBatch(List<ProxyBatchRequest> batch, long now)
+        {
+            lock (_gate)
+            {
+                while (batch.Count < MaximumBatchRequests && (_visible.First ?? _prefetch.First) is { } node)
+                {
+                    var request = node.Value;
+                    node.List!.Remove(node);
+                    request.PendingNode = null;
+                    if (now >= request.ExpiresAt)
+                    {
+                        Interlocked.Increment(ref BackgroundWorkDiagnostics.ExpiredThumbnailRequests);
+                        DiscardQueued(request);
+                        continue;
+                    }
+                    batch.Add(request);
+                    _inFlight++;
+                }
+            }
+        }
+
+        internal void Finish(ProxyBatchRequest request)
+        {
+            lock (_gate)
+            {
+                _inFlight--;
+                string key = Key(request.Mode, request.Size, request.Path);
+                if (_active.TryGetValue(key, out var current) && ReferenceEquals(current, request))
+                    _active.Remove(key);
+            }
+        }
+
+        internal void Invalidate(string path)
+        {
+            lock (_gate)
+            {
+                foreach (var pair in _active.ToArray())
+                {
+                    if (!StringComparer.OrdinalIgnoreCase.Equals(pair.Value.Path, path)) continue;
+                    DiscardQueued(pair.Value);
+                }
+            }
+        }
+
+        private void DiscardQueued(ProxyBatchRequest request)
+        {
+            if (request.PendingNode is { } node)
+            {
+                node.List!.Remove(node);
+                request.PendingNode = null;
+            }
+            request.Completion.TrySetResult(ExtractionResult.Busy);
+            _active.Remove(Key(request.Mode, request.Size, request.Path));
+        }
+
+        internal bool HasPending { get { lock (_gate) { return _visible.Count + _prefetch.Count > 0; } } }
+    }
+
+    internal readonly record struct ExtractionResult(byte[]? Bytes, bool Transient = false, bool Deferred = false, bool ConfirmedNoThumbnail = false)
+    {
+        internal static ExtractionResult Busy => new(null, Transient: true, Deferred: true);
+    }
 
     public static Task<bool> HasRegisteredThumbnailProviderAsync(string path)
     {
@@ -120,77 +304,84 @@ internal static class ShellThumbnailProxy
         string path,
         int requestedSize)
     {
-        return await TryLoadAsync(path, requestedSize, ShellImageMode.Thumbnail);
+        return (await LoadThumbnailForDisplayAsync(path, requestedSize)).Bytes;
     }
 
-    public static async Task<byte[]?> TryLoadIconAsync(
+    internal static Task<ExtractionResult> LoadThumbnailForDisplayAsync(string path, int requestedSize) =>
+        ExtractAsync(path, requestedSize, ShellImageMode.Thumbnail);
+
+    internal static async Task<ExtractionResult> TryLoadIconAsync(
         string path,
         int requestedSize,
         bool includeOverlays = false)
     {
-        return await TryLoadAsync(
-            path,
-            requestedSize,
-            includeOverlays
-                ? ShellImageMode.IconWithOverlays
-                : ShellImageMode.Icon);
+        var mode = includeOverlays ? ShellImageMode.IconWithOverlays : ShellImageMode.Icon;
+        var first = await ExtractAsync(path, requestedSize, mode);
+        if (first.Bytes is not { } bytes || !IsLikelyPaddedIconPayload(bytes)) return first;
+
+        // Sample a smaller native frame through the SAME overlay route. A logo
+        // with intentional margins shrinks with its canvas; Shell padding does not.
+        foreach (int size in IconBitmapQuality.NativeFrameSizes)
+        {
+            if (size >= requestedSize) continue;
+            var sample = await ExtractAsync(path, size, mode);
+            if (sample.Bytes is not { } frame) continue;
+            var selected = SelectNativeFrame(bytes, frame);
+            if (selected is not null) return new(selected);
+        }
+        return first;
     }
 
-    /// <summary>
-    /// Loads a Shell-item icon without cropping a padded canvas, so the caller
-    /// can decide whether a later request would return an icon frame the canvas
-    /// actually fills. <see cref="TryLoadIconAsync"/> keeps cropping for every
-    /// caller that only needs a usable bitmap.
-    /// </summary>
-    public static async Task<byte[]?> TryLoadIconPayloadAsync(
-        string path,
-        int requestedSize)
+    internal static byte[]? SelectNativeFrame(byte[] original, byte[] candidate)
     {
-        return await TryLoadAsync(
-            path,
-            requestedSize,
-            ShellImageMode.Icon,
-            normalizeIconPayload: false);
+        if (!TryReadVisibleBitmapPayload(original, out var large) ||
+            !TryReadVisibleBitmapPayload(candidate, out var small) ||
+            small.Width >= large.Width || small.Height >= large.Height) return null;
+        large = ResolveArtworkBounds(original, large);
+        small = ResolveArtworkBounds(candidate, small);
+        // Compare both axes so that a different aspect ratio or a Shell overlay
+        // alone cannot establish that the base artwork is the same size.
+        if (!IconBitmapQuality.HasStableArtwork(large.VisibleWidth, large.VisibleHeight, small.VisibleWidth, small.VisibleHeight))
+            return null;
+        if (IconBitmapQuality.HasExcessMargins(small.Width, small.Height, small.VisibleWidth, small.VisibleHeight))
+            return NormalizeIconPayload(original);
+        return candidate;
     }
 
-    private static async Task<byte[]?> TryLoadAsync(
+    private static async Task<ExtractionResult> ExtractAsync(
         string path,
         int requestedSize,
-        ShellImageMode mode,
-        bool normalizeIconPayload = true)
+        ShellImageMode mode)
     {
         string normalizedPath = NormalizePath(path);
         if (mode == ShellImageMode.Thumbnail &&
             ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(normalizedPath))
         {
-            return null;
+            return new(null, ConfirmedNoThumbnail: true);
         }
 
         string failureKey = BuildFailureKey(normalizedPath, mode);
         if (IsRecentFailure(failureKey, mode))
         {
-            return null;
+            return new(null, Transient: true);
         }
 
         string executablePath = Path.Combine(
             AppContext.BaseDirectory,
             ExecutableName);
-        if (!File.Exists(executablePath))
+        if (InstalledProxy.Unavailable) return new(null, Transient: true);
+        try
         {
-            if (Interlocked.Exchange(ref s_missingExecutableLogged, 1) == 0)
-            {
-                App.Log(
-                    $"[ShellThumbnailProxy] Native proxy is missing: " +
-                    $"{executablePath}");
-            }
-
-            RecordFailure(failureKey);
-            return null;
+            _ = File.GetAttributes(executablePath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            InstalledProxy.ReportFailure(error);
+            return new(null, Transient: true);
         }
 
         int normalizedSize = Math.Clamp(requestedSize, 24, 512);
-        s_transientTimeoutFailures.TryRemove(failureKey, out _);
-        byte[]? output = s_batchExtractionDisabled
+        ExtractionResult result = s_batchExtractionDisabled
             ? await ExtractViaSingleProcessAsync(
                 executablePath,
                 normalizedPath,
@@ -202,21 +393,20 @@ internal static class ShellThumbnailProxy
                 normalizedSize,
                 mode);
 
+        if (result.Transient) return result;
+        byte[]? output = result.Bytes;
         if (output is null || !IsVisibleBitmapPayload(output))
         {
-            if (!s_transientTimeoutFailures.TryRemove(failureKey, out _))
+            RecordFailure(failureKey);
+            if (mode == ShellImageMode.Thumbnail && result.ConfirmedNoThumbnail)
             {
-                RecordFailure(failureKey);
-                if (mode == ShellImageMode.Thumbnail)
-                {
-                    ShellNoThumbnailLedger.Current.RecordNoThumbnail(normalizedPath);
-                }
+                ShellNoThumbnailLedger.Current.RecordNoThumbnail(normalizedPath);
             }
 
             App.LogVerbose(
                 $"[ShellThumbnailProxy] No usable image mode={mode} " +
                 $"path={normalizedPath}");
-            return null;
+            return result.ConfirmedNoThumbnail ? result : new(null, Transient: true);
         }
 
         if (mode == ShellImageMode.Thumbnail)
@@ -224,31 +414,8 @@ internal static class ShellThumbnailProxy
             ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
         }
 
-        if (normalizeIconPayload &&
-            mode is ShellImageMode.Icon or ShellImageMode.IconWithOverlays)
-        {
-            byte[]? normalizedOutput = NormalizeIconPayload(output);
-            if (normalizedOutput is null)
-            {
-                RecordFailure(failureKey);
-                App.LogVerbose(
-                    $"[ShellThumbnailProxy] Unable to normalize Shell-item icon " +
-                    $"path={normalizedPath}");
-                return null;
-            }
-
-            if (normalizedOutput.Length != output.Length)
-            {
-                App.LogVerbose(
-                    $"[ShellThumbnailProxy] Cropped padded Shell-item icon " +
-                    $"path={normalizedPath}");
-            }
-
-            output = normalizedOutput;
-        }
-
         s_recentFailures.TryRemove(failureKey, out _);
-        return output;
+        return new(output);
     }
 
     /// <summary>
@@ -256,11 +423,20 @@ internal static class ShellThumbnailProxy
     /// the fallback for <c>DESKBOX_DISABLE_ICON_BATCH=1</c> and for A/B
     /// comparison against the batched dispatcher.
     /// </summary>
-    private static async Task<byte[]?> ExtractViaSingleProcessAsync(
+    private static async Task<ExtractionResult> ExtractViaSingleProcessAsync(
         string executablePath,
         string normalizedPath,
         int normalizedSize,
         ShellImageMode mode)
+    {
+        // The legacy single-process mode also needs an admission bound.
+        if (!s_singleProcessSlots.Wait(0)) return ExtractionResult.Busy;
+        try { return await RunSingleProcessAsync(executablePath, normalizedPath, normalizedSize, mode); }
+        finally { s_singleProcessSlots.Release(); }
+    }
+
+    private static async Task<ExtractionResult> RunSingleProcessAsync(
+        string executablePath, string normalizedPath, int normalizedSize, ShellImageMode mode)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -284,23 +460,21 @@ internal static class ShellThumbnailProxy
             System.Globalization.CultureInfo.InvariantCulture));
 
         using var process = new Process { StartInfo = startInfo };
-        string failureKey = BuildFailureKey(normalizedPath, mode);
         try
         {
             if (!process.Start())
             {
-                s_transientTimeoutFailures[failureKey] = 1;
-                return null;
+                return new(null, Transient: true);
             }
         }
         catch (Exception ex)
         {
-            s_transientTimeoutFailures[failureKey] = 1;
+            InstalledProxy.ReportFailure(ex);
             App.Log(
                 $"[ShellThumbnailProxy] Start failed mode={mode} " +
                 $"path={normalizedPath}: " +
                 ex.Message);
-            return null;
+            return new(null, Transient: true);
         }
 
         Task<byte[]> outputTask = ReadBoundedOutputAsync(
@@ -315,7 +489,6 @@ internal static class ShellThumbnailProxy
         }
         catch (OperationCanceledException)
         {
-            s_transientTimeoutFailures[failureKey] = 1;
             TryKill(process);
             await ObserveExitAsync(process);
             await ObserveOutputAsync(outputTask, errorTask);
@@ -323,7 +496,7 @@ internal static class ShellThumbnailProxy
                 $"[ShellThumbnailProxy] Extraction timed out " +
                 $"timeoutMs={ExtractionTimeout.TotalMilliseconds:0} " +
                 $"mode={mode} path={normalizedPath}");
-            return null;
+            return new(null, Transient: true);
         }
 
         byte[] output;
@@ -335,31 +508,25 @@ internal static class ShellThumbnailProxy
         }
         catch (Exception ex)
         {
-            s_transientTimeoutFailures[failureKey] = 1;
             TryKill(process);
             App.Log(
                 $"[ShellThumbnailProxy] Invalid proxy output " +
                 $"mode={mode} path={normalizedPath}: {ex.Message}");
-            return null;
+            return new(null, Transient: true);
         }
 
         if (process.ExitCode != 0)
         {
-            // Exit code 4 is the native proxy's clean Err(...) exit when a
-            // Shell thumbnail handler reports no embedded thumbnail; any other
-            // non-zero code indicates an abnormal process abort (e.g. R6016).
-            if (process.ExitCode != 4)
-            {
-                s_transientTimeoutFailures[failureKey] = 1;
-            }
-
+            // Code 5 is an explicit codec "no thumbnail"; older proxies report
+            // generic extraction failures as 4 and cannot supply durable evidence.
             App.LogVerbose(
                 $"[ShellThumbnailProxy] Proxy exited {process.ExitCode} " +
                 $"mode={mode} path={normalizedPath} error={error.Trim()}");
-            return null;
+            return new(null, Transient: process.ExitCode != 4 && process.ExitCode != 5,
+                ConfirmedNoThumbnail: process.ExitCode == 5);
         }
 
-        return output;
+        return new(output);
     }
 
     /// <summary>
@@ -368,25 +535,21 @@ internal static class ShellThumbnailProxy
     /// share a single proxy process instead of each paying process creation,
     /// COM apartment setup, and Shell handler DLL loads.
     /// </summary>
-    private static async Task<byte[]?> ExtractViaBatchAsync(
-        string executablePath,
-        string normalizedPath,
-        int normalizedSize,
-        ShellImageMode mode)
+    private static async Task<ExtractionResult> ExtractViaBatchAsync(
+        string executablePath, string normalizedPath, int normalizedSize, ShellImageMode mode)
     {
-        var completion = new TaskCompletionSource<byte[]?>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        s_batchQueue.Enqueue(
-            new ProxyBatchRequest(mode, normalizedPath, normalizedSize, completion));
+        var request = s_batchQueue.Admit(mode, normalizedSize, normalizedPath, Environment.TickCount64, s_prefetch.Value);
+        if (request is null) return ExtractionResult.Busy;
         ScheduleBatchDispatch(executablePath);
+        long remaining = request.ExpiresAt - Environment.TickCount64;
+        if (remaining <= 0) return ExtractionResult.Busy;
         try
         {
-            return await completion.Task.WaitAsync(BatchWaiterSafetyTimeout);
+            return await request.Completion.Task.WaitAsync(TimeSpan.FromMilliseconds(remaining)).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            s_transientTimeoutFailures[BuildFailureKey(normalizedPath, mode)] = 1;
-            return null;
+            return ExtractionResult.Busy;
         }
     }
 
@@ -406,18 +569,24 @@ internal static class ShellThumbnailProxy
                 while (true)
                 {
                     batch.Clear();
-                    while (batch.Count < MaximumBatchRequests &&
-                        s_batchQueue.TryDequeue(out ProxyBatchRequest? request))
-                    {
-                        batch.Add(request);
-                    }
-
+                    s_batchQueue.TakeBatch(batch, Environment.TickCount64);
                     if (batch.Count == 0)
                     {
                         break;
                     }
 
-                    await DispatchBatchAsync(executablePath, batch);
+                    try
+                    {
+                        await DispatchBatchAsync(executablePath, batch);
+                    }
+                    finally
+                    {
+                        foreach (var request in batch)
+                        {
+                            if (!request.Completion.Task.IsCompleted) request.Defer();
+                            s_batchQueue.Finish(request);
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -427,7 +596,7 @@ internal static class ShellThumbnailProxy
             finally
             {
                 Volatile.Write(ref s_batchDispatchScheduled, 0);
-                if (!s_batchQueue.IsEmpty)
+                if (s_batchQueue.HasPending)
                 {
                     ScheduleBatchDispatch(executablePath);
                 }
@@ -485,6 +654,7 @@ internal static class ShellThumbnailProxy
         }
         catch (Exception ex)
         {
+            if (errorTask is null && ex is System.ComponentModel.Win32Exception) InstalledProxy.ReportFailure(ex);
             TryKill(process);
             await ObserveExitAsync(process);
             if (errorTask is not null)
@@ -507,10 +677,7 @@ internal static class ShellThumbnailProxy
             {
                 if (!fulfilled[index])
                 {
-                    s_transientTimeoutFailures[BuildFailureKey(
-                        batch[index].Path,
-                        batch[index].Mode)] = 1;
-                    batch[index].Completion.TrySetResult(null);
+                    batch[index].Defer();
                 }
             }
         }
@@ -606,7 +773,7 @@ internal static class ShellThumbnailProxy
                     $"The thumbnail proxy returned an invalid batch frame index {index}.");
             }
 
-            if (status == 0 && (length < 138 || length > MaximumPayloadBytes))
+            if (status == 0 ? length < 138 || length > MaximumPayloadBytes : length != 0)
             {
                 throw new InvalidDataException(
                     "The thumbnail proxy batch payload size was outside its limit.");
@@ -623,12 +790,12 @@ internal static class ShellThumbnailProxy
             remaining--;
             if (status == 0)
             {
-                batch[(int)index].Completion.TrySetResult(payload);
+                batch[(int)index].Completion.TrySetResult(new(payload));
             }
             else
             {
                 failedCount++;
-                batch[(int)index].Completion.TrySetResult(null);
+                batch[(int)index].Completion.TrySetResult(new(null, ConfirmedNoThumbnail: status == 2));
             }
         }
 
@@ -638,6 +805,7 @@ internal static class ShellThumbnailProxy
     public static void Invalidate(string path)
     {
         string normalizedPath = NormalizePath(path);
+        s_batchQueue.Invalidate(normalizedPath);
         ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
         foreach (ShellImageMode mode in new[]
                  {
@@ -648,14 +816,12 @@ internal static class ShellThumbnailProxy
         {
             string key = BuildFailureKey(normalizedPath, mode);
             s_recentFailures.TryRemove(key, out _);
-            s_transientTimeoutFailures.TryRemove(key, out _);
         }
     }
 
     public static void ClearTransientFailures()
     {
         s_recentFailures.Clear();
-        s_transientTimeoutFailures.Clear();
     }
 
     private static bool QueryRegisteredThumbnailProvider(string extension)

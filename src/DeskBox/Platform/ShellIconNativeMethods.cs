@@ -230,17 +230,6 @@ internal static partial class ShellIconNativeMethods
 
     internal const uint ILD_TRANSPARENT = 0x00000001;
 
-    // Shell change notification for invalidating the icon cache.
-    internal const int SHCNE_ASSOCCHANGED = 0x08000000;
-    internal const uint SHCNF_IDLIST = 0x0000;
-
-    [LibraryImport("shell32.dll", EntryPoint = "SHChangeNotify")]
-    internal static partial void SHChangeNotify(
-        int wEventId,
-        uint uFlags,
-        IntPtr dwItem1,
-        IntPtr dwItem2);
-
     internal static bool ProbeIconBitmapEntryPoints()
     {
         IntPtr user32 = NativeLibrary.Load("user32.dll");
