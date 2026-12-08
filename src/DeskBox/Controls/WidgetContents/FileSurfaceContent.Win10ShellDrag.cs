@@ -137,20 +137,13 @@ public sealed partial class FileSurfaceContent
         return rejectedByNonExplorer;
     }
 
-    private static WidgetItem[] ExpandExistingStackMembers(WidgetStackItem stack)
+    private static WidgetItem[] ExpandStackDragMembers(WidgetStackItem stack)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var members = new List<WidgetItem>(stack.Members.Count);
         foreach (WidgetItem member in stack.Members)
         {
             if (member is WidgetStackItem || string.IsNullOrWhiteSpace(member.Path))
-            {
-                continue;
-            }
-
-            if (!DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(member.Path) &&
-                !File.Exists(member.Path) &&
-                !Directory.Exists(member.Path))
             {
                 continue;
             }
@@ -182,9 +175,10 @@ public sealed partial class FileSurfaceContent
     private void PrepareCollapsedStackXamlDrag(
         DragStartingEventArgs e,
         WidgetStackItem stack,
-        Action<string> cancelDrag)
+        WidgetItem[] memberItems,
+        Action<string> cancelDrag,
+        bool networkReachabilityVerified)
     {
-        WidgetItem[] memberItems = ExpandExistingStackMembers(stack);
         string[] memberPaths = memberItems
             .Select(static item => Path.GetFullPath(item.Path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -214,7 +208,9 @@ public sealed partial class FileSurfaceContent
                 WidgetId,
                 paths => _fileService.GetStorageItems(paths),
                 paths => paths.Count == 1 ? Path.GetFileName(paths[0]) : stack.Name,
-                out result);
+                out result,
+                allowNativeShellDataObject: true,
+                networkReachabilityVerified: networkReachabilityVerified);
 
         if (preparedFiles)
         {
@@ -222,8 +218,7 @@ public sealed partial class FileSurfaceContent
             {
                 _activeDragSourcePaths = result.SourcePaths.ToArray();
                 _activeDragHasStorageItems = result.HasStorageItems;
-                bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result) ||
-                    (!WindowsCompatibilityService.IsWindows11OrLater && !result.UsesNativeShellDataObject);
+                bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result);
                 bool isDefaultCopySpecialMedia = FileItemDragPackage.IsDefaultCopySpecialMediaSource(result);
                 string managedDragOutAction = _settingsService.Settings.FileWidget.ManagedDragOutAction;
                 bool isWin10MoveMode = !WindowsCompatibilityService.IsWindows11OrLater &&

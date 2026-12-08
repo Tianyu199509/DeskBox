@@ -175,9 +175,9 @@ public static class QuickCaptureDragPackage
                         StorageFile file;
                         try
                         {
-                            file = await StorageFile.GetFileFromPathAsync(imagePath);
+                            file = await StorageFile.GetFileFromPathAsync(shellDragPath);
                         }
-                        catch
+                        catch when (string.Equals(shellDragPath, imagePath, StringComparison.OrdinalIgnoreCase))
                         {
                             string stagedPath = DeskBox.Platform.StoreUserAssetMigrationFileOps
                                 .StageTemporaryDragExportCopy(imagePath, "QuickCaptureExports");

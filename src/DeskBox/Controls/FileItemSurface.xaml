@@ -19,13 +19,13 @@
                     <ControlTemplate TargetType="ContentControl">
                         <Viewbox Stretch="Uniform">
                             <Grid Width="36" Height="36">
-                                <Border
-                                    Margin="2"
-                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Opacity="0.62" />
+                                <ContentPresenter
+                                    Content="{TemplateBinding Content}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                    FontSize="27"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Grid>
                         </Viewbox>
                     </ControlTemplate>
@@ -49,7 +49,7 @@
                         Style="{StaticResource FileIconLoadingPlaceholderStyle}"
                         Width="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
                         Height="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
-                        Visibility="{Binding FallbackIconVisibility}" />
+                        Content="{Binding FallbackGlyph}" Visibility="{Binding FallbackIconVisibility}" />
                     <Border
                         Width="20"
                         Height="20"
@@ -111,7 +111,7 @@
                         Style="{StaticResource FileIconLoadingPlaceholderStyle}"
                         Width="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
                         Height="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
-                        Visibility="{Binding FallbackIconVisibility}" />
+                        Content="{Binding FallbackGlyph}" Visibility="{Binding FallbackIconVisibility}" />
                     <Border
                         Width="18"
                         Height="18"

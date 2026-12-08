@@ -1,3 +1,4 @@
+using DeskBox.Platform;
 using DeskBox.Helpers;
 
 namespace DeskBox.Services;
@@ -64,7 +65,7 @@ internal static class ShortcutTargetProbe
         try
         {
             expandedTarget = Environment.ExpandEnvironmentVariables(
-                targetPath.Trim());
+                ShortcutShellPath.Unquote(targetPath));
         }
         catch
         {
@@ -110,7 +111,7 @@ internal static class ShortcutTargetProbe
                 { Length: > 0 } effectiveTarget &&
                 !string.Equals(effectiveTarget, targetPath, StringComparison.OrdinalIgnoreCase))
             {
-                string expandedEffective = Environment.ExpandEnvironmentVariables(effectiveTarget.Trim());
+                string expandedEffective = Environment.ExpandEnvironmentVariables(ShortcutShellPath.Unquote(effectiveTarget));
                 ShortcutTargetKind effectiveKind = Classify(expandedEffective);
                 if (effectiveKind is ShortcutTargetKind.Unc or ShortcutTargetKind.NetworkDrive or
                     ShortcutTargetKind.UriOrShellNamespace)
@@ -140,7 +141,7 @@ internal static class ShortcutTargetProbe
     {
         try
         {
-            string expandedEffective = Environment.ExpandEnvironmentVariables(effectiveTarget.Trim());
+            string expandedEffective = Environment.ExpandEnvironmentVariables(ShortcutShellPath.Unquote(effectiveTarget));
             ShortcutTargetKind effectiveKind = Classify(expandedEffective);
             if (effectiveKind is ShortcutTargetKind.Unc or ShortcutTargetKind.NetworkDrive or
                 ShortcutTargetKind.UriOrShellNamespace or ShortcutTargetKind.Unknown)
@@ -289,9 +290,9 @@ internal static class ShortcutTargetProbe
             : null;
         hasStoredArguments = !string.IsNullOrWhiteSpace(storedMetadata?.Arguments);
 
-        string? rawCandidate = !string.IsNullOrWhiteSpace(targetPathHint)
-            ? targetPathHint
-            : storedMetadata?.TargetPath;
+        string? rawCandidate = string.IsNullOrWhiteSpace(targetPathHint) ||
+            (shortcutExists && targetPathHint.Length is 258 or 259)
+            ? storedMetadata?.TargetPath : targetPathHint;
 
         string? fallbackMissingLocalExpanded = null;
         if (!string.IsNullOrWhiteSpace(rawCandidate))
@@ -396,7 +397,7 @@ internal static class ShortcutTargetProbe
 
         if (!string.IsNullOrWhiteSpace(rawTargetPath))
         {
-            string trimmedRaw = rawTargetPath.Trim();
+            string trimmedRaw = ShortcutShellPath.Unquote(rawTargetPath);
             if (!string.IsNullOrWhiteSpace(commonX86) &&
                 HasPrefixWithPathBoundary(trimmedRaw, "%CommonProgramFiles%"))
             {
@@ -470,15 +471,21 @@ internal static class ShortcutTargetProbe
         string candidate;
         try
         {
-            candidate = Environment.ExpandEnvironmentVariables(targetPath.Trim());
+            candidate = Environment.ExpandEnvironmentVariables(ShortcutShellPath.Unquote(targetPath));
         }
         catch
         {
-            candidate = targetPath.Trim();
+            candidate = ShortcutShellPath.Unquote(targetPath);
         }
         if (IsUncPath(candidate))
         {
             return ShortcutTargetKind.Unc;
+        }
+
+        if ((candidate.StartsWith(@"\\?\", StringComparison.Ordinal) && !ShortcutShellPath.IsExtendedDrive(candidate)) ||
+            candidate.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            return ShortcutTargetKind.Unknown;
         }
 
         if (Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri) &&
@@ -502,16 +509,16 @@ internal static class ShortcutTargetProbe
 
     internal static bool IsUncPath(string? path)
     {
-        return !string.IsNullOrWhiteSpace(path) &&
-               (path.StartsWith(@"\\", StringComparison.Ordinal) ||
-                path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase));
+        return path?.StartsWith(@"\\", StringComparison.Ordinal) == true &&
+            (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ||
+             (!path.StartsWith(@"\\?\", StringComparison.Ordinal) && !path.StartsWith(@"\\.\", StringComparison.Ordinal)));
     }
 
     private static bool IsNetworkDrive(string path)
     {
         try
         {
-            string? root = Path.GetPathRoot(path);
+            string? root = ShortcutShellPath.IsExtendedDrive(path) ? path.Substring(4, 3) : Path.GetPathRoot(path);
             if (string.IsNullOrWhiteSpace(root))
             {
                 return true;

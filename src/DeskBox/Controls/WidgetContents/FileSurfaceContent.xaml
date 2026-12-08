@@ -6,6 +6,7 @@
     xmlns:helpers="using:DeskBox.Helpers"
     xmlns:controls="using:DeskBox.Controls"
     xmlns:svc="using:DeskBox.Services"
+    xmlns:viewModels="using:DeskBox.ViewModels"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     Foreground="{ThemeResource TextFillColorPrimaryBrush}"
@@ -23,13 +24,13 @@
                     <ControlTemplate TargetType="ContentControl">
                         <Viewbox Stretch="Uniform">
                             <Grid Width="36" Height="36">
-                                <Border
-                                    Margin="2"
-                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Opacity="0.62" />
+                                <ContentPresenter
+                                    Content="{TemplateBinding Content}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                    FontSize="27"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Grid>
                         </Viewbox>
                     </ControlTemplate>
@@ -213,7 +214,7 @@
             </Grid>
         </DataTemplate>
 
-        <DataTemplate x:Key="SurfaceFileStackIconTemplate">
+        <DataTemplate x:Key="SurfaceFileStackIconTemplate" x:DataType="viewModels:WidgetStackItem">
             <Border
                 Tag="StackSurface"
                 Width="{Binding TileWidth}"
@@ -259,7 +260,7 @@
                                 Opacity="0"
                                 Visibility="{Binding FourthPreviewVisibility}">
                                 <Image Source="{Binding PreviewFour.Icon}" Stretch="Uniform" Visibility="{Binding PreviewFour.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Visibility="{Binding PreviewFour.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewFour.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewFour.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Grid
                                 Tag="StackPreviewThree"
@@ -274,7 +275,7 @@
                                     <CompositeTransform Rotation="-7" ScaleX="0.70" ScaleY="0.70" TranslateX="-5" TranslateY="3" />
                                 </Grid.RenderTransform>
                                 <Image Source="{Binding PreviewThree.Icon}" Stretch="Uniform" Visibility="{Binding PreviewThree.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Visibility="{Binding PreviewThree.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewThree.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewThree.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Grid
                                 Tag="StackPreviewTwo"
@@ -288,7 +289,7 @@
                                     <CompositeTransform Rotation="6" ScaleX="0.80" ScaleY="0.80" TranslateX="5" TranslateY="2" />
                                 </Grid.RenderTransform>
                                 <Image Source="{Binding PreviewTwo.Icon}" Stretch="Uniform" Visibility="{Binding PreviewTwo.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Visibility="{Binding PreviewTwo.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewTwo.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewTwo.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Grid
                                 Tag="StackPreviewOne"
@@ -301,7 +302,7 @@
                                     <CompositeTransform ScaleX="0.90" ScaleY="0.90" TranslateY="-2" />
                                 </Grid.RenderTransform>
                                 <Image Source="{Binding PreviewOne.Icon}" Stretch="Uniform" Visibility="{Binding PreviewOne.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Visibility="{Binding PreviewOne.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewOne.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewOne.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Border
                                 Tag="StackPreviewCountBadge"
@@ -416,7 +417,7 @@
                 PointerCaptureLost="ItemSurface_PointerGestureEnded" />
         </DataTemplate>
 
-        <DataTemplate x:Key="SurfaceFileStackListTemplate">
+        <DataTemplate x:Key="SurfaceFileStackListTemplate" x:DataType="viewModels:WidgetStackItem">
             <Border
                 Tag="StackSurface"
                 Margin="{Binding ListMargin}"
@@ -458,19 +459,19 @@
                                 Visibility="Collapsed" />
                             <Grid Tag="StackPreviewFour" Opacity="0" Visibility="{Binding FourthPreviewVisibility}">
                                 <Image Source="{Binding PreviewFour.Icon}" Stretch="Uniform" Visibility="{Binding PreviewFour.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Visibility="{Binding PreviewFour.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewFour.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewFour.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Grid Tag="StackPreviewThree" Opacity="0.55" Visibility="{Binding ThirdPreviewVisibility}">
                                 <Image Source="{Binding PreviewThree.Icon}" Stretch="Uniform" Visibility="{Binding PreviewThree.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Visibility="{Binding PreviewThree.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewThree.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewThree.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Grid Tag="StackPreviewTwo" Margin="4,2,0,0" Opacity="0.76">
                                 <Image Source="{Binding PreviewTwo.Icon}" Stretch="Uniform" Visibility="{Binding PreviewTwo.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Visibility="{Binding PreviewTwo.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewTwo.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewTwo.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Grid Tag="StackPreviewOne" Margin="0,0,4,3">
                                 <Image Source="{Binding PreviewOne.Icon}" Stretch="Uniform" Visibility="{Binding PreviewOne.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Visibility="{Binding PreviewOne.FallbackIconVisibility}" />
+                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewOne.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewOne.FallbackIconVisibility, Mode=OneWay}" />
                             </Grid>
                             <Border
                                 Tag="StackPreviewCountBadge"

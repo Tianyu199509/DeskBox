@@ -923,9 +923,7 @@ public partial class WidgetViewModel
             return;
         }
 
-        Items[index].Icon = null;
-        Items[index].IsSharedTypeIcon = false;
-        Items[index].IsProvisionalIcon = false;
+        Items[index].IsProvisionalIcon = Items[index].Icon is not null;
         Items[index].HydratedIconRequestSignature = 0;
         Items[index].ResolvedIconPath = null;
         _fileService.ClearIconCache(folderPath, _hideShortcutArrowOverlay, _showImageFilesAsIcons);

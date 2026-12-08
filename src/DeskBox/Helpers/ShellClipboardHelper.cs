@@ -25,16 +25,15 @@ public static class ShellClipboardHelper
 
     public static bool TrySetFileDropList(IReadOnlyList<string> paths, bool cut)
     {
-        var rawValidPaths = paths
-            .Where(path => !string.IsNullOrWhiteSpace(path) && (File.Exists(path) || Directory.Exists(path)))
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        if (rawValidPaths.Length == 0)
+        if (paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
         {
             return false;
         }
+
+        string[] rawValidPaths = paths
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         if (Services.DragDrop.StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(rawValidPaths))
         {
@@ -43,10 +42,9 @@ public static class ShellClipboardHelper
 
         string[] validPaths = rawValidPaths
             .Select(static p => Services.DragDrop.StoreVirtualizedPathPolicy.ResolveOutboundShellSourcePath(p))
-            .Where(static p => !string.IsNullOrWhiteSpace(p))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        if (validPaths.Length == 0)
+        if (validPaths.Length != rawValidPaths.Length || validPaths.Any(string.IsNullOrWhiteSpace))
         {
             return false;
         }

@@ -624,14 +624,17 @@ public sealed partial class FileSurfaceContent
                 return false;
             }
 
+            if (stack.Members.Any(item => item is not WidgetStackItem &&
+                !FileItemDragPackage.ExistsFileOrDirectoryCached(item.Path)))
+            {
+                return false;
+            }
+
             var seenStackPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             draggedItems = stack.Members
                 .Where(item =>
                     item is not WidgetStackItem &&
                     !string.IsNullOrWhiteSpace(item.Path) &&
-                    (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(item.Path) ||
-                     File.Exists(item.Path) ||
-                     Directory.Exists(item.Path)) &&
                     seenStackPaths.Add(Path.GetFullPath(item.Path)))
                 .ToArray();
             sourcePaths = draggedItems
@@ -673,13 +676,16 @@ public sealed partial class FileSurfaceContent
                 return false;
             }
 
+            if (expandedCandidates.Any(item => item is not WidgetStackItem &&
+                !FileItemDragPackage.ExistsFileOrDirectoryCached(item.Path)))
+            {
+                return false;
+            }
+
             var seenDraggedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             draggedItems = expandedCandidates
                 .Where(item =>
                     !string.IsNullOrWhiteSpace(item.Path) &&
-                    (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(item.Path) ||
-                     File.Exists(item.Path) ||
-                     Directory.Exists(item.Path)) &&
                     seenDraggedPaths.Add(Path.GetFullPath(item.Path)))
                 .ToArray();
             if (draggedItems.Length == 0 ||
@@ -3467,37 +3473,13 @@ public sealed partial class FileSurfaceContent
         int screenX,
         int screenY)
     {
-        string[] candidatePaths = session.SourcePaths;
-        if (candidatePaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath))
-        {
-            DesktopOutboundDropCoordinator.BoundedSourcePathProbeResult probe =
-                await Task.Run(() => DesktopOutboundDropCoordinator.FilterExistingPathsWithBoundedNetworkProbe(
-                    candidatePaths,
-                    timeoutMs: 650));
-            if (probe.TimedOut)
-            {
-                DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");
-                return false;
-            }
-
-            candidatePaths = probe.ExistingPaths;
-        }
-        else
-        {
-            candidatePaths = candidatePaths
-                .Where(path =>
-                    !string.IsNullOrWhiteSpace(path) &&
-                    (File.Exists(path) || Directory.Exists(path)))
-                .ToArray();
-        }
-
-        string[] validPaths = candidatePaths
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (validPaths.Length == 0 || session.LastOutboundRootHwnd == IntPtr.Zero)
+        string[] validPaths = session.SourcePaths;
+        if (session.LastOutboundRootHwnd == IntPtr.Zero ||
+            !await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(validPaths))
         {
             DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");
+            ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.OperationIncomplete"),
+                WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
             return false;
         }
 

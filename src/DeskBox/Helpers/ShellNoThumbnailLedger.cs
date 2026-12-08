@@ -28,7 +28,7 @@ internal sealed class ShellNoThumbnailLedger
     public const int MaxEntries = 4096;
 
     private const uint FileMagic = 0x4E54_4C31; // "NTL1"
-    private const uint FileVersion = 1;
+    private const uint FileVersion = 2;
     private const int HeaderByteLength = 16;
     private const int RecordByteLength = 40;
     private const ulong FlagCloudUnhydrated = 1UL << 0;

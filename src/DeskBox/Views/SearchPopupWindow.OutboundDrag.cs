@@ -577,21 +577,11 @@ public sealed partial class SearchPopupWindow
         string originTag,
         bool useSecondaryDragButton = false)
     {
-        if (draggedPaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath))
+        if (draggedPaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath) &&
+            !await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(draggedPaths))
         {
-            DesktopOutboundDropCoordinator.BoundedSourcePathProbeResult probe =
-                await Task.Run(() => DesktopOutboundDropCoordinator.FilterExistingPathsWithBoundedNetworkProbe(
-                    draggedPaths,
-                    timeoutMs: 650));
-            if (probe.TimedOut || probe.ExistingPaths.Length == 0)
-            {
-                App.Log(
-                    $"[SearchDragOut] canceled elevated drag reason={(probe.TimedOut ? "network-source-timeout" : "no-existing-paths")} " +
-                    $"items={draggedPaths.Length}");
-                return false;
-            }
-
-            draggedPaths = probe.ExistingPaths;
+            App.Log($"[SearchDragOut] canceled elevated drag reason=network-selection-unavailable items={draggedPaths.Length}");
+            return false;
         }
 
         bool hasAppAlias = FileItemDragPackage.ContainsAppExecutionAliasSource(draggedPaths);
@@ -1193,11 +1183,11 @@ public sealed partial class SearchPopupWindow
 
             if (resolvedTarget.Kind == ElevatedOutboundTargetKind.ForeignWindow)
             {
-                _ = ShellClipboardHelper.TrySetFileDropList(draggedPaths, cut: false);
+                bool staged = ShellClipboardHelper.TrySetFileDropList(draggedPaths, cut: false);
                 DesktopToastHudService.Shared.TryShow(
                     new DesktopToastRequest(
                         HintId: "search-elevated-uipi-tip",
-                        Message: _localizationService.T("Search.DragOut.ElevatedThirdPartyHint"),
+                        Message: _localizationService.T(staged ? "Search.DragOut.ElevatedThirdPartyHint" : "Widget.Error.ClipboardWrite"),
                         Severity: DesktopToastSeverity.Warning,
                         Priority: DesktopToastPriority.ContextualGuide,
                         DurationMs: 5000),
