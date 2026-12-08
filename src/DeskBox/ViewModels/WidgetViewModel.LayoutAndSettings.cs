@@ -145,7 +145,7 @@ public partial class WidgetViewModel
             SettingsService.MaxLayoutDensityScale);
 
         FileWidgetIconLayout iconLayout = FileWidgetIconLayout.Calculate(
-            settings, Config.IconSizeOverride, _systemTextScaleFactor, _iconRasterizationScale);
+            settings, Config.IconSizeOverride, _systemTextScaleFactor);
         IconLabelMaxWidth = iconLayout.LabelMaxWidth;
         IconTileWidth = iconLayout.TileWidth;
         IconTileMargin = iconLayout.TileMargin;
@@ -192,17 +192,8 @@ public partial class WidgetViewModel
         double systemTextScaleFactor) => FileWidgetIconLayout.ResolveTileHeight(
             iconSize, textSize, fileNameLineCount, verticalScale, systemTextScaleFactor);
 
-    private double _iconRasterizationScale = 1;
-
-    internal void SetIconRasterizationScale(double scale)
-    {
-        if (!double.IsFinite(scale) || scale <= 0 || scale == _iconRasterizationScale) return;
-        _iconRasterizationScale = scale;
-        int width = FileWidgetIconLayout.ResolveDecodePixelWidth(EffectiveIconSize, scale);
-        if (width == _iconDecodePixelWidth) return;
-        _iconDecodePixelWidth = width;
-        if (!_isIconHydrationDormant) StartItemHydration();
-    }
+    private static int ResolveIconDecodePixelWidth(double iconSize) =>
+        FileWidgetIconLayout.ResolveDecodePixelWidth(iconSize);
 
     public double EffectiveIconSize => SettingsService.NormalizeIconSize(
         Config.IconSizeOverride ?? _settingsService.Settings.IconSize);
@@ -322,7 +313,7 @@ public partial class WidgetViewModel
             return;
         }
 
-        RefreshShortcutIcons();
+        await RefreshShortcutIconsAsync();
     }
 
     public void ApplyAppearancePreview()
