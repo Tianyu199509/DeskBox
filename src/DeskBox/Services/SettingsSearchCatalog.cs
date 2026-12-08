@@ -243,6 +243,7 @@ internal static class SettingsSearchCatalog
         new("AiSettings", "CustomWidget.AiConfig.ContextWindowHeader", null),
         new("AiSettings", "CustomWidget.AiConfig.EndpointCardHeader", null),
         new("AiSettings", "Settings.AiSettings.DevExpander.Header", "CustomWidget.AgentHub.TileDescription"),
+        new("ClipboardSettings", "Settings.Clipboard.Recording.Title", "Settings.Clipboard.Recording.DescriptionOn"),
         new("ClipboardSettings", "Settings.Clipboard.Enable.Title", "Settings.Clipboard.Enable.Description"),
         new("ClipboardSettings", "Clipboard.Settings.Group.QuickPastePopup", null),
         new("ClipboardSettings", "Settings.Clipboard.PopupPlacement.Title", "Settings.Clipboard.PopupPlacement.Description"),

@@ -1279,23 +1279,20 @@ public sealed class SearchRedesignAndEnhancementsTests : IDisposable
         Assert.DoesNotContain(vm.CurrentResults, static i => i.Kind == SearchResultKind.Todo);
         Assert.DoesNotContain(vm.Tabs, static t => t.Id == SearchSettingsSlice.CategoryTodo);
 
-        // 5. FeatureWidgets linkage: disabling only the Clipboard widget keeps standalone Quick-Paste
-        // search active while ClipboardHotkeyEnabled is true; turning both off hides the Tab and results
-        // without erasing the user's saved SearchCategoryLayout, and re-enabling restores both.
+        // 5. Recording linkage: closing the Clipboard widget turns recording off with it.
+        // The quick-paste hotkey (still on) alone no longer feeds the search, so the Tab
+        // and its results hide without erasing the user's saved SearchCategoryLayout;
+        // turning recording back on restores both, widget or not.
         FeatureWidgetSettings.SetEnabled(settings.Settings, WidgetKind.Clipboard, false);
-        await vm.RefreshSearchAsync();
-        Assert.Contains(vm.Tabs, static t => t.Id == SearchSettingsSlice.CategoryClipboard);
-        Assert.Contains(vm.CurrentResults, static i => i.Kind == SearchResultKind.Clipboard);
-
-        settings.Settings.Clipboard.ClipboardHotkeyEnabled = false;
+        Assert.False(settings.Settings.Clipboard.ClipboardRecordingEnabled);
+        Assert.True(settings.Settings.Clipboard.ClipboardHotkeyEnabled);
         await vm.RefreshSearchAsync();
         Assert.DoesNotContain(vm.Tabs, static t => t.Id == SearchSettingsSlice.CategoryClipboard);
         Assert.DoesNotContain(vm.CurrentResults, static i => i.Kind == SearchResultKind.Clipboard);
         Assert.True(SearchSettingsSlice.ParseCategoryLayout(settings.Settings.Search.SearchCategoryLayout)
             .Single(e => e.Id == SearchSettingsSlice.CategoryClipboard).TabShown);
 
-        FeatureWidgetSettings.SetEnabled(settings.Settings, WidgetKind.Clipboard, true);
-        settings.Settings.Clipboard.ClipboardHotkeyEnabled = true;
+        settings.Settings.Clipboard.ClipboardRecordingEnabled = true;
         await vm.RefreshSearchAsync();
         Assert.Contains(vm.Tabs, static t => t.Id == SearchSettingsSlice.CategoryClipboard);
         Assert.Contains(vm.CurrentResults, static i => i.Kind == SearchResultKind.Clipboard);

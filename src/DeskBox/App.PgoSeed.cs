@@ -97,6 +97,10 @@ internal static class PgoProfileSeedRunner
             FeatureWidgetSettings.SetEnabled(settings, kind, true);
         }
 
+        // Enabling every feature widget above turns clipboard recording on
+        // along with the Clipboard widget; the seed profile must not capture.
+        settings.Clipboard.ClipboardRecordingEnabled = false;
+
         JsonObject settingsNode = JsonSerializer.SerializeToNode(
             settings,
             SettingsJsonContext.Default.AppSettings)!.AsObject();

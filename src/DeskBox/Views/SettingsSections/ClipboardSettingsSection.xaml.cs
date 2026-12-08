@@ -193,6 +193,7 @@ public sealed partial class ClipboardSettingsSection : UserControl
         try
         {
             ClipboardSettingsSlice slice = _settingsService.Settings.Clipboard;
+            RecordingToggle.IsOn = slice.ClipboardRecordingEnabled;
             EnableClipboardToggle.IsOn = _widgetActions.IsFeatureWidgetEnabled(WidgetKind.Clipboard);
             CaptureTextCheckBox.IsChecked = slice.ClipboardCaptureText;
             CaptureImagesCheckBox.IsChecked = slice.ClipboardCaptureImages;
@@ -213,6 +214,7 @@ public sealed partial class ClipboardSettingsSection : UserControl
             SelectByTag(MaxItemsComboBox, slice.ClipboardMaxItems.ToString());
             SelectByTag(RetentionDaysComboBox, slice.ClipboardRetentionDays.ToString());
             ApplyFeatureEnableGating(EnableClipboardToggle.IsOn);
+            RefreshRecordingCardText();
             RebuildExcludedAppLists();
         }
         finally
@@ -406,6 +408,8 @@ public sealed partial class ClipboardSettingsSection : UserControl
         bool desired = EnableClipboardToggle.IsOn;
         _settingsService.MutateGraphUnderLock(() =>
             FeatureWidgetSettings.SetEnabled(_settingsService.Settings, WidgetKind.Clipboard, desired));
+        // The widget linkage flips the recording switch with the widget.
+        RefreshRecordingSwitchFromSettings();
         ApplyFeatureEnableGating(desired);
         try
         {
@@ -424,6 +428,7 @@ public sealed partial class ClipboardSettingsSection : UserControl
                     _isLoading = false;
                 }
 
+                RefreshRecordingSwitchFromSettings();
                 ApplyFeatureEnableGating(applied);
             }
 
@@ -432,6 +437,66 @@ public sealed partial class ClipboardSettingsSection : UserControl
         catch (Exception ex)
         {
             App.Log($"[ClipboardSettings] Toggle clipboard widget failed: {ex.Message}");
+        }
+    }
+
+    private async void RecordingToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading || _settingsService is null)
+        {
+            return;
+        }
+
+        // The switch is an explicit choice: closing the Clipboard widget later
+        // leaves recording as set here.
+        bool desired = RecordingToggle.IsOn;
+        await SaveSliceMutationAsync(clipboard =>
+            ClipboardRecordingPolicy.SetRecordingByUser(clipboard, desired));
+        ApplyRecordingGating();
+        RefreshRecordingCardText();
+        await RefreshClipboardHotkeyRegistrationStateAsync();
+    }
+
+    /// <summary>
+    /// Reflects the recording switch after the widget linkage flipped it.
+    /// </summary>
+    private void RefreshRecordingSwitchFromSettings()
+    {
+        _isLoading = true;
+        try
+        {
+            RecordingToggle.IsOn = _settingsService?.Settings.Clipboard.ClipboardRecordingEnabled == true;
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+
+        ApplyRecordingGating();
+        RefreshRecordingCardText();
+    }
+
+    /// <summary>
+    /// The capture types follow the recording switch: editable while
+    /// recording is on, frozen (values kept) while it is off.
+    /// </summary>
+    private void ApplyRecordingGating()
+    {
+        CaptureTypesCard.IsEnabled = RecordingToggle.IsOn;
+    }
+
+    private void RefreshRecordingCardText()
+    {
+        string key = RecordingToggle.IsOn
+            ? "Settings.Clipboard.Recording.DescriptionOn"
+            : "Settings.Clipboard.Recording.DescriptionOff";
+
+        // The attached key follows the switch, so a language change re-renders
+        // the text for the current state instead of the key written in XAML.
+        Localized.SetDescriptionKey(RecordingCard, key);
+        if (_localization is not null)
+        {
+            RecordingCard.Description = _localization.T(key);
         }
     }
 
@@ -454,6 +519,7 @@ public sealed partial class ClipboardSettingsSection : UserControl
             }
         }
 
+        ApplyRecordingGating();
         ApplyDependentControlGating();
         RefreshClipboardHotkeyControls();
     }
@@ -558,12 +624,14 @@ public sealed partial class ClipboardSettingsSection : UserControl
             doubleTapBadgeText: _localization.T("Settings.HotkeyRecorder.DoubleTapBadge"));
         AutomationProperties.SetName(ClipboardHotkeyCaptureButton, displayText);
 
+        bool recording = slice.ClipboardRecordingEnabled;
         QuickPastePopupExpander.Description = !hotkeyAvailable
             ? _localization.T("Settings.Clipboard.QuickPasteHotkey.Status.Disabled")
             : _clipboardHotkeyError ?? _localization.T(
                 !hotkeyEnabled ? "Settings.Clipboard.QuickPasteHotkey.Status.Disabled" :
-                _clipboardHotkeyRegistered ? "Settings.Clipboard.QuickPasteHotkey.Status.Active" :
-                "Settings.Clipboard.QuickPasteHotkey.Status.Failed");
+                !_clipboardHotkeyRegistered ? "Settings.Clipboard.QuickPasteHotkey.Status.Failed" :
+                !recording ? "Settings.Clipboard.QuickPasteHotkey.Status.RecordingOff" :
+                "Settings.Clipboard.QuickPasteHotkey.Status.Active");
 
         UpdateReservedHotkeyWarning(effectiveActivation, displayText, hotkeyAvailable && hotkeyEnabled);
     }
@@ -1413,7 +1481,7 @@ public sealed partial class ClipboardSettingsSection : UserControl
                 try
                 {
                     _settingsService.MutateGraphUnderLock(() =>
-                        SettingsService.ApplyDefaultClipboardPreferences(_settingsService.Settings.Clipboard));
+                        ClipboardRecordingPolicy.ApplyDefaultClipboardPreferences(_settingsService.Settings));
                     await _settingsService.SaveAsync();
                 }
                 finally

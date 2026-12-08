@@ -383,10 +383,11 @@ public sealed class SearchSettingsSlice
             return true;
         }
 
-        if (linked.Value == WidgetKind.Clipboard &&
-            settings.Clipboard.ClipboardHotkeyEnabled)
+        // The quick-paste hotkey alone does not count: without the widget or
+        // recording there is no clipboard history to search.
+        if (linked.Value == WidgetKind.Clipboard)
         {
-            return true;
+            return settings.Clipboard.ClipboardRecordingEnabled;
         }
 
         string key = linked.Value.ToString();

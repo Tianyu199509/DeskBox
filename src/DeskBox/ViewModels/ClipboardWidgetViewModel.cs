@@ -1512,8 +1512,13 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
     public string PauseToggleTooltip => IsPaused
         ? _localizationService.T("Clipboard.Action.ResumeCapture")
         : _localizationService.T("Clipboard.Action.PauseCapture");
-    public string PausedBannerText => _localizationService.T("Clipboard.Banner.Paused");
-    public string ResumeActionText => _localizationService.T("Clipboard.Action.Resume");
+    // A user who never recorded (new profile, quick-paste hotkey only) is
+    // asked to turn recording on; a user who paused an existing history resumes it.
+    private bool HasRecordedHistory => _service is { Items.Count: > 0 };
+    public string PausedBannerText => _localizationService.T(
+        HasRecordedHistory ? "Clipboard.Banner.Paused" : "Clipboard.Banner.RecordingOff");
+    public string ResumeActionText => _localizationService.T(
+        HasRecordedHistory ? "Clipboard.Action.Resume" : "Clipboard.Action.TurnOnRecording");
 
     public bool IsMultiSelectMode => _isMultiSelectMode;
     public Visibility MultiSelectBarVisibility => _isMultiSelectMode ? Visibility.Visible : Visibility.Collapsed;
@@ -1646,6 +1651,9 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             : ClipboardSettingsSlice.ViewModeCompact);
     }
 
+    // The pause button is the same persisted switch as Settings → 剪贴板 →
+    // 记录剪贴板历史 and the quick-paste popup's banner: an explicit choice,
+    // so closing the Clipboard widget later leaves recording as the user set it.
     public void TogglePause()
     {
         if (_service is null)
@@ -1653,12 +1661,17 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             return;
         }
 
-        _service.SetPaused(!_service.IsPaused);
+        // Paused → turn recording back on; recording → turn it off.
+        ClipboardRecordingPolicy.SetRecordingByUser(_settingsService.Settings.Clipboard, IsPaused);
+        _settingsService.SaveDebounced();
+        NotifyPauseStateChanged();
     }
 
     public void ResumeMonitoring()
     {
-        _service?.SetPaused(false);
+        ClipboardRecordingPolicy.SetRecordingByUser(_settingsService.Settings.Clipboard, true);
+        _settingsService.SaveDebounced();
+        NotifyPauseStateChanged();
     }
 
     public async Task<bool> CopyItemAsync(ClipboardItemViewModel item, bool forcePlainText = false)
@@ -2782,10 +2795,17 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
 
     private void Service_ItemsChanged(object? sender, EventArgs e)
     {
-        DispatchToUi(RebuildVisibleItems);
+        DispatchToUi(() =>
+        {
+            RebuildVisibleItems();
+            OnPropertyChanged(nameof(PausedBannerText));
+            OnPropertyChanged(nameof(ResumeActionText));
+        });
     }
 
-    private void Service_MonitoringStateChanged(object? sender, EventArgs e)
+    private void Service_MonitoringStateChanged(object? sender, EventArgs e) => NotifyPauseStateChanged();
+
+    private void NotifyPauseStateChanged()
     {
         DispatchToUi(() =>
         {
@@ -2794,6 +2814,8 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             OnPropertyChanged(nameof(StatusBannersVisibility));
             OnPropertyChanged(nameof(PauseToggleGlyph));
             OnPropertyChanged(nameof(PauseToggleTooltip));
+            OnPropertyChanged(nameof(PausedBannerText));
+            OnPropertyChanged(nameof(ResumeActionText));
             _capsuleRevision++;
             OnPropertyChanged(nameof(CapsuleRevision));
             SummaryChanged?.Invoke(this, EventArgs.Empty);

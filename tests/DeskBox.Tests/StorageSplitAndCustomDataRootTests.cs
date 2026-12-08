@@ -406,7 +406,7 @@ public sealed class StorageSplitAndCustomDataRootTests : IDisposable
         var v20 = new AppSettings { SchemaVersion = 20 };
         var (migrated, anyApplied) = new SettingsMigrationPipeline().RunMigrationsOnCopy(v20);
         Assert.True(anyApplied);
-        Assert.Equal(21, migrated.SchemaVersion);
+        Assert.Equal(22, migrated.SchemaVersion);
         Assert.True(migrated.FileWidget.SyncMappedWidgetShortcuts);
         Assert.Equal(string.Empty, migrated.FileWidget.CustomWidgetExportRootPath);
 
