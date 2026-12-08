@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.6.3 - Unreleased
+
+### English
+
+- **Discuss a widget before changing it.** Ask Studio how the current widget works or request two design options. The current revision stays available while you discuss the alternatives.
+- **Continue longer editing sessions.** Studio compacts older conversation context and lets you page through the history. With a vision-capable model, you can attach a reference image and keep refining the same widget.
+- **Check generated changes in the preview.** After a creation, chat edit or external agent import, Studio reports findings for the current view. Automatic repair compares measurements under the same conditions and offers design options when progress stalls.
+- **Organize files from File Explorer.** The DeskBox context menu can import selected files into a new widget or map a folder to a widget.
+- **Direct installation and hotkeys.** The installer and DeskBox binaries support publisher signature verification. Installing under Program Files enables global hotkeys and Alt+V Quick Paste while an administrator window has focus.
+
+### 中文
+
+- **先问问题，再决定是否修改。** 可以请工坊解释当前格子的行为，或比较两种设计方案。讨论期间保留当前版本，选定方案后再继续制作。
+- **多轮修改保留上下文。** 较早的对话会压缩，历史消息可按页查看。使用支持图片输入的模型时，可以附上参考图，继续调整同一个格子。
+- **在预览里核对生成结果。** 新建、聊天修改和外部 Agent 导入后，工坊显示当前视图的检查结果。自动修复会比较同一预览条件下的前后测量值；改善不足时可直接查看其他方案。
+- **从资源管理器整理文件。** 使用 DeskBox 右键菜单，可以把选中的文件导入新格子，也可以把文件夹映射为格子。
+- **直装版安装与快捷键。** 安装器和 DeskBox 自有程序支持发布者签名验证。安装到 Program Files 后，管理员窗口位于前台时也可以使用全局快捷键和 Alt+V 快捷粘贴。
+
 ## 1.6.2 - 2026-11-25
 
 ### English

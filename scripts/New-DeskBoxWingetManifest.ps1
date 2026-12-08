@@ -63,7 +63,7 @@ if (-not (Test-Path -LiteralPath $resolvedArm64Path -PathType Leaf)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $OutputDirectory = Join-Path $artifactRoot "winget\manifests\t\TianyuZhu\DeskBox\$Version"
+    $OutputDirectory = Join-Path $artifactRoot "winget\manifests\t\Tianyu199509\DeskBox\$Version"
 }
 elseif (-not [System.IO.Path]::IsPathRooted($OutputDirectory)) {
     $OutputDirectory = Join-Path $repoRoot $OutputDirectory
@@ -172,7 +172,7 @@ if ($x64Sha256 -eq $arm64Sha256) {
 $trimmedBase = $DownloadUrlBase.TrimEnd('/')
 $x64Url = "$trimmedBase/v$Version/DeskBox_Setup_${Version}_x64.exe"
 $arm64Url = "$trimmedBase/v$Version/DeskBox_Setup_${Version}_arm64.exe"
-$packageIdentifier = "TianyuZhu.DeskBox"
+$packageIdentifier = "Tianyu199509.DeskBox"
 $innoProductCode = "{5E052824-3456-427E-9759-3BCAE078A1D3}_is1"
 
 if (Test-Path -LiteralPath $resolvedOutputDir) {

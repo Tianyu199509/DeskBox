@@ -118,7 +118,8 @@ public sealed class ReleasePipelineSigningAndWingetContractTests : IDisposable
 
         foreach (string token in new[]
                  {
-                     "TianyuZhu.DeskBox",
+                     "$packageIdentifier = \"Tianyu199509.DeskBox\"",
+                     @"winget\manifests\t\Tianyu199509\DeskBox\$Version",
                      "InstallerType: inno",
                      "Custom: /CURRENTUSER",
                      "Custom: /ALLUSERS",
@@ -146,8 +147,9 @@ public sealed class ReleasePipelineSigningAndWingetContractTests : IDisposable
 
         Assert.Contains("https://www.microsoft.com/wdsi/filesubmission", codeSigningDoc, StringComparison.Ordinal);
         Assert.Contains("New-DeskBoxWingetManifest.ps1", codeSigningDoc, StringComparison.Ordinal);
-        Assert.Contains("winget validate", codeSigningDoc, StringComparison.Ordinal);
-        Assert.Contains("wingetcreate submit", codeSigningDoc, StringComparison.Ordinal);
+        const string catalogPath = @".\.artifacts\winget\manifests\t\Tianyu199509\DeskBox\";
+        Assert.Contains($"winget validate --manifest {catalogPath}", codeSigningDoc, StringComparison.Ordinal);
+        Assert.Contains($"wingetcreate submit {catalogPath}", codeSigningDoc, StringComparison.Ordinal);
 
         string x64Unsigned = Path.Combine(_testRoot, "DeskBox_Setup_1.6.3_x64.exe");
         string arm64Unsigned = Path.Combine(_testRoot, "DeskBox_Setup_1.6.3_arm64.exe");
