@@ -1201,11 +1201,13 @@ public sealed partial class AppUpdateService : IAppUpdateService
     /// reachable or when the published manifest already moved on to a newer
     /// version than the one that needs showing.
     /// </summary>
-    public static AppUpdateManifest CreateReleaseNotesOnlyManifest(string version)
+    public static AppUpdateManifest CreateReleaseNotesOnlyManifest(string version) =>
+        CreateReleaseNotesOnlyManifest(version, AppDistributionService.Current);
+
+    internal static AppUpdateManifest CreateReleaseNotesOnlyManifest(string version, AppDistributionService distribution)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
-        bool isStore = AppDistributionService.Current.IsMicrosoftStore ||
-                       AppDistributionService.Current.IsPackaged;
+        bool isStore = distribution.IsMicrosoftStore || distribution.IsStorePackageIdentity;
         return new AppUpdateManifest
         {
             Channel = isStore ? "store" : "direct",

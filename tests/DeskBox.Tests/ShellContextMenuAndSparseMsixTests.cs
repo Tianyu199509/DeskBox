@@ -120,10 +120,12 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
         var received = new TaskCompletionSource<ShellContextMenuCommandEnvelope>(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
+        int calls = 0;
         await using var server = new ShellContextMenuCommandServer(
             pipeName,
             (envelope, _) =>
             {
+                Interlocked.Increment(ref calls);
                 received.TrySetResult(envelope);
                 return Task.CompletedTask;
             });
@@ -140,7 +142,8 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
             SchemaVersion: 1,
             Action: ShellContextMenuConstants.ActionSendToWidget,
             TargetWidgetId: "widget-alpha",
-            Paths: [@"C:\Users\Demo\Desktop\report.pdf", @"C:\Users\Demo\Desktop\notes.txt"]);
+            Paths: [@"C:\Users\Demo\Desktop\report.pdf", @"C:\Users\Demo\Desktop\notes.txt"])
+        { RequestId = Guid.NewGuid() };
         string jsonLine = JsonSerializer.Serialize(
             outbound,
             ShellContextMenuJsonContext.Default.ShellContextMenuCommandEnvelope) + "\n";
@@ -158,6 +161,57 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
         Assert.Equal(ShellContextMenuConstants.ActionSendToWidget, delivered.Action);
         Assert.Equal("widget-alpha", delivered.TargetWidgetId);
         Assert.Equal(2, delivered.Paths?.Length);
+        // The extension's durable fallback carries the same ID if the ACK
+        // was lost after the server accepted the command.
+        string pendingDir = Directory.CreateDirectory(Path.Combine(_tempRoot, ShellContextMenuConstants.PendingImportsSubdirectoryName)).FullName;
+        await File.WriteAllTextAsync(Path.Combine(pendingDir, "retry.json"), jsonLine);
+        Assert.Equal(0, await server.DrainPendingQueueDirectoriesAsync([pendingDir]));
+        Assert.Equal(1, Volatile.Read(ref calls));
+        Assert.Empty(Directory.GetFiles(pendingDir, "*.json"));
+    }
+
+    [Fact]
+    public async Task FullCommandQueueDeclinesAckAndLaterProcessesDurableFallbackOnce()
+    {
+        string pipe = $"DeskBox_Queue_{Guid.NewGuid():N}";
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var actions = new List<string>();
+        await using var server = new ShellContextMenuCommandServer(pipe, async (envelope, ct) =>
+        {
+            actions.Add(envelope.Action);
+            if (envelope.Action == "hold")
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+        });
+        server.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        async Task<(bool Accepted, string Json)> Send(string action)
+        {
+            var command = new ShellContextMenuCommandEnvelope(1, action, null, []) { RequestId = Guid.NewGuid() };
+            string json = JsonSerializer.Serialize(command, ShellContextMenuJsonContext.Default.ShellContextMenuCommandEnvelope);
+            using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(deadline.Token);
+            await client.WriteAsync(Encoding.UTF8.GetBytes(json + "\n"), deadline.Token);
+            using var response = new StreamReader(client);
+            return (await response.ReadLineAsync(deadline.Token) == "ok", json);
+        }
+        try
+        {
+            Assert.True((await Send("hold")).Accepted);
+            await entered.Task.WaitAsync(deadline.Token);
+            for (int i = 0; i < 64; i++) Assert.True((await Send($"item-{i}")).Accepted);
+            var fallback = await Send("overflow");
+            Assert.False(fallback.Accepted);
+            string pendingDir = Directory.CreateDirectory(Path.Combine(_tempRoot, ShellContextMenuConstants.PendingImportsSubdirectoryName)).FullName;
+            await File.WriteAllTextAsync(Path.Combine(pendingDir, "overflow.json"), fallback.Json, deadline.Token);
+            release.SetResult();
+            Assert.Equal(1, await server.DrainPendingQueueDirectoriesAsync([pendingDir], deadline.Token));
+            Assert.Equal(new[] { "hold" }.Concat(Enumerable.Range(0, 64).Select(i => $"item-{i}")).Append("overflow"), actions);
+        }
+        finally { release.TrySetResult(); }
     }
 
     [Fact]

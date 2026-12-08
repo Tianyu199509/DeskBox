@@ -8,20 +8,8 @@ namespace DeskBox.Platform;
 
 public static partial class Win32Helper
 {
-    public static bool IsExclusiveFullscreenOrPresentationActive()
-    {
-        try
-        {
-            return SHQueryUserNotificationState(out int state) == 0 &&
-                   state is QueryUserNotificationStateRunningD3dFullScreen or
-                       QueryUserNotificationStatePresentationMode;
-        }
-        catch (Exception ex) when (
-            ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return false;
-        }
-    }
+    public static bool IsExclusiveFullscreenOrPresentationActive() =>
+        GetFullscreenActivity() == ShellFullscreenActivity.ExclusiveOrPresentation;
 
     internal static string ResolveEffectiveOpenTargetAndDirectory(
         string path,
