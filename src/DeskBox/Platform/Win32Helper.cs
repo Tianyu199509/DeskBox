@@ -10,13 +10,6 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DeskBox.Platform;
 
-internal enum ShellFullscreenActivity
-{
-    None,
-    Busy,
-    ExclusiveOrPresentation
-}
-
 internal enum ShellLaunchOutcome
 {
     Launched,
@@ -55,14 +48,6 @@ public static partial class Win32Helper
             return ShellFullscreenActivity.None;
         }
     }
-
-    internal static ShellFullscreenActivity ClassifyFullscreenActivity(int state) => state switch
-    {
-        QueryUserNotificationStateBusy => ShellFullscreenActivity.Busy,
-        QueryUserNotificationStateRunningD3dFullScreen or QueryUserNotificationStatePresentationMode =>
-            ShellFullscreenActivity.ExclusiveOrPresentation,
-        _ => ShellFullscreenActivity.None
-    };
 
     private const uint FileShareRead = 0x00000001;
     private const uint FileShareWrite = 0x00000002;
