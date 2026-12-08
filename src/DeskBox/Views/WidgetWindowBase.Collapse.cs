@@ -119,6 +119,7 @@ public abstract partial class WidgetWindowBase
     private int _collapseAnimationDurationMs;
     private bool _collapseAnimationRedirectedMidFlight;
     private long _collapseAnimationGeneration;
+    private bool _awaitingLayerRestoreIdle;
     private long _compactLayerRestoreGeneration;
     private long _expandedWidgetLayerLeaseGeneration;
 
@@ -3414,26 +3415,6 @@ public abstract partial class WidgetWindowBase
             Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
     }
 
-    private SizeInt32 ResolveExpandedPhysicalSize(RectInt32 workArea)
-    {
-        if (Config.BoundsCoordinateVersion < WidgetConfig.CurrentBoundsCoordinateVersion)
-        {
-            RectInt32 legacy = WidgetPositioningService.ResolveBoundsForCurrentTopology(Config);
-            return new SizeInt32(legacy.Width, legacy.Height);
-        }
-
-        double scale = WidgetPositioningService.GetDpiScale(workArea);
-        double logicalWidth = double.IsFinite(Config.Width)
-            ? Math.Max(SettingsService.MinWidgetWidth, Config.Width)
-            : SettingsService.DefaultWidgetWidth;
-        double logicalHeight = double.IsFinite(Config.Height)
-            ? Math.Max(SettingsService.MinWidgetHeight, Config.Height)
-            : SettingsService.DefaultWidgetHeight;
-        return new SizeInt32(
-            WidgetPositioningService.ToPhysicalPixels(logicalWidth, scale),
-            WidgetPositioningService.ToPhysicalPixels(logicalHeight, scale));
-    }
-
     private IReadOnlyList<WidgetCompactExpansionAnchor> ResolveCompactExpansionAnchorOrder(
         RectInt32 compactBounds,
         RectInt32 workArea)
@@ -3650,9 +3631,14 @@ public abstract partial class WidgetWindowBase
             WidgetCompactTransitionReason.Interaction)
     {
         if (!_collapseInitialized || IsClosing ||
-            (collapsed && !allowDuringInteraction &&
-                (_isBoundsInteractionActive || _compactInteractionDepth > 0 || HasBlockingFlyoutOpen())))
+            !WidgetCompactInteractionPolicy.CanChangeCollapsedState(
+                collapsed,
+                allowDuringInteraction,
+                _isBoundsInteractionActive,
+                _compactInteractionDepth,
+                HasBlockingFlyoutOpen()))
         {
+            DropExpandRequestBlockedByBoundsInteraction(collapsed, allowDuringInteraction);
             return;
         }
 
@@ -3956,6 +3942,7 @@ public abstract partial class WidgetWindowBase
 
     private RectInt32 ResolvePersistedExpandedHostBounds()
     {
+        EnsureHealthyExpandedHeight();
         RectInt32 persistedContentBounds =
             WidgetPositioningService.ResolveBoundsForCurrentTopology(Config);
         return ExpandContentBoundsToHost(persistedContentBounds);
@@ -4147,6 +4134,12 @@ public abstract partial class WidgetWindowBase
         bool isInstantTransition =
             durationMs <= 0 ||
             BoundsEqual(from, to) ||
+            // Same size, other position: nothing relayouts in XAML, so
+            // CompositionTarget.Rendering never ticks on Win11 and the move
+            // froze until the stall watchdog pumped it. Win10's timer clock
+            // paces a pure move by itself, so it stays animated there.
+            (from.Width == to.Width && from.Height == to.Height &&
+                WindowsCompatibilityService.IsWindows11OrLater) ||
             !WidgetCompactAnimationCoordinator.HasBoundsTransitionCapacity;
         bool effectiveDeferContentHydration =
             !collapsed && deferContentHydration && !isInstantTransition;
@@ -4247,7 +4240,7 @@ public abstract partial class WidgetWindowBase
         long perfPostClockStart = Stopwatch.GetTimestamp();
         _collapseAnimationFrameRegistration?.Dispose();
         _collapseAnimationFrameRegistration =
-            WidgetCompactAnimationCoordinator.RegisterBoundsTransition(CollapseAnimationRendering, HWnd);
+            WidgetCompactAnimationCoordinator.RegisterBoundsTransition(CollapseAnimationRendering, HWnd, CompleteBoundsTransitionAfterTimeout);
         OnCompactBoundsTransitionActiveChanged(true);
         SimplifyBackdropForInteraction();
         ScheduleTimer(
@@ -4266,13 +4259,13 @@ public abstract partial class WidgetWindowBase
 
         bool collapsed = _targetCollapsed;
         long generation = _collapseAnimationGeneration;
-        bool holdTransitionForDeferredHydration =
-            !collapsed && _deferExpandedContentHydrationForActiveTransition;
         App.Log($"[Compact] Bounds transition watchdog recovered generation={generation}");
+        // No tick ever arrived, so nothing can finish the transition on its own
+        // and the collapsed chrome would stay non-hit-testable.
         StopCollapseAnimation(
-            cancelShellTransition: false,
+            cancelShellTransition: true,
             completeMetrics: false,
-            keepBoundsTransitionActive: holdTransitionForDeferredHydration);
+            keepBoundsTransitionActive: false);
         CommitCollapseAnimationBounds(
             _collapseAnimationTo,
             Stopwatch.GetTimestamp(),
@@ -4402,7 +4395,20 @@ public abstract partial class WidgetWindowBase
         DetachCompactPerfLayoutHooks();
         CompleteCompactAnimationMetrics(outcome, deferPerfLog: true);
         long completeStart = Stopwatch.GetTimestamp();
-        CompleteBoundsTransition(collapsed, generation);
+        try
+        {
+            CompleteBoundsTransition(collapsed, generation);
+        }
+        catch (Exception ex)
+        {
+            // The frame registration and watchdog are already gone, so a throw
+            // here strands the shell mid-transition with non-hit-testable chrome.
+            App.Log($"[Compact] Bounds transition completion failed generation={generation} outcome={outcome}: {ex}");
+            _isShellTransitionActive = false;
+            WidgetShellControl.CancelCompactTransition();
+            ResumeLayerRestoreWhenIdle();
+        }
+
         double completeMs = Stopwatch.GetElapsedTime(completeStart).TotalMilliseconds;
         if (_pendingCompactPerfLine is { } perfLine)
         {
@@ -4656,7 +4662,9 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
-        if (IsCompactBoundsStateActive)
+        // Follows the state the gesture started in, not the live one: a capsule
+        // resize stays a capsule resize even if the state flipped mid-gesture.
+        if (IsCompactBoundsStateActive || _resizeStartedInCompactBoundsState)
         {
             bool hadArrangementSizeConstraint =
                 _compactArrangementSizeOverride is not null;
@@ -4699,6 +4707,7 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
+        bounds = ClampExpandedBoundsAboveCapsuleFloor(bounds);
         if (UsesCompactExpansionGeometry())
         {
             // A completed manual resize is the source of truth: never re-anchor
@@ -5029,6 +5038,7 @@ public abstract partial class WidgetWindowBase
 
     protected RectInt32 ResolveWidgetBoundsForCurrentState(out bool placementFellBack)
     {
+        EnsureHealthyExpandedHeight();
         RectInt32 contentBounds =
             WidgetPositioningService.ResolveBoundsForCurrentTopology(
                 Config,
@@ -5319,6 +5329,7 @@ public abstract partial class WidgetWindowBase
             _isShellTransitionActive = false;
         }
         _collapseAnimationAnchor = null;
+        ResumeLayerRestoreWhenIdle();
     }
 
     private void CompleteCompactAnimationMetrics(string outcome = "cancelled", bool deferPerfLog = false)
@@ -5552,72 +5563,6 @@ public abstract partial class WidgetWindowBase
         }
 
         return true;
-    }
-
-    private void ScheduleExpandedLayerRestoreAfterFrameCommit(long generation)
-    {
-        CancelDeferredExpandedLayerRestore();
-        if (!_isRaisedForExpandedState)
-        {
-            return;
-        }
-
-        _compactLayerRestoreGeneration = generation;
-        _compactLayerRestoreCommittedFrames = 0;
-        _compactLayerRestoreFrameRegistration =
-            WidgetCompactAnimationCoordinator.Register(() =>
-            {
-                _compactLayerRestoreCommittedFrames++;
-                TryCompleteDeferredExpandedLayerRestore(deadlineElapsed: false);
-            }, HWnd);
-        ScheduleTimer(
-            ref _compactLayerRestoreFallbackTimer,
-            CompactLayerRestoreFallbackMs,
-            () => TryCompleteDeferredExpandedLayerRestore(deadlineElapsed: true));
-    }
-
-    private void TryCompleteDeferredExpandedLayerRestore(bool deadlineElapsed)
-    {
-        bool anyTransitionActive =
-            _isCollapseAnimationRendering ||
-            _isShellTransitionActive ||
-            WidgetCompactAnimationCoordinator.ActiveBoundsTransitionCount > 0;
-        WidgetCompactLayerRestoreDecision decision =
-            WidgetCompactLayerRestorePolicy.Decide(
-                IsClosing,
-                _collapseInitialized,
-                _targetCollapsed,
-                anyTransitionActive,
-                _collapseAnimationGeneration,
-                _compactLayerRestoreGeneration,
-                _compactLayerRestoreCommittedFrames,
-                deadlineElapsed);
-        if (decision == WidgetCompactLayerRestoreDecision.WaitForFrameCommit)
-        {
-            if (deadlineElapsed && anyTransitionActive)
-            {
-                ScheduleTimer(
-                    ref _compactLayerRestoreFallbackTimer,
-                    CompactLayerRestoreFallbackMs,
-                    () => TryCompleteDeferredExpandedLayerRestore(deadlineElapsed: true));
-            }
-            return;
-        }
-
-        CancelDeferredExpandedLayerRestore();
-        if (decision == WidgetCompactLayerRestoreDecision.Restore)
-        {
-            RestoreLayerAfterExpandedState();
-        }
-    }
-
-    private void CancelDeferredExpandedLayerRestore()
-    {
-        _compactLayerRestoreGeneration = 0;
-        _compactLayerRestoreCommittedFrames = 0;
-        _compactLayerRestoreFrameRegistration?.Dispose();
-        _compactLayerRestoreFrameRegistration = null;
-        CancelTimer(ref _compactLayerRestoreFallbackTimer);
     }
 
     private void RestoreLayerAfterExpandedState()

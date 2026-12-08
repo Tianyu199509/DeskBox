@@ -102,7 +102,7 @@ internal static class AppLifecycleRecoverySignalClassifier
                 : "session-reconnect";
         }
 
-        if (message is WmDisplayChange or WmDpiChanged)
+        if (message is WmDisplayChange or WmDpiChanged or Win32Helper.WmDwmCompositionChanged)
         {
             return "display-message";
         }

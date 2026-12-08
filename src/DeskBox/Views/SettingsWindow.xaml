@@ -3710,6 +3710,20 @@
 
                                 <toolkit:SettingsCard
                                     HorizontalContentAlignment="Right"
+                                    Visibility="{Binding IsCapsuleModeActive, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                    svc:Localized.DescriptionKey="Settings.Capsule.KeepWarm.Description"
+                                    svc:Localized.HeaderKey="Settings.Capsule.KeepWarm.Title"
+                                    svc:InfoTip.TitleKey="Settings.Performance.KeepCapsuleContentWarm.InfoTip.Title"
+                                    svc:InfoTip.BodyKey="Settings.Performance.KeepCapsuleContentWarm.InfoTip.Description">
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Capsule.KeepWarm.Title"
+                                        MinWidth="0"
+                                        OffContent=""
+                                        OnContent=""
+                                        IsOn="{Binding KeepCapsuleContentWarm, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
                                     svc:Localized.DescriptionKey="Settings.Performance.CacheBudget.Description"
                                     svc:Localized.HeaderKey="Settings.Performance.CacheBudget.Title">
                                     <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.CacheBudget.Title"

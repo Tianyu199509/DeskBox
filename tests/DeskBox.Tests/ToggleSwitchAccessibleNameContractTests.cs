@@ -16,16 +16,16 @@ public sealed class ToggleSwitchAccessibleNameContractTests
 {
     public static TheoryData<string, int> ToggleSwitchHostFiles => new()
     {
-        { "src/DeskBox/Views/SettingsWindow.xaml", 37 },
+        { "src/DeskBox/Views/SettingsWindow.xaml", 38 },
         { "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml", 15 },
         { "src/DeskBox/Views/SettingsSections/GlanceWidgetSettingsSection.xaml", 7 },
         { "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 2 },
         { "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 13 },
         { "src/DeskBox/Views/SettingsSections/DesktopOrganizationSettingsSection.xaml", 3 },
-        { "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 2 },
-        { "src/DeskBox/Views/SettingsSections/ClipboardSettingsSection.xaml", 7 },
+        { "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 1 },
+        { "src/DeskBox/Views/SettingsSections/ClipboardSettingsSection.xaml", 8 },
         { "src/DeskBox/Controls/WidgetContents/TodoWidgetContent.xaml", 1 },
-        { "src/DeskBox/Views/OnboardingWindow.xaml", 8 },
+        { "src/DeskBox/Views/OnboardingWindow.xaml", 9 },
     };
 
     [Theory]

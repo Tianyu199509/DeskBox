@@ -322,7 +322,8 @@ public sealed class WidgetCompactPerformancePolicyTests
         // Window corner DWM attribute is cached per HWND, and post-collapse layer
         // restore defers while any sibling bounds transition is active.
         Assert.Contains("_lastAppliedWindowCornerPreference == cornerPreference", bounds, StringComparison.Ordinal);
-        Assert.Contains("WidgetCompactAnimationCoordinator.ActiveBoundsTransitionCount > 0", collapse, StringComparison.Ordinal);
+        string layerRestore = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/WidgetWindowBase.ExpandedLayerRestore.cs"));
+        Assert.Contains("WidgetCompactAnimationCoordinator.ActiveBoundsTransitionCount > 0", layerRestore, StringComparison.Ordinal);
     }
 
     private static WidgetCompactLayerRestoreDecision DecideLayerRestore(

@@ -13,6 +13,7 @@ public partial class App
             IsInProcessDeskBoxWindow);
         _monitorOcclusionTracker.OccludedMonitorsChanged += OnOccludedMonitorsChanged;
         _monitorOcclusionTracker.ForegroundWindowChanged += OnDesktopForegroundWindowChanged;
+        _monitorOcclusionTracker.DesktopLayerEventsSettled += OnDesktopWindowEventsSettled;
         _monitorOcclusionTracker.Start();
         if (WidgetManager is { } manager)
         {
@@ -27,6 +28,16 @@ public partial class App
         }
     }
 
+    private void StopMonitorOcclusionAndCompositorHooks()
+    {
+        if (_monitorOcclusionTracker is null) return;
+        _monitorOcclusionTracker.OccludedMonitorsChanged -= OnOccludedMonitorsChanged;
+        _monitorOcclusionTracker.ForegroundWindowChanged -= OnDesktopForegroundWindowChanged;
+        _monitorOcclusionTracker.DesktopLayerEventsSettled -= OnDesktopWindowEventsSettled;
+        _monitorOcclusionTracker.Dispose();
+        _monitorOcclusionTracker = null;
+    }
+
     private void OnDesktopForegroundWindowChanged()
     {
         if (IsShuttingDown)
@@ -34,7 +45,13 @@ public partial class App
             return;
         }
 
+        WidgetManager?.ObserveShowDesktopLayer("foreground");
         WidgetManager?.RefreshCompositorPressureSnapshot();
+    }
+
+    private void OnDesktopWindowEventsSettled()
+    {
+        if (!IsShuttingDown) WidgetManager?.ObserveShowDesktopLayer("shell-settled");
     }
 
     private void NotifyCompositorAndMaterialCapabilitiesChanged()
@@ -47,15 +64,27 @@ public partial class App
             }
 
             WidgetManager?.RefreshCompositorPressureSnapshot();
-            MaterialCapabilityAdvisor.WarnIfMaterialDegraded(
-                SettingsService.Settings.WidgetShell.WidgetMaterialType,
-                (titleKey, bodyKey) => ShowSettingsNotification(
-                    titleKey,
-                    bodyKey,
-                    TrayBalloonIconKind.Warning,
-                    "AppearanceMaterialSettings"));
+            RefreshMaterialCapabilityAdvisory();
             NotifyMultiWindowAcrylicIfNeeded();
         });
+    }
+
+    private bool? _lastEnergySaverActive;
+
+    private void RefreshMaterialCapabilityAdvisory()
+    {
+        bool? active = MaterialCapabilityAdvisor.ReadEnergySaverActive();
+        var shell = SettingsService.Settings.WidgetShell;
+        if (MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref _lastEnergySaverActive, active) &&
+            Contracts.WidgetMaterialKinds.UsesGlassBackground(shell.WidgetMaterialType, shell.WidgetBackgroundMode))
+        {
+            _displayTopologyTransitionCoordinator?.RequestBackdropRecovery();
+            Log("[Material] Energy saver turned off; requested widget backdrop recovery.");
+        }
+        MaterialCapabilityAdvisor.WarnIfMaterialDegraded(
+            shell.WidgetMaterialType, shell.WidgetBackgroundMode, active,
+            (title, body) => ShowSettingsNotification(title, body, TrayBalloonIconKind.Warning,
+                active == true ? "Appearance" : "AppearanceMaterialSettings"));
     }
 
     private void NotifyMultiWindowAcrylicIfNeeded()

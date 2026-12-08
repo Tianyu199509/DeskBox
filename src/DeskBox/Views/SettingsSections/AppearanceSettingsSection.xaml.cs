@@ -69,6 +69,26 @@ public sealed partial class AppearanceSettingsSection : UserControl
     private void OpenSystemTransparencySettingsButton_Click(object sender, RoutedEventArgs e) =>
         OpenSystemTransparencyRequested?.Invoke(sender, e);
 
+    private async void OpenPowerSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!WindowsCompatibilityService.IsWindows11OrLater &&
+                await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:batterysaver")))
+            {
+                return;
+            }
+            if (!await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:powersleep")))
+            {
+                App.Log("[Settings] Windows power settings could not be opened.");
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Settings] Failed to open Windows power settings: {ex.Message}");
+        }
+    }
+
     private void AppearanceSlider_ManipulationStarted(object sender, ManipulationStartedRoutedEventArgs e) =>
         SliderDragStarted?.Invoke(this, EventArgs.Empty);
 

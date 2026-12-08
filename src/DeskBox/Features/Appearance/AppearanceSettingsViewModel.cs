@@ -425,6 +425,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(MaterialSummaryText));
             OnPropertyChanged(nameof(ShowOpacitySlider));
             OnPropertyChanged(nameof(ShowMaterialIntensitySlider));
+            OnPropertyChanged(nameof(ShowEnergySaverWarning));
             OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
         }
     }
@@ -472,6 +473,17 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     // of localized strings so RefreshLocalization can re-project the text
     // without a shell round-trip.
     private bool? _transparencyEffectsEnabled;
+    private bool? _energySaverActive;
+
+    public bool ShowEnergySaverWarning =>
+        _energySaverActive == true && WidgetMaterialKinds.UsesGlassBackground(MaterialType, WidgetBackgroundMode);
+
+    public void UpdateEnergySaverState(bool? active)
+    {
+        if (_energySaverActive == active) return;
+        _energySaverActive = active;
+        OnPropertyChanged(nameof(ShowEnergySaverWarning));
+    }
 
     public string SystemTransparencyStatusText =>
         LocalizeSystemEffectState(_transparencyEffectsEnabled);
@@ -672,6 +684,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(HasCurrentBackgroundImage));
             OnPropertyChanged(nameof(BackgroundImageDescriptionText));
             OnPropertyChanged(nameof(MaterialSummaryText));
+            OnPropertyChanged(nameof(ShowEnergySaverWarning));
             OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
             if (_isSyncingPresentation)
             {

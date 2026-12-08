@@ -17,6 +17,7 @@ public sealed partial class WidgetShell
             ReleaseTitleBarClickCollapseTimer();
             ReleaseCompactMarqueeDelayTimer();
             StopDeferredExpandedContentRevealAnimation();
+            DetachHostedContentEvents();
             GroupTitleSwitcher?.ReleaseVisualHandlers();
             StopCompactCompositionTransitionAnimations(force: true);
             GroupDropPreview?.Release();

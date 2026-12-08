@@ -4,6 +4,7 @@ using System.Text;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
+using DeskBox.Services.Display;
 
 namespace DeskBox.Services;
 
@@ -104,7 +105,8 @@ internal sealed class WidgetTopologyLayoutService
                 profile.Monitors,
                 plans,
                 IsFixedContentSurface(settings, member, group),
-                IsSizeLockedSurface(member, group));
+                IsSizeLockedSurface(member, group),
+                userAuthored: true);
         }
         else
         {
@@ -114,7 +116,8 @@ internal sealed class WidgetTopologyLayoutService
                 profile.Monitors,
                 plans,
                 IsFixedContentSurface(settings, member, null),
-                IsSizeLockedSurface(member, null));
+                IsSizeLockedSurface(member, null),
+                userAuthored: true);
         }
 
         return true;
@@ -126,9 +129,11 @@ internal sealed class WidgetTopologyLayoutService
         IReadOnlyList<WidgetTopologyMonitorProfile> monitors,
         IReadOnlyDictionary<DisplayPlanKey, ElasticDisplayPlan> plans,
         bool fixedContent,
-        bool sizeLocked)
+        bool sizeLocked,
+        bool userAuthored = false)
     {
         captured = PreserveAuthority(existing, captured);
+        captured.FrameReferences = WidgetFrameReferences.Clone(existing?.FrameReferences);
         if (existing?.Reference is { } reference && ProjectionMatches(existing, captured))
         {
             captured.Reference = reference.Clone();
@@ -136,6 +141,12 @@ internal sealed class WidgetTopologyLayoutService
         }
 
         WidgetTopologyMonitorProfile? monitor = ResolveRealizationMonitor(captured, monitors);
+        if (monitor is not null &&
+            TryCaptureFrameReference(existing, captured, monitor, userAuthored))
+        {
+            return captured;
+        }
+
         ElasticDisplayPlan? plan = null;
         if (monitor is not null)
         {
@@ -157,6 +168,57 @@ internal sealed class WidgetTopologyLayoutService
             fixedContent,
             sizeLocked);
         return captured;
+    }
+
+    /// <summary>
+    /// Records a capture as a per-resolution tuning instead of inverting it
+    /// into the authored reference when (a) the user edits the surface while
+    /// the display is NOT at the reference frame, or (b) this frame already
+    /// carries a tuning (keep it current). A capture at the reference frame
+    /// itself drops any stale tuning for that frame and updates the reference.
+    /// </summary>
+    private static bool TryCaptureFrameReference(
+        WidgetSurfaceLayoutProfile? existing,
+        WidgetSurfaceLayoutProfile captured,
+        WidgetTopologyMonitorProfile monitor,
+        bool userAuthored)
+    {
+        (double frameWidth, double frameHeight) = EffectiveWorkArea(monitor);
+        string frameKey = WidgetFrameReferences.FrameKey(frameWidth, frameHeight);
+        bool hasTuning = captured.FrameReferences?.ContainsKey(frameKey) == true;
+        bool offReferenceFrame =
+            existing?.Reference is { } authored &&
+            !WidgetFrameReferences.IsSameFrame(authored, frameWidth, frameHeight);
+        if (!offReferenceFrame)
+        {
+            if (hasTuning)
+            {
+                captured.FrameReferences!.Remove(frameKey);
+                if (captured.FrameReferences.Count == 0)
+                {
+                    captured.FrameReferences = null;
+                }
+            }
+
+            return false;
+        }
+
+        if (!hasTuning && !userAuthored)
+        {
+            return false;
+        }
+
+        if (DeriveReference(captured, monitor) is not { } tuned)
+        {
+            return false;
+        }
+
+        tuned.AuthoredAtUtc = DateTimeOffset.UtcNow;
+        captured.Reference = existing!.Reference!.Clone();
+        captured.FrameReferences ??= new Dictionary<string, WidgetSurfaceLayoutReference>(StringComparer.Ordinal);
+        captured.FrameReferences[frameKey] = tuned;
+        WidgetFrameReferences.Trim(captured.FrameReferences);
+        return true;
     }
 
     private static bool ProjectionMatches(
@@ -1576,7 +1638,11 @@ internal sealed class WidgetTopologyLayoutService
             UsableReference(entry, monitor) is { } reference &&
             plans.TryGetValue(PlanKey(monitor, reference.FrameWidth, reference.FrameHeight), out ElasticDisplayPlan? plan))
         {
-            realized.Reference = reference.Clone();
+            // A per-resolution tuning drives this realization only; the
+            // authored reference stays the source for every other frame.
+            realized.Reference = FrameTuningFor(entry, monitor) is null
+                ? reference.Clone()
+                : entry.Reference?.Clone();
             double maxGrow = sizeLocked
                 ? 1.0
                 : fixedContent
@@ -1751,6 +1817,22 @@ internal sealed class WidgetTopologyLayoutService
     private static WidgetSurfaceLayoutReference? UsableReference(
         WidgetSurfaceLayoutProfile entry,
         WidgetTopologyMonitorProfile monitor) =>
+        FrameTuningFor(entry, monitor) ?? UsableAuthoredReference(entry, monitor);
+
+    private static WidgetSurfaceLayoutReference? FrameTuningFor(
+        WidgetSurfaceLayoutProfile entry,
+        WidgetTopologyMonitorProfile monitor)
+    {
+        (double frameWidth, double frameHeight) = EffectiveWorkArea(monitor);
+        return WidgetFrameReferences.Resolve(entry, frameWidth, frameHeight) is { } tuned &&
+            IsCornerAnchor(tuned.PositionAnchor)
+                ? tuned
+                : null;
+    }
+
+    private static WidgetSurfaceLayoutReference? UsableAuthoredReference(
+        WidgetSurfaceLayoutProfile entry,
+        WidgetTopologyMonitorProfile monitor) =>
         entry.Reference is { } reference &&
         IsCornerAnchor(reference.PositionAnchor) &&
         double.IsFinite(reference.FrameWidth) && reference.FrameWidth > 0 &&
@@ -1908,9 +1990,13 @@ internal sealed class WidgetTopologyLayoutService
 
         (double targetEffectiveWidth, double targetEffectiveHeight) = EffectiveWorkArea(targetMonitor);
         var mapped = CloneLayout(source);
+        // Per-resolution tunings belong to the source monitor's frames; a
+        // surface mapped onto another topology starts from its authored
+        // reference only.
+        mapped.FrameReferences = null;
         if (sourceMonitor is not null)
         {
-            mapped.Reference = UsableReference(source, sourceMonitor)?.Clone();
+            mapped.Reference = UsableAuthoredReference(source, sourceMonitor)?.Clone();
         }
 
         mapped.BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion;
@@ -2580,7 +2666,8 @@ internal sealed class WidgetTopologyLayoutService
             Height = source.Height,
             CompactPlacement = CloneCompactPlacement(source.CompactPlacement),
             CompactWidth = source.CompactWidth,
-            Reference = source.Reference?.Clone()
+            Reference = source.Reference?.Clone(),
+            FrameReferences = WidgetFrameReferences.Clone(source.FrameReferences)
         };
 
     private static WidgetCompactPlacement? CloneCompactPlacement(WidgetCompactPlacement? source) =>

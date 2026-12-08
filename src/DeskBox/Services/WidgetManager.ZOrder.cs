@@ -23,6 +23,7 @@ public sealed partial class WidgetManager
     private bool _widgetsRaisedFromTray;
     private bool _isTogglingWidgetsDesktopLayer;
     private string _lastWidgetLayerMode;
+    private bool _lastKeepWidgetsVisibleOnShowDesktop;
     private DateTime _lastTrayLayerToggleUtc = DateTime.MinValue;
     private DateTime _suppressTrayLayerRestoreUntilUtc = DateTime.MinValue;
     private bool _hasDeskBoxForegroundSinceRaise;
@@ -74,6 +75,7 @@ public sealed partial class WidgetManager
     // to consume.
     private bool _lastMouseButtonsDown;
     private bool _outsideMousePressObserved;
+    private readonly RaisedCaptureOverlaySession _raisedCapture = new(Win32Helper.IsWindowInCurrentProcess);
     private bool _quickRevealDismissQueued;
     private QuickRevealOutsideInteractionState _quickRevealOutsideInteraction;
     private DispatcherQueueTimer? _dynamicBlankDesktopTimer;
@@ -407,6 +409,52 @@ public sealed partial class WidgetManager
             IntPtr.Zero,
             _expandedWidgetLayerLease.Generation);
         return false;
+    }
+
+    private void ApplyWidgetLayerModeIfChanged() => ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayers);
+
+    internal void ApplyWidgetLayerModeIfChanged(Action<string> refreshLayers)
+    {
+        string layerMode = SettingsService.NormalizeWidgetLayerModeSetting(_settingsService.Settings.WidgetShell.WidgetLayerMode);
+        bool keepVisibleOnShowDesktop = _settingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
+        bool showDesktopVisibilityChanged =
+            _lastKeepWidgetsVisibleOnShowDesktop != keepVisibleOnShowDesktop;
+        if (string.Equals(layerMode, _lastWidgetLayerMode, StringComparison.Ordinal))
+        {
+            if (!showDesktopVisibilityChanged)
+            {
+                return;
+            }
+
+            // The settings page asks for a layer refresh when the switch is
+            // clicked, but that request does not carry the value. The value
+            // arrives here with the committed settings, and comparing the layer
+            // mode alone returned before any window was touched, so a resting
+            // window only picked up the desktop owner on its next restore.
+            _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
+            App.Log($"[WidgetManager] Keep visible on show desktop changed -> {keepVisibleOnShowDesktop}");
+            refreshLayers("show-desktop-visibility-changed");
+            return;
+        }
+
+        string previousMode = _lastWidgetLayerMode;
+        _lastWidgetLayerMode = layerMode;
+        _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
+        WidgetLayerService.InvalidateDesktopIconViewCache();
+        App.Log($"[WidgetManager] Widget layer mode changed {previousMode}->{layerMode}");
+        if (string.Equals(layerMode, SettingsService.WidgetLayerModeQuickReveal, StringComparison.Ordinal))
+        {
+            _ = SetAllWidgetsVisibleAsync(false);
+            return;
+        }
+
+        if (string.Equals(previousMode, SettingsService.WidgetLayerModeQuickReveal, StringComparison.Ordinal))
+        {
+            _ = SetAllWidgetsVisibleAsync(true);
+            return;
+        }
+
+        refreshLayers("layer-mode-changed");
     }
 
     public void RestoreRaisedWidgetsToDesktopLayer()
@@ -1492,6 +1540,15 @@ public sealed partial class WidgetManager
         handles.AddRange(visibleWindows
             .Select(window => window.WindowHandle)
             .Where(handle => handle != activeWidgetHandle));
+        IntPtr foreground = Win32Helper.GetForegroundWindow();
+        ObserveRaisedCapture(foreground);
+        if (_raisedCapture.ConsumeReturn(foreground) &&
+            !WidgetLayerService.IsForeignWindowAboveRaisedPeers(handles, exemptShellDesktopWindows: true))
+        {
+            // Windows already restored focus to the intact group on Esc.
+            return true;
+        }
+
         bool applied =
             WidgetLayerService.ApplyRaisedGroupReassertOrder(handles, activeWidgetHandle);
         App.LogVerbose(
@@ -1501,7 +1558,10 @@ public sealed partial class WidgetManager
         return applied;
     }
 
-    private void TryRestoreRaisedWidgetsAfterInteraction(string reason, long generation)
+    private bool ObserveRaisedCapture(IntPtr foreground) =>
+        _raisedCapture.Hold(foreground, _foregroundAtRaiseTime, ref _hasDeskBoxForegroundSinceRaise);
+
+    private void TryRestoreRaisedWidgetsAfterInteraction(string reason, long generation, IntPtr foreground)
     {
         if (!_widgetsRaisedFromTray ||
             generation != _trayRaiseBatchGeneration ||
@@ -1522,7 +1582,6 @@ public sealed partial class WidgetManager
             return;
         }
 
-        IntPtr foreground = Win32Helper.GetForegroundWindow();
         if (foreground == IntPtr.Zero)
         {
             // Activation is mid-transition — for example an owned popover
@@ -1704,6 +1763,7 @@ public sealed partial class WidgetManager
             return;
         }
 
+        _raisedCapture.Reset();
         _hasDeskBoxForegroundSinceRaise =
             !preserveSourceForeground && IsForegroundDeskBoxWindow();
         _trayLayerRestoreTimer ??= App.UiDispatcherQueue.CreateTimer();
@@ -1721,6 +1781,7 @@ public sealed partial class WidgetManager
 
     private void StopTrayLayerRestoreMonitor()
     {
+        _raisedCapture.Reset();
         if (_trayLayerRestoreTimer is not null)
         {
             _trayLayerRestoreTimer.Stop();
@@ -1794,6 +1855,16 @@ public sealed partial class WidgetManager
             return;
         }
 
+        IntPtr foreground = Win32Helper.GetForegroundWindow();
+        if (ObserveRaisedCapture(foreground))
+        {
+            // Selecting or annotating the screenshot is not an outside click.
+            _lastMouseButtonsDown = isDown;
+            _outsideMousePressObserved = false;
+            _quickRevealOutsideInteraction = QuickRevealOutsideInteractionState.CreateInitial(isDown);
+            return;
+        }
+
         if (WidgetLayerService.UsesQuickRevealMode())
         {
             Win32Helper.POINT? cursor = TryGetCursorPosition();
@@ -1849,7 +1920,7 @@ public sealed partial class WidgetManager
                 _lastMouseButtonsDown = isDown;
                 TryRestoreRaisedWidgetsAfterInteraction(
                     "mouse-sampler",
-                    _trayRaiseBatchGeneration);
+                    _trayRaiseBatchGeneration, foreground);
                 return;
             }
         }
@@ -1871,14 +1942,16 @@ public sealed partial class WidgetManager
             return;
         }
 
+        IntPtr foreground = Win32Helper.GetForegroundWindow();
+        if (ObserveRaisedCapture(foreground)) return;
+
         if (ActiveDeskBoxDragRegistry.HasActiveDrag)
         {
-            IntPtr dragForeground = Win32Helper.GetForegroundWindow();
-            if (dragForeground != IntPtr.Zero &&
-                dragForeground != _foregroundAtRaiseTime &&
-                !IsDeskBoxForegroundWindow(dragForeground) &&
-                !IsTaskbarWindow(dragForeground) &&
-                !IsDesktopShellWindow(dragForeground))
+            if (foreground != IntPtr.Zero &&
+                foreground != _foregroundAtRaiseTime &&
+                !IsDeskBoxForegroundWindow(foreground) &&
+                !IsTaskbarWindow(foreground) &&
+                !IsDesktopShellWindow(foreground))
             {
                 // The user dragged a file out of a raised/QuickReveal widget and
                 // activated a normal target window (e.g. via Taskbar hover or
@@ -1905,7 +1978,7 @@ public sealed partial class WidgetManager
 
         TryRestoreRaisedWidgetsAfterInteraction(
             "restore-monitor",
-            _trayRaiseBatchGeneration);
+            _trayRaiseBatchGeneration, foreground);
     }
 
     private static bool IsPointerOverDeskBoxWindow(Win32Helper.POINT? cursor)
