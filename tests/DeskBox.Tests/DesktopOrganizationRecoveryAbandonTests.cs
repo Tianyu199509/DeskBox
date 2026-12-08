@@ -349,6 +349,7 @@ public sealed class DesktopOrganizationRecoveryAbandonTests : IDisposable
     public void ComputeRequiredSpaceByDrive_ExemptsSameVolumeMoves()
     {
         string root = Path.GetPathRoot(Path.GetFullPath(_root))!;
+        string otherRoot = string.Equals(root, @"D:\", StringComparison.OrdinalIgnoreCase) ? @"C:\" : @"D:\";
         var sameVolumePlan = new DesktopOrganizationPlan
         {
             Targets =
@@ -366,7 +367,7 @@ public sealed class DesktopOrganizationRecoveryAbandonTests : IDisposable
             [
                 new DesktopOrganizationTargetPlan
                 {
-                    TargetDirectoryPath = @"D:\DeskBoxStorage\Documents",
+                    TargetDirectoryPath = Path.Combine(otherRoot, "DeskBoxStorage", "Documents"),
                     Items =
                     [
                         Snapshot(Path.Combine(root, "Users", "user", "Desktop", "big.iso"), 100),
@@ -382,7 +383,7 @@ public sealed class DesktopOrganizationRecoveryAbandonTests : IDisposable
         IReadOnlyDictionary<string, long> crossVolume =
             DesktopOrganizationTransaction.ComputeRequiredSpaceByDrive(crossVolumePlan);
         KeyValuePair<string, long> requirement = Assert.Single(crossVolume);
-        Assert.Equal("D:\\", requirement.Key, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(otherRoot, requirement.Key, StringComparer.OrdinalIgnoreCase);
         Assert.Equal(150, requirement.Value);
     }
 
@@ -390,6 +391,7 @@ public sealed class DesktopOrganizationRecoveryAbandonTests : IDisposable
     public void ValidateAvailableSpace_ThrowsOnlyForCrossVolumeShortfall()
     {
         string root = Path.GetPathRoot(Path.GetFullPath(_root))!;
+        string otherRoot = string.Equals(root, @"D:\", StringComparison.OrdinalIgnoreCase) ? @"C:\" : @"D:\";
         var sameVolumePlan = new DesktopOrganizationPlan
         {
             Targets =
@@ -407,7 +409,7 @@ public sealed class DesktopOrganizationRecoveryAbandonTests : IDisposable
             [
                 new DesktopOrganizationTargetPlan
                 {
-                    TargetDirectoryPath = @"D:\DeskBoxStorage\Documents",
+                    TargetDirectoryPath = Path.Combine(otherRoot, "DeskBoxStorage", "Documents"),
                     Items = [Snapshot(Path.Combine(root, "Users", "user", "Desktop", "big.iso"), 100)]
                 }
             ]
@@ -418,7 +420,7 @@ public sealed class DesktopOrganizationRecoveryAbandonTests : IDisposable
         DesktopOrganizationInsufficientSpaceException exception = Assert.Throws<
             DesktopOrganizationInsufficientSpaceException>(
             () => DesktopOrganizationTransaction.ValidateAvailableSpace(crossVolumePlan, _ => 0));
-        Assert.Equal("D:\\", exception.DriveName, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(otherRoot, exception.DriveName, StringComparer.OrdinalIgnoreCase);
     }
 
     private async Task<DesktopOrganizationPlan> BuildPlanAsync(string desktop, string storage)
