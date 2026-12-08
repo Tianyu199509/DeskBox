@@ -19,8 +19,8 @@ public partial class SettingsViewModel
         : "Settings.About.Channel.Direct");
     public string OfficialWebsiteDisplayText => OfficialWebsiteUrl.Replace("https://", string.Empty).TrimEnd('/');
     public string OfficialWebsiteLink => OfficialWebsiteUrl;
-    public string MicrosoftStoreLink => MicrosoftStoreUrl;
-    public string MicrosoftStoreAppLink => MicrosoftStoreAppUrl;
+    public string MicrosoftStoreLink => SupportBadgeStoreLinks.Web;
+    public string MicrosoftStoreAppLink => SupportBadgeStoreLinks.App;
     public Visibility StoreSupportCardVisibility => IsDirectInstallerUpdateDelivery ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
