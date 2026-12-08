@@ -1573,6 +1573,7 @@ public static partial class CustomWidgetCapabilityRegistry
     private static Stream OpenEmbeddedRegistryStream()
     {
         Stream? embedded = typeof(CustomWidgetCapabilityRegistry).Assembly
+                        "  - For JSON files, use targetCollection with itemsPath (e.g. $.devices), optional fieldMap and stateMap. Empty arrays clear the list; invalid snapshots retain the last good data.\n" +
             .GetManifestResourceStream(EmbeddedRegistryResourceName);
         if (embedded is not null)
         {
