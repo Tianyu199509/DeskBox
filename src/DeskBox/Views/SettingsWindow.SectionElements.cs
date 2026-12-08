@@ -198,8 +198,6 @@ public sealed partial class SettingsWindow
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "UpdateActionsPanel")!;
     private global::Microsoft.UI.Xaml.Controls.Button OpenManualUpdateDownloadButton =>
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "OpenManualUpdateDownloadButton")!;
-    private global::Microsoft.UI.Xaml.Controls.Button StoreSupportButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "StoreSupportButton")!;
     private global::Microsoft.UI.Xaml.Controls.StackPanel? AboutOverviewPanel =>
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "AboutOverviewPanel");
     private global::Microsoft.UI.Xaml.Controls.StackPanel? AboutDiagnosticsSubPagePanel =>

@@ -457,24 +457,11 @@ public sealed partial class SettingsWindow
             return;
         }
 
-#if !DESKBOX_STORE
-        if (WechatSupportQrContainer.Child is Image wechatQrImage && wechatQrImage.Source is null)
-        {
-            wechatQrImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-                new Uri("ms-appx:///Assets/Support/support-wechat.png"));
-        }
-
-        if (AlipaySupportQrContainer.Child is Image alipayQrImage && alipayQrImage.Source is null)
-        {
-            alipayQrImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-                new Uri("ms-appx:///Assets/Support/support-alipay.png"));
-        }
-#endif
-
+        string culture = _localizationService.CurrentCultureName;
+        SupportStoreBadge.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
+            new Uri($"ms-appx:///Assets/Support/store-badge-{culture}.png"));
         SupportDeskBoxDialog.XamlRoot = SettingsRoot.XamlRoot;
         SupportDeskBoxDialog.RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(SettingsRoot);
-        SupportDeskBoxDialog.Title = _localizationService.T("Settings.About.StoreSupportTitle");
-        SupportDeskBoxDialog.CloseButtonText = _localizationService.T("Settings.Dialog.SupportClose");
         try
         {
             await SupportDeskBoxDialog.ShowAsync();
@@ -484,16 +471,39 @@ public sealed partial class SettingsWindow
         }
     }
 
-    private async void OpenMicrosoftStoreButton_Click(object sender, RoutedEventArgs e)
+    private void ShowSupportQr_Click(object sender, RoutedEventArgs e)
     {
-        await LaunchMicrosoftStoreAsync();
+#if !DESKBOX_STORE
+        if (sender is not Button anchor || ViewModel.StoreSupportCardVisibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        bool isWechat = anchor == WechatSupportOption;
+        SupportQrHeading.Text = _localizationService.T(isWechat
+            ? "Settings.Dialog.SupportScanWechat"
+            : "Settings.Dialog.SupportScanAlipay");
+        SupportQrImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(isWechat
+            ? "ms-appx:///Assets/Support/support-wechat.png"
+            : "ms-appx:///Assets/Support/support-alipay.png"));
+        SupportQrFlyout.ShowAt(anchor);
+#endif
     }
 
-    private async Task LaunchMicrosoftStoreAsync()
+    private void CloseSupportQr_Click(object sender, RoutedEventArgs e) => SupportQrFlyout.Hide();
+
+    private void CloseSupportDialog_Click(object sender, RoutedEventArgs e) => SupportDeskBoxDialog.Hide();
+
+    private async void OpenMicrosoftStoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        await LaunchMicrosoftStoreAsync(SettingsViewModel.SupportBadgeStoreLinks);
+    }
+
+    private async Task LaunchMicrosoftStoreAsync((string App, string Web) links)
     {
         try
         {
-            bool launched = await Launcher.LaunchUriAsync(new Uri(ViewModel.MicrosoftStoreAppLink));
+            bool launched = await Launcher.LaunchUriAsync(new Uri(links.App));
             if (launched)
             {
                 return;
@@ -504,7 +514,7 @@ public sealed partial class SettingsWindow
             App.Log($"[SettingsWindow] Failed to launch Microsoft Store app: {ex}");
         }
 
-        Services.ShellLaunchService.FireAndForgetOpenPath(ViewModel.MicrosoftStoreLink);
+        Services.ShellLaunchService.FireAndForgetOpenPath(links.Web);
     }
 
     private async void OneClickUpdateButton_Click(object sender, RoutedEventArgs e)
@@ -914,7 +924,7 @@ public sealed partial class SettingsWindow
         }
         else if (choice == ContentDialogResult.Secondary && spec.OfferMicrosoftStoreSecondaryAction)
         {
-            await LaunchMicrosoftStoreAsync();
+            await LaunchMicrosoftStoreAsync(SettingsViewModel.UpdatePolicyStoreLinks);
         }
     }
 
