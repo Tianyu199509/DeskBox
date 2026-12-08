@@ -314,6 +314,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                     writer.WriteString("appVersion", CustomWidgetAgentConnectorService.GetAppVersionString());
                     writer.WriteNumber("schemaVersion", 1);
                     writer.WriteString("widgetsRoot", CustomWidgetDataStore.GetWidgetsRootDirectory());
+                    writer.WriteNumber("mcpContractVersion", McpContractVersion);
                     writer.WriteNumber("toolsCount", DeskBoxAgentCliEntry.GetMcpToolSummaries().Count);
                     writer.WriteNumber("skillVersion", CustomWidgetRemotePromptService.Shared.GetEffectivePromptPack().PromptVersion);
                     if ((_lastConnectedMcpClient ?? s_lastConnectedMcpClient) is { } client)
@@ -335,6 +336,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 "upsert" => await HandleUpsertAsync(root, trustedHostUiInitiated),
                 "stage_list" => HandleStageList(),
                 "stage_get" => HandleStageGet(root),
+                "stage_context" => await HandleStageContextAsync(root),
+                "restage" => await HandleUpsertAsync(root, trustedHostUiInitiated, restage: true),
                 "stage_commit" => await HandleStageCommitAsync(root, trustedHostUiInitiated),
                 "stage_discard" => HandleStageDiscard(root),
                 "push_data" => await HandlePushDataAsync(root),
@@ -442,6 +445,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
+    internal const int McpContractVersion = 2;
+
     internal static void WriteCommonStudioContextHeader(
         Utf8JsonWriter writer,
         bool hostOnline,
@@ -453,6 +458,9 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             ? activeCulture!
             : LocalizationService.ResolvePersistedOrAmbientCultureName();
         writer.WriteBoolean("hostOnline", hostOnline);
+        writer.WriteNumber("mcpContractVersion", McpContractVersion);
+        if (hostOnline) writer.WriteString("hostVersion", CustomWidgetAgentConnectorService.GetAppVersionString());
+        else writer.WriteNull("hostVersion");
         writer.WriteString("appVersion", CustomWidgetAgentConnectorService.GetAppVersionString());
         writer.WriteNumber("schemaVersion", 1);
         writer.WriteString("activeUiCulture", resolvedCulture);
@@ -979,6 +987,68 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
+    private static string? ReadOptionalString(JsonElement obj, string key) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
+
+    private async Task<JsonElement> ReadPreviewContextAsync(bool includeManifest)
+    {
+        if (_studioContextProvider is null) return default;
+        using var doc = JsonDocument.Parse(await _studioContextProvider(includeManifest));
+        var root = doc.RootElement;
+        if (root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False)
+            throw new InvalidOperationException("Workshop context unavailable.");
+        return (root.TryGetProperty("result", out var result) ? result : root).Clone();
+    }
+
+    private async Task<string> HandleStageContextAsync(JsonElement root)
+    {
+        bool contents = !root.TryGetProperty("includeManifest", out var inc) || inc.ValueKind != JsonValueKind.False;
+        if (!CustomWidgetAgentStageStore.TryReadBundle(ReadStageId(root), out var stage, out string error, includeContents: contents) || stage is null)
+            return BuildErrorJson($"Stage unavailable: {error} Read pendingStages again.");
+        var context = await ReadPreviewContextAsync(contents);
+        bool open = context.ValueKind == JsonValueKind.Object && context.TryGetProperty("isOpen", out var visible) && visible.ValueKind == JsonValueKind.True;
+        bool active = open && string.Equals(ReadOptionalString(context, "pendingPreviewStageId"), stage.StageId, StringComparison.OrdinalIgnoreCase);
+        return BuildSuccessJson(w =>
+        {
+            w.WriteString("stageId", stage.StageId);
+            w.WriteString("widgetId", stage.WidgetId);
+            if (active) w.WriteString("revision", ReadOptionalString(context, "revision"));
+            w.WritePropertyName("previewReview");
+            if (active && context.TryGetProperty("previewReview", out var receipt))
+                receipt.WriteTo(w);
+            else
+            {
+                w.WriteStartObject();
+                w.WriteString("status", !open ? "workshopClosed" : !active ? "notInPreview" :
+                    ReadOptionalString(context, "revision") != ReadOptionalString(context, "stageRevision") ? "previewChanged" : "unmeasured");
+                w.WriteEndObject();
+            }
+            w.WriteString("contentSource", active ? "workshopPreview" : "pendingStage");
+            if (contents && active)
+            {
+                foreach (string key in new[] { "manifestJson", "logicJs", "locales" })
+                    if (context.TryGetProperty(key, out var artifact))
+                    {
+                        w.WritePropertyName(key);
+                        artifact.WriteTo(w);
+                    }
+            }
+            else if (contents)
+            {
+                w.WriteString("manifestJson", stage.ManifestJson);
+                if (stage.HasLogicJs) w.WriteString("logicJs", stage.LogicJs);
+                if (stage.HasLocales && stage.LocalesJson is null) w.WriteNull("locales");
+                if (stage.HasLocales && stage.LocalesJson is not null)
+                {
+                    using var catalog = JsonDocument.Parse(stage.LocalesJson);
+                    w.WritePropertyName("locales");
+                    catalog.RootElement.WriteTo(w);
+                }
+            }
+        });
+    }
+
     private string HandleStageGet(JsonElement root)
     {
         string? culture = _widgetManagerProvider()?.ActiveCultureName;
@@ -1051,7 +1121,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
-    private async Task<string> HandleUpsertAsync(JsonElement root, bool trustedHostUiInitiated = false)
+    private async Task<string> HandleUpsertAsync(JsonElement root, bool trustedHostUiInitiated = false, bool restage = false)
     {
         WidgetManager? manager = _widgetManagerProvider();
         if (manager is null)
@@ -1081,7 +1151,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             ? stageEl.GetString()
             : null;
 
-        if (!commit && string.IsNullOrWhiteSpace(widgetId) &&
+        if (!restage && !commit && string.IsNullOrWhiteSpace(widgetId) &&
             manager.ResolveStudioAgentUpsertTargetWidgetId?.Invoke() is { Length: > 0 } studioWaitingTargetId &&
             manager.ResolveCustomWidgetConfig(studioWaitingTargetId, allowTemplateMetadataFallback: false) is { } waitingCfg)
         {
@@ -1102,7 +1172,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                                 locEl.ValueKind is JsonValueKind.Object or JsonValueKind.String or JsonValueKind.Null;
         // 暂存需要保存原始 locales 文本，提交时才能无损还原。
         string? callerLocalesRaw = hasCallerLocales && locEl.ValueKind is not JsonValueKind.Null
-            ? locEl.GetRawText()
+            ? (locEl.ValueKind == JsonValueKind.String ? locEl.GetString() : locEl.GetRawText())
             : null;
 
         bool updateLogicJs = hasCallerLogicJs;
@@ -1129,6 +1199,45 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             root.TryGetProperty("removeElements", out _) ||
             root.TryGetProperty("patchRoot", out _) ||
             root.TryGetProperty("removeRootKeys", out _);
+
+        if (!restage && (root.TryGetProperty("baseStageId", out _) || root.TryGetProperty("baseRevision", out _)))
+            return BuildErrorJson("Use the restage operation for conditional draft edits.");
+        string? baseStageId = null;
+        string? checkedRevision = null;
+        if (restage)
+        {
+            baseStageId = ReadOptionalString(root, "baseStageId");
+            if (commit || stageId is not null || string.IsNullOrWhiteSpace(baseStageId))
+                return BuildErrorJson("Restaging requires baseStageId and cannot commit.");
+            if (!CustomWidgetAgentStageStore.TryReadBundle(baseStageId, out var parent, out string error, activeCulture) || parent is null)
+                return BuildErrorJson($"Stage conflict: {error} Read pendingStages again.");
+            if (widgetId is not null && !string.Equals(widgetId, parent.WidgetId, StringComparison.OrdinalIgnoreCase))
+                return BuildErrorJson("widgetId does not match baseStageId.");
+            widgetId = parent.WidgetId;
+            string? requestedRevision = ReadOptionalString(root, "baseRevision");
+            var context = await ReadPreviewContextAsync(includeManifest: requestedRevision is not null);
+            bool active = string.Equals(ReadOptionalString(context, "pendingPreviewStageId"), baseStageId, StringComparison.OrdinalIgnoreCase);
+            checkedRevision = active ? ReadOptionalString(context, "revision") : null;
+            if ((active && string.IsNullOrEmpty(checkedRevision)) ||
+                (requestedRevision is not null && (!active || requestedRevision != checkedRevision)) ||
+                (active && requestedRevision is null && checkedRevision != ReadOptionalString(context, "stageRevision")))
+                return BuildErrorJson($"Preview changed (current revision: {checkedRevision ?? "unavailable"}). Read get_studio_context and retry with its revision.");
+            bool usePreview = active && requestedRevision is not null;
+            if (!hasCallerManifest) manifestJson = usePreview ? ReadOptionalString(context, "manifestJson") ?? "" : parent.ManifestJson;
+            if (string.IsNullOrWhiteSpace(manifestJson)) return BuildErrorJson("Draft contents unavailable. Refresh Studio context.");
+            if (!hasCallerLogicJs)
+            {
+                updateLogicJs = usePreview || parent.HasLogicJs;
+                logicJs = usePreview ? ReadOptionalString(context, "logicJs") : parent.LogicJs;
+            }
+            if (!hasCallerLocales)
+            {
+                updateLocales = usePreview || parent.HasLocales;
+                localesRaw = usePreview ? (context.TryGetProperty("locales", out var catalog) ? catalog.GetRawText() : null) : parent.LocalesJson;
+                locales = string.IsNullOrWhiteSpace(localesRaw) ? null : CustomWidgetLocaleCatalog.ParseCatalogJson(localesRaw);
+            }
+            if (!hasCallerResize) resizeToDefault = parent.ResizeToDefault;
+        }
 
         AgentStageBundle? stagedPreview = null;
         if (commit && !string.IsNullOrWhiteSpace(stageId))
@@ -1249,6 +1358,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         WidgetConfig? existingTarget = !string.IsNullOrWhiteSpace(widgetId)
             ? manager.ResolveCustomWidgetConfig(widgetId, allowTemplateMetadataFallback: false)
             : null;
+        if (restage && widgetId is not null && existingTarget is null) return BuildErrorJson("The original widget no longer exists.");
         if (existingTarget is not null)
         {
             widgetId = existingTarget.Id;
@@ -1369,6 +1479,14 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 origin: preserveCommunityStageOrigin ? CustomWidgetOriginKinds.Community : CustomWidgetOriginKinds.Agent,
                 isCustomized: true);
 
+            if (baseStageId is not null)
+            {
+                var current = await ReadPreviewContextAsync(includeManifest: false);
+                bool active = string.Equals(ReadOptionalString(current, "pendingPreviewStageId"), baseStageId, StringComparison.OrdinalIgnoreCase);
+                string? currentRevision = active ? ReadOptionalString(current, "revision") : null;
+                if (checkedRevision != currentRevision)
+                    return BuildErrorJson($"Preview changed (current revision: {currentRevision ?? "unavailable"}). Refresh Studio context.");
+            }
             string newStageId = CustomWidgetAgentStageStore.Stage(new AgentStageRequest(
                 widgetId,
                 manifestToStage,
@@ -1377,7 +1495,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 localesRaw,
                 updateLocales,
                 resizeToDefault,
-                RawCallerManifestJson: callerManifestJson));
+                RawCallerManifestJson: callerManifestJson), baseStageId);
             return BuildSuccessJson(writer =>
             {
                 writer.WriteBoolean("staged", true);
@@ -1396,7 +1514,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 else
                 {
                     writer.WriteString("next",
-                        "Validated and staged in DeskBox Workshop (desktop unchanged). Share this stageId with the user; after explicit user confirmation, call deskbox_upsert_widget again with commit=true and the same stageId (manifestJson is optional on commit).");
+                        "Compiled and staged (desktop unchanged). Read previewReview with get_studio_context(stageId, includeManifest:false) for measured findings. Use baseStageId to refine; after explicit user confirmation, call deskbox_upsert_widget again with commit=true and the same stageId (manifestJson is optional on commit).");
                 }
                 WriteCompilerWarningsArray(writer, compiled);
             });

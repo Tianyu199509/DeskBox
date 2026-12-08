@@ -1027,7 +1027,19 @@ public static partial class CustomWidgetCapabilityRegistry
             string? briefMarkdown = null,
             IEnumerable<string>? pinnedCapabilityIds = null,
             int maxAutoCaps = DefaultAutoSelectedCap,
-            int compositionQuota = 2)
+            int compositionQuota = 2) =>
+        SelectCapabilitiesForTurn(currentManifestJson, userPrompt, briefMarkdown, pinnedCapabilityIds,
+            maxAutoCaps, compositionQuota, compactRecording: false);
+
+    internal static (IReadOnlyList<CustomWidgetCapabilitySpec> PinnedSpecs, IReadOnlyList<CustomWidgetCapabilitySpec> AutoSpecs)
+        SelectCapabilitiesForTurn(
+            string? currentManifestJson,
+            string? userPrompt,
+            string? briefMarkdown,
+            IEnumerable<string>? pinnedCapabilityIds,
+            int maxAutoCaps,
+            int compositionQuota,
+            bool compactRecording)
     {
         var combinedPinIds = new List<string>();
         if (pinnedCapabilityIds is not null)
@@ -1076,7 +1088,9 @@ public static partial class CustomWidgetCapabilityRegistry
                 .Where(c => !excludedIds.Contains(c.Id))
                 .Select(c => (
                     Spec: c,
-                    Score: c.TriggerKeywords.Count(kw => combined.Contains(kw.ToLowerInvariant(), StringComparison.Ordinal)) * 3 +
+                    Score: c.TriggerKeywords.Count(kw =>
+                        !(compactRecording && c.Id == "micro-charts" && (kw is "打卡" or "habit")) &&
+                        combined.Contains(kw.ToLowerInvariant(), StringComparison.Ordinal)) * 3 +
                            c.TriggerSourceOrActionTypes.Count(a => combined.Contains(a.ToLowerInvariant(), StringComparison.Ordinal)) * 4))
                 .Where(x => x.Score > 0)
                 .OrderByDescending(x => x.Score)
@@ -1110,7 +1124,7 @@ public static partial class CustomWidgetCapabilityRegistry
         }
 
         // 3. Default starter contracts when creating from scratch with generic prompt and zero pins
-        if (pinnedExpanded.Count == 0 && autoCandidates.Count == 0)
+        if (!compactRecording && pinnedExpanded.Count == 0 && autoCandidates.Count == 0)
         {
             foreach (string fallbackId in new[] { "visual-containers", "rich-controls-and-shells" })
             {

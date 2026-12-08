@@ -90,6 +90,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
     private Button? _runtimeAnomalyDiagnoseButton;
     private CustomWidgetRuntimeTraceEntry? _latestUnacknowledgedRuntimeAnomaly;
     private Button? _sampleDataToggleButton;
+    private TextBlock? _previewSourceStatus;
     private Button? _settingsPreviewButton;
     private string? _activeStudioPopoverPreviewId;
     private DropDownButton? _popoverPreviewButton;
@@ -406,8 +407,25 @@ internal sealed partial class StudioStageViewportController : IDisposable
         }
     }
 
+    private void RefreshPreviewSourceStatus()
+    {
+        if (_previewSourceStatus is null)
+            return;
+
+        string? key = _previewVm?.PreviewNetworkSourceStatus switch
+        {
+            PreviewSourceStatus.Verified => "CustomWidget.Workshop.Source.Verified",
+            PreviewSourceStatus.NeedsSetup => "CustomWidget.Workshop.Source.NeedsSetup",
+            PreviewSourceStatus.Unverified => "CustomWidget.Workshop.Source.Unverified",
+            _ => null
+        };
+        _previewSourceStatus.Text = key is null ? string.Empty : _loc.T(key);
+        _previewSourceStatus.Visibility = key is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void RefreshSampleDataBadgeChrome()
     {
+        RefreshPreviewSourceStatus();
         if (_sampleDataToggleButton is null)
         {
             return;
@@ -699,6 +717,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
             return;
         }
         _session.SessionSettingOverrides[key] = value ?? string.Empty;
+        RefreshPreviewSourceStatus();
     }
 
     private void OnPreviewVmSecretChanged(string key, string value)
@@ -715,6 +734,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         {
             _session.SessionSecretOverrides[key] = value;
         }
+        RefreshPreviewSourceStatus();
     }
 
     internal void ReapplySessionSettingOverridesToPreviewVm()
@@ -2000,6 +2020,8 @@ internal sealed partial class StudioStageViewportController : IDisposable
         {
             if (!_shell.IsClosed && _session.Page == StudioPage.Preview)
             {
+                if (e.PropertyName == nameof(CustomWidgetViewModel.PreviewNetworkSourceStatus))
+                    RefreshPreviewSourceStatus();
                 _shell.PreviewTheme.RefreshCapsulePreviewCardContent();
             }
         });
@@ -2450,6 +2472,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _runtimeAnomalyDiagnoseButton = null;
         _latestUnacknowledgedRuntimeAnomaly = null;
         _resetPreviewStateButton = null;
+        _previewSourceStatus = null;
         _sampleDataToggleButton = null;
         _settingsPreviewButton = null;
         _popoverPreviewButton = null;
@@ -2522,6 +2545,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _stageAppearanceButton = null;
         _currentStageZoomPercent = null;
         _refreshStageZoomBadgeAction = null;
+        _previewSourceStatus = null;
         _sampleDataToggleButton = null;
         _shell.ChatPanel.PendingChatStickyScrollQueued = false;
         _shell.ChatPanel.ClearDirectStreamingRefs();

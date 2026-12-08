@@ -22,7 +22,9 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
     public const string StageThemeLight = "light";
     public const string StageThemeDark = "dark";
 
-    public static CustomWidgetStudioPreferencesStore Shared { get; } = new();
+    private static readonly Lazy<CustomWidgetStudioPreferencesStore> SharedInstance = new(() => new());
+    public static CustomWidgetStudioPreferencesStore Shared => SharedInstance.Value;
+    internal static bool IsSharedCreated => SharedInstance.IsValueCreated;
 
     private readonly object _gate = new();
     private readonly string _filePath;
@@ -45,7 +47,34 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
     private string _stageWidgetTheme = StageThemeAuto;
     private bool _sendOnEnter;
 
-    public event EventHandler? PreferencesChanged;
+    private EventHandler? _preferencesChanged;
+    public event EventHandler? PreferencesChanged
+    {
+        add
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _preferencesChanged += value;
+                if (_watcher is null && _preferencesChanged is not null) TryStartWatcher();
+            }
+        }
+        remove
+        {
+            lock (_gate)
+            {
+                _preferencesChanged -= value;
+                if (_preferencesChanged is null)
+                {
+                    _watcher?.Dispose();
+                    _watcher = null;
+                    _watcherDebounceCts?.Cancel();
+                    _watcherDebounceCts?.Dispose();
+                    _watcherDebounceCts = null;
+                }
+            }
+        }
+    }
 
     public CustomWidgetStudioPreferencesStore(string? customFilePath = null)
     {
@@ -53,7 +82,6 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
             ? Path.Combine(DeskBoxDataPathService.Current.DataDirectory, CustomWidgetDataStore.SubdirectoryName, "studio-prefs.json")
             : customFilePath;
         _watchedFileName = Path.GetFileName(_filePath);
-        TryStartWatcher();
     }
 
     internal string FilePath => _filePath;
@@ -465,7 +493,7 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
         CancellationTokenSource cts;
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || _watcher is null)
             {
                 return;
             }
@@ -497,7 +525,7 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
     {
         try
         {
-            PreferencesChanged?.Invoke(this, EventArgs.Empty);
+            _preferencesChanged?.Invoke(this, EventArgs.Empty);
         }
         catch
         {

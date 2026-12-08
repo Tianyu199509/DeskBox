@@ -454,6 +454,10 @@ public sealed class CustomWidgetStudioAiAndMcpTests
                 .GetString()!;
         }
 
+        Assert.InRange(Encoding.UTF8.GetByteCount(compactSpecText), 1, 2600);
+        Assert.Contains("Specification source: local MCP", compactSpecText);
+        Assert.Contains("Design options: compare in chat", compactSpecText);
+        Assert.Contains("baseStageId", compactSpecText);
         Assert.True(compactSpecText.Length < fullSpecText.Length * 0.40,
             $"Expected compact spec ({compactSpecText.Length} chars) < 40% of full spec ({fullSpecText.Length} chars).");
         foreach (CustomWidgetCapabilitySpec cap in CustomWidgetCapabilityRegistry.All)

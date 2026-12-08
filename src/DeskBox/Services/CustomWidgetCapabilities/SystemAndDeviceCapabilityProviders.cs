@@ -277,10 +277,9 @@ internal sealed class AiMonitorCapabilityProvider : ICustomWidgetCapabilityProvi
                 CustomWidgetAiMonitorSource.Shared.Unsubscribe(_vm);
             }
 
-            if ((_vm.IsStudioGalleryThumbnailPreview ||
+            if (usesAi && !_vm.IsDisposedInternal &&
+                (_vm.IsStudioGalleryThumbnailPreview ||
                  (_vm.IsPreviewOnlyInternal && CustomWidgetAiMonitorSource.Shared.Latest.ActiveProviders.Count == 0)) &&
-                !_vm.IsDisposedInternal &&
-                usesAi &&
                 !_isAiMonitorStandIn)
             {
                 _aiMonitorSnapshot = BuildStudioPreviewAiMonitorStandIn(_vm.ActiveCultureName);

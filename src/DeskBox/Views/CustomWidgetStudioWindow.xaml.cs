@@ -519,6 +519,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
         _session.PendingAgentStageManifest = _session.CurrentManifestJson;
+        _session.PendingStageRevision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256;
         UpdateWindowTitle();
         ShowPageMessage(
             InfoBarSeverity.Informational,
@@ -619,7 +620,8 @@ public sealed partial class CustomWidgetStudioWindow : Window
         CustomWidgetLocaleCatalog? locales = bundle.HasLocales
             ? CustomWidgetLocaleCatalog.ParseCatalogJson(bundle.LocalesJson)
             : (_session.IsEditMode ? _session.CurrentLocales : null);
-        _session.AddRevision(
+        var previous = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex);
+        var staged = _session.AddRevision(
             bundle.ManifestJson,
             _loc.T("CustomWidget.Workshop.AgentStage.HistoryLabel"),
             isAiChange: false,
@@ -634,8 +636,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
         // ResetSession 会清空暂存态，必须在 AddRevision 后绑定当前预览对应的暂存快照。
         _session.PendingAgentStageId = bundle.StageId;
         _session.PendingAgentStageManifest = _session.CurrentManifestJson;
+        _session.PendingStageRevision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256;
 
         _stageViewport.ShowPreviewPage(justLoaded: true);
+        if (previous?.RevisionId != staged.RevisionId)
+            _chatPanel.HealthRepair.ReviewImport(staged, parsed.Diagnostics, previous);
         ShowPageMessage(
             InfoBarSeverity.Informational,
             string.Empty,
@@ -726,7 +731,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         string label = !string.IsNullOrWhiteSpace(sourceLabel)
             ? sourceLabel!
             : effectiveManifest?.ResolveLocalizedName(_loc.CurrentCultureName) ?? _loc.T("CustomWidget.Title");
-        _session.AddRevision(
+        var imported = _session.AddRevision(
             manifestJson,
             _loc.Format("CustomWidget.Workshop.History.FromTemplate", label),
             isAiChange: false,
@@ -739,6 +744,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             hasExplicitLocales: true);
         _session.IsExternalImportSession = true;
         _stageViewport.ShowPreviewPage(justLoaded: true);
+        _chatPanel.HealthRepair.ReviewImport(imported, parsed.Diagnostics);
         RefreshExternalImportSetupBanner(effectiveManifest);
     }
 
@@ -1290,9 +1296,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
         CustomWidgetStorePayload? storeSnapshot = BuildLiveOrPreviewStoreSnapshot();
         double measuredW = 0;
         double measuredH = 0;
-        if (_stageViewport.PreviewContent is not null)
+        if (_stageViewport.PreviewContent is { HasCurrentPreviewLayout: true } currentPreview &&
+            _session.Page == StudioPage.Preview && !_session.IsCapsulePreviewMode &&
+            string.Equals(manifestJson, _session.CurrentManifestJson, StringComparison.Ordinal))
         {
-            var natural = _stageViewport.PreviewContent.MeasureNaturalContentSize(
+            var natural = currentPreview.MeasureNaturalContentSize(
                 Math.Max(220, effectiveManifest.DefaultSize.Width));
             measuredW = natural.MeasuredWidth;
             measuredH = natural.MeasuredHeight;
@@ -1326,6 +1334,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
             OnPreviewGeometryFindingsChanged);
         return _previewGeometryProbe.TrackAndMerge(livePreview, manifestJson, report);
     }
+
+    internal bool MeasureCurrentPreviewGeometry() =>
+        _stageViewport.PreviewContent is { } preview && _previewGeometryProbe?.MeasureCurrent(preview) == true;
 
     private void OnPreviewGeometryFindingsChanged()
     {
@@ -1639,6 +1650,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     internal void ResetSession()
     {
+        _chatPanel.HealthRepair.InvalidateReviews();
         _generation.CancelGeneration();
         _localeCenter.CancelI18nQueue();
         _channelOnboarding.StopOnboardingAnimationTimer();
@@ -2012,10 +2024,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         if (!_isClosed && !_isDialogOpen && !_session.IsAnyStudioJobRunning)
         {
-            bool wasTourActive = _channelOnboarding.ActiveOnboardingOverlayKind == OnboardingOverlayKind.StepTour;
-            StudioAiChannelKind prevTourChannel = _channelOnboarding.ActiveStepTourChannel;
-            int prevTourStep = _channelOnboarding.ActiveStepTourStep;
-
             if (_session.Page == StudioPage.Start)
             {
                 _startGallery.ShowStartPage(_session.StartDraftIdea);
@@ -2023,11 +2031,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
             else if (_session.Page == StudioPage.Preview)
             {
                 _stageViewport.ShowPreviewPage(justLoaded: false);
-            }
-
-            if (wasTourActive)
-            {
-                _ = _channelOnboarding.RunChannelStepTourAsync(++_channelOnboarding.OnboardingTourRunId, prevTourChannel, prevTourStep);
             }
         }
     }
@@ -2416,8 +2419,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
         StudioPage? previousPage = _lastRenderedPage;
         _lastRenderedPage = _session.Page;
 
+        if (_channelOnboarding.ActiveOnboardingOverlayKind == OnboardingOverlayKind.StepTour)
+            _channelOnboarding.StopOnboardingAnimationTimer();
         PageHost.Children.Clear();
         PageHost.Children.Add(element);
+        _channelOnboarding.RefreshStepTour();
 
         if (previousPage.HasValue && previousPage.Value != _session.Page)
         {

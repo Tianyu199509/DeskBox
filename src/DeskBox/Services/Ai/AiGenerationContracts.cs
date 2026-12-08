@@ -156,7 +156,8 @@ public sealed record AiGenerationStreamProgress(
     int ThinkingTokens = 0,
     int ContentTokens = 0,
     int TotalOutputTokens = 0,
-    string? LiveThoughtTitle = null);
+    string? LiveThoughtTitle = null,
+    string? ReplyPreview = null);
 
 public sealed record AiConnectionTestResult(
     bool Success,

@@ -130,6 +130,7 @@ public static class StudioProcessTracePlanner
 
     private static readonly string[] PureConsultationPrefixes =
     [
+        "有什么区别", "有什么用", "是什么作用", "干什么", "存在哪里", "是干嘛", "会同步吗",
         "怎么",
         "如何",
         "为什么",
@@ -176,8 +177,21 @@ public static class StudioProcessTracePlanner
         "কেন"
     ];
 
+    private static readonly string[] StartFromProposalMarkers =
+    [
+        "按这个做", "按這個做", "按第二个做", "按第一个做", "按第二個做", "开始做", "开始制作",
+        "做出来", "生成预览", "生成格子", "开始生成", "build it", "build this", "build the", "go ahead", "start building"
+    ];
+
+    private static readonly string[] DiscussionOnlyMarkers =
+    [
+        "只回复", "只回答", "只解释", "不要改代码", "不用改代码", "不需要改代码", "先别改", "先别做", "先別做",
+        "不要修改", "不要直接生成", "先回答", "先解释", "先不要生成", "先别生成", "先不生成", "just explain", "just answer", "don't edit", "do not modify"
+    ];
+
     private static readonly string[] BuildIntentMarkers =
     [
+        "按这个做", "按這個做", "按第二个做", "开始做", "开始制作", "build it", "go ahead",
         "做个",
         "做一个",
         "生成",
@@ -299,6 +313,9 @@ public static class StudioProcessTracePlanner
 
     private static readonly string[] ExplicitPlanOrDivergenceMarkers =
     [
+        "给个方案", "给我方案", "给我一个方案", "给我个方案", "提供两个方案", "出两种方案", "提供兩個方案",
+        "规划一下", "先给思路", "出个方案", "出個方案", "只要方案", "先給我方案",
+        "give me options", "two options", "two designs", "two approaches", "suggest a design", "just a plan",
         "先出方案",
         "先给方案",
         "先給方案",
@@ -350,61 +367,93 @@ public static class StudioProcessTracePlanner
         bool isConfirmedContinuation = false,
         bool hasPriorClarifyTurn = false,
         bool hasReferenceImages = false,
-        bool isFromInspirationOrTemplate = false)
+        bool isFromInspirationOrTemplate = false) =>
+        ResolveTurnIntent(prompt, hasExistingManifest, targetNodePath, isSystemOrRepairPrompt,
+            isConfirmedContinuation, hasPriorClarifyTurn, hasReferenceImages, isFromInspirationOrTemplate)
+            is StudioTurnIntent.Confirm or StudioTurnIntent.Propose;
+
+    public static StudioTurnIntent ResolveTurnIntent(
+        string? prompt,
+        bool hasExistingManifest,
+        string? targetNodePath = null,
+        bool isSystemOrRepairPrompt = false,
+        bool isConfirmedContinuation = false,
+        bool hasPriorClarifyTurn = false,
+        bool hasReferenceImages = false,
+        bool isFromInspirationOrTemplate = false,
+        bool followingProposal = false,
+        bool isProposalStarter = false)
     {
-        if (isSystemOrRepairPrompt || isConfirmedContinuation || !string.IsNullOrWhiteSpace(targetNodePath))
-        {
-            return false;
-        }
-
         string trimmed = NormalizeForMarkerMatch(prompt);
-        if (trimmed.Length == 0)
+        if (trimmed.Length == 0 || isSystemOrRepairPrompt || isConfirmedContinuation)
         {
-            return false;
+            return StudioTurnIntent.Edit;
         }
 
-        foreach (string marker in SkipConfirmMarkers)
+        if (followingProposal && !isProposalStarter &&
+            (trimmed.Contains("有什么区别", StringComparison.Ordinal) || ContainsMarker(trimmed, "how do they differ")))
         {
-            if (ContainsMarker(trimmed, marker))
-            {
-                return false;
-            }
+            return StudioTurnIntent.Answer;
+        }
+
+        if (isProposalStarter || HasExplicitPlanOrDivergenceRequest(trimmed))
+        {
+            return StudioTurnIntent.Propose;
+        }
+
+        if (DiscussionOnlyMarkers.Any(marker => ContainsMarker(trimmed, marker)))
+        {
+            return StudioTurnIntent.Answer;
+        }
+
+        if (SkipConfirmMarkers.Any(marker => ContainsMarker(trimmed, marker)))
+        {
+            return StudioTurnIntent.Edit;
         }
 
         if (LooksLikePureConsultationQuestion(trimmed))
         {
-            return false;
+            return StudioTurnIntent.Answer;
+        }
+
+        if (followingProposal)
+        {
+            return StartFromProposalMarkers.Any(marker => ContainsMarker(trimmed, marker))
+                ? StudioTurnIntent.Edit : StudioTurnIntent.Propose;
+        }
+
+        if (!string.IsNullOrWhiteSpace(targetNodePath))
+        {
+            return StudioTurnIntent.Edit;
         }
 
         if (!hasExistingManifest)
         {
-            if (hasPriorClarifyTurn)
-            {
-                return false;
-            }
-
-            if ((isFromInspirationOrTemplate || hasReferenceImages) &&
-                !HasExplicitPlanOrDivergenceRequest(trimmed))
-            {
-                return false;
-            }
-
-            return true;
+            return hasPriorClarifyTurn || isFromInspirationOrTemplate || hasReferenceImages ||
+                IsConcreteLocalBuild(trimmed) || !StudioTurnStageRouter.ShouldPreferInitialClarification(trimmed, false, null)
+                ? StudioTurnIntent.Edit : StudioTurnIntent.Confirm;
         }
 
-        foreach (string marker in MajorEditOverhaulMarkers)
-        {
-            if (ContainsMarker(trimmed, marker))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return MajorEditOverhaulMarkers.Any(marker => ContainsMarker(trimmed, marker))
+            ? StudioTurnIntent.Confirm : StudioTurnIntent.Edit;
     }
+
+    private static bool IsConcreteLocalBuild(string prompt) =>
+        BuildIntentMarkers.Any(marker => ContainsMarker(prompt, marker)) &&
+        !StudioTurnStageRouter.MentionsOpenScopeDomain(prompt) &&
+        (prompt.Contains("点一下", StringComparison.Ordinal) || prompt.Contains("点一次", StringComparison.Ordinal) ||
+         prompt.Contains("点击", StringComparison.Ordinal) || ContainsMarker(prompt, "on click"));
 
     private static bool HasExplicitPlanOrDivergenceRequest(string normalizedPrompt)
     {
+        if (normalizedPrompt.Contains("方案", StringComparison.Ordinal) &&
+            (normalizedPrompt.Contains("给我", StringComparison.Ordinal) ||
+             normalizedPrompt.Contains("給我", StringComparison.Ordinal)) &&
+            !SkipConfirmMarkers.Any(marker => ContainsMarker(normalizedPrompt, marker)))
+        {
+            return true;
+        }
+
         foreach (string marker in ExplicitPlanOrDivergenceMarkers)
         {
             if (ContainsMarker(normalizedPrompt, marker))
@@ -432,6 +481,13 @@ public static class StudioProcessTracePlanner
         if (!endsWithQuestion && !startsWithConsult)
         {
             return false;
+        }
+
+        if (normalizedPrompt.StartsWith("怎么", StringComparison.Ordinal) ||
+            normalizedPrompt.StartsWith("如何", StringComparison.Ordinal) ||
+            normalizedPrompt.StartsWith("how do i ", StringComparison.Ordinal))
+        {
+            return !normalizedPrompt.Contains("帮我", StringComparison.Ordinal);
         }
 
         foreach (string buildVerb in BuildIntentMarkers)
@@ -831,7 +887,7 @@ public static class StudioProcessTracePlanner
 
         bool isClarifyTurn = !isInFlight && string.Equals(turnKind, "clarify", StringComparison.OrdinalIgnoreCase);
         bool isNonEditConsult = !isInFlight &&
-                                (string.Equals(turnKind, "answer", StringComparison.OrdinalIgnoreCase) ||
+                                (turnKind == "proposal" || string.Equals(turnKind, "answer", StringComparison.OrdinalIgnoreCase) ||
                                  string.Equals(turnKind, "unsupported", StringComparison.OrdinalIgnoreCase));
 
         StudioProcessPhase activeInFlightPhase = StudioProcessPhase.Understand;

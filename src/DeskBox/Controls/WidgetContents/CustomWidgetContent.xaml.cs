@@ -26,7 +26,8 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
     private bool _forceFullRebuildPending;
     private bool _coalescedRebuildScheduled;
     private bool _coalescedRebuildDirty;
-    private bool _imeGraceRebuildScheduled;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _imeGraceRebuildTimer;
+    private bool _awaitingImeEnd;
 
     private CustomWidgetManifest? _lastRenderedManifest;
     private ElementTheme _lastRenderedTheme;
@@ -146,6 +147,8 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
     public CustomWidgetViewModel ViewModel => _viewModel;
 
     public CustomWidgetNativeRenderer Renderer => _renderer;
+    internal bool HasCurrentPreviewLayout => IsLoaded && _hasCapturedAppearance && !_rebuildPending &&
+        !_coalescedRebuildDirty && ReferenceEquals(_lastRenderedManifest, _viewModel.Manifest);
 
     public bool IsNodeSelectionEnabled
     {
@@ -402,6 +405,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             return;
         }
 
+        UpdateAiCredentialSubscription(IsLoaded && _viewModel.Manifest.Capabilities.Contains("ai.run", StringComparer.OrdinalIgnoreCase));
         _coalescedRebuildDirty = false;
         if (forceFullRebuild)
         {
@@ -525,6 +529,23 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         }
     }
 
+    private WidgetAiRuntime? _visibleAiRuntime;
+
+    private void UpdateAiCredentialSubscription(bool observe)
+    {
+        if (observe && _visibleAiRuntime is null)
+        {
+            _visibleAiRuntime = _viewModel.AcquireAiRuntime();
+            _visibleAiRuntime.Service.CredentialStore.CredentialsChanged += OnAiCredentialsChanged;
+        }
+        else if (!observe && _visibleAiRuntime is not null)
+        {
+            _visibleAiRuntime.Service.CredentialStore.CredentialsChanged -= OnAiCredentialsChanged;
+            _visibleAiRuntime.Dispose();
+            _visibleAiRuntime = null;
+        }
+    }
+
     private void OnAiCredentialsChanged(object? sender, EventArgs e)
     {
         if (_isDisposed || !IsLoaded)
@@ -566,26 +587,67 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
 
     private void SchedulePostImeGraceRebuildIfNeeded()
     {
-        if (_imeGraceRebuildScheduled ||
-            !DeskBox.Helpers.ImeCompositionGuard.IsComposingOrWithinGrace() ||
-            DispatcherQueue is not { } dq)
+        if (_imeGraceRebuildTimer is not null || _awaitingImeEnd || !IsLoaded ||
+            !DeskBox.Helpers.ImeCompositionGuard.IsComposingOrWithinGrace())
         {
             return;
         }
 
-        _imeGraceRebuildScheduled = true;
-        _ = Task.Run(async () =>
+        if (DeskBox.Helpers.ImeCompositionGuard.IsActivelyComposing())
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(DeskBox.Helpers.ImeCompositionGuard.PostCompositionGraceMs + 25));
-            dq.TryEnqueue(() =>
-            {
-                _imeGraceRebuildScheduled = false;
-                if (!_isDisposed && !_isCompactCollapsed && _rebuildPending)
-                {
-                    RebuildNativeTree(forceFullRebuild: _forceFullRebuildPending);
-                }
-            });
-        });
+            _awaitingImeEnd = true;
+            DeskBox.Helpers.ImeCompositionGuard.CompositionEnded += OnCompositionEnded;
+            return;
+        }
+        StartImeGraceTimer();
+    }
+
+    private void OnCompositionEnded(DependencyObject sender)
+    {
+        if (DeskBox.Helpers.ImeCompositionGuard.IsActivelyComposing()) return;
+        CancelImeGraceRebuild();
+        if (IsLoaded && !_isDisposed && _rebuildPending) StartImeGraceTimer();
+    }
+
+    private void StartImeGraceTimer()
+    {
+        if (DispatcherQueue is not { } dq) return;
+        try
+        {
+            _imeGraceRebuildTimer = dq.CreateTimer();
+            _imeGraceRebuildTimer.IsRepeating = false;
+            _imeGraceRebuildTimer.Interval = TimeSpan.FromMilliseconds(DeskBox.Helpers.ImeCompositionGuard.PostCompositionGraceMs + 25);
+            _imeGraceRebuildTimer.Tick += OnImeGraceElapsed;
+            _imeGraceRebuildTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            CancelImeGraceRebuild();
+            App.LogVerbose($"[CustomWidgetContent] IME rebuild timer unavailable: {ex.Message}");
+        }
+    }
+
+    private void OnImeGraceElapsed(Microsoft.UI.Dispatching.DispatcherQueueTimer timer, object args)
+    {
+        if (!ReferenceEquals(timer, _imeGraceRebuildTimer)) return;
+        CancelImeGraceRebuild();
+        if (!_isDisposed && IsLoaded && !_isCompactCollapsed && _rebuildPending)
+        {
+            RebuildNativeTree(forceFullRebuild: _forceFullRebuildPending);
+        }
+    }
+
+    private void CancelImeGraceRebuild()
+    {
+        if (_awaitingImeEnd)
+        {
+            _awaitingImeEnd = false;
+            DeskBox.Helpers.ImeCompositionGuard.CompositionEnded -= OnCompositionEnded;
+        }
+        if (_imeGraceRebuildTimer is not { } timer) return;
+        _imeGraceRebuildTimer = null;
+        timer.Stop();
+        timer.Tick -= OnImeGraceElapsed;
     }
 
     private void CustomWidgetContent_Loaded(object sender, RoutedEventArgs e)
@@ -595,8 +657,6 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             themeService.AppearanceChanged -= OnThemeAppearanceChanged;
             themeService.AppearanceChanged += OnThemeAppearanceChanged;
         }
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnAiCredentialsChanged;
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged += OnAiCredentialsChanged;
 
         RebuildNativeTree(forceFullRebuild: RootPresenter.Content is null);
         ScheduleDeclarativeAutoSizeIfNeeded();
@@ -604,6 +664,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
 
     private void CustomWidgetContent_Unloaded(object sender, RoutedEventArgs e)
     {
+        CancelImeGraceRebuild();
         _autoSizeDebounceTimer?.Stop();
         _renderer.CloseOpenPopovers();
         IntPtr ownerHwnd = ResolveOwnerWindowHandle();
@@ -615,7 +676,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         {
             themeService.AppearanceChanged -= OnThemeAppearanceChanged;
         }
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnAiCredentialsChanged;
+        UpdateAiCredentialSubscription(false);
     }
 
     private void OnThemeAppearanceChanged()
@@ -1219,6 +1280,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         }
 
         _isDisposed = true;
+        CancelImeGraceRebuild();
         _coalescedRebuildDirty = false;
         _autoSizeDebounceTimer?.Stop();
         _autoSizeDebounceTimer = null;
@@ -1240,7 +1302,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         ActualThemeChanged -= CustomWidgetContent_ActualThemeChanged;
         Loaded -= CustomWidgetContent_Loaded;
         Unloaded -= CustomWidgetContent_Unloaded;
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnAiCredentialsChanged;
+        UpdateAiCredentialSubscription(false);
         if (App.Current?.ThemeService is { } themeService)
         {
             themeService.AppearanceChanged -= OnThemeAppearanceChanged;

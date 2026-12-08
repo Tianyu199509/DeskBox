@@ -165,7 +165,8 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
 
         try
         {
-            providerId = _vm.AiServiceInternal.ResolveActiveProviderId(_vm.PreferredAiProviderResolverInternal());
+            using var runtime = _vm.AcquireAiRuntime();
+            providerId = runtime.Service.ResolveActiveProviderId(_vm.PreferredAiProviderResolverInternal());
             string providerToken = string.IsNullOrWhiteSpace(providerId)
                 ? "default"
                 : providerId.Trim().ToLowerInvariant();
@@ -206,7 +207,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                 return (false, true, null);
             }
 
-            long credGen = _vm.AiServiceInternal.CredentialStore.Generation;
+            long credGen = runtime.Service.CredentialStore.Generation;
             if (_lastObservedCredentialGeneration != credGen ||
                 !string.Equals(_lastAiRunProviderId, providerId, StringComparison.OrdinalIgnoreCase))
             {
@@ -263,7 +264,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             effectiveJobKey = aiJob.JobKey;
 
             string systemPrompt = BuildAiRunSystemPrompt(action, _vm.ActiveCultureName);
-            AiStructuredCompletionResult result = await _vm.AiServiceInternal.CompleteJsonAsync(
+            AiStructuredCompletionResult result = await runtime.Service.CompleteJsonAsync(
                 userPrompt: rawPrompt,
                 systemPrompt: systemPrompt,
                 providerIdOverride: providerId,

@@ -2752,6 +2752,10 @@ public sealed partial class CustomWidgetNativeRenderer
     private FrameworkElement BuildTabs(
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx,
+    private Dictionary<string, string>? _previewTabs;
+    internal string PreviewTabSelection => _previewTabs is null ? string.Empty :
+        string.Join("/", _previewTabs.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => t.Key + "=" + t.Value));
+
         bool isRoot = false)
     {
         if (spec.Children.Count == 0)
@@ -2789,6 +2793,12 @@ public sealed partial class CustomWidgetNativeRenderer
         var tabBarGrid = new Grid { ColumnSpacing = 2 };
         var tabButtons = new List<Button>(spec.Children.Count);
         var tabLabelBlocks = new List<(string RawLabel, TextBlock Tb)>(spec.Children.Count);
+        void TrackPreviewTab()
+        {
+            if (_viewModel.IsPreviewOnlyInternal)
+                (_previewTabs ??= new(StringComparer.Ordinal))[spec.Id ?? spec.NodePath] = tabKeys[activeIndex];
+        }
+        TrackPreviewTab();
         var tabIconEntries = new List<(string RawIcon, FrameworkElement IconEl)>();
         var panesHost = new Grid();
         var panes = new List<UIElement>(spec.Children.Count);
@@ -2888,6 +2898,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 for (int j = 0; j < panes.Count; j++)
                 {
                     panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
+                TrackPreviewTab();
                     ApplySegmentedItemState(tabButtons[j], j == activeIndex);
                 }
                 FluentMotionHelper.PlayEntranceSlideAndFade(panes[activeIndex], offsetY: 4f, durationMs: 140);
@@ -2953,6 +2964,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 for (int j = 0; j < panes.Count; j++)
                 {
                     panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
+                TrackPreviewTab();
                     ApplySegmentedItemState(tabButtons[j], j == activeIndex);
                 }
                 FluentMotionHelper.PlayEntranceSlideAndFade(panes[activeIndex], offsetY: 4f, durationMs: 140);
@@ -3104,7 +3116,6 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetEvaluationContext ctx)
     {
         string rawCol = (spec.Collection ?? spec.Items ?? string.Empty).Trim();
-        int maxRows = spec.MaxLines > 0 ? Math.Clamp(spec.MaxLines, 1, 30) : 8;
         string titleField = string.IsNullOrWhiteSpace(spec.TitleField) ? "title" : spec.TitleField!;
         string valueField = string.IsNullOrWhiteSpace(spec.ValueField) ? "value" : spec.ValueField!;
         string? subtitleField = spec.SubtitleField;
@@ -3135,6 +3146,7 @@ public sealed partial class CustomWidgetNativeRenderer
             List<CustomWidgetRecord> activeRecords;
             if (TryResolveComputedRecords(rawCol, evalCtx, out IReadOnlyList<CustomWidgetRecord> computedRecords))
             {
+            int maxRows = CustomWidgetBarList.ResolveLimit(spec, evalCtx);
                 activeRecords = computedRecords
                     .Where(static r => !r.IsDeleted)
                     .ToList();

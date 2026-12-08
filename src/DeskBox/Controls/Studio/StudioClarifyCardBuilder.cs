@@ -540,7 +540,8 @@ internal static class StudioClarifyCardBuilder
                 checkedItems,
                 supplementNote,
                 cultureName,
-                loc);
+                loc,
+                includeOptionValues: message.Kind == "proposal");
             s_draftSelectionsByMessageId.Remove(message.Id);
 
             if (checkedItems.Count > 0 || uncheckedItems.Count > 0)
@@ -552,7 +553,7 @@ internal static class StudioClarifyCardBuilder
                         AddRejected = uncheckedItems
                     },
                     newManifest: null,
-                    userPrompt: null);
+                    userPrompt: null, stampRevision: false);
                 shell.ChatPanel.RefreshBriefButtonChrome();
             }
 
@@ -719,7 +720,8 @@ internal static class StudioClarifyCardBuilder
         IReadOnlyList<string>? checkedChecklistItems,
         string? supplementaryNote,
         string cultureName,
-        LocalizationService? loc)
+        LocalizationService? loc,
+        bool includeOptionValues = false)
     {
         bool useFullWidthPunct = cultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ||
                                  cultureName.StartsWith("ja", StringComparison.OrdinalIgnoreCase);
@@ -750,6 +752,7 @@ internal static class StudioClarifyCardBuilder
         foreach (QuestionSelectionState st in states)
         {
             var chosenLabels = new List<string>(3);
+            var chosenBriefs = new List<string>();
             foreach (int idx in st.SelectedOptionIndices.OrderBy(static x => x))
             {
                 if (idx >= 0 && idx < st.Spec.Options.Count)
@@ -759,6 +762,10 @@ internal static class StudioClarifyCardBuilder
                     if (!string.IsNullOrEmpty(readable))
                     {
                         chosenLabels.Add(readable);
+                        if (includeOptionValues && !string.IsNullOrWhiteSpace(opt.Value) && opt.Value != readable)
+                        {
+                            chosenBriefs.Add(opt.Value.Trim());
+                        }
                     }
                 }
             }
@@ -778,6 +785,10 @@ internal static class StudioClarifyCardBuilder
             {
                 string joined = string.Join(sep, chosenLabels);
                 promptSb.Append("- ").Append(st.Spec.Header).Append(colon).AppendLine(joined);
+                foreach (string brief in chosenBriefs)
+                {
+                    promptSb.AppendLine(brief);
+                }
                 summaryParts.Add($"{st.Spec.Header}: {joined}");
             }
         }

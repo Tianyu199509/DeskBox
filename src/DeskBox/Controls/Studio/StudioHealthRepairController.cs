@@ -14,10 +14,9 @@ namespace DeskBox.Controls.Studio;
 /// Studio health card + "repair all" loop (P0-4) and the commit gate for blocking issues.
 /// Replaces the old "show topIssue, fix one at a time" card: the card shows "N issues" with an expandable,
 /// grouped list, and "Repair all" runs build-prompt → generate → re-evaluate in one cancelable task while the
-/// issue count strictly decreases (max <see cref="StudioHealthRepairPlanner.MaxRepairRounds"/> rounds). A round
-/// that increases the issue count is rolled back to the previous revision automatically.
+/// host observes progress on a comparable preview (max <see cref="StudioHealthRepairPlanner.MaxRepairRounds"/> rounds).
 /// </summary>
-internal sealed class StudioHealthRepairController : IDisposable
+internal sealed partial class StudioHealthRepairController : IDisposable
 {
     private readonly CustomWidgetStudioWindow _shell;
     private LocalizationService _loc => _shell.Localization;
@@ -34,6 +33,9 @@ internal sealed class StudioHealthRepairController : IDisposable
     }
 
     internal bool IsRepairAllRunning => _loopCts is not null;
+    private string? _repairCandidateId;
+    internal void TrackRepairCandidate(string revisionId) => _repairCandidateId = revisionId;
+
     internal int ActiveRepairRound => _progress?.Round ?? 0;
 
     /// <summary>Issues on the revision currently on stage (health issues + this revision's validation warnings).</summary>
@@ -382,6 +384,60 @@ internal sealed class StudioHealthRepairController : IDisposable
     /// Repair loop: build the combined prompt → generate → re-evaluate health; repeat while issues remain and
     /// the count strictly decreases (max 3 rounds). A regressing round is rolled back automatically.
     /// </summary>
+    private sealed record RepairViewport(int Width, int Height, bool Measured, string Tabs, int DataShape);
+
+    private RepairViewport? CaptureViewport(CustomWidgetHealthReport? report)
+    {
+        if (report is null) return null;
+        var vm = _shell.StageViewport.PreviewVm;
+        var preview = _shell.StageViewport.PreviewContent;
+        var hash = new HashCode();
+        hash.Add(_session.IsCapsulePreviewMode);
+        hash.Add(preview?.ActivePopoverPreviewId);
+        hash.Add(_session.EffectivePreviewCultureName);
+        hash.Add(_session.IsSampleDataMutedInPreview);
+        hash.Add(_session.PreviewSampleDataJson);
+        if (vm is not null)
+        {
+            foreach (var entry in vm.Settings.OrderBy(e => e.Key, StringComparer.Ordinal))
+            {
+                hash.Add(entry.Key);
+                hash.Add(entry.Value);
+            }
+            var context = vm.CreateEvaluationContext();
+            foreach (var bar in vm.Manifest.EnumerateAllNodes().Where(n => n.Type.Equals("BarList", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer.TryResolveComputedRecords(
+                        bar.Collection ?? bar.Items ?? string.Empty, context, out var records))
+                    foreach (var row in records) hash.Add(row.Id);
+            }
+            foreach (var entry in vm.Collections.OrderBy(e => e.Key, StringComparer.Ordinal))
+            {
+                hash.Add(entry.Key);
+                foreach (var row in entry.Value.Where(r => !r.IsDeleted))
+                {
+                    hash.Add(row.Id);
+                    hash.Add(row.UpdatedAtUtcTicks);
+                }
+            }
+        }
+        return new(report.TargetWidth, report.TargetHeight, report.MeasuredHeight > 0 && preview?.HasCurrentPreviewLayout == true,
+            preview?.Renderer.PreviewTabSelection ?? string.Empty, hash.ToHashCode());
+    }
+
+    private void RecordRepairReceipt(string revisionId, string text, bool persist = true)
+    {
+        int index = _session.ChatMessages.FindLastIndex(m => m.Role == "assistant" && m.LinkedRevisionId == revisionId);
+        if (index < 0) return;
+        var message = _session.ChatMessages[index];
+        string display = message.ActionChips.Any(c => c.Kind == "confirm_brief_reset")
+            ? text + "\n\n" + _loc.T("CustomWidget.Workshop.CoCreate.BriefResetConfirmPrompt") : text;
+        _session.ChatMessages[index] = message with { Text = display, HasPreviewReceipt = true };
+        if (persist) _session.PersistActiveDraftIfDirty();
+        _shell.ChatPanel.RefreshCoCreationStream();
+        _shell.ChatPanel.RefreshSuggestionChips();
+    }
+
     internal async Task RunRepairAllAsync()
     {
         if (_loopCts is not null || _session.IsAnyStudioJobRunning)
@@ -400,6 +456,18 @@ internal sealed class StudioHealthRepairController : IDisposable
             return;
         }
 
+        if (initialIssues.All(i => i.Overflow is not null || i.Code is
+                StudioPreviewGeometryProbe.RenderOverlapCode or StudioPreviewGeometryProbe.RenderClippedCode) &&
+            (_session.LatestHealthReport is not { MeasuredHeight: > 0 } || _shell.StageViewport.PreviewContent?.HasCurrentPreviewLayout != true))
+        {
+            // Give the renderer a chance to settle before spending a generation call on an estimate.
+            ShowResult(InfoBarSeverity.Informational, _loc.T("CustomWidget.Workshop.Review.Unmeasured"));
+            if (_session.Revisions.ElementAtOrDefault(_session.RevisionIndex) is { } current &&
+                _session.ChatMessages.Any(m => m.LinkedRevisionId == current.RevisionId))
+                ScheduleCandidateReview(current, current.Source != "agent-stage" && !_session.IsExternalImportSession, null, null, null);
+            return;
+        }
+
         string firstDisplay = initialIssues.Count == 1
             ? _loc.Format("CustomWidget.Workshop.CoCreate.AutoFixDisplayFormat", initialIssues[0].Message)
             : _loc.Format("CustomWidget.Workshop.RepairAll.RoundDisplay", 1, StudioHealthRepairPlanner.MaxRepairRounds, initialIssues.Count);
@@ -414,7 +482,11 @@ internal sealed class StudioHealthRepairController : IDisposable
 
         var cts = new CancellationTokenSource();
         _loopCts = cts;
-        int issueCountBefore = initialIssues.Count;
+        var requestBudget = new StudioRequestBudget();
+        int sessionEpoch = _reviewEpoch;
+        var before = initialIssues;
+        var beforeViewport = CaptureViewport(_session.LatestHealthReport);
+        int issueCountBefore = before.Count;
         int round = 0;
         try
         {
@@ -424,24 +496,28 @@ internal sealed class StudioHealthRepairController : IDisposable
                 _progress = (round, issueCountBefore);
                 _shell.ChatPanel.RefreshSuggestionChips();
 
-                int revisionIndexBefore = _session.RevisionIndex;
-                int revisionCountBefore = _session.Revisions.Count;
+                string? revisionBefore = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId;
+                _repairCandidateId = null;
                 string? manifestBefore = _session.CurrentManifestJson;
+                var previousManifest = _shell.StageViewport.PreviewVm?.Manifest;
                 string? logicBefore = _session.CurrentLogicJs;
                 string? brokenJsonBefore = _session.LastBrokenJson;
                 string? brokenLogicBefore = _session.LastBrokenLogicJs;
                 IReadOnlyList<CustomWidgetValidationDiagnostic> diagnosticsBefore = _session.LastDiagnostics.ToList();
 
                 string prompt = _shell.Generation.BuildCombinedHealthAndDiagnosticsRepairPrompt(null, diagnosticsForCurrentRevisionOnly: true);
+                if (before.Any(i => i.Overflow is not null) && beforeViewport is not null)
+                {
+                    prompt += $"\nPreview under repair: {beforeViewport.Width}×{beforeViewport.Height}, tabs={beforeViewport.Tabs}. " +
+                        "Fix the affected pane first. Keep the header and tabs accessible; constrain or scroll secondary content if needed. " +
+                        "BarList maxItems controls visible rows; preserve existing settings bindings. Report the changes; the host verifies layout.";
+                }
                 string display = round == 1
                     ? firstDisplay
                     : _loc.Format("CustomWidget.Workshop.RepairAll.RoundDisplay", round, StudioHealthRepairPlanner.MaxRepairRounds, issueCountBefore);
-                await _shell.Generation.BeginGenerationAsync(prompt, displayPrompt: display);
+                await _shell.Generation.BeginGenerationAsync(prompt, displayPrompt: display, requestBudget: requestBudget);
 
-                if (_shell.IsClosed)
-                {
-                    return;
-                }
+                if (_shell.IsClosed || sessionEpoch != _reviewEpoch) return;
 
                 if (cts.IsCancellationRequested)
                 {
@@ -449,57 +525,105 @@ internal sealed class StudioHealthRepairController : IDisposable
                     return;
                 }
 
-                bool producedNewRevision =
-                    _session.Revisions.Count != revisionCountBefore ||
-                    !string.Equals(manifestBefore, _session.CurrentManifestJson, StringComparison.Ordinal) ||
-                    !string.Equals(logicBefore, _session.CurrentLogicJs, StringComparison.Ordinal);
-                if (!producedNewRevision)
+                var revision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex);
+                // Failed/no-op turns and unrelated incoming Agent stages cannot advance this loop.
+                if (revision is null || revision.RevisionId != _repairCandidateId) return;
+                string revisionId = revision.RevisionId;
+                var review = await MeasureCandidateAsync(revision, compareViewport: true);
+                if (review is null || cts.IsCancellationRequested) return;
+                var after = review.Issues;
+                int issueCountAfter = after.Count;
+                var afterViewport = review.Viewport;
+                string? lostBinding = StudioHealthRepairPlanner.FindLostBarListBinding(previousManifest, _shell.StageViewport.PreviewVm?.Manifest);
+                var removedFeatures = FindRemovedFeatures(manifestBefore, logicBefore, revision);
+                bool comparable = review.Measured && beforeViewport is not null && beforeViewport == afterViewport;
+                var decision = StudioHealthRepairPlanner.CompareRound(round, before, after,
+                    comparable, afterViewport?.Measured == true, lostBinding is not null || removedFeatures.Count > 0);
+                string receipt = decision switch
                 {
-                    // The turn failed, was stopped from the chat stream, or answered without editing; the failure
-                    // surface of that turn already explains why, so just stop the loop quietly.
-                    return;
-                }
-
-                // Let the in-place preview update settle so measured layout feeds the health analyzer.
-                await Task.Delay(350);
-                if (_shell.IsClosed || cts.IsCancellationRequested)
+                    StudioRepairLoopDecision.Unverified => _loc.T("CustomWidget.Workshop.RepairAll.Unverified"),
+                    StudioRepairLoopDecision.Resolved => _loc.T("CustomWidget.Workshop.RepairAll.Resolved"),
+                    StudioRepairLoopDecision.NoProgress => _loc.Format("CustomWidget.Workshop.RepairAll.NoProgress", issueCountAfter),
+                    StudioRepairLoopDecision.RoundLimitReached => _loc.Format("CustomWidget.Workshop.RepairAll.RoundLimit", round, issueCountAfter),
+                    _ => _loc.Format("CustomWidget.Workshop.RepairAll.Remaining", issueCountAfter)
+                };
+                if (lostBinding is not null)
+                    receipt = _loc.Format("CustomWidget.Workshop.RepairAll.BindingLost", lostBinding);
+                if (removedFeatures.Count > 0)
+                    receipt += "\n" + _loc.Format("CustomWidget.Workshop.Review.Removed", string.Join(", ", removedFeatures.Take(3)));
+                if (decision == StudioRepairLoopDecision.Unverified && review.Measured)
+                    receipt += "\n" + (issueCountAfter > 0
+                        ? _loc.Format("CustomWidget.Workshop.RepairAll.Remaining", issueCountAfter)
+                        : _loc.T("CustomWidget.Workshop.RepairAll.Resolved"));
+                foreach (var issue in after.Take(3))
                 {
-                    return;
+                    receipt += "\n" + issue.Message;
+                    if (comparable && issue.Overflow is { } reading &&
+                        StudioHealthRepairPlanner.FindComparableReading(before, issue) is { } prior)
+                        receipt += $" ({prior.Pixels} → {reading.Pixels} px)";
                 }
-
-                _session.LatestHealthReport = _shell.BuildCurrentHealthReport(_session.CurrentManifestJson);
-                int issueCountAfter = CollectCurrentIssues().Count;
-                StudioRepairLoopDecision decision = StudioHealthRepairPlanner.DecideAfterRound(
-                    round,
-                    StudioHealthRepairPlanner.MaxRepairRounds,
-                    issueCountBefore,
-                    issueCountAfter);
+                if (comparable && before.FirstOrDefault(i => i.Overflow is { Measured: true })?.Overflow is { } priorOverflow &&
+                    after.All(i => i.Overflow is not { Measured: true }) && _session.LatestHealthReport is { MeasuredHeight: > 0 } checkedReport)
+                {
+                    int remaining = checkedReport.VerticalOverflowPx;
+                    receipt += $"\n{priorOverflow.Width}×{priorOverflow.Height} · {priorOverflow.Pixels} → {remaining} px";
+                }
+                receipt += "\n" + review.Scope;
+                RecordRepairReceipt(revisionId, receipt);
                 _shell.HostBridge.Log(
-                    $"[Studio] RepairAll round={round} before={issueCountBefore} after={issueCountAfter} decision={decision}");
+                    $"[Studio] RepairAll round={round} before={issueCountBefore} after={issueCountAfter} decision={decision} " +
+                    $"tabs={afterViewport?.Tabs} size={afterViewport?.Width}x{afterViewport?.Height} measured={afterViewport?.Measured} comparable={comparable} " +
+                    $"overflowBefore={string.Join(",", before.Where(i => i.Overflow != null).Select(i => i.Overflow!.Pixels))} " +
+                    $"overflowAfter={string.Join(",", after.Where(i => i.Overflow != null).Select(i => i.Overflow!.Pixels))} lostBinding={lostBinding}");
 
                 switch (decision)
                 {
                     case StudioRepairLoopDecision.Continue:
+                        if (requestBudget.Remaining == 0)
+                        {
+                            ShowResult(InfoBarSeverity.Informational, _loc.T("CustomWidget.Workshop.Review.Budget"));
+                            return;
+                        }
+                        before = after;
+                        beforeViewport = afterViewport;
                         issueCountBefore = issueCountAfter;
                         continue;
                     case StudioRepairLoopDecision.Resolved:
                         ShowResult(InfoBarSeverity.Success, _loc.T("CustomWidget.Workshop.RepairAll.Resolved"));
                         return;
+                    case StudioRepairLoopDecision.Unverified:
+                        var recheck = new Button { Content = _loc.T("Common.Refresh") };
+                        recheck.Click += (_, _) =>
+                        {
+                            if (_session.IsAnyStudioJobRunning || _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId != revisionId)
+                                return;
+                            if (_shell.PageInfoBar is { } bar) bar.IsOpen = false;
+                            ScheduleCandidateReview(revision, true, manifestBefore, logicBefore, null);
+                        };
+                        _shell.ShowPageMessage(InfoBarSeverity.Warning, _loc.T("CustomWidget.Workshop.RepairAll.Button"), receipt, recheck);
+                        return;
                     case StudioRepairLoopDecision.NoProgress:
-                        ShowResult(InfoBarSeverity.Warning, _loc.Format("CustomWidget.Workshop.RepairAll.NoProgress", issueCountAfter));
+                        var discussButton = new Button { Content = _loc.T("CustomWidget.Workshop.CoCreate.KindProposal") };
+                        discussButton.Click += async (_, _) =>
+                        {
+                            if (_session.IsAnyStudioJobRunning || _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId != revisionId)
+                                return;
+                            await StudioUiPrimitives.SafeInvokeAsync(_shell, "DiscussRepairOptions",
+                                () => _shell.Generation.BeginGenerationAsync(_loc.T("CustomWidget.Workshop.Review.PlanPrompt")));
+                        };
+                        _shell.ShowPageMessage(InfoBarSeverity.Warning, _loc.T("CustomWidget.Workshop.RepairAll.Button"),
+                            _loc.Format("CustomWidget.Workshop.RepairAll.NoProgress", issueCountAfter), discussButton);
                         return;
                     case StudioRepairLoopDecision.RoundLimitReached:
                         ShowResult(InfoBarSeverity.Informational, _loc.Format("CustomWidget.Workshop.RepairAll.RoundLimit", round, issueCountAfter));
                         return;
                     case StudioRepairLoopDecision.Regressed:
                         RollBackRegressedRound(
-                            round,
-                            issueCountBefore,
-                            issueCountAfter,
-                            revisionIndexBefore,
+                            revisionBefore,
                             brokenJsonBefore,
                             brokenLogicBefore,
-                            diagnosticsBefore);
+                            diagnosticsBefore,
+                            receipt);
                         return;
                 }
             }
@@ -513,6 +637,7 @@ internal sealed class StudioHealthRepairController : IDisposable
 
             cts.Dispose();
             _progress = null;
+            _repairCandidateId = null;
             _renderedSignature = null;
             if (!_shell.IsClosed)
             {
@@ -522,24 +647,23 @@ internal sealed class StudioHealthRepairController : IDisposable
     }
 
     private void RollBackRegressedRound(
-        int round,
-        int countBefore,
-        int countAfter,
-        int revisionIndexBefore,
+        string? revisionBefore,
         string? brokenJsonBefore,
         string? brokenLogicBefore,
-        IReadOnlyList<CustomWidgetValidationDiagnostic> diagnosticsBefore)
+        IReadOnlyList<CustomWidgetValidationDiagnostic> diagnosticsBefore,
+        string receipt)
     {
-        int regressedIndex = _session.RevisionIndex;
+        string? regressedId = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId;
+        int revisionIndexBefore = _session.Revisions.FindIndex(r => r.RevisionId == revisionBefore);
         string? regressedBrokenJson = _session.LastBrokenJson;
         string? regressedBrokenLogic = _session.LastBrokenLogicJs;
         IReadOnlyList<CustomWidgetValidationDiagnostic> regressedDiagnostics = _session.LastDiagnostics.ToList();
 
         _shell.ChatPanel.SelectRevision(revisionIndexBefore);
-        bool rolledBack = _session.RevisionIndex == revisionIndexBefore && regressedIndex != revisionIndexBefore;
+        bool rolledBack = revisionIndexBefore >= 0 && _session.RevisionIndex == revisionIndexBefore && regressedId != revisionBefore;
         if (!rolledBack)
         {
-            ShowResult(InfoBarSeverity.Warning, _loc.Format("CustomWidget.Workshop.RepairAll.RegressedManual", round, countBefore, countAfter));
+            ShowResult(InfoBarSeverity.Warning, receipt + "\n" + _loc.T("CustomWidget.Workshop.RepairAll.UndoHint"));
             return;
         }
 
@@ -549,15 +673,20 @@ internal sealed class StudioHealthRepairController : IDisposable
         _session.LatestHealthReport = _shell.BuildCurrentHealthReport(_session.CurrentManifestJson);
         _shell.ChatPanel.RefreshRevisionChrome();
 
+        _session.PersistActiveDraftIfDirty();
         string keepLabel = _loc.T("CustomWidget.Workshop.RepairAll.KeepNewVersion");
         var keepBtn = new Button { Content = keepLabel };
         AutomationProperties.SetName(keepBtn, keepLabel);
         keepBtn.Click += (_, _) =>
         {
+            int regressedIndex = _session.Revisions.FindIndex(r => r.RevisionId == regressedId);
+            if (regressedIndex < 0) return;
             _shell.ChatPanel.SelectRevision(regressedIndex);
+            if (_session.RevisionIndex != regressedIndex) return;
             _session.LastBrokenJson = regressedBrokenJson;
             _session.LastBrokenLogicJs = regressedBrokenLogic;
             _session.LastDiagnostics = regressedDiagnostics;
+            _session.PersistActiveDraftIfDirty();
             _session.LatestHealthReport = _shell.BuildCurrentHealthReport(_session.CurrentManifestJson);
             _shell.ChatPanel.RefreshRevisionChrome();
             _shell.ChatPanel.RefreshSuggestionChips();
@@ -569,7 +698,7 @@ internal sealed class StudioHealthRepairController : IDisposable
         _shell.ShowPageMessage(
             InfoBarSeverity.Warning,
             _loc.T("CustomWidget.Workshop.RepairAll.Button"),
-            _loc.Format("CustomWidget.Workshop.RepairAll.Regressed", round, countBefore, countAfter),
+            receipt + "\n" + _loc.T("CustomWidget.Workshop.RepairAll.Restored"),
             keepBtn);
     }
 
@@ -668,6 +797,7 @@ internal sealed class StudioHealthRepairController : IDisposable
 
     public void Dispose()
     {
+        InvalidateReviews();
         _loopCts?.Cancel();
         _loopCts = null;
     }

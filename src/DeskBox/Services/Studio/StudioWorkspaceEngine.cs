@@ -1239,6 +1239,30 @@ public sealed partial class StudioWorkspaceEngine
         return false;
     }
 
+    internal static string? ReadPartialReply(string envelope)
+    {
+        int i = SkipJsonWhitespace(envelope, 0);
+        if (i >= envelope.Length || envelope[i++] != '{') return null;
+        while ((i = SkipJsonWhitespace(envelope, i)) < envelope.Length &&
+               envelope[i] == '"' && TryScanJsonStringEnd(envelope, i, out int keyEnd))
+        {
+            bool isReply = envelope.AsSpan(i + 1, keyEnd - i - 1).SequenceEqual("reply");
+            i = SkipJsonWhitespace(envelope, keyEnd + 1);
+            if (i >= envelope.Length || envelope[i++] != ':') break;
+            i = SkipJsonWhitespace(envelope, i);
+            if (isReply && i < envelope.Length && envelope[i] == '"')
+            {
+                int end = TryScanJsonStringEnd(envelope, i, out int close) ? close : envelope.Length;
+                return UnescapePartialJsonString(envelope.AsSpan(i + 1, end - i - 1));
+            }
+
+            if (!TrySkipJsonValue(envelope, i, out int next)) break;
+            i = SkipJsonWhitespace(envelope, next);
+            if (i >= envelope.Length || envelope[i++] != ',') break;
+        }
+        return null;
+    }
+
     private static string UnescapePartialJsonString(ReadOnlySpan<char> escapedBody)
     {
         var sb = new StringBuilder(escapedBody.Length);
@@ -1899,6 +1923,32 @@ public sealed partial class StudioWorkspaceEngine
         return p > startIdx;
     }
 
+    private static bool NormalizeNamedFeedSources(JsonObject manifest)
+    {
+        if (manifest["sources"] is not JsonObject map || map.Count == 0)
+            return false;
+
+        // Accept the unambiguous named-map spelling emitted by some models.
+        // Never enable other source types or silently discard malformed entries.
+        var sources = new JsonArray();
+        foreach ((string id, JsonNode? value) in map)
+        {
+            if (string.IsNullOrWhiteSpace(id) || value is not JsonObject source ||
+                source["type"]?.ToString() is not ("rss" or "httpJson") ||
+                source["url"] is not JsonValue url || !url.TryGetValue<string>(out var address) ||
+                string.IsNullOrWhiteSpace(address) ||
+                (source.ContainsKey("id") && source["id"]?.ToString() != id))
+                return false;
+
+            var copy = (JsonObject)source.DeepClone();
+            copy["id"] = id;
+            sources.Add((JsonNode)copy);
+        }
+
+        manifest["sources"] = sources;
+        return true;
+    }
+
     public bool NormalizeDomInPlace()
     {
         if (_manifestRoot is null)
@@ -1930,6 +1980,7 @@ public sealed partial class StudioWorkspaceEngine
 
         changed |= ExtractAndStripStrayBundleFieldsInPlace(allowOverwriteExistingLogic: false, out _);
         changed |= ExtractInlineCollectionSeedDataInPlace();
+        changed |= NormalizeNamedFeedSources(_manifestRoot);
         changed |= NormalizeSettingsInPlace(_manifestRoot);
         changed |= NormalizeUnicodeGlyphPropertyInPlace(_manifestRoot, "icon");
 

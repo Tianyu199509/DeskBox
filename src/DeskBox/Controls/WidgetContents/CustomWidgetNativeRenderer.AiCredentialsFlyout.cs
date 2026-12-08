@@ -10,9 +10,12 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class CustomWidgetNativeRenderer
 {
-    internal static bool NeedsGlobalAiSetupBanner(CustomWidgetViewModel viewModel) =>
-        viewModel.Manifest.Capabilities.Any(static c => string.Equals(c, "ai.run", StringComparison.OrdinalIgnoreCase)) &&
-        !viewModel.AiServiceInternal.HasAnyConfiguredProvider();
+    internal static bool NeedsGlobalAiSetupBanner(CustomWidgetViewModel viewModel)
+    {
+        if (!viewModel.Manifest.Capabilities.Contains("ai.run", StringComparer.OrdinalIgnoreCase)) return false;
+        using var runtime = viewModel.AcquireAiRuntime();
+        return !runtime.Service.HasAnyConfiguredProvider();
+    }
 
     private FrameworkElement BuildSecretSetupBanner(
         IReadOnlyList<CustomWidgetSettingDefinition> missingSecrets,

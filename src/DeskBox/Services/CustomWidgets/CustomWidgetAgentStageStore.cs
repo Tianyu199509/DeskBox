@@ -48,7 +48,7 @@ internal static class CustomWidgetAgentStageStore
 {
     private static readonly object Gate = new();
     private static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
-    private static readonly Dictionary<string, PendingStageCommit> s_pendingCommits = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, PendingStageCommit> s_pendingCommits = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record PendingStageCommit(
         string Dir,
@@ -170,7 +170,7 @@ internal static class CustomWidgetAgentStageStore
     private static string MetaPath(string stageId) => Path.Combine(DirectoryOf(stageId), "meta.txt");
 
     /// <summary>登记一份待确认的写入（含完整内容），返回 stageId。</summary>
-    internal static string Stage(AgentStageRequest request)
+    internal static string Stage(AgentStageRequest request, string? baseStageId = null)
     {
         string stageId = Guid.NewGuid().ToString("N");
         string dir = DirectoryOf(stageId);
@@ -219,7 +219,25 @@ internal static class CustomWidgetAgentStageStore
 
             lock (Gate)
             {
+                if (baseStageId is not null &&
+                    (!TryReadBundle(baseStageId, out var parent, out string reason, includeContents: false) || parent is null ||
+                     !string.Equals(parent.WidgetId, request.WidgetId, StringComparison.OrdinalIgnoreCase) ||
+                     s_pendingCommits.ContainsKey(baseStageId)))
+                    throw new InvalidOperationException($"Stage conflict: {reason} Read pendingStages again.");
+
                 Directory.Move(tempDir, dir);
+                if (baseStageId is not null)
+                {
+                    try
+                    {
+                        Directory.Move(DirectoryOf(baseStageId), DirectoryOf(baseStageId) + ".superseded-" + stageId);
+                    }
+                    catch
+                    {
+                        Directory.Move(dir, tempDir);
+                        throw;
+                    }
+                }
                 CleanupStaleLocked();
             }
         }
@@ -372,7 +390,8 @@ internal static class CustomWidgetAgentStageStore
         string? stageId,
         out AgentStageBundle? bundle,
         out string error,
-        string? cultureName = null)
+        string? cultureName = null,
+        bool includeContents = true)
     {
         bundle = null;
         error = string.Empty;
@@ -387,6 +406,21 @@ internal static class CustomWidgetAgentStageStore
         if (!Directory.Exists(dir) || !File.Exists(manifestPath))
         {
             error = T(cultureName, "CustomWidget.AgentStage.Error.MissingOrConsumed");
+            string? latest = stageId;
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { stageId! };
+            while (Directory.Exists(StageRoot))
+            {
+                string? successor = Directory.EnumerateDirectories(StageRoot, latest + ".superseded-*")
+                    .Select(path => Path.GetFileName(path).Split(".superseded-").Last()).FirstOrDefault();
+                if (!IsValidStageId(successor) || successor == latest) break;
+                latest = successor;
+                if (File.Exists(MetaPath(latest!)))
+                {
+                    error += $" Current stageId: {latest}.";
+                    break;
+                }
+                if (!visited.Add(latest!)) break;
+            }
             return false;
         }
 
@@ -405,7 +439,7 @@ internal static class CustomWidgetAgentStageStore
                     return false;
                 }
 
-                string manifestJson = File.ReadAllText(manifestPath, Encoding.UTF8);
+                string manifestJson = includeContents ? File.ReadAllText(manifestPath, Encoding.UTF8) : string.Empty;
                 string? widgetId = meta.TryGetValue("widgetId", out string? rawId) &&
                                    !string.IsNullOrEmpty(rawId)
                     ? rawId
@@ -414,10 +448,10 @@ internal static class CustomWidgetAgentStageStore
                 bool hasLocales = meta.TryGetValue("hasLocales", out string? rawLocales) && rawLocales == "1";
                 bool resize = meta.TryGetValue("resizeToDefault", out string? rawResize) && rawResize == "1";
 
-                string? logicJs = hasLogicJs && File.Exists(Path.Combine(dir, "logic.js"))
+                string? logicJs = includeContents && hasLogicJs && File.Exists(Path.Combine(dir, "logic.js"))
                     ? File.ReadAllText(Path.Combine(dir, "logic.js"), Encoding.UTF8)
                     : null;
-                string? localesJson = hasLocales && File.Exists(Path.Combine(dir, "locales.json"))
+                string? localesJson = includeContents && hasLocales && File.Exists(Path.Combine(dir, "locales.json"))
                     ? File.ReadAllText(Path.Combine(dir, "locales.json"), Encoding.UTF8)
                     : null;
 

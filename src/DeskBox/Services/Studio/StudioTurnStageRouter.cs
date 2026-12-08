@@ -53,6 +53,8 @@ public static class StudioTurnStageRouter
         "trending", "news", "stock", "market", "crypto", "weather", "dashboard", "monitor", "feed"
     ];
 
+    internal static bool MentionsOpenScopeDomain(string prompt) => ContainsAny(prompt, ExternalOrOpenScopeDomainKeywords);
+
     public static bool IsDiagnosticComplaintOnly(string? prompt)
     {
         if (string.IsNullOrWhiteSpace(prompt))

@@ -191,7 +191,7 @@ public static class CustomWidgetTemplates
           - `Slider`: Native horizontal `Slider` with optional `title`, `bind` OR live two-way `value` expression (e.g. `"${$device.volume}"`), `min`, `max`, `step`, `unit` (e.g. `"m"`, `"%"`), and optional `onChange` (`${$value}` = live slider value; never add a redundant submit button next to `Slider`).
           - `Image`: Rounded local/SMTC/HTTPS image view (`src`, `width`, `height`, `stretch`: `uniform`|`uniformToFill`|`fill`, `cornerRadius`).
           - `RingGauge`: Circular KPI gauge with centered metric (`progress`/`value`, `max`, `title`, `subtitle`, `unit`, `size`, `color`).
-          - `BarList`: Ranked horizontal proportion bar list bound to `collection` (`titleField`, `valueField`, `subtitleField`, `unit`, `maxItems`, `color`).
+          - `BarList`: Ranked horizontal proportion bar list bound to `collection` (`titleField`, `valueField`, `subtitleField`, `unit`, `maxItems`, `color`). maxItems accepts an integer or a binding such as `${$settings.processCount}` (1–30 rows; legacy maxLines is the fallback).
           - `NumberBox`: Native `NumberBox` with inline spin buttons, optional `title`, `bind`, `min`, `max`, `step`, and optional `onChange`.
           - `ProgressRing`: Native Windows 11 `ProgressRing` (`size`, `value` 0–100, `indeterminate` boolean expression).
           - `Segmented`: Pill segmented selector bound to `bind` (`"state.activeTag"`), `options` (`[{ "value": "...", "label": "..." }]`), optional `onChange` actions (`$value` = newly selected option).
@@ -2003,7 +2003,7 @@ public static class CustomWidgetTemplates
             if (useNativeTools)
             {
                 promptBuilder.AppendLine("工具流（OpenAI Function Calling）：");
-                promptBuilder.AppendLine("- **先查后写（<=2 轮探测）**：先看前置的会话已加载能力域契约与下方 `Selected Capability Capsules`（勿重复查询）；缺组件契约或外部接口结构时，**不要在思考里盲写 JSON/JS**，立即一次性按 12 个域能力包 ID 调用 `inspect_capabilities(ids=[...])`、`read_workspace` 或 `probe_http`，拿到结果再合成。");
+                promptBuilder.AppendLine("- **先查后写（<=2 轮探测）**：先看本轮选中的能力契约；历史能力包索引仅用来定位所需契约；缺组件契约或外部接口结构时，**不要在思考里盲写 JSON/JS**，立即一次性按 12 个域能力包 ID 调用 `inspect_capabilities(ids=[...])`、`read_workspace` 或 `probe_http`，拿到结果再合成。");
                 promptBuilder.AppendLine("- **扁平元素图（Schema v1）+ 增量浅合并修补优先**：始终使用标准 **Schema v1 扁平元素图**（`schemaVersion: 1`, `root: \"main\"`, `elements: { \"<id>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`, `popovers.<id>.root`，节点 `icon` 使用语义名如 `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`）。修改现有组件优先按 `#elemId` 调用 **`edit_manifest(upsertElements, removeElements, patchRoot, removeRootKeys)`**：`upsertElements` 对已有元素**默认为浅合并（Shallow Merge）**——只需传入要改的属性（未传的 `children`/`columns`/`rows`/`row`/`column`/`columnSpan`/`bind` 自动保留）；删除属性用 `\"$unset\": [\"key\"]`；仅在已看到某元素完整 JSON 且确需整节点重写时才设 `\"$replace\": true`；`removeElements` 删除容器时须一并列出被删子孙 ID 或同批挂到新父容器。脚本修改用 `patch_script`（`hunks` 局部替换或 `content` 新建）；仅新建或推翻重做用 `write_bundle(manifest, logicJs?, sampleData?)`（大型多列组件先用 `write_bundle(manifest)` 提交显式 `rows`/`columns`/`row`/`column`/`columnSpan` 骨架，再用 `edit_manifest` 填子项与 `patch_script` 写脚本以防截断）。");
                 promptBuilder.AppendLine("- **收尾**：可同轮并发调用修改工具 + `finish_turn`；澄清、纯问答或能力边界说明直接只调 `finish_turn(kind=\"clarify\"|\"answer\"|\"unsupported\", reply, planChecklist?, questions?, suggestions?)`（切勿修改组件）。每次调用任何工具时请顺带填一句面向非技术用户的中文 `thoughtTitle`（12–28 字概括本步设计意图，禁露内部词）；在 `clarify` 或新建/大改 `edit` 的 `finish_turn` 中附上 3–5 条 `planChecklist` 需求清单。");
             }
@@ -2049,7 +2049,7 @@ public static class CustomWidgetTemplates
         if (useNativeTools)
         {
             promptBuilder.AppendLine("Tool Workflow (OpenAI Function Calling):");
-            promptBuilder.AppendLine("- **Inspect Before Writing (<=2 discovery rounds)**: Check session-loaded Domain Pack contracts above and `Selected Capability Capsules` below first (never re-query loaded packs). If contracts or live API fields are missing, **do NOT draft JSON/JS in thoughts first** — batch needed Domain Pack IDs into `inspect_capabilities(ids=[...])`, `read_workspace`, or `probe_http`, then synthesize.");
+            promptBuilder.AppendLine("- **Inspect Before Writing (<=2 discovery rounds)**: Check the selected capability contracts for this turn. Historical pack IDs are a lookup index. If contracts or live API fields are missing, **do NOT draft JSON/JS in thoughts first** — batch needed Domain Pack IDs into `inspect_capabilities(ids=[...])`, `read_workspace`, or `probe_http`, then synthesize.");
             promptBuilder.AppendLine("- **Canonical Flat Element Graph & Shallow-Merge Edits First**: Always emit canonical **Schema v1 Flat Element Graph** (`schemaVersion: 1`, `root: \"main\"`, `elements: { \"<id>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`, `popovers.<id>.root`, and semantic node icon names like `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`). On existing widgets, prefer **`edit_manifest(upsertElements, removeElements, patchRoot, removeRootKeys)`** addressed by element ID (`#elemId`): `upsertElements` **shallow-merges by default** into existing elements (send only changed keys — omitted `children`/`columns`/`rows`/`row`/`column`/`columnSpan`/`bind` stay intact); use `\"$unset\": [\"key\"]` to delete properties; set `\"$replace\": true` ONLY after seeing the element's full JSON when intentionally replacing the whole node; include removed descendants in `removeElements` (or re-parent in the same call). Use `patch_script` (`hunks` or `content`) for `logic.js`, and `write_bundle(manifest, logicJs?, sampleData?)` for initial creation or full topic pivots (for large multi-column boards, write the explicit `rows`/`columns`/`row`/`column`/`columnSpan` container skeleton via `write_bundle(manifest)` first, then populate via `edit_manifest` + `patch_script` to avoid truncation).");
             promptBuilder.AppendLine("- **Finalize**: Pair mutation tools with `finish_turn` for 1-round completion; for clarification, pure Q&A, or unsupported capability limits call only `finish_turn` with `\"kind\": \"clarify\" | \"answer\" | \"unsupported\"` (`reply`, `planChecklist?`, `questions?`, `suggestions?`) without mutating the widget. Pass a concise user-facing `thoughtTitle` (<= 28 chars in the target language, zero internal jargon) on tool calls, and include 3–5 `planChecklist` items on `clarify` or initial/major `edit` `finish_turn` calls.");
         }
@@ -2240,7 +2240,9 @@ public static class CustomWidgetTemplates
         string blueprintBlock = CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock(
             currentManifestJson,
             userMessage,
-            isChinese);
+            isChinese,
+            out bool isRecording);
+        bool compactRecording = isRecording && !hasExistingManifest && referenceImageCount == 0;
         int compositionQuota = !hasExistingManifest || !string.IsNullOrWhiteSpace(blueprintBlock) ? 2 : 0;
         (IReadOnlyList<CustomWidgetCapabilitySpec> pinnedSpecs, IReadOnlyList<CustomWidgetCapabilitySpec> autoSpecs) =
             CustomWidgetCapabilityRegistry.SelectCapabilitiesForTurn(
@@ -2249,7 +2251,8 @@ public static class CustomWidgetTemplates
                 briefMarkdown,
                 effectivePinnedIds,
                 5,
-                compositionQuota);
+                compactRecording ? 0 : compositionQuota,
+                compactRecording: compactRecording);
 
         var promptBuilder = new StringBuilder(4096);
         promptBuilder.AppendLine(isChinese
@@ -2441,37 +2444,22 @@ public static class CustomWidgetTemplates
             }
         }
 
-        if (referenceImageCount == 0 &&
-            StudioTurnStageRouter.ShouldPreferInitialClarification(userMessage, hasExistingManifest, recentMessages))
-        {
-            promptBuilder.AppendLine();
-            if (isChinese)
-            {
-                promptBuilder.AppendLine("## 本轮执行指令：先快速确认关键设计方案 (`kind=\"clarify\"`)");
-                promptBuilder.AppendLine("当前是新建组件首轮且需求尚有关键分叉未定。请**不要**调用 `inspect_capabilities` 或 `write_bundle`，直接调用 `finish_turn(kind=\"clarify\", reply, questions, suggestions)`：");
-                promptBuilder.AppendLine("- `reply`：用 1 句简洁亲切的话说明将为你定制该格子，请先确认以下偏好；");
-                promptBuilder.AppendLine("- `questions`：提供 **2–3 个关键维度**（如数据来源/市场范围、核心交互或布局密度），每组 2–3 个选项并将最推荐的默认项标 `\"recommended\": true`；");
-                promptBuilder.AppendLine("- `suggestions`：附带 1–2 个一键快捷短语（如 `\"按默认推荐直接生成\"`）。");
-            }
-            else
-            {
-                promptBuilder.AppendLine("## Active Stage Directive: Fast Requirement Confirmation (`kind=\"clarify\"`)");
-                promptBuilder.AppendLine("This is Turn 0 with open scope/source choices. Do NOT call `inspect_capabilities` or `write_bundle` yet — immediately call `finish_turn(kind=\"clarify\", reply, questions, suggestions)`:");
-                promptBuilder.AppendLine("- `reply`: 1 warm, concise sentence inviting quick confirmation;");
-                promptBuilder.AppendLine("- `questions`: **2–3 key dimensions** (e.g. data source/scope, interaction mode, layout style) with 2–3 options each and `\"recommended\": true` on the best default;");
-                promptBuilder.AppendLine("- `suggestions`: 1–2 quick pills (e.g. `\"Build with recommended defaults\"`).");
-            }
-        }
-
         if (IsEmojiIcon(preferredEmoji))
         {
             promptBuilder.AppendLine();
             promptBuilder.AppendLine(isChinese
-                ? $"## 用户指定组件 Emoji 图标：`\"{preferredEmoji!.Trim()}\"`（请同时用于顶层 `icon` 与静态 `capsule.glyph`）。"
-                : $"## Preferred Widget Emoji Icon: `\"{preferredEmoji!.Trim()}\"` (use for `icon` and static `capsule.glyph`).");
+                ? $"## 用户指定组件 Emoji 图标：顶层设置 `\"icon\": \"{preferredEmoji!.Trim()}\"`，并将同一图标用于静态 `capsule.glyph`。"
+                : $"## Preferred Widget Emoji Icon: set top-level `\"icon\": \"{preferredEmoji!.Trim()}\"` and use the same glyph for static `capsule.glyph`.");
         }
 
-        if (allowSampleData)
+        if (allowSampleData && compactRecording)
+        {
+            string sampleLocation = useNativeTools ? "sampleData" : "deskbox-sample";
+            promptBuilder.AppendLine(isChinese
+                ? $"首次使用验收：manifest.state 和 onInit 是用户真正的初始数据。除非用户提供起始值，记录次数和页数从 0 开始，书名和最近记录时间留空。首次点击后应从 0 变成 1。纯计数格子可以直接预览空状态；如需演示记录，只放入独立的 {sampleLocation}。"
+                : $"First-use check: manifest.state and onInit are real user defaults. Unless the user supplied initial data, start counts and pages at 0 and leave the title and last-recorded time empty. The first press changes 0 to 1. A counter can preview its empty state; put any demo entries only in the separate {sampleLocation}.");
+        }
+        else if (allowSampleData)
         {
             promptBuilder.AppendLine();
             if (useNativeTools)

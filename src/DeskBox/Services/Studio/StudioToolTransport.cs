@@ -477,6 +477,21 @@ public sealed partial class StreamingTurnAccumulator
         return $"{field}\n\n{inline}";
     }
 
+    internal string? GetStreamingReply()
+    {
+        var source = _visibleBuilder;
+        if (_toolCalls.Count > 0)
+        {
+            var tool = _toolCalls.Values.Last();
+            if (tool.Name != StudioToolTransport.ToolFinishTurn) return null;
+            source = tool.Arguments;
+        }
+
+        // Keep previews bounded and anchored at the start of the envelope. A tail might start inside a tool payload.
+        if (source.Length == 0) return null;
+        return StudioWorkspaceEngine.ReadPartialReply(source.ToString(0, Math.Min(source.Length, MaxVisibleTailChars)));
+    }
+
     public string? GetStreamingHint()
     {
         string tail = GetVisibleTail(1600);
@@ -800,18 +815,23 @@ public static partial class StudioToolTransport
     private static partial Regex GitConflictHunkRegex();
 
     private static readonly Lazy<byte[]> s_cachedOpenAiToolsArrayUtf8 = new(
-        BuildCachedOpenAiToolsArrayUtf8,
+        () => BuildCachedOpenAiToolsArrayUtf8(false),
         System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 
-    public static void WriteOpenAiToolsArray(Utf8JsonWriter writer)
+    private static readonly Lazy<byte[]> s_readOnlyTools = new(() => BuildCachedOpenAiToolsArrayUtf8(true));
+
+    internal static int GetToolsByteCount(bool readOnly) =>
+        (readOnly ? s_readOnlyTools : s_cachedOpenAiToolsArrayUtf8).Value.Length;
+
+    public static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly = false)
     {
-        // StablePrefix: always emit the exact same 7 tool definitions in canonical order across all rounds & turns
+        // Keep each permission profile stable across rounds
         // so provider KV-caches ([tools + system]) remain 100% warm, using pre-serialized UTF-8 bytes for zero allocation.
         writer.WritePropertyName("tools"u8);
-        writer.WriteRawValue(s_cachedOpenAiToolsArrayUtf8.Value, skipInputValidation: true);
+        writer.WriteRawValue(readOnly ? s_readOnlyTools.Value : s_cachedOpenAiToolsArrayUtf8.Value, skipInputValidation: true);
     }
 
-    private static byte[] BuildCachedOpenAiToolsArrayUtf8()
+    private static byte[] BuildCachedOpenAiToolsArrayUtf8(bool readOnly)
     {
         using var ms = new MemoryStream(4096);
         using (var writer = new Utf8JsonWriter(
@@ -821,66 +841,14 @@ public static partial class StudioToolTransport
                        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
                    }))
         {
-            WriteOpenAiToolsArrayBody(writer);
+            WriteOpenAiToolsArrayBody(writer, readOnly);
         }
 
         return ms.ToArray();
     }
 
-    private static void WriteOpenAiToolsArrayBody(Utf8JsonWriter writer)
+    private static void WriteWorkspaceMutationTools(Utf8JsonWriter writer, string thoughtTitleDesc)
     {
-        writer.WriteStartArray();
-
-        const string thoughtTitleDesc = "Optional concise 1-line decision reason in the user's language (<= 28 chars, zero internal jargon) shown as the step's thought headline.";
-
-        // 1. read_workspace
-        WriteToolFunctionHeader(
-            writer,
-            ToolReadWorkspace,
-            "Read a folded section, subtree node, symbol body, or line slice of an existing widget workspace without echoing the whole file.");
-        writer.WriteStartObject("properties");
-        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
-        WriteEnumStringProperty(writer, "section", "Which slice to inspect.", ["overview", "node", "manifest_section", "script", "locales"]);
-        WriteStringProperty(writer, "nodePath", "Element ID (#elemId) or JSONPath selector for section='node' or 'manifest_section', e.g. '#inp_keyword' or '$.elements.header_row'.");
-        WriteIntegerProperty(writer, "maxDepth", "Maximum subtree nesting depth for 'node' inspection (1-8, default 4).");
-        WriteStringProperty(writer, "symbol", "Function/symbol name to read inside logic.js for section='script'.");
-        WriteIntegerProperty(writer, "startLine", "1-based start line for sliced reading.");
-        WriteIntegerProperty(writer, "endLine", "1-based inclusive end line for sliced reading.");
-        writer.WriteEndObject();
-        WriteRequiredArray(writer, ["section"]);
-        WriteToolFunctionFooter(writer);
-
-        // 2. inspect_capabilities
-        WriteToolFunctionHeader(
-            writer,
-            ToolInspectCapabilities,
-            "Retrieve exact schema contracts and golden JSON examples for DeskBox Domain Capability Packs (or legacy atomic IDs) by ID or search query. Batch ALL needed pack IDs into a single call rather than splitting across rounds.");
-        writer.WriteStartObject("properties");
-        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
-        string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));
-        WriteStringArrayProperty(
-            writer,
-            "ids",
-            $"Domain Pack IDs to inspect (pass all needed packs together in one call; legacy 37 atomic IDs also resolve). Domain Packs: {validPackIds}.");
-        WriteStringProperty(writer, "query", "Free-text keyword query across DeskBox capabilities and node types.");
-        writer.WriteEndObject();
-        WriteRequiredArray(writer, []);
-        WriteToolFunctionFooter(writer);
-
-        // 3. probe_http
-        WriteToolFunctionHeader(
-            writer,
-            ToolProbeHttp,
-            "Execute a read-only GET or HEAD HTTP request to inspect a public API endpoint's status and JSON response skeleton.");
-        writer.WriteStartObject("properties");
-        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
-        WriteStringProperty(writer, "url", "Target http:// or https:// URL.");
-        WriteEnumStringProperty(writer, "method", "HTTP method (GET or HEAD).", ["GET", "HEAD"]);
-        WriteObjectProperty(writer, "headers", "Optional key-value HTTP headers.");
-        writer.WriteEndObject();
-        WriteRequiredArray(writer, ["url"]);
-        WriteToolFunctionFooter(writer);
-
         // 4. edit_manifest (canonical schemaVersion 1 Flat Element Graph surgical editor)
         WriteToolFunctionHeader(
             writer,
@@ -975,28 +943,93 @@ public static partial class StudioToolTransport
         writer.WriteEndObject();
         WriteRequiredArray(writer, []);
         WriteToolFunctionFooter(writer);
+    }
+
+    private static void WriteOpenAiToolsArrayBody(Utf8JsonWriter writer, bool readOnly)
+    {
+        writer.WriteStartArray();
+
+        const string thoughtTitleDesc = "Optional concise 1-line decision reason in the user's language (<= 28 chars, zero internal jargon) shown as the step's thought headline.";
+
+        // 1. read_workspace
+        WriteToolFunctionHeader(
+            writer,
+            ToolReadWorkspace,
+            "Read a folded section, subtree node, symbol body, or line slice of an existing widget workspace without echoing the whole file.");
+        writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
+        WriteEnumStringProperty(writer, "section", "Which slice to inspect.", ["overview", "node", "manifest_section", "script", "locales"]);
+        WriteStringProperty(writer, "nodePath", "Element ID (#elemId) or JSONPath selector for section='node' or 'manifest_section', e.g. '#inp_keyword' or '$.elements.header_row'.");
+        WriteIntegerProperty(writer, "maxDepth", "Maximum subtree nesting depth for 'node' inspection (1-8, default 4).");
+        WriteStringProperty(writer, "symbol", "Function/symbol name to read inside logic.js for section='script'.");
+        WriteIntegerProperty(writer, "startLine", "1-based start line for sliced reading.");
+        WriteIntegerProperty(writer, "endLine", "1-based inclusive end line for sliced reading.");
+        writer.WriteEndObject();
+        WriteRequiredArray(writer, ["section"]);
+        WriteToolFunctionFooter(writer);
+
+        // 2. inspect_capabilities
+        WriteToolFunctionHeader(
+            writer,
+            ToolInspectCapabilities,
+            "Retrieve exact schema contracts and golden JSON examples for DeskBox Domain Capability Packs (or legacy atomic IDs) by ID or search query. Batch ALL needed pack IDs into a single call rather than splitting across rounds.");
+        writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
+        string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));
+        WriteStringArrayProperty(
+            writer,
+            "ids",
+            $"Domain Pack IDs to inspect (pass all needed packs together in one call; legacy 37 atomic IDs also resolve). Domain Packs: {validPackIds}.");
+        WriteStringProperty(writer, "query", "Free-text keyword query across DeskBox capabilities and node types.");
+        writer.WriteEndObject();
+        WriteRequiredArray(writer, []);
+        WriteToolFunctionFooter(writer);
+
+        // 3. probe_http
+        WriteToolFunctionHeader(
+            writer,
+            ToolProbeHttp,
+            "Execute a read-only GET or HEAD HTTP request to inspect a public API endpoint's status and JSON response skeleton.");
+        writer.WriteStartObject("properties");
+        WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
+        WriteStringProperty(writer, "url", "Target http:// or https:// URL.");
+        WriteEnumStringProperty(writer, "method", "HTTP method (GET or HEAD).", ["GET", "HEAD"]);
+        WriteObjectProperty(writer, "headers", "Optional key-value HTTP headers.");
+        writer.WriteEndObject();
+        WriteRequiredArray(writer, ["url"]);
+        WriteToolFunctionFooter(writer);
+
+        if (!readOnly)
+        {
+            WriteWorkspaceMutationTools(writer, thoughtTitleDesc);
+        }
 
         // 7. finish_turn
         WriteToolFunctionHeader(
             writer,
             ToolFinishTurn,
-            "Complete the Studio turn and commit your reply/edits to the user. May be called in the same assistant response alongside edit_manifest/patch_script/write_bundle for 1-round completion.");
+            readOnly ? "Return the answer, design choices or clarification to the user without editing."
+                : "Complete the Studio turn and commit your reply/edits to the user. May be called in the same assistant response alongside edit_manifest/patch_script/write_bundle for 1-round completion.");
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteEnumStringProperty(
             writer,
             "kind",
             "Turn outcome kind: 'edit' after mutating workspace; 'clarify' for Turn-0 multi-dimension confirmation; 'answer' for pure Q&A/consultation without editing; 'unsupported' when the request exceeds DeskBox capabilities (always explain why and provide 1-3 feasible alternatives in suggestions).",
-            ["edit", "clarify", "answer", "unsupported"]);
-        WriteStringProperty(writer, "reply", "Friendly 1-2 sentence explanation in the user's language.");
+            readOnly ? ["clarify", "answer", "unsupported"] : ["edit", "clarify", "answer", "unsupported"]);
+        WriteStringProperty(writer, "reply", readOnly ? "Answer in the user's language. For design options, compare the use and trade-off of each."
+            : "Friendly 1-2 sentence explanation in the user's language.");
         WriteStringProperty(writer, "changeSummary", "Concise revision summary <= 24 chars.");
         WriteStringProperty(writer, "limitationNote", "Optional concise 1-sentence note ONLY when kind='edit' implements the feasible core of a partially supported request while omitting an out-of-scope sub-feature (omit when fully fulfilled).");
         WriteStringArrayProperty(writer, "planChecklist", "For kind='clarify' (and initial/major kind='edit'): 2-5 concise, user-readable requirement checklist items covering layout, core interaction, data/metrics, and settings.");
-        writer.WriteStartObject("deleteScript");
-        writer.WriteString("type", "boolean");
-        writer.WriteString("description", "Set true when deleting existing logic.js.");
-        writer.WriteEndObject();
-        WriteObjectProperty(writer, "sampleData", "Optional preview sample data object: { \"collections\": { \"<name>\": [...] } }.");
+        if (!readOnly)
+        {
+            writer.WriteStartObject("deleteScript");
+            writer.WriteString("type", "boolean");
+            writer.WriteString("description", "Set true when deleting existing logic.js.");
+            writer.WriteEndObject();
+            WriteObjectProperty(writer, "sampleData", "Optional preview sample data object: { \"collections\": { \"<name>\": [...] } }.");
+        }
         WriteStringArrayProperty(writer, "suggestions", "Optional 1-3 short quick-action pills (<= 18 chars each).");
         writer.WriteStartObject("questions");
         writer.WriteString("type", "array");
@@ -1037,6 +1070,10 @@ public static partial class StudioToolTransport
         WriteStringArrayProperty(writer, "addConfirmed", "Newly confirmed requirements for brief.md.");
         WriteStringArrayProperty(writer, "addRejected", "Explicitly rejected directions for brief.md.");
         WriteStringArrayProperty(writer, "addStylePreferences", "Confirmed visual/layout preferences for brief.md.");
+        WriteStringArrayProperty(writer, "removeNotes", "Prior brief entries explicitly superseded by this user, or questions just resolved. Quote the old entry exactly.");
+        WriteStringArrayProperty(writer, "addNextSteps", "Remaining user-requested, independently verifiable steps for a multi-part edit, in execution order. Omit for a finished task.");
+        WriteStringArrayProperty(writer, "completeSteps", "Exact pending steps implemented in the validated candidate. Record any outstanding verification in addOpenQuestions.");
+        WriteStringArrayProperty(writer, "addOpenQuestions", "Unresolved decisions or verification needed. Never record a proposed alternative as confirmed.");
         writer.WriteStartObject("resetBrief");
         writer.WriteString("type", "boolean");
         writer.WriteString("description", "Set true on full widget topic replacement.");
@@ -1951,7 +1988,7 @@ public static partial class StudioToolTransport
         return rawKind.Trim().ToLowerInvariant() switch
         {
             "edit" => "edit",
-            "clarify" => "clarify",
+            "clarify" or "proposal" => "clarify",
             "answer" => "answer",
             "unsupported" or "refuse" or "refused" or "cannot" or "impossible" or "out_of_scope" or "out-of-scope" or "declined" => "unsupported",
             _ => null
@@ -2347,6 +2384,10 @@ public static partial class StudioToolTransport
                 Purpose = nestedPurpose,
                 AddConfirmed = nestedConf,
                 AddRejected = nestedRej,
+                RemoveNotes = ReadStringList(buEl, "removeNotes", 8),
+                AddNextSteps = ReadStringList(buEl, "addNextSteps", 8),
+                CompleteSteps = ReadStringList(buEl, "completeSteps", 8),
+                AddOpenQuestions = ReadStringList(buEl, "addOpenQuestions", 8),
                 AddStylePreferences = nestedStyle
             };
             return specNested.HasAnyChange ? specNested : null;
@@ -2363,6 +2404,10 @@ public static partial class StudioToolTransport
             Purpose = purpose,
             AddConfirmed = confirmed,
             AddRejected = rejected,
+            RemoveNotes = ReadStringList(root, "removeNotes", 8),
+            AddNextSteps = ReadStringList(root, "addNextSteps", 8),
+            CompleteSteps = ReadStringList(root, "completeSteps", 8),
+            AddOpenQuestions = ReadStringList(root, "addOpenQuestions", 8),
             AddStylePreferences = style
         };
         return spec.HasAnyChange ? spec : null;

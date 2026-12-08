@@ -555,6 +555,10 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteString("type", "object");
         writer.WriteBoolean("additionalProperties", false);
         writer.WriteStartObject("properties");
+        writer.WriteStartObject("stageId");
+        writer.WriteString("type", "string");
+        writer.WriteString("description", "Optional pending stage to inspect with its previewReview.");
+        writer.WriteEndObject();
         writer.WriteStartObject("includeManifest");
         writer.WriteString("type", "boolean");
         writer.WriteString("description", "Defaults to true. Set false to inspect Workshop metadata, selectedNode, referenceImages, and pendingStages without the full draft manifestJson.");
@@ -615,7 +619,7 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_upsert_widget");
         writer.WriteString("description",
-            "Validate and STAGE a DeskBox Custom Widget. By default (commit=false) this requires manifestJson, creates a pending stage (desktop unchanged), and returns a stageId. " +
+            "Validate and STAGE a DeskBox Custom Widget. By default this stages a manifest or incremental edits and returns stageId. Use baseStageId to continue an uncommitted draft; use get_studio_context(stageId, includeManifest:false) for scoped preview evidence. " +
             "Ask the user to confirm, then call again with commit=true and the same stageId (manifestJson is optional on commit; when omitted, the staged bundle is committed directly). " +
             "Pass an explicit widgetId when updating an existing widget.");
         writer.WritePropertyName("inputSchema");
@@ -689,6 +693,14 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStringValue("null");
         writer.WriteEndArray();
         writer.WriteString("description", "Optional per-locale dictionary map { 'en-US': { 'key': 'value' } } written to locales/<culture>.json (omit to keep existing, pass object to create/replace, pass null to remove).");
+        writer.WriteEndObject();
+        writer.WriteStartObject("baseStageId");
+        writer.WriteString("type", "string");
+        writer.WriteString("description", "Stage a successor to this pending draft, inheriting its manifest and sidecars. Use the returned new stageId afterward.");
+        writer.WriteEndObject();
+        writer.WriteStartObject("baseRevision");
+        writer.WriteString("type", "string");
+        writer.WriteString("description", "With baseStageId: fingerprint of the current Workshop revision to patch, including manual edits. Read from get_studio_context.");
         writer.WriteEndObject();
         writer.WriteStartObject("stageId");
         writer.WriteString("type", "string");
@@ -829,14 +841,35 @@ public static partial class DeskBoxAgentCliEntry
                 bool isCompact = !string.Equals(detail, "full", StringComparison.OrdinalIgnoreCase);
 
                 var sb = new StringBuilder();
-                sb.AppendLine($"DeskBox Version: {CustomWidgetAgentConnectorService.GetAppVersionString()} (Manifest Schema v1)");
+                string mcpVersion = CustomWidgetAgentConnectorService.GetAppVersionString();
+                string? ping = await SendToBridgeEnsuringAppAsync(w => w.WriteString("op", "ping"), pipeNameOverride,
+                    autoLaunchAppIfOffline: false, cancellationToken, directBridgeSender);
+                string? hostVersion = null;
+                int? hostContract = null;
+                if (ping is not null)
+                {
+                    using var response = JsonDocument.Parse(ping);
+                    if (response.RootElement.TryGetProperty("result", out var result))
+                    {
+                        if (result.TryGetProperty("appVersion", out var version)) hostVersion = version.GetString();
+                        if (result.TryGetProperty("mcpContractVersion", out var contract) && contract.TryGetInt32(out int value))
+                            hostContract = value;
+                    }
+                }
+                sb.AppendLine($"Specification source: local MCP {mcpVersion}; MCP contract {DeskBoxAgentBridgeServer.McpContractVersion}; manifest schema 1.");
+                sb.AppendLine($"Desktop host: {hostVersion ?? "unavailable"}; host MCP contract: {hostContract?.ToString() ?? "unknown"}.");
+                if (hostVersion is not null && (hostVersion != mcpVersion || hostContract != DeskBoxAgentBridgeServer.McpContractVersion))
+                    sb.AppendLine("Version mismatch or legacy host: validate against the running host; reconnect matching builds before using newer operations.");
                 sb.AppendLine($"Widgets Workspace Root: {CustomWidgetDataStore.GetWidgetsRootDirectory()}");
                 sb.AppendLine($"Active DeskBox UI Locale: {LocalizationService.ResolvePersistedOrAmbientCultureName()}");
                 sb.AppendLine();
-                sb.AppendLine(CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock());
+                if (!isCompact) sb.AppendLine(CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock());
                 sb.AppendLine();
                 if (isCompact)
                 {
+                    sb.AppendLine("Use schemaVersion 1 with root + elements. Keep logic.js and locales as sidecars.");
+                    sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Neither needs a staged widget. Stage only when asked to create or edit.");
+                    sb.AppendLine("Refine pending drafts with baseStageId. Inspect previewReview using get_studio_context(stageId, includeManifest:false).");
                     sb.Append("- Available `capabilityId` slugs (")
                       .Append(CustomWidgetCapabilityRegistry.All.Count)
                       .Append("): ")
@@ -865,13 +898,21 @@ public static partial class DeskBoxAgentCliEntry
 
             case "deskbox_get_studio_context":
             {
+                string? requestedStage = null;
+                if (argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("stageId", out var sid))
+                {
+                    if (sid.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(sid.GetString()))
+                        return BuildMcpTextToolResult(idEl, "stageId must be a non-empty string.", isError: true);
+                    requestedStage = sid.GetString();
+                }
                 bool includeManifest = argsEl.ValueKind != JsonValueKind.Object ||
                                        !argsEl.TryGetProperty("includeManifest", out JsonElement incManifestEl) ||
                                        incManifestEl.ValueKind != JsonValueKind.False;
                 string? bridgeResp = await SendToBridgeEnsuringAppAsync(
                     w =>
                     {
-                        w.WriteString("op", "studio_context");
+                        w.WriteString("op", requestedStage is null ? "studio_context" : "stage_context");
+                        if (requestedStage is not null) w.WriteString("stageId", requestedStage);
                         w.WriteBoolean("includeManifest", includeManifest);
                     },
                     pipeNameOverride,
@@ -884,7 +925,8 @@ public static partial class DeskBoxAgentCliEntry
                     return BuildMcpBridgeResult(idEl, bridgeResp);
                 }
 
-                return BuildMcpTextToolResult(idEl, BuildOfflineStudioContextJson(), isError: false);
+                return requestedStage is null ? BuildMcpTextToolResult(idEl, BuildOfflineStudioContextJson(), isError: false)
+                    : BuildMcpTextToolResult(idEl, "Desktop host unavailable; stage review unavailable.", isError: true);
             }
 
             case "deskbox_get_capability_spec":
@@ -1052,7 +1094,15 @@ public static partial class DeskBoxAgentCliEntry
                                       shUp.ValueKind == JsonValueKind.Array &&
                                       shUp.GetArrayLength() > 0;
 
-                if (!commit && !hasManifestJson && !hasFlatManifestEdits && !hasScriptHunks)
+                if (argsEl.ValueKind == JsonValueKind.Object &&
+                    ((argsEl.TryGetProperty("baseStageId", out var stageArg) && (stageArg.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(stageArg.GetString()))) ||
+                     (argsEl.TryGetProperty("baseRevision", out var revisionArg) && (revisionArg.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(revisionArg.GetString())))))
+                    return BuildMcpTextToolResult(idEl, "Draft identifiers must be non-empty strings.", isError: true);
+                string? baseStageId = argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("baseStageId", out var bs) ? bs.GetString() : null;
+                string? baseRevision = argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("baseRevision", out var rv) ? rv.GetString() : null;
+                if ((baseStageId is not null && (commit || stageId is not null)) || (baseRevision is not null && baseStageId is null))
+                    return BuildMcpTextToolResult(idEl, "baseStageId is for staging only; baseRevision requires baseStageId.", isError: true);
+                if (!commit && !hasManifestJson && !hasFlatManifestEdits && !hasScriptHunks && !(baseStageId is not null && (argsEl.TryGetProperty("logicJs", out _) || argsEl.TryGetProperty("locales", out _))))
                 {
                     return BuildMcpTextToolResult(
                         idEl,
@@ -1080,7 +1130,9 @@ public static partial class DeskBoxAgentCliEntry
                 string? bridgeResp = await SendToBridgeEnsuringAppAsync(
                     w =>
                     {
-                        w.WriteString("op", "upsert");
+                        w.WriteString("op", baseStageId is null ? "upsert" : "restage");
+                        if (baseStageId is not null) w.WriteString("baseStageId", baseStageId);
+                        if (baseRevision is not null) w.WriteString("baseRevision", baseRevision);
                         if (!string.IsNullOrWhiteSpace(widgetId))
                         {
                             w.WriteString("widgetId", widgetId);
@@ -1131,7 +1183,7 @@ public static partial class DeskBoxAgentCliEntry
                                 locUp.WriteTo(w);
                             }
                         }
-                        if (hasResize || !commit)
+                        if (hasResize || (!commit && baseStageId is null))
                         {
                             w.WriteBoolean("resizeToDefault", resize);
                         }

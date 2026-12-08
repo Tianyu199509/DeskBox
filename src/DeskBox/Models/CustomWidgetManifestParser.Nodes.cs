@@ -506,6 +506,8 @@ public static partial class CustomWidgetManifestParser
             IsOpen = TryGetScalarAsString(el, "isOpen") ?? TryGetScalarAsString(el, "isPaneOpen"),
             MinItemWidth = TryGetDouble(el, "minItemWidth") ?? TryGetDouble(el, "minColumnWidth"),
             MaxItems = Math.Max(0, GetInt(el, "maxItems", 0)),
+            BarListRowLimitBinding = type.Equals("BarList", StringComparison.OrdinalIgnoreCase) &&
+                TryGetString(el, "maxItems")?.Trim() is { } limit && limit.StartsWith('$') ? limit : null,
             ShowPager = GetBool(el, "showPager", true),
             MenuItems = menuItems,
             ContextMenu = contextMenu,

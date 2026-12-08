@@ -11,6 +11,66 @@ namespace DeskBox.Tests;
 /// </summary>
 public sealed class StudioHealthRepairAndPickerUxTests
 {
+    private static CustomWidgetManifest Ranking(string limit, int legacy = 0) =>
+        CustomWidgetManifestParser.Parse("""
+            {"schemaVersion":1,"name":"Ranking","id":"custom.rows","root":"rank","settings":[{"key":"processCount","type":"number","default":3}],
+             "elements":{"rank":{"type":"BarList","collection":"rows","maxLines":LEGACY,"maxItems":LIMIT}}}
+            """.Replace("LEGACY", legacy.ToString(System.Globalization.CultureInfo.InvariantCulture)).Replace("LIMIT", limit)).Manifest!;
+
+    [Theory]
+    [InlineData("1", 8, 1)]
+    [InlineData("0", 5, 5)]
+    [InlineData("100", 1, 30)]
+    [InlineData("null", 0, 8)]
+    public void BarList_LiteralOverridesLegacyWithBoundedFallback(string limit, int legacy, int expected)
+    {
+        Assert.Equal(expected, CustomWidgetBarList.ResolveLimit(Ranking(limit, legacy).View, null));
+    }
+
+    [Fact]
+    public void BarList_SettingTracksChangesAndFixedReplacementIsARegression()
+    {
+        var bound = Ranking("\"${$settings.processCount}\"");
+        var settings = new Dictionary<string, string> { ["processCount"] = "3" };
+        var ctx = new CustomWidgetEvaluationContext { Settings = settings };
+        Assert.Equal(3, CustomWidgetBarList.ResolveLimit(bound.View, ctx));
+        settings["processCount"] = "5";
+        Assert.Equal(5, CustomWidgetBarList.ResolveLimit(bound.View, ctx));
+        Assert.Equal("rank", StudioHealthRepairPlanner.FindLostBarListBinding(bound, Ranking("3")));
+        Assert.Null(StudioHealthRepairPlanner.FindLostBarListBinding(bound, bound));
+    }
+
+    [Theory]
+    [InlineData(1, 290, 40, nameof(StudioRepairLoopDecision.Continue))]
+    [InlineData(1, 290, 286, nameof(StudioRepairLoopDecision.NoProgress))]
+    [InlineData(3, 290, 40, nameof(StudioRepairLoopDecision.RoundLimitReached))]
+    [InlineData(1, 40, 290, nameof(StudioRepairLoopDecision.Regressed))]
+    public void RepairComparesMagnitudeOnTheSameSurface(int round, int before, int after, string expected)
+    {
+        StudioRepairIssueItem Problem(int px) => new("layout.vertical_overflow", "overflow", null, true, true, null)
+            { Path = "main", Overflow = new("defaultSize", 280, 400, px, true) };
+        Assert.Equal(expected, StudioHealthRepairPlanner.CompareRound(round, [Problem(before)], [Problem(after)]).ToString());
+        Assert.Equal(StudioRepairLoopDecision.Unverified, StudioHealthRepairPlanner.CompareRound(round, [Problem(before)], [], comparable: false));
+        Assert.Equal(StudioRepairLoopDecision.Unverified, StudioHealthRepairPlanner.CompareRound(round, [Problem(before)], [], hasLiveMeasure: false));
+        Assert.Equal(StudioRepairLoopDecision.Regressed, StudioHealthRepairPlanner.CompareRound(round, [Problem(before)], [], lostBinding: true));
+        Assert.Equal(StudioRepairLoopDecision.NoProgress, StudioHealthRepairPlanner.CompareRound(round, [Problem(before)], [Problem(after) with { Path = "another-pane" }]));
+    }
+
+    [Fact]
+    public void HealthReview_CarriesMeasuredOverflowAndProtectsAgainstNewBlockingIssues()
+    {
+        var manifest = Ranking("3");
+        int body = manifest.DefaultSize.Height - 36;
+        var health = CustomWidgetHealthAnalyzer.AnalyzeHealth("{}", manifest, null, measuredHeight: body + 290);
+        var issues = StudioHealthRepairPlanner.CollectIssues(health, [], false);
+        var overflow = Assert.Single(issues.Where(i => i.Code == "layout.vertical_overflow"));
+        Assert.Equal(290, overflow.Overflow!.Pixels);
+        Assert.True(overflow.Overflow.Measured);
+        var collision = new StudioRepairIssueItem("layout.grid_cell_collision", "collision", null, true, true, "other");
+        Assert.Equal(StudioRepairLoopDecision.Regressed, StudioHealthRepairPlanner.CompareRound(1, [overflow], [collision]));
+        Assert.Equal(StudioRepairLoopDecision.Resolved, StudioHealthRepairPlanner.CompareRound(1, [overflow], []));
+    }
+
     private static CustomWidgetHealthReport Report(params CustomWidgetHealthIssue[] issues) =>
         new(344, 396, 0, 0, 0, 0, issues, string.Empty);
 

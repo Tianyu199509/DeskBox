@@ -172,7 +172,9 @@ public sealed class CustomWidgetAiGeneratorService
         IReadOnlyList<string>? sessionCapabilityPackIds = null,
         IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
         bool requirePlanConfirmation = false,
-        IReadOnlyList<StudioStreamStepItem>? seedSteps = null) =>
+        IReadOnlyList<StudioStreamStepItem>? seedSteps = null,
+        StudioTurnIntent? turnIntent = null,
+        StudioRequestBudget? requestBudget = null) =>
         _turnOrchestrator.RunStudioTurnAsync(
             providerId,
             userMessage,
@@ -199,7 +201,9 @@ public sealed class CustomWidgetAiGeneratorService
             sessionCapabilityPackIds,
             referenceImages,
             requirePlanConfirmation,
-            seedSteps);
+            seedSteps,
+            turnIntent,
+            requestBudget);
 
     public Task<WidgetIncrementalI18nBatchResult> RunIncrementalI18nQueueAsync(
         string providerId,

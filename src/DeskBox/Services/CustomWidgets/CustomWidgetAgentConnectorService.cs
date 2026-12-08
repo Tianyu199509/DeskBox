@@ -756,6 +756,20 @@ public static class CustomWidgetAgentConnectorService
                     : []);
 
         var sb = new StringBuilder();
+        var intent = Studio.StudioProcessTracePlanner.ResolveTurnIntent(goal, hasExisting, targetNodeContext);
+        if (intent is StudioTurnIntent.Answer or StudioTurnIntent.Propose)
+        {
+            sb.AppendLine(isChinese
+                ? "工坊只读讨论：在对话中回答问题或比较方案。需要事实时读取 deskbox_get_widget_spec、deskbox_get_studio_context 或 deskbox_get_capability_spec。本轮不修改文件、不暂存、不提交。"
+                : "Read-only Workshop discussion: answer or compare design options in chat. Read deskbox_get_widget_spec, deskbox_get_studio_context or deskbox_get_capability_spec as needed. Do not edit files, stage, or commit.");
+            sb.AppendLine(goal);
+            if (!string.IsNullOrWhiteSpace(wid)) sb.AppendLine($"widgetId: {wid}");
+            if (!string.IsNullOrWhiteSpace(targetNodeContext)) sb.AppendLine(targetNodeContext);
+            if (!string.IsNullOrWhiteSpace(briefMarkdown)) sb.AppendLine(briefMarkdown);
+            if (pinnedCapabilityIds is { Count: > 0 }) sb.AppendLine(string.Join(", ", pinnedCapabilityIds));
+            foreach (var image in effectiveRefImages) sb.AppendLine(image.FullFilePath);
+            return sb.ToString().Trim();
+        }
         if (isChinese)
         {
             if (hasExisting)
@@ -807,6 +821,7 @@ public static class CustomWidgetAgentConnectorService
             }
 
             sb.AppendLine();
+            sb.AppendLine("如果用户要继续修改尚未提交的预览，用 deskbox_get_studio_context 读取当前暂存和 revision，再用 baseStageId（以及当前 baseRevision）暂存后续修改。用 stageId 和 includeManifest:false 查询 previewReview 后再报告实测结果。");
             sb.AppendLine("执行步骤（优先使用 `deskbox` MCP 工具，工具名通常为 `deskbox_*` 或 `mcp__deskbox__deskbox_*`）：");
             sb.AppendLine("1. 先调用 `deskbox_get_widget_spec`（可传 `detail: \"compact\"` 省上下文；若需能力详情可调用 `deskbox_get_capability_spec`；如需实时读取工坊当前选中节点、参考图 `referenceImages` 与草稿状态也可调用 `deskbox_get_studio_context`）。");
             if (!string.IsNullOrEmpty(wid))
@@ -907,6 +922,7 @@ public static class CustomWidgetAgentConnectorService
         }
 
         sb.AppendLine();
+        sb.AppendLine("For an uncommitted preview, read the current stage and revision via deskbox_get_studio_context, then stage edits with baseStageId and the current baseRevision. Read previewReview by stageId with includeManifest:false before reporting measured results.");
         sb.AppendLine("Workflow (prefer `deskbox` MCP tools, typically named `deskbox_*` or `mcp__deskbox__deskbox_*`):");
         sb.AppendLine("1. Call `deskbox_get_widget_spec` (pass `detail: \"compact\"` for token-lean context; use `deskbox_get_capability_spec` for individual capabilities, or `deskbox_get_studio_context` to inspect the live Workshop draft, `referenceImages`, & selected node).");
         if (!string.IsNullOrEmpty(wid))

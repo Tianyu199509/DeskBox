@@ -104,7 +104,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     private readonly DispatcherQueue? _dispatcherQueue;
     private readonly Func<NativeAppNotificationService?>? _notificationServiceProvider;
     private readonly CustomWidgetNetworkSourceEngine _networkSourceEngine;
-    private readonly DeskBoxAiService _aiService;
+    private readonly DeskBoxAiService? _aiService;
     private readonly Func<string?> _preferredAiProviderResolver;
     private readonly CustomWidgetSecretStore _secretStore;
     private readonly CustomWidgetWeatherSource _weatherSource;
@@ -125,7 +125,15 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     private readonly CustomWidgetScriptRuntimeCoordinator _scriptRuntime;
     private readonly CustomWidgetDropZoneCoordinator _dropZoneCoordinator;
     private readonly CustomWidgetActionDispatcher _actionDispatcher;
-    private readonly CustomWidgetAiAndLocalActionExecutor _aiAndLocalExecutor;
+    private CustomWidgetAiAndLocalActionExecutor? _aiAndLocalExecutor;
+    private CustomWidgetAiAndLocalActionExecutor ActionExecutor
+    {
+        get
+        {
+            if (Volatile.Read(ref _aiAndLocalExecutor) is { } executor) return executor;
+            lock (_headlessStateGate) return _aiAndLocalExecutor ??= new(this);
+        }
+    }
     private readonly CustomWidgetPreviewAndReloadCoordinator _previewAndReload;
     private readonly object _headlessStateGate = new();
     private long _initializedWorkspaceWriteTicks;
@@ -215,9 +223,9 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         _notificationServiceProvider = notificationServiceProvider;
         _isPreviewOnly = isPreviewOnly;
         _networkSourceEngine = networkSourceEngine ?? CustomWidgetNetworkSourceEngine.Shared;
-        _aiService = aiService ?? DeskBoxAiService.Shared;
+        _aiService = aiService;
         _preferredAiProviderResolver = preferredAiProviderResolver
-            ?? (static () => CustomWidgetStudioPreferencesStore.Shared.PreferredAiProviderId);
+            ?? (static () => null);
         _secretStore = secretStore ?? CustomWidgetSecretStore.Shared;
         _weatherSource = weatherSource ?? CustomWidgetWeatherSource.Shared;
         _systemControlService = systemControlService ?? CustomWidgetSystemControlService.Shared;
@@ -232,7 +240,6 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         _dropZoneCoordinator = new CustomWidgetDropZoneCoordinator(this);
         _actionDispatcher = new CustomWidgetActionDispatcher(this);
         _actionDispatcher.RuntimeTrace.ErrorRecorded += OnRuntimeTraceErrorRecorded;
-        _aiAndLocalExecutor = new CustomWidgetAiAndLocalActionExecutor(this);
         _previewAndReload = new CustomWidgetPreviewAndReloadCoordinator(this);
         _localizationService.LanguageChanged += OnLanguageChanged;
         _jobBus.ActiveStateChanged += OnJobBusActiveStateChanged;
@@ -411,7 +418,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     public bool HasActiveBackgroundWork =>
         !_isDisposed &&
         (_jobBus.ActiveCount > 0 ||
-         _aiAndLocalExecutor.HasAiActionInFlight);
+         _aiAndLocalExecutor?.HasAiActionInFlight == true);
 
     public long ScriptTickExecutionCount =>
         _scriptRuntime.ExecutionCount;
@@ -2627,7 +2634,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     internal bool IsDisposedInternal => _isDisposed;
     internal CustomWidgetCapabilityHost CapabilityHost => _capabilityHost;
 
-    internal DeskBoxAiService AiServiceInternal => _aiService;
+    internal WidgetAiRuntime AcquireAiRuntime() => WidgetAiRuntime.Acquire(_aiService);
     internal Func<string?> PreferredAiProviderResolverInternal => _preferredAiProviderResolver;
     internal CustomWidgetRemoteCatalogService? RemoteCatalogServiceInternal => _remoteCatalogService;
     internal CustomWidgetJobBus JobBusInternal => _jobBus;
@@ -2677,7 +2684,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     internal void NotifyPropertyChanged(string propertyName) => OnPropertyChanged(propertyName);
     internal void NotifyScriptErrorChanged(CustomWidgetScriptRuntimeError? error) => ScriptErrorChanged?.Invoke(error);
     internal void NotifyManifestIdentityChanged(string title, string icon) => ManifestIdentityChanged?.Invoke(title, icon);
-    internal bool TryCancelPendingAiAction() => _aiAndLocalExecutor.TryCancelPendingAiAction();
+    internal bool TryCancelPendingAiAction() => _aiAndLocalExecutor?.TryCancelPendingAiAction() == true;
 
     // Script runtime forwarding
     internal void CompileCurrentScript() => _scriptRuntime.CompileCurrentScript();
@@ -2865,54 +2872,54 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         CustomWidgetAiAndLocalActionExecutor.ActionsContainAiRun(actions);
     internal Task<(bool Succeeded, bool MutatedState, IReadOnlyList<CustomWidgetActionSpec>? Dispatched)> ExecuteAiRunActionAsync(
         CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteAiRunActionAsync(action, evalContext);
-    public void OpenFileWithDefaultApp(string? path) => _aiAndLocalExecutor.OpenFileWithDefaultApp(path);
-    public Task OpenFileWithDefaultAppAsync(string? path) => _aiAndLocalExecutor.OpenFileWithDefaultAppAsync(path);
-    public void RevealFileInExplorer(string? path) => _aiAndLocalExecutor.RevealFileInExplorer(path);
-    public Task RevealFileInExplorerAsync(string? path) => _aiAndLocalExecutor.RevealFileInExplorerAsync(path);
+        ActionExecutor.ExecuteAiRunActionAsync(action, evalContext);
+    public void OpenFileWithDefaultApp(string? path) => ActionExecutor.OpenFileWithDefaultApp(path);
+    public Task OpenFileWithDefaultAppAsync(string? path) => ActionExecutor.OpenFileWithDefaultAppAsync(path);
+    public void RevealFileInExplorer(string? path) => ActionExecutor.RevealFileInExplorer(path);
+    public Task RevealFileInExplorerAsync(string? path) => ActionExecutor.RevealFileInExplorerAsync(path);
     internal Task<bool> EnsureCommunityExternalTargetApprovedAsync(
         string actionKind,
         string trustToken,
         string targetDisplay,
         bool requireConsentForAllOrigins = false,
         bool respectDenialCooldown = false) =>
-        _aiAndLocalExecutor.EnsureCommunityExternalTargetApprovedAsync(
+        ActionExecutor.EnsureCommunityExternalTargetApprovedAsync(
             actionKind,
             trustToken,
             targetDisplay,
             requireConsentForAllOrigins,
             respectDenialCooldown);
     internal Task<byte[]?> FetchValidatedRemoteImageBytesAsync(Uri httpsUri, CancellationToken ct = default) =>
-        _aiAndLocalExecutor.FetchValidatedRemoteImageBytesAsync(httpsUri, ct);
+        ActionExecutor.FetchValidatedRemoteImageBytesAsync(httpsUri, ct);
     internal Task ExecuteAudioActionAsync(
         string actionType,
         CustomWidgetActionSpec action,
         CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteAudioActionAsync(actionType, action, evalContext);
+        ActionExecutor.ExecuteAudioActionAsync(actionType, action, evalContext);
     internal bool ExecuteCountdownUpsertAction(CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteCountdownUpsertAction(action, evalContext);
+        ActionExecutor.ExecuteCountdownUpsertAction(action, evalContext);
     internal Task<bool> EnsureWidgetPermissionGrantedAsync(
         CustomWidgetPermissionKind kind,
         string actionKind,
         string targetDisplay,
         bool isReadOnlyPublicGet = false,
         bool showBlockedToast = true) =>
-        _aiAndLocalExecutor.EnsureWidgetPermissionGrantedAsync(kind, actionKind, targetDisplay, isReadOnlyPublicGet, showBlockedToast);
+        ActionExecutor.EnsureWidgetPermissionGrantedAsync(kind, actionKind, targetDisplay, isReadOnlyPublicGet, showBlockedToast);
     internal Task<(bool Succeeded, bool Mutated, IReadOnlyList<CustomWidgetActionSpec>? Dispatched)> ExecuteFileWriteTextActionAsync(
         CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteFileWriteTextActionAsync(action, evalContext);
+        ActionExecutor.ExecuteFileWriteTextActionAsync(action, evalContext);
     internal Task<(bool Succeeded, bool Mutated, IReadOnlyList<CustomWidgetActionSpec>? Dispatched)> ExecuteCommandRunActionAsync(
         CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteCommandRunActionAsync(action, evalContext);
+        ActionExecutor.ExecuteCommandRunActionAsync(action, evalContext);
     internal Task<(bool Succeeded, bool Mutated, IReadOnlyList<CustomWidgetActionSpec>? Dispatched)> ExecuteFileListDirActionAsync(
         CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteFileListDirActionAsync(action, evalContext);
+        ActionExecutor.ExecuteFileListDirActionAsync(action, evalContext);
     internal Task<(bool Succeeded, bool Mutated, IReadOnlyList<CustomWidgetActionSpec>? Dispatched)> ExecuteFileManageActionAsync(
         CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteFileManageActionAsync(action, evalContext);
+        ActionExecutor.ExecuteFileManageActionAsync(action, evalContext);
     internal Task<(bool Succeeded, bool Mutated, CustomWidgetDropFileContext? CapturedFile, IReadOnlyList<CustomWidgetActionSpec>? Dispatched)> ExecuteClipboardCaptureImageActionAsync(
         CustomWidgetActionSpec action, CustomWidgetEvaluationContext evalContext) =>
-        _aiAndLocalExecutor.ExecuteClipboardCaptureImageActionAsync(action, evalContext);
+        ActionExecutor.ExecuteClipboardCaptureImageActionAsync(action, evalContext);
 
     // Preview, reload & source-folder forwarding
     public IReadOnlyList<CustomWidgetSettingDefinition> GetUnconfiguredSecretSettings() =>
@@ -2961,6 +2968,9 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         _capabilityHost.UpdateAllSubscriptions();
         UpdateScriptTickSubscription();
     }
+
+    internal PreviewSourceStatus PreviewNetworkSourceStatus => _capabilityHost.Network.GetPreviewSourceStatus();
+    internal void NotifyPreviewSourceStatusChanged() => OnPropertyChanged(nameof(PreviewNetworkSourceStatus));
 
     internal bool ManifestUsesNetworkSources() => _capabilityHost.Network.ManifestUsesNetworkSources();
     internal string ResolveNetworkSourceUrl(CustomWidgetSourceSpec spec) => _capabilityHost.Network.ResolveNetworkSourceUrl(spec);
@@ -3095,7 +3105,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         _jobBus.Dispose();
         _localizationService.LanguageChanged -= OnLanguageChanged;
 
-        _aiAndLocalExecutor.Dispose();
+        _aiAndLocalExecutor?.Dispose();
         _capabilityHost.Dispose();
         _scriptRuntime.Dispose();
         _previewAndReload.Dispose();

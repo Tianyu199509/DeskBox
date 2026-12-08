@@ -27,7 +27,8 @@ public static partial class StudioBehavioralSmokeVerifier
         string? logicJs,
         CustomWidgetLocaleCatalog? locales,
         string? sampleDataJson,
-        string? cultureName = null)
+        string? cultureName = null,
+        bool runScriptHandlers = true)
     {
         if (manifest is null || string.IsNullOrWhiteSpace(manifestJson))
         {
@@ -88,6 +89,18 @@ public static partial class StudioBehavioralSmokeVerifier
         foreach (CustomWidgetNodeSpec colNode in collectionNodes)
         {
             string? colName = ResolveCollectionName(colNode);
+            if (colNode.ItemTemplate is { } rowTemplate && !string.IsNullOrEmpty(colName) &&
+                localizedManifest.Sources.Any(source => source.Type.Equals("rss", StringComparison.OrdinalIgnoreCase) &&
+                    source.TargetCollection == colName) && IsEmptyFeedRow(rowTemplate))
+            {
+                diagnostics.Add(new CustomWidgetValidationDiagnostic(
+                    $"{colNode.NodePath}.itemTemplate",
+                    "RSS rows have no visible content. Use a Text node bound to ${$item.title} inside a Grid or Stack; attach url.open to the row. A Button displays text/title and icon, not children.",
+                    IsError: true,
+                    Code: "BehavioralBlankItemTemplate"));
+                continue;
+            }
+
             if (string.IsNullOrWhiteSpace(colName) ||
                 !sampleCollections.TryGetValue(colName, out List<CustomWidgetRecord>? rows) ||
                 rows.Count == 0)
@@ -248,7 +261,7 @@ public static partial class StudioBehavioralSmokeVerifier
         CheckDuplicateSiblingButtons(localizedManifest, baseCtx, diagnostics);
 
         // 5. QuickJS clickable-handler dry-run + Single-Source-of-Truth ctx.dispatch schema validation + form-popover open audit
-        if (!string.IsNullOrWhiteSpace(logicJs))
+        if (runScriptHandlers && !string.IsNullOrWhiteSpace(logicJs))
         {
             RunScriptHandlerSmokeCheck(
                 localizedManifest,
@@ -1166,6 +1179,14 @@ public static partial class StudioBehavioralSmokeVerifier
         !string.IsNullOrWhiteSpace(expr) &&
         (expr.Contains($"state.{stateKey}", StringComparison.Ordinal) ||
          string.Equals(expr.Trim(), stateKey, StringComparison.Ordinal));
+
+    private static bool IsEmptyFeedRow(CustomWidgetNodeSpec node) => node.Type.ToLowerInvariant() switch
+    {
+        "stack" or "grid" => node.Children.All(IsEmptyFeedRow),
+        "button" => string.IsNullOrWhiteSpace(node.Text ?? node.Title) && string.IsNullOrWhiteSpace(node.Icon),
+        "text" => string.IsNullOrWhiteSpace(node.Text) && node.Spans.Count == 0,
+        _ => false
+    };
 
     private static bool IsTextBearingNodeType(string? nodeType) =>
         string.Equals(nodeType, "Text", StringComparison.OrdinalIgnoreCase) ||
