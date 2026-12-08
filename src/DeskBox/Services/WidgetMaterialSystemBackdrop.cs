@@ -213,6 +213,7 @@ internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposa
 internal sealed partial class ElementBackdropTargetBridge : SystemBackdrop, IDisposable
 {
     private readonly Action? _onTargetChanged;
+    private readonly Action? _requestBrushRefresh;
     private readonly Action<ICompositionSupportsSystemBackdrop>? _onTargetDisconnecting;
     private ICompositionSupportsSystemBackdrop? _rawTarget;
     private MaskedBackdropTargetProxy? _maskedProxy;
@@ -224,9 +225,11 @@ internal sealed partial class ElementBackdropTargetBridge : SystemBackdrop, IDis
 
     internal ElementBackdropTargetBridge(
         Action? onTargetChanged = null,
-        Action<ICompositionSupportsSystemBackdrop>? onTargetDisconnecting = null)
+        Action<ICompositionSupportsSystemBackdrop>? onTargetDisconnecting = null,
+        Action? requestBrushRefresh = null)
     {
         _onTargetChanged = onTargetChanged;
+        _requestBrushRefresh = requestBrushRefresh;
         _onTargetDisconnecting = onTargetDisconnecting;
     }
 
@@ -262,14 +265,17 @@ internal sealed partial class ElementBackdropTargetBridge : SystemBackdrop, IDis
         }
 
         DetachXamlRoot();
-        DisposeMaskedProxySafely(ref _maskedProxy, "[ElementBackdropBridge]");
+        // XAML can connect the replacement before delivering the old link's
+        // disconnect. Unregister the old controller target while it is still known.
+        NotifyAndDisposeMaskedProxySafely(ref _maskedProxy, _onTargetDisconnecting, "[ElementBackdropBridge]");
 
         _rawTarget = connectedTarget;
         AttachXamlRoot(xamlRoot);
         _maskedProxy = new MaskedBackdropTargetProxy(
             connectedTarget,
             _cornerRadiusDip,
-            _rasterizationScale);
+            _rasterizationScale,
+            _requestBrushRefresh);
         _configuration = GetDefaultSystemBackdropConfiguration(connectedTarget, xamlRoot);
         _onTargetChanged?.Invoke();
     }

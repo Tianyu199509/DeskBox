@@ -15,6 +15,7 @@ namespace DeskBox.Features.Performance;
     nameof(AvailableVisibleIdleCacheCleanupDelayOptions),
     nameof(ContinuousDecorativeAnimationsSummaryText),
     nameof(IdleWorkingSetTrimEnabled),
+    nameof(IsCapsuleModeActive),
     nameof(KeepCapsuleContentWarm),
     nameof(KeepWarmCacheWhenHidden),
     nameof(SelectedHiddenCacheCleanupDelaySeconds),

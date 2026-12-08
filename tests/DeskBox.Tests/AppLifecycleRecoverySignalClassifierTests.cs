@@ -36,6 +36,7 @@ public sealed class AppLifecycleRecoverySignalClassifierTests
     [Theory]
     [InlineData(AppLifecycleRecoverySignalClassifier.WmDisplayChange)]
     [InlineData(AppLifecycleRecoverySignalClassifier.WmDpiChanged)]
+    [InlineData(Win32Helper.WmDwmCompositionChanged)]
     public void DisplayAndDpiSignals_RequestPositionRecovery(uint message)
     {
         string? reason = AppLifecycleRecoverySignalClassifier.ResolveRecoveryReason(

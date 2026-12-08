@@ -438,10 +438,8 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task HotkeyDiagnostics_CarryUIAccessRelayFieldsInSchema12()
+    public async Task HotkeyDiagnostics_CarryUIAccessRelayFields()
     {
-        Assert.Equal(12, DeskBoxDiagnosticsBundleService.CurrentSchemaVersion);
-
         Directory.CreateDirectory(_temporaryRoot);
         string logPath = Path.Combine(_temporaryRoot, "DeskBox.log");
         await File.WriteAllTextAsync(logPath, "[Startup] ready=True\n");
@@ -470,6 +468,91 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
         Assert.False(legacy.UsesUIAccessRelay);
         Assert.False(legacy.IsUIAccessActive);
         Assert.Null(legacy.LastRelayFailureReason);
+    }
+
+    [Fact]
+    public async Task WidgetHostDiagnostics_CarryNativeLayerFactsInSchema13()
+    {
+        Assert.Equal(15, DeskBoxDiagnosticsBundleService.CurrentSchemaVersion);
+
+        Directory.CreateDirectory(_temporaryRoot);
+        string logPath = Path.Combine(_temporaryRoot, "DeskBox.log");
+        await File.WriteAllTextAsync(logPath, "[Startup] ready=True\n");
+        DeskBoxWidgetManagerDiagnostic manager = DeskBoxWidgetManagerDiagnostic.Empty with
+        {
+            DesktopHostTopMost = true,
+            Hosts =
+            [
+                new DeskBoxWidgetHostDiagnostic(
+                    1,
+                    WidgetKind.Weather,
+                    "weather",
+                    true,
+                    true,
+                    false,
+                    true,
+                    false,
+                    null,
+                    new DeskBoxDiagnosticRect(1825, 38, 719, 65),
+                    new DeskBoxDiagnosticRect(1825, 38, 719, 65))
+                with
+                {
+                    NativeVisible = false,
+                    DesktopOwned = true,
+                    TopMost = true
+                }
+            ]
+        };
+        var snapshot = CreateSnapshot() with
+        {
+            SchemaVersion = DeskBoxDiagnosticsBundleService.CurrentSchemaVersion,
+            MusicPlayback = new MusicPlaybackDiagnostic(0, 0, 0, 0,
+                [new(DateTimeOffset.UnixEpoch, "full", 37, MusicPlaybackState.Playing, 0, 0, null, 9, 0, false)]),
+            Settings = CreateSnapshot().Settings with { VerboseLogEnabled = true },
+            WidgetManager = manager
+        };
+
+        var service = new DeskBoxDiagnosticsBundleService();
+        string archivePath = await service.ExportAsync(_temporaryRoot, snapshot, logPath);
+        using ZipArchive archive = ZipFile.OpenRead(archivePath);
+        string diagnosticsJson = await ReadEntryAsync(archive, "diagnostics.json");
+        Assert.Contains($"\"schemaVersion\": {DeskBoxDiagnosticsBundleService.CurrentSchemaVersion}", diagnosticsJson, StringComparison.Ordinal);
+        using var document = System.Text.Json.JsonDocument.Parse(diagnosticsJson);
+        var music = document.RootElement.GetProperty("musicPlayback");
+        Assert.Equal(0, music.GetProperty("openCaptureStreams").GetInt32());
+        Assert.Equal(0, music.GetProperty("captureWorkers").GetInt32());
+        Assert.Equal(0, music.GetProperty("spectrumSubscriptions").GetInt32());
+        Assert.Equal(0, music.GetProperty("spectrumFrameTimers").GetInt32());
+        var sample = Assert.Single(music.GetProperty("recentSamples").EnumerateArray());
+        Assert.Equal(9, sample.GetProperty("previousDisplaySeconds").GetDouble());
+        Assert.Equal(0, sample.GetProperty("displaySeconds").GetDouble());
+        Assert.False(sample.GetProperty("hasPlayableMedia").GetBoolean());
+        Assert.Contains("\"nativeVisible\": false", diagnosticsJson, StringComparison.Ordinal);
+        Assert.Contains("\"desktopOwned\": true", diagnosticsJson, StringComparison.Ordinal);
+        Assert.Contains("\"topMost\": true", diagnosticsJson, StringComparison.Ordinal);
+        Assert.Contains("\"desktopHostTopMost\": true", diagnosticsJson, StringComparison.Ordinal);
+        Assert.Contains("\"verboseLogEnabled\": true", diagnosticsJson, StringComparison.Ordinal);
+
+        // Positional constructions written before the fields existed keep
+        // compiling and read as "no native layer information".
+        var legacyHost = new DeskBoxWidgetHostDiagnostic(
+            2,
+            WidgetKind.Weather,
+            "weather",
+            false,
+            true,
+            false,
+            false,
+            false,
+            null,
+            new DeskBoxDiagnosticRect(0, 0, 1, 1),
+            new DeskBoxDiagnosticRect(0, 0, 1, 1));
+        Assert.True(legacyHost.NativeVisible);
+        Assert.False(legacyHost.DesktopOwned);
+        Assert.False(legacyHost.TopMost);
+        Assert.False(legacyHost.Cloaked);
+        Assert.False(DeskBoxWidgetManagerDiagnostic.Empty.DesktopHostTopMost);
+        Assert.False(CreateSnapshot().Settings.VerboseLogEnabled);
     }
 
     private static DeskBoxDiagnosticSnapshot CreateSnapshot()

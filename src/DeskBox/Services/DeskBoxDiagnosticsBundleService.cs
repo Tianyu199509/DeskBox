@@ -33,7 +33,13 @@ public sealed record DeskBoxWidgetHostDiagnostic(
     long? ImportBusyElapsedMilliseconds,
     DeskBoxDiagnosticRect AnimationBounds,
     DeskBoxDiagnosticRect RestingBounds,
-    bool InputSuppressed = false);
+    bool InputSuppressed = false,
+    // Native layer facts a dump cannot show after the fact: Show Desktop hides
+    // a widget by z-order, not by logical visibility.
+    bool NativeVisible = true,
+    bool DesktopOwned = false,
+    bool TopMost = false,
+    bool Cloaked = false);
 
 public sealed record DeskBoxTrayQueueDiagnostic(
     int PendingCount,
@@ -64,7 +70,8 @@ public sealed record DeskBoxWidgetManagerDiagnostic(
     int VisibleSurfaceCount,
     DeskBoxFileHostDiagnostic FileHosts,
     DeskBoxTrayQueueDiagnostic ToggleQueue,
-    IReadOnlyList<DeskBoxWidgetHostDiagnostic> Hosts)
+    IReadOnlyList<DeskBoxWidgetHostDiagnostic> Hosts,
+    bool DesktopHostTopMost = false)
 {
     public static DeskBoxWidgetManagerDiagnostic Empty { get; } = new(
         false,
@@ -91,7 +98,11 @@ public sealed record DeskBoxSettingsDiagnostic(
     SettingsLoadRecoveryState LoadRecoveryState,
     bool HasPendingSave,
     string? LastSaveFailureOperation,
-    DateTimeOffset? LastSaveFailureAtUtc);
+    DateTimeOffset? LastSaveFailureAtUtc,
+    // Verbose traces (layer attach/detach, perf) are absent from the log tail
+    // unless DESKBOX_VERBOSE_LOG was set; without this a reader cannot tell
+    // "nothing happened" from "nothing was recorded".
+    bool VerboseLogEnabled = false);
 
 /// <summary>
 /// What this launch concluded about the previous one from the startup
@@ -209,7 +220,13 @@ public sealed record DeskBoxDiagnosticSnapshot(
     DeskBoxCallbackRadarDiagnostic? CallbackRadar = null,
     IReadOnlyList<string>? RecentInteractionBreadcrumbs = null,
     DeskBoxMouseInputDiagnostic? MouseInput = null,
-    DeskBoxCodeIntegrityDiagnostic? CodeIntegrity = null);
+    DeskBoxCodeIntegrityDiagnostic? CodeIntegrity = null)
+{
+    public MusicPlaybackDiagnostic? MusicPlayback { get; init; }
+    public TextShadowDiagnostic? TextShadow { get; init; }
+    public BackgroundWorkDiagnostic? BackgroundWork { get; init; }
+    public ThumbnailProxyDiagnostic? ThumbnailProxy { get; init; }
+}
 
 [JsonSourceGenerationOptions(
     GenerationMode = JsonSourceGenerationMode.Metadata,
@@ -233,8 +250,10 @@ public sealed partial class DeskBoxDiagnosticsBundleService
     /// <summary>
     /// Schema of the snapshot this build writes. Nothing reads the number back today
     /// (no upload path); it exists so a bundle can be told apart when a field is added.
+    /// 13: native layer facts per widget host (NativeVisible / DesktopOwned /
+    /// TopMost / Cloaked), DesktopHostTopMost, and VerboseLogEnabled.
     /// </summary>
-    internal const int CurrentSchemaVersion = 12;
+    internal const int CurrentSchemaVersion = 15;
     private const int MaximumLogTailBytes = 2 * 1024 * 1024;
     private const string ReadmeText = """
         DeskBox diagnostic package
@@ -485,6 +504,7 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
             using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false))
             {
+                snapshot = snapshot with { ThumbnailProxy = ThumbnailProxyDiagnostic.Capture(AppContext.BaseDirectory) };
                 await WriteJsonEntryAsync(archive, snapshot, cancellationToken);
                 await WriteTextEntryAsync(
                     archive,
