@@ -117,26 +117,23 @@ public sealed class WidgetHibernationAndTransitionRegressionTests
     }
 
     [Fact]
-    public void GlanceWidgetContent_RunTransition_UsesCompositionBatchWithoutHoldEndStoryboardClear()
+    public void GlanceWidgetContent_RunTransition_StopsStoryboardBeforeClearingChildren()
     {
         string source = ReadRepoFile("src/DeskBox/Controls/WidgetContents/GlanceWidgetContent.xaml.cs");
         int start = source.IndexOf("private void RunTransition(", StringComparison.Ordinal);
-        int end = source.IndexOf("private void ApplyBackgroundBrushOptions(", start, StringComparison.Ordinal);
+        int end = source.IndexOf("private static void AddAnimation(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
 
         string method = source[start..end];
-        int batchIndex = method.IndexOf("compositor.CreateScopedBatch(CompositionBatchTypes.Animation);", StringComparison.Ordinal);
         int completedIndex = method.IndexOf("completedHandler = (_, _) =>", StringComparison.Ordinal);
-        int detachIndex = method.IndexOf("batch.Completed -= completedHandler;", StringComparison.Ordinal);
-        int disposeIndex = method.IndexOf("batch.Dispose();", StringComparison.Ordinal);
-        int endBatchIndex = method.IndexOf("batch.End();", StringComparison.Ordinal);
+        int detachIndex = method.IndexOf("storyboard.Completed -= completedHandler;", StringComparison.Ordinal);
+        int stopIndex = method.IndexOf("storyboard.Stop();", StringComparison.Ordinal);
+        int clearIndex = method.IndexOf("storyboard.Children.Clear();", StringComparison.Ordinal);
 
-        Assert.True(batchIndex >= 0, "RunTransition must drive opacity/transform directly via CompositionScopedBatch.");
-        Assert.True(completedIndex > batchIndex, "RunTransition must attach a named Completed handler so it can detach on completion.");
+        Assert.True(completedIndex >= 0, "RunTransition must attach a named Completed handler so it can detach on completion.");
         Assert.True(detachIndex > completedIndex, "Completed handler must detach itself.");
-        Assert.True(disposeIndex > detachIndex, "Completed handler must dispose the finished CompositionScopedBatch.");
-        Assert.True(endBatchIndex > disposeIndex, "batch.End() must close the scoped batch after wiring Completed.");
-        Assert.DoesNotContain("Children.Clear()", method, StringComparison.Ordinal);
+        Assert.True(stopIndex > detachIndex, "Completed handler must stop the HoldEnd storyboard.");
+        Assert.True(clearIndex > stopIndex, "storyboard.Stop() must precede storyboard.Children.Clear() to avoid COMException 0x800F1000.");
     }
 
     [Fact]

@@ -65,8 +65,16 @@ public static class WidgetForegroundSettings
             return false;
         }
 
-        string effectiveMode = GetModeOverride(config) ?? NormalizeMode(settings?.WidgetForegroundMode);
-        return effectiveMode != ModeFollowTheme;
+        if (GetModeOverride(config) is not null)
+        {
+            return true;
+        }
+
+        return settings is not null &&
+            !string.Equals(
+                NormalizeMode(settings.WidgetShell.WidgetForegroundMode),
+                ModeFollowTheme,
+                StringComparison.Ordinal);
     }
 
     public static Color ResolveCustomColor(WidgetConfig config, AppSettings settings)
