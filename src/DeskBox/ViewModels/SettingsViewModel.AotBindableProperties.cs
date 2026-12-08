@@ -16,7 +16,6 @@ namespace DeskBox.ViewModels;
     nameof(DonationQrCodeVisibility),
     nameof(IsOneClickActionEnabled),
     nameof(ManualUpdateDownloadUrl),
-    nameof(MicrosoftStoreLink),
     nameof(OfficialWebsiteLink),
     nameof(OneClickActionButtonText),
     nameof(SelectedLanguage),

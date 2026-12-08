@@ -2813,7 +2813,6 @@ public sealed partial class SettingsWindow
         // its section has been created.
         PinInformationalSeverityBrushes(Windows10CompatibilityInfoBar);
         PinInformationalSeverityBrushes(Win10DragBehaviorInfoBar);
-        PinInformationalSeverityBrushes(AboutStoreNoticeInfoBar);
         PinInformationalSeverityBrushes(ChannelCoexistenceInfoBar);
         PinInformationalSeverityBrushes(StoreUninstallDataNoticeInfoBar);
         PinInformationalSeverityBrushes(CloudBackupSyncNoticeInfoBar);
@@ -2822,7 +2821,6 @@ public sealed partial class SettingsWindow
         ApplyNoticeMessageTypography(CustomDirectoryRecoveryNoteInfoBar);
         ApplyNoticeMessageTypography(Windows10CompatibilityInfoBar);
         ApplyNoticeMessageTypography(Win10DragBehaviorInfoBar);
-        ApplyNoticeMessageTypography(AboutStoreNoticeInfoBar);
         ApplyNoticeMessageTypography(StoreUninstallDataNoticeInfoBar);
     }
 

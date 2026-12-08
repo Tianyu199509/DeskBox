@@ -3406,27 +3406,6 @@
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
-                                    svc:Localized.HeaderKey="Settings.About.StoreSupportTitle"
-                                    Visibility="{Binding StoreSupportCardVisibility}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE719;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <Button
-                                        x:Name="StoreSupportButton"
-                                        Click="ShowStoreSupportDialogButton_Click"
-                                        HorizontalAlignment="Right"
-                                        Style="{StaticResource ActionButtonStyle}"
-                                        svc:Localized.ToolTipKey="Settings.About.StoreSupportDescription">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon FontSize="16" Glyph="&#xE719;" />
-                                            <TextBlock svc:Localized.Key="Settings.About.StoreSupportButton" />
-                                        </StackPanel>
-                                    </Button>
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
                                     x:Name="AboutDiagnosticsEntryCard"
                                     Click="AboutDiagnosticsEntryCard_Click"
                                     HorizontalContentAlignment="Right"
@@ -3829,6 +3808,21 @@
                                 </StackPanel>
                             </Button>
                         </toolkit:SettingsCard>
+
+                        <toolkit:SettingsCard
+                            Click="ShowStoreSupportDialogButton_Click"
+                            IsClickEnabled="True" IsActionIconVisible="False"
+                            HorizontalContentAlignment="Right"
+                            Visibility="{Binding StoreSupportCardVisibility}"
+                            svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
+                            svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
+                                Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
+                                svc:Localized.Key="Settings.About.StoreSupportAction" />
+                        </toolkit:SettingsCard>
                     </StackPanel>
                 </StackPanel>
 
@@ -3926,133 +3920,69 @@
             </ScrollViewer>
         </ContentDialog>
 
-        <ContentDialog
-            x:Name="SupportDeskBoxDialog"
-            Grid.RowSpan="2"
-            DefaultButton="Close">
-            <ScrollViewer
-                MaxHeight="560"
-                HorizontalScrollBarVisibility="Disabled"
-                HorizontalScrollMode="Disabled"
-                VerticalScrollBarVisibility="Auto"
-                VerticalScrollMode="Auto">
-                <StackPanel
-                    x:Name="SupportDialogContent"
-                    HorizontalAlignment="Stretch"
-                    MaxWidth="480"
-                    Spacing="14">
-                        <StackPanel Spacing="8">
-                            <TextBlock
-                                LineHeight="22"
-                                TextWrapping="WrapWholeWords"
-                                svc:Localized.Key="Settings.Dialog.SupportP1" />
-                            <TextBlock
-                                LineHeight="22"
-                                TextWrapping="WrapWholeWords"
-                                svc:Localized.Key="Settings.Dialog.SupportP2" />
-                        </StackPanel>
-
-                        <InfoBar
-                            x:Name="AboutStoreNoticeInfoBar"
-                            IsClosable="False"
-                            IsIconVisible="True"
-                            IsOpen="True"
-                            Severity="Informational"
-                            svc:Localized.DescriptionKey="Settings.Dialog.SupportStoreDescription"
-                            svc:Localized.HeaderKey="Settings.About.Channel.Store">
-                            <InfoBar.ActionButton>
-                                <Button
-                                    Click="OpenMicrosoftStoreButton_Click"
-                                    Padding="12,5,12,7"
-                                    VerticalAlignment="Center"
-                                    Style="{StaticResource ActionButtonStyle}"
-                                    ToolTipService.ToolTip="{Binding MicrosoftStoreLink}">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon FontSize="16" Glyph="&#xE719;" />
-                                        <TextBlock FontSize="13" svc:Localized.Key="Settings.Dialog.SupportStoreButton" />
-                                    </StackPanel>
-                                </Button>
-                            </InfoBar.ActionButton>
-                        </InfoBar>
-
-                        <Grid
-                            ColumnDefinitions="*,*"
-                            ColumnSpacing="12"
-                            Visibility="{Binding DonationQrCodeVisibility}">
-                            <Border
-                                Padding="8"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="{StaticResource SettingsCardCornerRadius}">
-                                <StackPanel HorizontalAlignment="Center" Spacing="6">
-                                    <Border
-                                        Visibility="{Binding DonationQrCodeVisibility}"
-                                        x:Name="WechatSupportQrContainer"
-                                        Width="108"
-                                        Height="108"
-                                        Padding="4"
-                                        Background="White"
-                                        CornerRadius="{StaticResource SettingsCardCornerRadius}">
-                                        <Image
-                                            AutomationProperties.LabeledBy="{Binding ElementName=WechatSupportLabel}"
-                                            Stretch="Uniform" />
-                                    </Border>
-                                    <TextBlock
-                                        x:Name="WechatSupportLabel"
-                                        HorizontalAlignment="Center"
-                                        FontSize="12"
-                                        FontWeight="SemiBold"
-                                        svc:Localized.Key="Settings.Dialog.SupportWechat" />
-                                </StackPanel>
-                            </Border>
-                            <Border
-                                Grid.Column="1"
-                                Padding="8"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="{StaticResource SettingsCardCornerRadius}">
-                                <StackPanel HorizontalAlignment="Center" Spacing="6">
-                                    <Border
-                                        Visibility="{Binding DonationQrCodeVisibility}"
-                                        x:Name="AlipaySupportQrContainer"
-                                        Width="108"
-                                        Height="108"
-                                        Padding="4"
-                                        Background="White"
-                                        CornerRadius="{StaticResource SettingsCardCornerRadius}">
-                                        <Image
-                                            AutomationProperties.LabeledBy="{Binding ElementName=AlipaySupportLabel}"
-                                            Stretch="Uniform" />
-                                    </Border>
-                                    <TextBlock
-                                        x:Name="AlipaySupportLabel"
-                                        HorizontalAlignment="Center"
-                                        FontSize="12"
-                                        FontWeight="SemiBold"
-                                        svc:Localized.Key="Settings.Dialog.SupportAlipay" />
-                                </StackPanel>
-                            </Border>
-                        </Grid>
-
-                        <StackPanel Spacing="4">
-                            <TextBlock
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                FontSize="12"
-                                LineHeight="18"
-                                TextWrapping="WrapWholeWords"
-                                Visibility="{Binding DonationQrCodeVisibility}"
-                                svc:Localized.Key="Settings.Dialog.SupportQrDescription" />
-                            <TextBlock
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                FontSize="12"
-                                LineHeight="18"
-                                TextWrapping="WrapWholeWords"
-                                svc:Localized.Key="Settings.Dialog.SupportP3" />
-                        </StackPanel>
-
+        <ContentDialog x:Name="SupportDeskBoxDialog" Grid.RowSpan="2"
+            svc:Localized.AutomationNameKey="Settings.Dialog.SupportTitle">
+            <ScrollViewer MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="SupportDialogContent" HorizontalAlignment="Stretch" MaxWidth="480" Spacing="16">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Image Source="ms-appx:///Assets/Store/Square44x44Logo.png" Width="30" Height="30" />
+                        <TextBlock Grid.Column="1" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"
+                            TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" svc:Localized.Key="Settings.Dialog.SupportTitle" />
+                        <Button Grid.Column="2" Click="CloseSupportDialog_Click" VerticalAlignment="Top"
+                            Style="{ThemeResource SubtleButtonStyle}" Padding="8"
+                            svc:Localized.AutomationNameKey="Settings.Dialog.SupportClose" svc:Localized.ToolTipKey="Settings.Dialog.SupportClose">
+                            <FontIcon FontSize="14" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+                    <StackPanel Spacing="10">
+                        <TextBlock TextWrapping="Wrap" LineHeight="23" svc:Localized.Key="Settings.Dialog.SupportP1" />
+                        <TextBlock TextWrapping="Wrap" LineHeight="23" svc:Localized.Key="Settings.Dialog.SupportP2" />
                     </StackPanel>
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <StackPanel Spacing="8">
+                        <TextBlock FontWeight="SemiBold" svc:Localized.Key="Settings.Dialog.SupportMethods" />
+                        <toolkit:SettingsCard Click="OpenMicrosoftStoreButton_Click" IsClickEnabled="True"
+                            svc:Localized.DescriptionKey="Settings.Dialog.SupportStoreDescription"
+                            svc:Localized.AutomationNameKey="Settings.Dialog.SupportStoreButton"
+                            svc:Localized.ToolTipKey="Settings.Dialog.SupportStoreButton">
+                            <toolkit:SettingsCard.Header>
+                                <Image x:Name="SupportStoreBadge" Height="44" Margin="0,0,0,4"
+                                    Stretch="Uniform" HorizontalAlignment="Left" />
+                            </toolkit:SettingsCard.Header>
+                        </toolkit:SettingsCard>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FlyoutBase.AttachedFlyout>
+                                <Flyout x:Name="SupportQrFlyout" Placement="Right">
+                                    <StackPanel Spacing="10">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBlock x:Name="SupportQrHeading" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                            <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" Padding="7"
+                                                Click="CloseSupportQr_Click" svc:Localized.AutomationNameKey="Settings.Dialog.SupportClose"
+                                                svc:Localized.ToolTipKey="Settings.Dialog.SupportClose">
+                                                <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                            </Button>
+                                        </Grid>
+                                        <Border Width="192" Height="192" Background="White" Padding="8" CornerRadius="8" HorizontalAlignment="Center">
+                                            <Image x:Name="SupportQrImage" Stretch="Uniform" AutomationProperties.LabeledBy="{Binding ElementName=SupportQrHeading}" />
+                                        </Border>
+                                        <TextBlock FontSize="12" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            svc:Localized.Key="Settings.Dialog.SupportQrDescription" />
+                                    </StackPanel>
+                                </Flyout>
+                            </FlyoutBase.AttachedFlyout>
+                            <Button x:Name="WechatSupportOption" Click="ShowSupportQr_Click"
+                                Padding="5" CornerRadius="22" Style="{ThemeResource SubtleButtonStyle}"
+                                svc:Localized.AutomationNameKey="Settings.Dialog.SupportWechat" svc:Localized.ToolTipKey="Settings.Dialog.SupportWechat">
+                                <Image Width="32" Height="32" Source="ms-appx:///Assets/SupportIcons/wechat.svg" />
+                            </Button>
+                            <Button x:Name="AlipaySupportOption" Click="ShowSupportQr_Click"
+                                Padding="5" CornerRadius="22" Style="{ThemeResource SubtleButtonStyle}"
+                                svc:Localized.AutomationNameKey="Settings.Dialog.SupportAlipay" svc:Localized.ToolTipKey="Settings.Dialog.SupportAlipay">
+                                <Image Width="32" Height="32" Source="ms-appx:///Assets/SupportIcons/alipay.svg" />
+                            </Button>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
             </ScrollViewer>
         </ContentDialog>
 
