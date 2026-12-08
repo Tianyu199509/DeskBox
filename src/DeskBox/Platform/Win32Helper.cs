@@ -33,26 +33,19 @@ public static partial class Win32Helper
     public const int QueryUserNotificationStateRunningD3dFullScreen = 3;
     public const int QueryUserNotificationStatePresentationMode = 4;
 
+    public static bool IsFullscreenAppActive() => GetFullscreenActivity() != ShellFullscreenActivity.None;
 
-
-    /// <summary>
-    /// True while a fullscreen-exclusive app (game) or presentation mode owns
-    /// the screen. Used to park topology restores (resolution flips from
-    /// fullscreen games must not reshuffle widgets, spec S13).
-    /// </summary>
-    public static bool IsFullscreenAppActive()
+    internal static ShellFullscreenActivity GetFullscreenActivity()
     {
         try
         {
-            return SHQueryUserNotificationState(out int state) == 0 &&
-                   state is QueryUserNotificationStateBusy or
-                       QueryUserNotificationStateRunningD3dFullScreen or
-                       QueryUserNotificationStatePresentationMode;
+            return SHQueryUserNotificationState(out int state) == 0
+                ? ClassifyFullscreenActivity(state)
+                : ShellFullscreenActivity.None;
         }
-        catch (Exception ex) when (
-            ex is DllNotFoundException or EntryPointNotFoundException)
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
-            return false;
+            return ShellFullscreenActivity.None;
         }
     }
 
@@ -218,6 +211,7 @@ public static partial class Win32Helper
     public const uint SWP_NOREDRAW = 0x0008;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_HIDEWINDOW = 0x0080;
     public const uint SWP_NOCOPYBITS = 0x0100;
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_NOOWNERZORDER = 0x0200;
@@ -2559,13 +2553,14 @@ public static partial class Win32Helper
     }
 
     private const uint WmEraseBkgnd = 0x0014;
-    private const uint WmDwmCompositionChanged = 0x031E;
+    internal const uint WmDwmCompositionChanged = 0x031E;
     private const int BlackBrushStockObject = 4;
     private const uint DwmBbEnable = 0x00000001;
     private const uint DwmBbBlurRegion = 0x00000002;
     private static readonly UIntPtr TransparentWindowHostSubclassId = new(0xDDB6);
     private static readonly object s_transparentHostGate = new();
     private static readonly HashSet<IntPtr> s_transparentHostWindows = [];
+    private static readonly HashSet<IntPtr> s_failedTransparentHostAlpha = [];
     private static readonly SubclassProc s_transparentWindowHostSubclassProc =
         CallbackDepth.WrapSubclassProc(TransparentWindowHostSubclassProc);
 
@@ -2638,6 +2633,7 @@ public static partial class Win32Helper
         lock (s_transparentHostGate)
         {
             wasInstalled = s_transparentHostWindows.Remove(hWnd);
+            s_failedTransparentHostAlpha.Remove(hWnd);
         }
 
         if (!IsWindow(hWnd))
@@ -2666,6 +2662,14 @@ public static partial class Win32Helper
         lock (s_transparentHostGate)
         {
             return s_transparentHostWindows.Contains(hWnd);
+        }
+    }
+
+    internal static bool IsTransparentWindowHostReady(IntPtr hWnd)
+    {
+        lock (s_transparentHostGate)
+        {
+            return s_transparentHostWindows.Contains(hWnd) && !s_failedTransparentHostAlpha.Contains(hWnd);
         }
     }
 
@@ -2705,7 +2709,24 @@ public static partial class Win32Helper
                     hRgnBlur = region,
                     fTransitionOnMaximized = 0
                 };
-                _ = MonitorAndBackdropInterop.DwmEnableBlurBehindWindow(hWnd, ref blurBehind);
+                int hr = MonitorAndBackdropInterop.DwmEnableBlurBehindWindow(hWnd, ref blurBehind);
+                bool firstFailure = false;
+                lock (s_transparentHostGate)
+                {
+                    if (hr < 0 && s_transparentHostWindows.Contains(hWnd))
+                    {
+                        firstFailure = s_failedTransparentHostAlpha.Add(hWnd);
+                    }
+                    else
+                    {
+                        s_failedTransparentHostAlpha.Remove(hWnd);
+                    }
+                }
+
+                if (firstFailure)
+                {
+                    App.Log($"[Backdrop] DWM transparent host failed hwnd=0x{hWnd:X} HR=0x{hr:X8}");
+                }
             }
             finally
             {
@@ -2769,6 +2790,7 @@ public static partial class Win32Helper
                     lock (s_transparentHostGate)
                     {
                         s_transparentHostWindows.Remove(hWnd);
+                        s_failedTransparentHostAlpha.Remove(hWnd);
                     }
 
                     _ = RemoveWindowSubclass(

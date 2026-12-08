@@ -1891,6 +1891,12 @@ public sealed partial class SettingsWindow
         }
 
         if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.IsCapsuleActive))
+        {
+            SyncCapsuleKeepWarmGate();
+        }
+
+        if (string.IsNullOrEmpty(e.PropertyName) ||
             e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.AvailableCollapseBehaviorOptions))
         {
             if (!DispatcherQueue.HasThreadAccess)
@@ -1911,6 +1917,19 @@ public sealed partial class SettingsWindow
             }
             SyncCapsuleModeEntryCard();
         }
+    }
+
+    // The General section's performance expander hosts the capsule keep-warm
+    // switch; the row only shows while capsule mode is active.
+    private void SyncCapsuleKeepWarmGate()
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => SyncCapsuleKeepWarmGate());
+            return;
+        }
+
+        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
     }
 
     private void SyncCapsuleModeEntryCard(bool reloadOptions = false)

@@ -104,7 +104,8 @@ public partial class App
                 SettingsService.LastLoadRecoveryState,
                 SettingsService.HasPendingSave,
                 saveFailure?.Operation,
-                saveFailure?.OccurredAt.ToUniversalTime()),
+                saveFailure?.OccurredAt.ToUniversalTime(),
+                VerboseLogEnabled: IsVerboseLoggingEnabled),
             RecoveryOffer: recoveryOffer,
             ShortcutNative: new DeskBoxShortcutNativeDiagnostic(
                 shortcutNative.SelectedBackend,
@@ -124,7 +125,12 @@ public partial class App
             CallbackRadar: callbackRadar,
             RecentInteractionBreadcrumbs: Platform.InteractionBreadcrumbRecorder.Snapshot(),
             MouseInput: mouseInput,
-            CodeIntegrity: codeIntegrity);
+            CodeIntegrity: codeIntegrity)
+        {
+            MusicPlayback = MusicPlaybackDiagnostics.Snapshot(),
+            TextShadow = TextShadowDiagnostics.Snapshot(),
+            BackgroundWork = BackgroundWorkDiagnostics.Snapshot()
+        };
     }
 
     internal DeskBoxHotkeyDiagnostic BuildHotkeyDiagnostics()

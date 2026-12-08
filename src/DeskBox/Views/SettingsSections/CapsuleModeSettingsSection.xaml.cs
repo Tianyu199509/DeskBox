@@ -1,4 +1,3 @@
-using DeskBox.Features.Performance;
 using DeskBox.Models;
 using DeskBox.ViewModels;
 using Microsoft.UI.Xaml;
@@ -18,13 +17,6 @@ public sealed partial class CapsuleModeSettingsSection : UserControl
             typeof(CapsuleModeSettingsSection),
             new PropertyMetadata(null));
 
-    public static readonly DependencyProperty PerformanceProperty =
-        DependencyProperty.Register(
-            nameof(Performance),
-            typeof(PerformanceSettingsViewModel),
-            typeof(CapsuleModeSettingsSection),
-            new PropertyMetadata(null));
-
     public CapsuleModeSettingsSection()
     {
         InitializeComponent();
@@ -34,12 +26,6 @@ public sealed partial class CapsuleModeSettingsSection : UserControl
     {
         get => (SettingsViewModel?)GetValue(ViewModelProperty);
         set => SetValue(ViewModelProperty, value);
-    }
-
-    public PerformanceSettingsViewModel? Performance
-    {
-        get => (PerformanceSettingsViewModel?)GetValue(PerformanceProperty);
-        set => SetValue(PerformanceProperty, value);
     }
 
     public event EventHandler<SettingsSectionNavigationRequestedEventArgs>? NavigationRequested;

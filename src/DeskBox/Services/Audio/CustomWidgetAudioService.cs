@@ -10,13 +10,20 @@ using Windows.Storage.Streams;
 
 namespace DeskBox.Services;
 
+internal interface IPomodoroSoundscapePlayer
+{
+    bool PlayTrack(string? trackId, string? sourceUriOrPreset, double volume, bool loop, string? ambientOwnerId);
+    void SetVolume(string? trackId, double volume);
+    void StopTracksForOwner(string ownerId);
+}
+
 /// <summary>
 /// Pure-native WinRT audio engine for Custom Widgets (<c>audio.cue</c>, <c>audio.play</c>,
 /// <c>audio.pause</c>, <c>audio.stop</c>, <c>audio.setVolume</c>, <c>audio.stopAll</c>).
 /// Synthesizes zero-allocation-cached 44.1kHz PCM WAV cues in memory and manages multi-track
 /// <see cref="MediaPlayer"/> channels (e.g. ambient white-noise mixers or radio streams).
 /// </summary>
-public sealed class CustomWidgetAudioService : IDisposable
+public sealed class CustomWidgetAudioService : IDisposable, IPomodoroSoundscapePlayer
 {
     public static CustomWidgetAudioService Shared { get; } = new();
 

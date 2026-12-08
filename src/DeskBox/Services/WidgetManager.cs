@@ -626,6 +626,7 @@ public sealed partial class WidgetManager
             _lastFeatureWidgetEnabledStates[kind] = FeatureWidgetSettings.IsEnabled(_settingsService.Settings, kind);
         }
         _lastWidgetLayerMode = SettingsService.NormalizeWidgetLayerModeSetting(_settingsService.Settings.WidgetLayerMode);
+        _lastKeepWidgetsVisibleOnShowDesktop = _settingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
         _lastPerformanceSettings =
             PerformanceSettingsPolicy.Resolve(_settingsService.Settings);
         _lastIdleWorkingSetTrimEnabled =
@@ -824,33 +825,6 @@ public sealed partial class WidgetManager
         }
 
         App.NotifyPerformanceSettingsChanged();
-    }
-
-    private void ApplyWidgetLayerModeIfChanged()
-    {
-        string layerMode = SettingsService.NormalizeWidgetLayerModeSetting(_settingsService.Settings.WidgetLayerMode);
-        if (string.Equals(layerMode, _lastWidgetLayerMode, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        string previousMode = _lastWidgetLayerMode;
-        _lastWidgetLayerMode = layerMode;
-        WidgetLayerService.InvalidateDesktopIconViewCache();
-        App.Log($"[WidgetManager] Widget layer mode changed {previousMode}->{layerMode}");
-        if (string.Equals(layerMode, SettingsService.WidgetLayerModeQuickReveal, StringComparison.Ordinal))
-        {
-            _ = SetAllWidgetsVisibleAsync(false);
-            return;
-        }
-
-        if (string.Equals(previousMode, SettingsService.WidgetLayerModeQuickReveal, StringComparison.Ordinal))
-        {
-            _ = SetAllWidgetsVisibleAsync(true);
-            return;
-        }
-
-        RefreshVisibleWidgetDesktopLayers("layer-mode-changed");
     }
 
     public void RefreshVisibleWidgetDesktopLayers(string reason)
@@ -1915,6 +1889,32 @@ public sealed partial class WidgetManager
         // re-runs the bar arrangement once the burst of restores settles.
         ScheduleCapsuleArrangementConsistencyCheck("display-topology-restored");
         return allRestored;
+    }
+
+    internal void RecoverWidgetBackdrops()
+    {
+        if (_settingsService.Settings.WidgetMaterialType == SettingsService.WidgetMaterialTypeSolid)
+        {
+            return;
+        }
+
+        // Release every target before reacquiring the first one. Otherwise the
+        // next window using the same tint keeps the old shared controller alive.
+        WidgetWindowBase[] windows = GetLoadedDesktopWindows().Where(window => window.Visible)
+            .OfType<WidgetWindowBase>()
+            .Where(window => !window.IsClosing)
+            .ToArray();
+        App.Log($"[Backdrop] Recovering desktop widget materials count={windows.Length}");
+        foreach (WidgetWindowBase window in windows)
+        {
+            window.ReleaseBackdropForDisplayRecovery();
+        }
+
+        WidgetWindowBase.TrimAllIdleSharedBackdropControllers();
+        foreach (WidgetWindowBase window in windows)
+        {
+            window.RestoreBackdropAfterDisplayRecovery();
+        }
     }
 
     private static bool HasUsableWorkArea()

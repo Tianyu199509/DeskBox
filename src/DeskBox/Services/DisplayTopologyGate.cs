@@ -1,3 +1,5 @@
+using DeskBox.Platform;
+
 namespace DeskBox.Services;
 
 /// <summary>
@@ -12,7 +14,17 @@ public enum DisplayTopologyGateReason
     FullscreenApp,
     RemovalGrace,
     StartupSettling,
-    UserInteraction
+    UserInteraction,
+
+    /// <summary>
+    /// A fullscreen app temporarily lowered a monitor's mode below its
+    /// persisted registry mode; restores wait for the original mode so widget
+    /// placement is never recomputed against a game's transient resolution.
+    /// </summary>
+    TransientDisplayMode,
+
+    // A borderless overlay can make the Shell busy without disturbing DWM materials.
+    ShellBusy
 }
 
 /// <summary>
@@ -48,6 +60,27 @@ public sealed class DisplayTopologyGate
     public event Action<DisplayTopologyGateReason>? GateOpened;
     public event Action? GraceStarted;
     public event Action<string>? GraceEnded;
+
+    internal void ObserveFullscreenActivity(ShellFullscreenActivity activity)
+    {
+        // Acquire the new hold first: an exclusive game may return through BUSY
+        // before the desktop is ready. Keep any genuine recovery parked throughout.
+        switch (activity)
+        {
+            case ShellFullscreenActivity.Busy:
+                Close(DisplayTopologyGateReason.ShellBusy);
+                Open(DisplayTopologyGateReason.FullscreenApp);
+                break;
+            case ShellFullscreenActivity.ExclusiveOrPresentation:
+                Close(DisplayTopologyGateReason.FullscreenApp);
+                Open(DisplayTopologyGateReason.ShellBusy);
+                break;
+            default:
+                Open(DisplayTopologyGateReason.ShellBusy);
+                Open(DisplayTopologyGateReason.FullscreenApp);
+                break;
+        }
+    }
 
     public void Close(DisplayTopologyGateReason reason)
     {

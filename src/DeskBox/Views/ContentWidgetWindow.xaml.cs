@@ -820,6 +820,23 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             return;
         }
 
+        if (IsBelowExpandedCapsuleFloor(height))
+        {
+            // Logically expanded but only as tall as its capsule: capturing
+            // these bounds is what persisted a capsule-sized strip as the
+            // panel. The expanded size stays; only the position follows.
+            LogDegenerateExpandedCaptureOnce(height, "config-bounds");
+            _config.X = x;
+            _config.Y = y;
+            if (persist)
+            {
+                SettingsService.UpdateWidget(_config, notifySubscribers: false);
+                SettingsService.SaveDebounced(notifySubscribers: false);
+                SynchronizeWidgetGroupLayout();
+            }
+            return;
+        }
+
         var bounds = CollapseHostBoundsToContent(
             new RectInt32(x, y, width, height));
         // Use center point for consistent monitor determination across drag/resize.
@@ -827,7 +844,20 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             bounds.X + Math.Max(1, bounds.Width) / 2,
             bounds.Y + Math.Max(1, bounds.Height) / 2);
         var workArea = DisplayArea.GetFromPoint(center, DisplayAreaFallback.Nearest).WorkArea;
+        double previousWidth = _config.Width;
+        double previousHeight = _config.Height;
         WidgetPositioningService.UpdateConfigFromPhysicalBounds(_config, bounds, workArea);
+        if (Math.Abs(_config.Width - previousWidth) > 0.5 ||
+            Math.Abs(_config.Height - previousHeight) > 0.5)
+        {
+            // Window-driven writes of an expanded size (resize commits, restores)
+            // pass here; one line per real change says which pass last wrote it.
+            App.Log(
+                $"[Bounds] Expanded size stored kind={_config.WidgetKind} id={_config.Id} " +
+                $"{previousWidth:0.#}x{previousHeight:0.#} -> {_config.Width:0.#}x{_config.Height:0.#} " +
+                $"persist={persist} resize={IsResizing}");
+        }
+
         if (persist)
         {
             SettingsService.UpdateWidget(_config, notifySubscribers: false);

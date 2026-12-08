@@ -551,6 +551,7 @@ public sealed partial class WidgetManager
             }
             : null,
         CompactWidth = source.CompactWidth,
-        Reference = source.Reference?.Clone()
+        Reference = source.Reference?.Clone(),
+        FrameReferences = DeskBox.Services.Display.WidgetFrameReferences.Clone(source.FrameReferences)
     };
 }

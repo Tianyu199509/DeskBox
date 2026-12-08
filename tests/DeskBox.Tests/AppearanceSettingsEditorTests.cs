@@ -44,6 +44,59 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void EnergySaverBannerFollowsPowerAndSelectedBackground()
+    {
+        var (_, editor) = CreateEditor(_root);
+        editor.MaterialType = WidgetMaterialKinds.Acrylic;
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Material;
+        var visibleStates = new List<bool>();
+        editor.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(editor.ShowEnergySaverWarning))
+                visibleStates.Add(editor.ShowEnergySaverWarning);
+        };
+
+        Assert.False(editor.ShowEnergySaverWarning);
+        editor.UpdateEnergySaverState(true);
+        editor.MaterialType = WidgetMaterialKinds.Solid;
+        editor.MaterialType = WidgetMaterialKinds.Mica;
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Panorama;
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Material;
+        editor.UpdateEnergySaverState(false);
+        Assert.Equal(new[] { true, false, true, false, true, false }, visibleStates);
+    }
+
+    [Fact]
+    public void EnergySaverNoticeRetriesFailedDeliveryAndShowsOnceForGlass()
+    {
+        var notices = new List<(string Title, string Body)>();
+        bool Show(string title, string body)
+        {
+            notices.Add((title, body));
+            return notices.Count >= 2;
+        }
+
+        MaterialCapabilityAdvisor.WarnIfMaterialDegraded(WidgetMaterialKinds.Solid, WidgetBackgroundModeKinds.Material, true, Show);
+        MaterialCapabilityAdvisor.WarnIfMaterialDegraded(WidgetMaterialKinds.Mica, WidgetBackgroundModeKinds.UnifiedImage, true, Show);
+        Assert.Empty(notices);
+        for (int attempt = 0; attempt < 3; attempt++)
+            MaterialCapabilityAdvisor.WarnIfMaterialDegraded(WidgetMaterialKinds.Acrylic, WidgetBackgroundModeKinds.Material, true, Show);
+        var expected = ("Display.Material.BatterySaver.Title", "Display.Material.BatterySaver.Body");
+        Assert.Equal(new[] { expected, expected }, notices);
+    }
+
+    [Fact]
+    public void EnergySaverRecoveryRequiresAnObservedExit()
+    {
+        bool? lastKnown = null;
+        Assert.False(MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref lastKnown, false));
+        Assert.False(MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref lastKnown, true));
+        Assert.False(MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref lastKnown, null));
+        Assert.True(MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref lastKnown, false));
+        Assert.False(MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref lastKnown, false));
+    }
+
+    [Fact]
     public void Constructor_ProjectsPersistedPresentationFromTheReadSnapshot()
     {
         (_, AppearanceSettingsViewModel editor) = CreateEditor(

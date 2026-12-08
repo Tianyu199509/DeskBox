@@ -21,7 +21,7 @@ public sealed class Windows10WidgetMotionContractTests
         Assert.Contains("_pendingTitleBarDragFrame", baseWindow, StringComparison.Ordinal);
         Assert.Contains("QueueTitleBarDragFrame(deltaX, deltaY);", interaction, StringComparison.Ordinal);
         Assert.Contains(
-            "WidgetCompactAnimationCoordinator.Register(ApplyPendingTitleBarDragFrame, HWnd, paceToDisplay: true)",
+            "WidgetCompactAnimationCoordinator.Register(ApplyPendingTitleBarDragFrame, HWnd, paceToDisplay: true, onFault: CancelPendingTitleBarDragFrame)",
             interaction,
             StringComparison.Ordinal);
         Assert.Contains("FlushPendingTitleBarDragFrame();", interaction, StringComparison.Ordinal);
@@ -84,7 +84,7 @@ public sealed class Windows10WidgetMotionContractTests
             "src/DeskBox/Views/ContentWidgetWindow.xaml.cs"));
 
         Assert.Contains(
-            "WidgetCompactAnimationCoordinator.Register(ApplyPendingInteractiveResizeBounds, HWnd, paceToDisplay: true)",
+            "WidgetCompactAnimationCoordinator.Register(ApplyPendingInteractiveResizeBounds, HWnd, paceToDisplay: true, onFault: CancelPendingInteractiveResizeFrame)",
             baseWindow,
             StringComparison.Ordinal);
         Assert.Contains("_pendingInteractiveResizePointer", baseWindow, StringComparison.Ordinal);
@@ -122,7 +122,7 @@ public sealed class Windows10WidgetMotionContractTests
             StringComparison.Ordinal);
 
         int commitStart = interaction.IndexOf(
-            "private void CommitInteractiveResizeBounds()",
+            "private void CommitInteractiveResizeBounds(",
             StringComparison.Ordinal);
         int commitEnd = interaction.IndexOf(
             "protected void ResizeBorder_PointerReleasedCore",
@@ -136,28 +136,11 @@ public sealed class Windows10WidgetMotionContractTests
             "FlushPendingInteractiveResizeBounds();",
             StringComparison.Ordinal);
         int capture = commit.IndexOf(
-            "RectInt32 finalBounds = GetActualWindowBounds();",
+            "return GetActualWindowBounds();",
             StringComparison.Ordinal);
-        int stopResize = commit.IndexOf(
-            "IsResizing = false;",
-            StringComparison.Ordinal);
-        int persist = commit.IndexOf(
-            "PersistCompletedWidgetResize(finalBounds);",
-            StringComparison.Ordinal);
-        int resumeConfigSync = commit.IndexOf(
-            "_deferInteractiveResizeConfigUpdates = false;",
-            StringComparison.Ordinal);
-
         Assert.True(flush >= 0);
         Assert.True(capture > flush);
-        Assert.True(stopResize > capture);
-        Assert.True(persist > stopResize);
-        Assert.True(resumeConfigSync > persist);
-        Assert.Equal(
-            2,
-            CountOccurrences(
-                interaction,
-                "\n        CommitInteractiveResizeBounds();"));
+        Assert.Contains("PersistCompletedWidgetResize,", commit, StringComparison.Ordinal);
 
         Assert.Contains(
             "_compactArrangementSizeOverride = new SizeInt32(",
