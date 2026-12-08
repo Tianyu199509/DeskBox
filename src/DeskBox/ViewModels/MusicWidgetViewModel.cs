@@ -767,9 +767,11 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
     public bool IsPlaying => PlaybackState == MusicPlaybackState.Playing;
 
+    internal bool HasPlayableMedia => _hasCurrentMediaInfo && _timelineExtrapolator.HasPlaybackEvidence;
+
     internal bool ShouldAdvancePlaybackClock => ShouldRunProgressTimer(
         PlaybackState,
-        _hasCurrentMediaInfo,
+        HasPlayableMedia,
         _timelineExtrapolator.IsUnknownBufferingExpired(DateTimeOffset.UtcNow));
 
     public bool HasSession => !string.IsNullOrWhiteSpace(_sourceDisplayName) ||
@@ -1616,6 +1618,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
             MusicPlaybackState effectiveState = ResolvePlaybackStateWithPendingIntent(info.PlaybackState, nowUtc);
+            bool wasPlayable = HasPlayableMedia;
+            TimeSpan previousPosition = Position;
             (TimeSpan extrapolatedPos, TimeSpan effectiveDur) = _timelineExtrapolator.ApplyTimelineSnapshot(
                 effectiveState,
                 info.Position,
@@ -1631,6 +1635,13 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
             Duration = effectiveDur;
             Position = ShouldExposeTimelinePosition() ? extrapolatedPos : TimeSpan.Zero;
+            if (wasPlayable != HasPlayableMedia)
+            {
+                OnPropertyChanged(nameof(HasPlayableMedia));
+                UpdateProgressTimerState();
+            }
+            RecordMusicSample("timeline", info.SessionId ?? _placeholderCoverSessionId, info.PlaybackState, info.Position, info.Duration,
+                info.PositionUpdatedUtc, previousPosition);
             CanSeek = CanSeek || (_timelineExtrapolator.HasNativeDuration && CanInteractWithProgress);
             if (_timelineExtrapolator.HasNativeDuration)
             {
@@ -1691,6 +1702,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
             MusicPlaybackState effectiveState = ResolvePlaybackStateWithPendingIntent(info.PlaybackState, nowUtc);
+            TimeSpan previousPosition = Position;
             TimeSpan anchoredPos = _timelineExtrapolator.ApplyPlaybackStateChange(
                 effectiveState,
                 info.PlaybackRate,
@@ -1701,6 +1713,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             {
                 Position = anchoredPos;
             }
+            RecordMusicSample("playback", info.SessionId ?? _placeholderCoverSessionId, info.PlaybackState, null, null, null, previousPosition);
 
             if (_pendingCommandTargetState is { } pendingTarget &&
                 !info.CanPlay &&
@@ -1737,6 +1750,15 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void RecordMusicSample(string update, string? sessionId, MusicPlaybackState reportedState,
+        TimeSpan? raw, TimeSpan? duration, DateTimeOffset? updatedUtc, TimeSpan previous)
+    {
+        // Only a process-local correlation token leaves this component.
+        int? token = string.IsNullOrEmpty(sessionId) ? null : StringComparer.Ordinal.GetHashCode(sessionId);
+        MusicPlaybackDiagnostics.Record(new(DateTimeOffset.UtcNow, update, token, reportedState,
+            raw?.TotalSeconds, duration?.TotalSeconds, updatedUtc, previous.TotalSeconds, Position.TotalSeconds, HasPlayableMedia));
+    }
+
     private bool ShouldExposeTimelinePosition() =>
         !_timelineExtrapolator.UsesLocalFallbackClock ||
         _timelineExtrapolator.EffectiveDuration > TimeSpan.Zero ||
@@ -1751,7 +1773,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             !_isWindowRevealCompleted ||
             !ShouldRunProgressTimer(
                 PlaybackState,
-                _hasCurrentMediaInfo,
+                HasPlayableMedia,
                 unknownBufferingExpired))
         {
             sender.Stop();
@@ -1941,7 +1963,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             }
 
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-            if (liveTimeline is not null || _hasCurrentMediaInfo)
+            bool hasLiveTimeline = liveTimeline is not null && (liveTimeline.Duration > TimeSpan.Zero || liveTimeline.Position > TimeSpan.Zero);
+            if (HasPlayableMedia || hasLiveTimeline)
             {
                 _consecutiveEmptyIdleProbes = 0;
             }
@@ -1954,6 +1977,11 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             MusicPlaybackState resolvedPlaybackState = liveTimeline is null
                 ? MusicPlaybackState.Unknown
                 : ResolvePlaybackStateWithPendingIntent(liveTimeline.PlaybackState, nowUtc);
+            if (!HasPlayableMedia && hasLiveTimeline)
+            {
+                await RefreshAsync();
+                return;
+            }
             if (ShouldEscalateTimelineProbeToFullReconcile(
                     _hasCurrentMediaInfo,
                     PlaybackState,
@@ -1968,8 +1996,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
                 _lastLiveReconcileUtc = nowUtc;
                 await ReconcileLiveSessionStateAsync();
             }
-            else if (PlaybackState == MusicPlaybackState.Playing ||
-                     resolvedPlaybackState == MusicPlaybackState.Playing)
+            else if (HasPlayableMedia && (PlaybackState == MusicPlaybackState.Playing ||
+                     resolvedPlaybackState == MusicPlaybackState.Playing))
             {
                 _unchangedPausedProbeCount = 0;
             }
@@ -2069,6 +2097,12 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
         if (!_hasAppliedCoverForCurrentTrack &&
             (liveInfo.ThumbnailBytes is { Length: > 0 } || liveInfo.ThumbnailFingerprint != 0))
+        {
+            return true;
+        }
+
+        if (liveInfo.ThumbnailFingerprint != 0 && liveInfo.ThumbnailFingerprint != _lastCoverFingerprint &&
+            liveInfo.ThumbnailFingerprint != _sessionPlaceholderFingerprint)
         {
             return true;
         }
@@ -2178,7 +2212,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             _isWindowVisible &&
             _isWindowRevealCompleted &&
             !isProgressTimerRunning &&
-            (_hasCurrentMediaInfo || _consecutiveEmptyIdleProbes < MaxConsecutiveEmptyIdleProbesBeforeSleep);
+            (HasPlayableMedia || _consecutiveEmptyIdleProbes < MaxConsecutiveEmptyIdleProbesBeforeSleep);
         if (!shouldRunIdleProbe)
         {
             if (_idleReconcileTimer.IsRunning)
@@ -2215,10 +2249,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         bool runProgress = !_isDisposed &&
             _isWindowVisible &&
             _isWindowRevealCompleted &&
-            ShouldRunProgressTimer(
-                PlaybackState,
-                _hasCurrentMediaInfo,
-                _timelineExtrapolator.IsUnknownBufferingExpired(DateTimeOffset.UtcNow));
+            ShouldAdvancePlaybackClock;
         if (runProgress)
         {
             _progressTimer.Start();
@@ -2403,14 +2434,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     {
         string preference = WindowsCompatibilityService.ResolveEffectiveWidgetCornerPreference(
             _settingsService?.Settings.WidgetCornerPreference);
-        return preference switch
-        {
-            SettingsService.WidgetCornerPreferenceSquare => 0,
-            SettingsService.WidgetCornerPreferenceSmall => 6,
-            SettingsService.WidgetCornerPreferenceRound => 10,
-            SettingsService.WidgetCornerPreferenceLarge => 16,
-            _ => 16
-        };
+        return WidgetCompactBoundsCalculator.ResolveOuterCornerRadius(preference);
     }
 
     private void RaiseDisplayPropertiesChanged()

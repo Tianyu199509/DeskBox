@@ -10,6 +10,50 @@ namespace DeskBox.Tests;
 
 public sealed class FileDragSafetyTests
 {
+    [Fact]
+    public async Task PartialClipboardSelectionPublishesNoFileOrTextFormat()
+    {
+        string root = CreateTestDirectory();
+        try
+        {
+            var folder = await StorageFolder.GetFolderFromPathAsync(root);
+            var package = new DataPackage();
+            Assert.False(FileItemDragPackage.TrySetCompleteStorageItems(package, [folder], 2));
+            Assert.False(FileItemDragPackage.TrySetCompleteStorageItems(package, [], 2));
+            Assert.Empty(package.GetView().AvailableFormats);
+            package = new DataPackage();
+            Assert.True(FileItemDragPackage.TrySetCompleteStorageItems(package, [folder], 1));
+            Assert.Equal(root, (await package.GetView().GetStorageItemsAsync()).Single().Path);
+            Assert.False(ShellClipboardHelper.TrySetFileDropList([root, Path.Combine(root, "missing")], cut: false));
+        }
+        finally
+        {
+            Directory.Delete(root);
+        }
+    }
+
+    [Fact]
+    public async Task TimedOutSourceProbeSharesPendingWorkAndRechecksAfterCompletion()
+    {
+        int calls = 0;
+        using var release = new ManualResetEventSlim();
+        var probe = new OutboundSourceAvailabilityProbe(path =>
+        {
+            Interlocked.Increment(ref calls);
+            return release.Wait(TimeSpan.FromSeconds(10)) && path != "missing";
+        });
+
+        Assert.False(await probe.CheckAsync(["present", "missing"], timeoutMs: 0));
+        Task<bool> retry = probe.CheckAsync(["present", "missing"]);
+        release.Set();
+        Assert.False(await retry);
+        Assert.Equal(2, calls);
+        Assert.False(await probe.CheckAsync(["present", "missing"]));
+        Assert.Equal(4, calls);
+        Assert.True(await probe.CheckAsync(["present"]));
+        Assert.False(await probe.CheckAsync([]));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -55,6 +99,12 @@ public sealed class FileDragSafetyTests
                 [new WidgetItem { Path = first }, new WidgetItem { Path = second }],
                 "test-source", _ => items, _ => "2 files", out var result, allowNativeShellDataObject: false));
             Assert.False(result.UsesNativeShellDataObject);
+            bool protectedSource = FileItemDragPackage.IsProtectedCopyOnlySource(result);
+            Assert.Equal(DataPackageOperation.Copy, FileItemDragPackage.ResolveDragOutPreferredOperation(
+                SettingsService.ManagedDragOutActionMove, isProtectedCopyOnly: protectedSource));
+            Assert.False(FileItemDragPackage.ResolveDragOutAllowedOperations(
+                SettingsService.ManagedDragOutActionMove, isWindows11OrLater: true,
+                isProtectedCopyOnly: protectedSource).HasFlag(DataPackageOperation.Move));
             Assert.Equal(DataPackageOperation.None, package.GetView().RequestedOperation);
             package.GetView().ReportOperationCompleted(DataPackageOperation.Move);
             await Task.Delay(150);

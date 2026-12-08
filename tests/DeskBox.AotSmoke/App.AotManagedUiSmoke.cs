@@ -771,6 +771,12 @@ public partial class App
                 "NativeAotRuntime",
                 "The managed UI matrix did not run inside a Native AOT process.");
 
+            if (scenario is AotManagedUiBasicReadOnlyScenario)
+            {
+                await CheckTextShadowTransitionAsync(result);
+                await CheckFrameFaultIsolationAsync(result);
+            }
+
             await CaptureAotManagedUiTrayAndWidgetsAsync(result);
             CaptureAotManagedUiLocales(result);
             if (scenario is AotManagedUiBasicReadOnlyScenario)

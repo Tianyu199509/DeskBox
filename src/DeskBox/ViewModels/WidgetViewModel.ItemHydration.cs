@@ -371,8 +371,7 @@ public partial class WidgetViewModel
                 item.HydratedIconRequestSignature != 0 &&
                 item.HydratedIconRequestSignature != signature)
             {
-                item.Icon = null;
-                item.IsSharedTypeIcon = false;
+                item.IsProvisionalIcon = true;
                 item.HydratedIconRequestSignature = 0;
             }
 
@@ -467,9 +466,7 @@ public partial class WidgetViewModel
                 _hideShortcutArrowOverlay,
                 _showImageFilesAsIcons,
                 resetTransientFailures: true);
-            item.Icon = null;
-            item.IsSharedTypeIcon = false;
-            item.IsProvisionalIcon = false;
+            item.IsProvisionalIcon = item.Icon is not null;
             item.HydratedIconRequestSignature = 0;
             item.ResolvedIconPath = null;
             // Unstamped icons compare stale in the refresh merge, so a
@@ -562,9 +559,7 @@ public partial class WidgetViewModel
         {
             if (!string.IsNullOrWhiteSpace(item.Path))
             {
-                item.Icon = null;
-                item.IsSharedTypeIcon = false;
-                item.IsProvisionalIcon = false;
+                item.IsProvisionalIcon = item.Icon is not null;
                 item.HydratedIconRequestSignature = 0;
                 item.ResolvedIconPath = null;
                 _fileService.ClearIconCache(item.Path, _hideShortcutArrowOverlay, _showImageFilesAsIcons);
@@ -850,14 +845,14 @@ public partial class WidgetViewModel
     }
 
     private void ApplyHydratedIconBatch(
-        IReadOnlyList<(WidgetItem? Item, Microsoft.UI.Xaml.Media.Imaging.BitmapImage? Icon, bool IsSharedTypeIcon, string ResolvedPath)> batchResults,
+        IReadOnlyList<(WidgetItem? Item, string ExpectedPath, IconHelper.ResolvedWidgetIconResult Result)> batchResults,
         int generation)
     {
         void ApplyAll()
         {
             for (int i = 0; i < batchResults.Count; i++)
             {
-                var (resolvedItem, icon, isSharedTypeIcon, resolvedPath) = batchResults[i];
+                var (resolvedItem, expectedPath, result) = batchResults[i];
                 if (resolvedItem is null)
                 {
                     continue;
@@ -865,10 +860,8 @@ public partial class WidgetViewModel
 
                 SetItemIconOnCurrentThread(
                     resolvedItem,
-                    icon,
-                    isSharedTypeIcon,
-                    resolvedPath,
-                    resolvedItem.Path,
+                    result,
+                    expectedPath,
                     generation);
             }
         }
@@ -916,7 +909,7 @@ public partial class WidgetViewModel
         Interlocked.Decrement(ref _compactTransitionHydrationPauseCount);
     }
 
-    private async Task<(WidgetItem? Item, Microsoft.UI.Xaml.Media.Imaging.BitmapImage? Icon, bool IsSharedTypeIcon, string ResolvedPath)> HydrateIconAsync(
+    private async Task<(WidgetItem? Item, string ExpectedPath, IconHelper.ResolvedWidgetIconResult Result)> HydrateIconAsync(
         WidgetItem item,
         int generation,
         bool clearCacheBeforeLoad,
@@ -925,7 +918,7 @@ public partial class WidgetViewModel
         string path = item.Path;
         if (string.IsNullOrWhiteSpace(path))
         {
-            return (null, null, false, string.Empty);
+            return (null, path, default);
         }
 
         try
@@ -945,7 +938,7 @@ public partial class WidgetViewModel
                     _showImageFilesAsIcons,
                     _iconDecodePixelWidth)
                 .WaitAsync(cancellationToken);
-            return (item, resolved.Icon, resolved.IsSharedTypeIcon, resolved.ResolvedPath);
+            return (item, path, resolved);
         }
         catch (OperationCanceledException) when (
             cancellationToken.IsCancellationRequested)
@@ -955,7 +948,7 @@ public partial class WidgetViewModel
         catch (Exception ex)
         {
             App.Log($"[IconHydration] Failed to load icon for '{path}' in widget '{Name}' ({Config.Id}): {ex.Message}");
-            return (item, null, false, path);
+            return (item, path, new(null, false, path, IconHelper.IconLoadStatus.RetryLater));
         }
     }
 
@@ -1099,57 +1092,27 @@ public partial class WidgetViewModel
 
     private void SetItemIconOnCurrentThread(
         WidgetItem item,
-        Microsoft.UI.Xaml.Media.Imaging.BitmapImage? icon,
-        bool isSharedTypeIcon,
-        string resolvedPath,
+        IconHelper.ResolvedWidgetIconResult result,
         string expectedPath,
         int generation)
     {
-        if (CanApplyHydrationResult(item, expectedPath, generation))
+        if (!CanApplyHydrationResult(item, expectedPath, generation)) return;
+        if (!string.IsNullOrWhiteSpace(result.ResolvedPath)) item.ResolvedIconPath = result.ResolvedPath;
+        if (result.Icon is null || (result.Retryable && item.Icon is not null && !item.IsSharedTypeIcon))
         {
-            if (!string.IsNullOrWhiteSpace(resolvedPath))
-            {
-                item.ResolvedIconPath = resolvedPath;
-            }
-
-            if (icon is null && item.IsProvisionalIcon && item.Icon is not null)
-            {
-                item.IsProvisionalIcon = false;
-                return;
-            }
-
-            item.Icon = icon;
-            item.IsSharedTypeIcon = icon is not null && isSharedTypeIcon;
-            item.IsProvisionalIcon = false;
-            if (icon is not null)
-            {
-                // Freshness ledger: the snapshot that requested this
-                // extraction is still the item's current stats, so the
-                // merge can later tell "unchanged since extraction"
-                // from "changed out-of-band".
-                item.HydratedIconFileSize = item.FileSize;
-                item.HydratedIconStamp = item.LastModified;
-                item.HydratedIconRequestSignature = ComputeCurrentIconRequestSignature();
-            }
-        }
-    }
-
-    private void SetItemIcon(
-        WidgetItem item,
-        Microsoft.UI.Xaml.Media.Imaging.BitmapImage? icon,
-        bool isSharedTypeIcon,
-        string resolvedPath,
-        string expectedPath,
-        int generation)
-    {
-        if (_dispatcherQueue is null || _dispatcherQueue.HasThreadAccess)
-        {
-            SetItemIconOnCurrentThread(item, icon, isSharedTypeIcon, resolvedPath, expectedPath, generation);
+            item.IsProvisionalIcon = item.Icon is not null;
             return;
         }
 
-        _dispatcherQueue.TryEnqueue(() =>
-            SetItemIconOnCurrentThread(item, icon, isSharedTypeIcon, resolvedPath, expectedPath, generation));
+        item.Icon = result.Icon;
+        item.IsSharedTypeIcon = result.IsSharedTypeIcon;
+        item.IsProvisionalIcon = result.Retryable;
+        if (!result.Retryable)
+        {
+            item.HydratedIconFileSize = item.FileSize;
+            item.HydratedIconStamp = item.LastModified;
+            item.HydratedIconRequestSignature = ComputeCurrentIconRequestSignature();
+        }
     }
 
     private void SetFolderItemCount(WidgetItem item, int count, string expectedPath, int generation)
@@ -1311,44 +1274,23 @@ public partial class WidgetViewModel
                string.Equals(item.Path, expectedPath, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task RefreshShortcutIconsAsync()
+    private void RefreshShortcutIcons()
     {
-        int shortcutCount = Items.Count(item => item.IsShortcut);
-        using var perfScope = PerformanceLogger.Measure(
-            "WidgetViewModel.RefreshShortcutIcons",
-            $"id={Config.Id} count={shortcutCount}");
-
-        if (_isIconHydrationDormant)
-        {
-            foreach (var item in Items.Where(item => item.IsShortcut))
-            {
-                item.Icon = null;
-                item.IsSharedTypeIcon = false;
-                item.IsProvisionalIcon = false;
-                item.HydratedIconRequestSignature = 0;
-            }
-
-            return;
-        }
-
-        int signature = ComputeCurrentIconRequestSignature();
         foreach (var item in Items.Where(item => item.IsShortcut))
         {
-            IconHelper.ResolvedWidgetIconResult refreshed = await _fileService.GetIconDetailedAsync(
-                item.Path,
-                _hideShortcutArrowOverlay,
-                _showImageFilesAsIcons,
-                _iconDecodePixelWidth);
-            item.Icon = refreshed.Icon;
-            item.IsSharedTypeIcon = refreshed.IsSharedTypeIcon;
-            item.IsProvisionalIcon = false;
-            if (refreshed.Icon is not null)
-            {
-                item.HydratedIconFileSize = item.FileSize;
-                item.HydratedIconStamp = item.LastModified;
-                item.HydratedIconRequestSignature = signature;
-            }
+            item.IsProvisionalIcon = item.Icon is not null;
+            item.HydratedIconRequestSignature = 0;
         }
+        if (!_isIconHydrationDormant) StartItemHydration();
+    }
+
+    private void OnIconProxyRecovered()
+    {
+        _dispatcherQueue?.TryEnqueue(() =>
+        {
+            if (!_isDisposed && !_isIconHydrationDormant && HasMissingTargetIcons())
+                HealReleasedItemIconsIfIdle();
+        });
     }
 
     private void RefreshItemDisplayNames()

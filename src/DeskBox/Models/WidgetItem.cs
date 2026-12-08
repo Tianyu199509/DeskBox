@@ -18,6 +18,7 @@ public partial class WidgetItem : ObservableObject
     /// <summary>Absolute path to the item on disk.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FullPath))]
+    [NotifyPropertyChangedFor(nameof(FallbackGlyph))]
     public partial string Path { get; set; } = string.Empty;
 
     public string FullPath => Path;
@@ -173,7 +174,9 @@ public partial class WidgetItem : ObservableObject
         ? "\uE8B7"
         : IsShortcut
             ? "\uE71B"
-            : "\uE7C3";
+            : string.Equals(System.IO.Path.GetExtension(Path), ".exe", StringComparison.OrdinalIgnoreCase)
+                ? "\uECAA"
+                : "\uE7C3";
 
     private static string FormatFileSize(long bytes)
     {

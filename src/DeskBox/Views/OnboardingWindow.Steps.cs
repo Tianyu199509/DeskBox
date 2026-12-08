@@ -1,3 +1,4 @@
+using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Platform;
 using DeskBox.Models;
@@ -5,7 +6,6 @@ using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace DeskBox.Views;
 
@@ -15,6 +15,8 @@ public sealed partial class OnboardingWindow
     private const string StatusCompleteGlyph = "\uE73E";
     private const string StatusHiddenGlyph = "\uE890";
     private const string StatusVisibleGlyph = "\uE8A7";
+    private const string CollapseLabelPrefix = "Onboarding.Quick.Collapse.";
+    private const string MaterialLabelPrefix = "Onboarding.Quick.Material.";
 
     private int _summonToggleCount;
     private bool _isSynchronizingDoubleClick;
@@ -105,19 +107,24 @@ public sealed partial class OnboardingWindow
 
         foreach (ManagedStorageSelectableDriveOption option in options)
         {
-            bool isSelected = ManagedStorageMigrationService.Same(currentRoot, option.TargetRootPath);
-            var button = new ToggleButton
+            bool isSelected = ManagedStoragePathService.SameDriveRoot(currentRoot, option.DriveRootPath);
+            var button = new Button
             {
                 Content = $"{option.DriveLabel} · {FormatDriveFreeSpace(option.AvailableFreeSpace)}",
                 Tag = option.TargetRootPath,
-                IsChecked = isSelected,
+                Style = isSelected ? (Style)Application.Current.Resources["AccentButtonStyle"] : null,
                 IsEnabled = !_isChangingStoragePath,
                 MinHeight = 30,
                 Padding = new Thickness(11, 4, 11, 4),
                 CornerRadius = new CornerRadius(6)
             };
-            ToolTipService.SetToolTip(button, option.TargetRootPath);
-            AutomationProperties.SetName(button, $"{option.DriveLabel} {option.TargetRootPath}");
+            if (isSelected)
+            {
+                button.Content = $"✓  {button.Content}";
+                AutomationProperties.SetItemStatus(button, _localizationService.T("Common.CurrentLocation"));
+            }
+            ToolTipService.SetToolTip(button, isSelected ? currentRoot : option.TargetRootPath);
+            AutomationProperties.SetName(button, $"{option.DriveLabel} {(isSelected ? currentRoot : option.TargetRootPath)}");
             button.Click += Step2DriveButton_Click;
             Step2DriveButtonsHost.Children.Add(button);
         }
@@ -194,20 +201,17 @@ public sealed partial class OnboardingWindow
 
     private void Step2DriveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_isChangingStoragePath || sender is not ToggleButton { Tag: string targetRoot })
+        if (_isChangingStoragePath || sender is not Button { Tag: string targetRoot })
         {
-            RefreshStep2DriveButtons(CurrentManagedStorageRoot());
             return;
         }
 
         string currentRoot = CurrentManagedStorageRoot();
-        if (ManagedStorageMigrationService.Same(currentRoot, targetRoot))
+        if (ManagedStoragePathService.SameDriveRoot(currentRoot, targetRoot))
         {
-            RefreshStep2DriveButtons(currentRoot);
             return;
         }
 
-        RefreshStep2DriveButtons(currentRoot);
         _storagePathUpdateTask = ApplyOnboardingStorageRootAfterAsync(
             _storagePathUpdateTask,
             targetRoot);
@@ -490,9 +494,9 @@ public sealed partial class OnboardingWindow
     {
         string hotkeyText = GlobalHotkeyService.FormatActivation(
             GlobalHotkeyService.NormalizeActivation(
-                _settingsService.Settings.GlobalHotkeyActivationKind,
-                _settingsService.Settings.GlobalHotkeyModifiers,
-                _settingsService.Settings.GlobalHotkeyKey),
+                _settingsService.Settings.Core.GlobalHotkeyActivationKind,
+                _settingsService.Settings.Core.GlobalHotkeyModifiers,
+                _settingsService.Settings.Core.GlobalHotkeyKey),
             _localizationService);
         Step3BodyText.Text = _localizationService.Format(
             "Onboarding.Step3.Body",
@@ -738,7 +742,7 @@ public sealed partial class OnboardingWindow
 
     // ════════════════════════════════════════════════════════════
     //  Step 4: the tray menu, opened for real, plus the settings
-    //  people reach for first (current value + deep link)
+    //  people reach for first, editable in place.
     // ════════════════════════════════════════════════════════════
 
     private void Step4OpenMenu_Click(object sender, RoutedEventArgs e)
@@ -748,33 +752,119 @@ public sealed partial class OnboardingWindow
 
     private void SetupTrayStep()
     {
-        Step4CapsuleValue.Text = _settingsService.Settings.WidgetShell.WidgetCollapseBehavior switch
-        {
-            "Click" => _localizationService.T("Onboarding.Quick.Collapse.Click"),
-            "Smart" => _localizationService.T("Onboarding.Quick.Collapse.Smart"),
-            _ => _localizationService.T("Onboarding.Quick.Collapse.Expanded"),
-        };
-        string effectiveMaterial = WindowsCompatibilityService.ResolveWidgetMaterialType(
-            _settingsService.Settings.WidgetShell.WidgetMaterialType);
-        Step4AppearanceValue.Text = effectiveMaterial switch
-        {
-            "MicaAlt" => _localizationService.T("Onboarding.Quick.Material.MicaAlt"),
-            "Acrylic" => _localizationService.T("Onboarding.Quick.Material.Acrylic"),
-            "AcrylicBase" => _localizationService.T("Onboarding.Quick.Material.AcrylicBase"),
-            "Solid" => _localizationService.T("Onboarding.Quick.Material.Solid"),
-            _ => _localizationService.T("Onboarding.Quick.Material.Mica"),
-        };
-        Step4AutoStartValue.Text = _settingsService.Settings.Core.AutoStart
-            ? _localizationService.T("Common.On")
-            : _localizationService.T("Common.Off");
+        RefreshTrayAppearance();
+        _ = UpdateTrayAutoStartAsync();
     }
 
-    private void Step4QuickSetting_Click(object sender, RoutedEventArgs e)
+    private void RefreshTrayAppearance()
     {
-        if (sender is FrameworkElement { Tag: string sectionTag } &&
-            !string.IsNullOrWhiteSpace(sectionTag))
+        var shell = _settingsService.Settings.WidgetShell;
+        Step4CapsuleValue.Text = _localizationService.T(CollapseLabelPrefix +
+            SettingsService.NormalizeWidgetCollapseBehavior(shell.WidgetCollapseBehavior));
+        Step4AppearanceValue.Text = _localizationService.T(MaterialLabelPrefix +
+            WindowsCompatibilityService.ResolveWidgetMaterialType(shell.WidgetMaterialType));
+    }
+
+    private void Step4CollapseMenu_Opening(object sender, object args)
+    {
+        var menu = (MenuFlyout)sender;
+        menu.Items.Clear();
+        AddTrayOptions(menu.Items, [CapsuleOptionKinds.CollapseExpanded, CapsuleOptionKinds.CollapseClick,
+            CapsuleOptionKinds.CollapseSmart], CollapseLabelPrefix,
+            SettingsService.NormalizeWidgetCollapseBehavior(_settingsService.Settings.WidgetShell.WidgetCollapseBehavior),
+            _capsuleSettings.SetWidgetCollapseBehavior);
+    }
+
+    private void Step4AppearanceMenu_Opening(object sender, object args)
+    {
+        var menu = (MenuFlyout)sender;
+        var shell = _settingsService.Settings.WidgetShell;
+        menu.Items.Clear();
+        AddTrayOptions(menu.Items,
+            ViewModels.SettingsViewModel.ResolveSupportedMaterialKinds(WindowsCompatibilityService.IsWindows11OrLater),
+            MaterialLabelPrefix, WindowsCompatibilityService.ResolveWidgetMaterialType(shell.WidgetMaterialType),
+            _appearanceSettings.SetWidgetMaterialType);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var color = new MenuFlyoutSubItem { Text = _localizationService.T("Settings.BorderColor.Title") };
+        menu.Items.Add(color);
+        AddTrayOptions(color.Items, [WidgetBorderKinds.ColorNeutral, WidgetBorderKinds.ColorAccent, WidgetBorderKinds.ColorNone],
+            "Settings.BorderColor.", shell.WidgetBorderColorMode, _appearanceSettings.SetWidgetBorderColorMode);
+        var width = new MenuFlyoutSubItem
         {
-            OpenSettingsSection(sectionTag);
+            Text = _localizationService.T("Settings.Border.Title"),
+            IsEnabled = shell.WidgetBorderColorMode != WidgetBorderKinds.ColorNone
+        };
+        menu.Items.Add(width);
+        AddTrayOptions(width.Items, [WidgetBorderKinds.StyleThin, WidgetBorderKinds.StyleMedium, WidgetBorderKinds.StyleThick],
+            "Settings.Border.", shell.WidgetBorderStyle, _appearanceSettings.SetWidgetBorderStyle);
+    }
+
+    private void AddTrayOptions(IList<MenuFlyoutItemBase> items, string[] values, string keyPrefix,
+        string current, Action<string> apply)
+    {
+        foreach (string value in values)
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = _localizationService.T(keyPrefix + value),
+                GroupName = keyPrefix,
+                IsChecked = value == current
+            };
+            item.Click += (_, _) =>
+            {
+                apply(value);
+                RefreshTrayAppearance();
+            };
+            items.Add(item);
+        }
+    }
+
+    private bool _updatingTrayAutoStart;
+
+    private void Step4AutoStart_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_updatingTrayAutoStart && _hasLoaded && _stepIndex == 3)
+        {
+            _ = UpdateTrayAutoStartAsync(Step4AutoStartSwitch.IsOn);
+        }
+    }
+
+    private async Task UpdateTrayAutoStartAsync(bool? requested = null)
+    {
+        if (_updatingTrayAutoStart) return;
+        _updatingTrayAutoStart = true;
+        Step4AutoStartSwitch.IsEnabled = false;
+        try
+        {
+            StartupOperationResult status = requested is bool enabled
+                ? await _setAutoStartEnabled(enabled)
+                : await _getAutoStartStatus();
+            if (_isClosed) return;
+            bool failed = status.State is StartupRegistrationState.BlockedOrFailed or StartupRegistrationState.PathMismatch;
+            if (failed && requested.HasValue)
+            {
+                status = await _getAutoStartStatus();
+                if (_isClosed) return;
+            }
+            Step4AutoStartSwitch.IsOn = AutoStartDefaultPolicy.IsEnabledState(status.State);
+            Step4StartupAppsLink.Visibility = status.RequiresSystemSettings ? Visibility.Visible : Visibility.Collapsed;
+            Step4AutoStartHint.Text = _localizationService.T(status.RequiresSystemSettings
+                ? "Settings.AutoStart.WindowsDisabled"
+                : failed ? "Settings.AutoStart.ChangeFailed" : "Settings.AutoStart.Description");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Onboarding] Startup registration failed: {ex}");
+            if (!_isClosed)
+            {
+                Step4AutoStartSwitch.IsOn = _settingsService.Settings.Core.AutoStart;
+                Step4AutoStartHint.Text = _localizationService.T("Settings.AutoStart.ChangeFailed");
+            }
+        }
+        finally
+        {
+            if (!_isClosed) Step4AutoStartSwitch.IsEnabled = true;
+            _updatingTrayAutoStart = false;
         }
     }
 

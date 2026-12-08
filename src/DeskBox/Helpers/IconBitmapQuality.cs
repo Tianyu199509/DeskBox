@@ -27,6 +27,15 @@ internal static class IconBitmapQuality
     internal static byte SignificantAlphaThreshold(byte peakAlpha) =>
         (byte)Math.Max(MinimumSignificantAlpha, peakAlpha / 2);
 
+    internal static readonly IReadOnlyList<int> NativeFrameSizes = [48, 32, 24];
+
+    internal static bool HasStableArtwork(int width, int height, int sampleWidth, int sampleHeight) =>
+        Math.Abs(sampleWidth - width) <= Math.Max(2, width / 5) &&
+        Math.Abs(sampleHeight - height) <= Math.Max(2, height / 5);
+
+    internal static bool HasExcessMargins(int width, int height, int visibleWidth, int visibleHeight) =>
+        visibleWidth <= width * MaximumVisibleDimensionRatio && visibleHeight <= height * MaximumVisibleDimensionRatio;
+
     internal static bool IsLikelyPadded(
         int width,
         int height,
@@ -43,7 +52,6 @@ internal static class IconBitmapQuality
 
         // A genuinely tiny visible rectangle in both dimensions is the common
         // signature of a 16/32/48 px Shell icon scaled into a Jumbo canvas.
-        return visibleWidth <= width * MaximumVisibleDimensionRatio &&
-               visibleHeight <= height * MaximumVisibleDimensionRatio;
+        return HasExcessMargins(width, height, visibleWidth, visibleHeight);
     }
 }

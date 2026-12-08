@@ -6,22 +6,25 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DeskBox.Platform;
 
+internal enum ShellFullscreenActivity
+{
+    None,
+    Busy,
+    ExclusiveOrPresentation
+}
+
 public static partial class Win32Helper
 {
-    public static bool IsExclusiveFullscreenOrPresentationActive()
+    public static bool IsExclusiveFullscreenOrPresentationActive() =>
+        GetFullscreenActivity() == ShellFullscreenActivity.ExclusiveOrPresentation;
+
+    internal static ShellFullscreenActivity ClassifyFullscreenActivity(int state) => state switch
     {
-        try
-        {
-            return SHQueryUserNotificationState(out int state) == 0 &&
-                   state is QueryUserNotificationStateRunningD3dFullScreen or
-                       QueryUserNotificationStatePresentationMode;
-        }
-        catch (Exception ex) when (
-            ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return false;
-        }
-    }
+        QueryUserNotificationStateBusy => ShellFullscreenActivity.Busy,
+        QueryUserNotificationStateRunningD3dFullScreen or QueryUserNotificationStatePresentationMode =>
+            ShellFullscreenActivity.ExclusiveOrPresentation,
+        _ => ShellFullscreenActivity.None
+    };
 
     internal static string ResolveEffectiveOpenTargetAndDirectory(
         string path,

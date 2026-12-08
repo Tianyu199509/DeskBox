@@ -148,7 +148,7 @@ public class IconHelperTests
             getIconStart,
             StringComparison.Ordinal);
         int clearCacheEnd = source.IndexOf(
-            "private static void InvalidateShellIconCache(",
+            "public static void ClearAllThumbnailCaches(",
             clearCacheStart,
             StringComparison.Ordinal);
         Assert.True(getIconStart >= 0);
@@ -170,6 +170,7 @@ public class IconHelperTests
             "ResolveIconSource(",
             clearCache,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("SHChangeNotify", clearCache, StringComparison.Ordinal);
         Assert.DoesNotContain("File.Exists(", clearCache, StringComparison.Ordinal);
         Assert.DoesNotContain("Directory.Exists(", clearCache, StringComparison.Ordinal);
 
@@ -200,8 +201,7 @@ public class IconHelperTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "TryLoadHighResolutionShellItemIconAsync(\n" +
-            "                    originalSourcePath)",
+            "await LoadShellIconAsync(originalSourcePath)",
             source.Replace("\r\n", "\n", StringComparison.Ordinal),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -281,7 +281,7 @@ public class IconHelperTests
             .Replace("\r\n", "\n", StringComparison.Ordinal);
 
         int gateIndex = normalized.IndexOf(
-            "if (!ShortcutHelper.IsShortcutPath(loadIconSource.Path) &&\n" +
+            "!ShortcutHelper.IsShortcutPath(loadIconSource.Path) &&\n" +
             "                !loadIconSource.UsesExplicitIconIndex)",
             StringComparison.Ordinal);
         Assert.True(gateIndex >= 0, "The Shell item gate must skip explicit icon index sources.");
@@ -327,14 +327,14 @@ public class IconHelperTests
             "Recovered shortcut icon through Shell proxy",
             StringComparison.Ordinal);
         Assert.True(recoveryIndex > 0);
-        fallbackBlock = fallbackBlock[..recoveryIndex];
+
 
         Assert.Contains(
-            "bytes = await TryLoadFileShellItemIconAsync(loadIconSource.Path);",
+            "bytes = await LoadShellIconAsync(loadIconSource.Path);",
             fallbackBlock,
             StringComparison.Ordinal);
         int guardIndex = fallbackBlock.IndexOf(
-            "if (bytes is { Length: > 0 })",
+            "if (status == IconLoadStatus.Ready && bytes is { Length: > 0 })",
             StringComparison.Ordinal);
         int storeIndex = fallbackBlock.IndexOf(
             "StoreCachedIconBytes(iconBytesCacheKey, bytes);",
@@ -602,12 +602,11 @@ public class IconHelperTests
 
     private static byte[]? InvokeIconBytesMethod(string methodName, object iconSource)
     {
+        object[] args = methodName == "LoadIndexedIconBytes" ? [iconSource, false, 256] : [iconSource, false];
         MethodInfo method = typeof(IconHelper)
             .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-            .Single(method =>
-                method.Name == methodName &&
-                method.GetParameters().Length == 2);
-        return (byte[]?)method.Invoke(null, [iconSource, false]);
+            .Single(candidate => candidate.Name == methodName && candidate.GetParameters().Length == args.Length);
+        return (byte[]?)method.Invoke(null, args);
     }
 
     private static byte[] CreateOpaqueIconFileBytes()

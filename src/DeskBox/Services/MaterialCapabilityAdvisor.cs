@@ -1,4 +1,6 @@
+using DeskBox.Contracts;
 using DeskBox.Models;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -26,10 +28,11 @@ internal static class MaterialCapabilityAdvisor
     /// </summary>
     public static void WarnIfMaterialDegraded(
         string? materialType,
-        Action<string, string> showWarning)
+        string? backgroundMode,
+        bool? energySaverActive,
+        Func<string, string, bool> showWarning)
     {
-        if (!SettingsService.IsMicaMaterial(materialType) &&
-            !SettingsService.IsAcrylicMaterial(materialType))
+        if (!WidgetMaterialKinds.UsesGlassBackground(materialType, backgroundMode))
         {
             return;
         }
@@ -41,30 +44,15 @@ internal static class MaterialCapabilityAdvisor
 
         try
         {
-            if (!WindowsCompatibilityService.AreAdvancedEffectsEnabled &&
-                WarnOnce("transparency-off"))
+            // Energy saver itself can turn off advanced effects. Show the
+            // actionable power hint first and leave the other cause unconsumed.
+            if (energySaverActive == true)
             {
-                App.Log(
-                    "[Material] Transparency effects are off; Mica/Acrylic " +
-                    "renders as the fallback color.");
-                showWarning(
-                    "Display.Material.TransparencyOff.Title",
-                    "Display.Material.TransparencyOff.Body");
+                ShowOnceIfDelivered("battery-saver", "Display.Material.BatterySaver", showWarning);
             }
-
-            // Battery saver degrades system-backdrop controllers on both Win11
-            // (Mica/Acrylic) and Win10 19041+ (DesktopAcrylicController).
-            if ((WindowsCompatibilityService.SupportsMica ||
-                 WindowsCompatibilityService.SupportsDesktopAcrylic) &&
-                IsBatterySaverActive() &&
-                WarnOnce("battery-saver"))
+            else if (!WindowsCompatibilityService.AreAdvancedEffectsEnabled)
             {
-                App.Log(
-                    "[Material] Battery saver is on; Windows paused the " +
-                    "Mica/Acrylic material.");
-                showWarning(
-                    "Display.Material.BatterySaver.Title",
-                    "Display.Material.BatterySaver.Body");
+                ShowOnceIfDelivered("transparency-off", "Display.Material.TransparencyOff", showWarning);
             }
         }
         catch (Exception ex)
@@ -117,14 +105,25 @@ internal static class MaterialCapabilityAdvisor
         }
     }
 
-    /// <summary>
-    /// Hooks the process-wide energy-saver switch so battery saver turned on
-    /// mid-session is explained too — startup and settings changes are the
-    /// only other evaluation points, yet the switch can flip at any moment.
-    /// The callback is expected to marshal onto the UI thread before
-    /// evaluating, matching App.OnMaterialCapabilitySettingsChanged.
-    /// </summary>
-    public static void Initialize(Action warnIfMaterialDegradedOnUiThread)
+    private static void ShowOnceIfDelivered(string cause, string key, Func<string, string, bool> showWarning)
+    {
+        lock (s_warnedCauses)
+        {
+            if (s_warnedCauses.Contains(cause)) return;
+        }
+
+        if (showWarning(key + ".Title", key + ".Body"))
+        {
+            WarnOnce(cause);
+            App.Log($"[Material] Material advisory shown: {cause}");
+        }
+    }
+
+    // Main and settings-host processes each listen to the OS. Subscribers
+    // dispatch onto their own UI thread and read the current state there.
+    public static event Action? SystemEffectsChanged;
+
+    public static void StartWatchingSystemEffects()
     {
         if (Interlocked.Exchange(ref s_energySaverSubscribed, 1) == 1)
         {
@@ -133,42 +132,28 @@ internal static class MaterialCapabilityAdvisor
 
         // A process-wide static event: the subscription intentionally lives
         // for the whole process lifetime, so it is never unsubscribed.
-        Windows.System.Power.PowerManager.EnergySaverStatusChanged += (_, _) =>
-        {
-            // Only the On transition warrants the hint; turning saver off
-            // restores the material by itself and needs no explanation.
-            if (!IsBatterySaverActive())
-            {
-                return;
-            }
-
-            warnIfMaterialDegradedOnUiThread();
-        };
-
-        // The transparency-effects switch can flip mid-session too (Win11
-        // 22H2+ only — the service simply never raises the event on older
-        // builds). Same polarity: only the Off transition degrades Mica.
-        WindowsCompatibilityService.AdvancedEffectsEnabledChanged += () =>
-        {
-            if (WindowsCompatibilityService.AreAdvancedEffectsEnabled)
-            {
-                return;
-            }
-
-            warnIfMaterialDegradedOnUiThread();
-        };
-    }
-
-    private static bool IsBatterySaverActive()
-    {
         try
         {
-            return Windows.System.Power.PowerManager.EnergySaverStatus ==
-                Windows.System.Power.EnergySaverStatus.On;
+            Microsoft.Windows.System.Power.PowerManager.EnergySaverStatusChanged += (_, _) => SystemEffectsChanged?.Invoke();
         }
-        catch
+        catch (Exception ex)
         {
-            return false;
+            App.Log($"[Material] Energy saver change listener unavailable: {ex.Message}");
         }
+        WindowsCompatibilityService.AdvancedEffectsEnabledChanged += () => SystemEffectsChanged?.Invoke();
+    }
+
+    internal static bool? ReadEnergySaverActive()
+    {
+        if (!CustomWidgetNativeMetrics.GetSystemPowerStatus(out var status)) return null;
+        return status.SystemStatusFlag switch { 0 => false, 1 => true, _ => null };
+    }
+
+    internal static bool ObserveEnergySaverExit(ref bool? lastKnown, bool? current)
+    {
+        if (!current.HasValue) return false;
+        bool turnedOff = lastKnown == true && current == false;
+        lastKnown = current;
+        return turnedOff;
     }
 }

@@ -152,6 +152,30 @@ internal static class WidgetCompactInteractionPolicy
                 direction) is "Left" or "Right";
     }
 
+    /// <summary>
+    /// A window drag or resize owns the widget until it ends, so the collapsed
+    /// state must not flip underneath it. Collapse was always held back; an
+    /// expansion is held back as well, because once it lands mid-resize the
+    /// release commits through the expanded path while the window still carries
+    /// capsule bounds. Callers that explicitly waive the gate keep it.
+    /// </summary>
+    public static bool CanChangeCollapsedState(
+        bool collapsed,
+        bool allowDuringInteraction,
+        bool isBoundsInteractionActive,
+        int interactionDepth,
+        bool hasBlockingFlyoutOpen)
+    {
+        if (isBoundsInteractionActive && !allowDuringInteraction)
+        {
+            return false;
+        }
+
+        return !collapsed ||
+            allowDuringInteraction ||
+            (interactionDepth <= 0 && !hasBlockingFlyoutOpen);
+    }
+
     public static WidgetCompactResizeChromeMetrics ResolveResizeChrome(
         bool isCompactBoundsStateActive,
         bool isSizeLocked,

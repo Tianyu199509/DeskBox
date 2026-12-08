@@ -833,8 +833,8 @@ public sealed partial class FileService
                 showImageFilesAsIcons);
             item.Icon = resolvedIcon.Icon;
             item.IsSharedTypeIcon = resolvedIcon.IsSharedTypeIcon;
-            item.IsProvisionalIcon = false;
-            if (item.Icon is not null)
+            item.IsProvisionalIcon = resolvedIcon.Retryable;
+            if (item.Icon is not null && !resolvedIcon.Retryable)
             {
                 item.HydratedIconFileSize = item.FileSize;
                 item.HydratedIconStamp = item.LastModified;

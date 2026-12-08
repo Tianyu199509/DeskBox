@@ -174,11 +174,28 @@ public sealed class CapsuleDeferredHydrationContractTests
         Assert.DoesNotContain("x:Key=\"PerformanceSettingsSectionTemplate\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"CapsuleModeSection\"", xaml, StringComparison.Ordinal);
 
+        // The switch lives in the General section's performance expander, right
+        // after the hidden-widget cache switch; the row only shows while
+        // capsule mode is active.
+        string performanceExpanderXaml = Slice(
+            xaml,
+            "x:Name=\"PerformanceInlineCard\"",
+            "</toolkit:SettingsExpander>");
+        AssertAscending(
+            performanceExpanderXaml,
+            "HeaderKey=\"Settings.Performance.KeepWarmCache.Title\"",
+            "HeaderKey=\"Settings.Capsule.KeepWarm.Title\"",
+            "HeaderKey=\"Settings.Performance.CacheBudget.Title\"");
+        Assert.Contains(
+            "Visibility=\"{Binding IsCapsuleModeActive, Converter={StaticResource SettingsBoolToVisibilityConverter}}\"",
+            performanceExpanderXaml,
+            StringComparison.Ordinal);
+        Assert.Contains("IsOn=\"{Binding KeepCapsuleContentWarm, Mode=TwoWay}\"", performanceExpanderXaml, StringComparison.Ordinal);
+
         string capsuleSectionXaml = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml"));
-        Assert.Contains("svc:Localized.HeaderKey=\"Settings.Capsule.KeepWarm.Title\"", capsuleSectionXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Settings.Capsule.KeepWarm", capsuleSectionXaml, StringComparison.Ordinal);
         Assert.Contains("IsEnabled=\"{Binding IsCapsuleActive}\"", capsuleSectionXaml, StringComparison.Ordinal);
-        Assert.Contains("IsOn=\"{x:Bind Performance.KeepCapsuleContentWarm, Mode=TwoWay}\"", capsuleSectionXaml, StringComparison.Ordinal);
 
         string collapseSource = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/WidgetWindowBase.Collapse.cs"));
@@ -224,5 +241,16 @@ public sealed class CapsuleDeferredHydrationContractTests
         Assert.True(start >= 0, $"Missing start marker: {startMarker}");
         Assert.True(end > start, $"Missing end marker: {endMarker}");
         return source[start..end];
+    }
+
+    private static void AssertAscending(string source, string context, params string[] markers)
+    {
+        int previous = -1;
+        foreach (string marker in markers)
+        {
+            int index = source.IndexOf(marker, previous + 1, StringComparison.Ordinal);
+            Assert.True(index > previous, $"{context}: expected \"{marker}\" after the previous marker");
+            previous = index;
+        }
     }
 }

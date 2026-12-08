@@ -7,6 +7,29 @@ namespace DeskBox.Tests;
 public sealed class GroupTabInstantSwitchAndNoThumbnailLedgerTests
 {
     [Fact]
+    public void VersionOneNegativeEntry_IsReprobedAfterUpgrade()
+    {
+        var dir = Directory.CreateTempSubdirectory("DeskBox-LedgerUpgrade-");
+        try
+        {
+            string path = Path.Combine(dir.FullName, "ledger.bin");
+            string file = Path.Combine(dir.FullName, "report.docx");
+            var stamp = new FileThumbnailStamp(8, 123456, false);
+            var old = new ShellNoThumbnailLedger(path, _ => (true, stamp));
+            old.RecordNoThumbnail(file, stamp);
+            old.FlushIfDirty();
+            var data = File.ReadAllBytes(path);
+            Assert.Equal(2, BitConverter.ToInt32(data, 4));
+            BitConverter.GetBytes(1).CopyTo(data, 4);
+            File.WriteAllBytes(path, data);
+            var upgraded = new ShellNoThumbnailLedger(path, _ => (true, stamp));
+            Assert.False(upgraded.HasKnownNoThumbnail(file, stamp));
+            upgraded.FlushIfDirty();
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void NoThumbnailLedger_PersistsBinaryEntriesAndInvalidatesOnSizeTimeOrCloudHydrationChange()
     {
         string tempDir = Path.Combine(
@@ -243,12 +266,10 @@ public sealed class GroupTabInstantSwitchAndNoThumbnailLedgerTests
         string switchingSource = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/ContentWidgetWindow.ContentSwitching.cs"));
 
-        // Out-of-process proxy uses 8-way concurrency matching MaximumBatchRequests = 8,
-        // while in-process media/WIC fallback stays bounded by s_thumbLoadSemaphore (2, 2).
-        Assert.Contains(
-            "s_shellThumbnailProxySemaphore = new(8, 8);",
-            iconHelper,
-            StringComparison.Ordinal);
+        // The proxy owns admission and batches. A second waiting queue in
+        // front of it would let expired thumbnail work outlive the viewport.
+        Assert.Contains("ShellThumbnailProxy.LoadThumbnailForDisplayAsync(", iconHelper, StringComparison.Ordinal);
+        Assert.DoesNotContain("s_shellThumbnailProxySemaphore.WaitAsync()", iconHelper, StringComparison.Ordinal);
 
         // Visible expanded groups trim only beyond the hot view budget instead of tearing down
         // every inactive tab's XAML visual tree every 30s when KeepCapsuleContentWarm is false.
@@ -299,7 +320,7 @@ public sealed class GroupTabInstantSwitchAndNoThumbnailLedgerTests
 
         // Symlink/junction canonical path parity between async hydration and warm synchronous lookup.
         Assert.Contains("!string.IsNullOrWhiteSpace(item.ResolvedIconPath)", fileServiceSource, StringComparison.Ordinal);
-        Assert.Contains("item.ResolvedIconPath = resolvedPath;", hydrationSource, StringComparison.Ordinal);
+        Assert.Contains("item.ResolvedIconPath = result.ResolvedPath;", hydrationSource, StringComparison.Ordinal);
 
         // Provisional warm icons still stamp metadata so concurrent SyncFolderItems refreshes never blank-flash.
         Assert.Contains("RunOnHydrationCollectionThreadAsync(", hydrationSource, StringComparison.Ordinal);

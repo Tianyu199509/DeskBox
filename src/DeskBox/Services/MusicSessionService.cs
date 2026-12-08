@@ -42,7 +42,10 @@ public sealed record MusicSessionInfo(
     byte[]? ThumbnailBytes = null,
     ulong ThumbnailFingerprint = 0,
     bool ThumbnailUnchanged = false,
-    string? ThumbnailContentType = null);
+    string? ThumbnailContentType = null)
+{
+    internal bool ThumbnailReadFailed { get; init; }
+}
 
 public sealed record MusicSessionOption(
     string SessionId,
@@ -56,7 +59,10 @@ public sealed record MusicTimelineSnapshot(
     TimeSpan Duration,
     DateTimeOffset PositionUpdatedUtc,
     double PlaybackRate,
-    MusicPlaybackState PlaybackState);
+    MusicPlaybackState PlaybackState)
+{
+    internal string? SessionId { get; init; }
+}
 
 public sealed record MusicPlaybackSnapshot(
     MusicPlaybackState PlaybackState,
@@ -68,7 +74,10 @@ public sealed record MusicPlaybackSnapshot(
     bool CanSeek,
     bool CanChangeShuffle,
     bool CanChangeRepeat,
-    MusicPlaybackMode PlaybackMode);
+    MusicPlaybackMode PlaybackMode)
+{
+    internal string? SessionId { get; init; }
+}
 
 internal readonly record struct SystemSessionCandidate(
     MusicPlaybackState State,

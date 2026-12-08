@@ -778,7 +778,7 @@ internal static class ManagedStoragePathService
         }
     }
 
-    private static bool SameDriveRoot(string left, string right)
+    internal static bool SameDriveRoot(string left, string right)
     {
         string? leftRoot = TryGetPathRoot(left);
         string? rightRoot = TryGetPathRoot(right);

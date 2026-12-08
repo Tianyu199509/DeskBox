@@ -56,6 +56,7 @@ internal static class WidgetCompactAnimationCoordinator
     private static long s_lastWin11RenderingTickTimestamp;
     private static bool s_win11StallLoggedForCurrentRun;
     private static bool s_win11StallFallbackPacingActive;
+    private static bool s_win11SawRealTickThisRun;
 
     // Session-level tick health, sampled on the UI thread from every frame
     // dispatch. The recent overrun bitmask feeds the interaction-time backdrop
@@ -102,6 +103,9 @@ internal static class WidgetCompactAnimationCoordinator
         internal readonly Func<double>? FrameBudget = frameBudget;
         internal readonly WidgetAnimationFramePacingPolicy Pacing = new();
         internal bool Initialized;
+        internal int ConsecutiveFailures;
+        internal bool BudgetUnavailable;
+        internal Action? OnFault;
         internal double BudgetMilliseconds = 1000d / 60;
     }
 
@@ -113,9 +117,9 @@ internal static class WidgetCompactAnimationCoordinator
         Action<bool> AfterCommit,
         Action Fallback);
 
-    public static IDisposable Register(Action frameCallback, IntPtr windowHandle = default, bool paceToDisplay = false)
+    public static IDisposable Register(Action frameCallback, IntPtr windowHandle = default, bool paceToDisplay = false, Action? onFault = null)
     {
-        return RegisterCore(frameCallback, false, new FrameTarget(windowHandle, null, paceToDisplay));
+        return RegisterCore(frameCallback, false, new FrameTarget(windowHandle, null, paceToDisplay) { OnFault = onFault });
     }
 
     public static IDisposable Register(Action frameCallback, Func<IEnumerable<IntPtr>> windowHandles)
@@ -130,10 +134,10 @@ internal static class WidgetCompactAnimationCoordinator
     public static double GetFrameBudgetMillisecondsForPoint(int screenX, int screenY) =>
         WidgetAnimationDisplayTiming.GetFrameBudgetMillisecondsForPoint(screenX, screenY);
 
-    public static IDisposable Register(Action frameCallback, Func<double> frameBudgetMilliseconds)
+    public static IDisposable Register(Action frameCallback, Func<double> frameBudgetMilliseconds, Action? onFault = null)
     {
         ArgumentNullException.ThrowIfNull(frameBudgetMilliseconds);
-        return RegisterCore(frameCallback, false, new FrameTarget(IntPtr.Zero, null, false, frameBudgetMilliseconds));
+        return RegisterCore(frameCallback, false, new FrameTarget(IntPtr.Zero, null, false, frameBudgetMilliseconds) { OnFault = onFault });
     }
 
     public static bool HasBoundsTransitionCapacity =>
@@ -142,18 +146,19 @@ internal static class WidgetCompactAnimationCoordinator
             MaximumConcurrentBoundsTransitions);
 
     internal static bool HasActiveAnimations => FrameCallbacks.Count > 0;
+    internal static event Action? BoundsTransitionsIdle;
     internal static int ActiveBoundsTransitionCount => BoundsTransitionRegistrations.Count;
 
     internal static long RecentFrameOverrunMask => s_recentOverrunMask;
 
-    public static IDisposable RegisterBoundsTransition(Action frameCallback, IntPtr windowHandle = default)
+    public static IDisposable RegisterBoundsTransition(Action frameCallback, IntPtr windowHandle = default, Action? onFault = null)
     {
         if (!HasBoundsTransitionCapacity)
         {
             throw new InvalidOperationException("No compact bounds-transition animation slot is available.");
         }
 
-        return RegisterCore(frameCallback, true, new FrameTarget(windowHandle, null, false));
+        return RegisterCore(frameCallback, true, new FrameTarget(windowHandle, null, false) { OnFault = onFault });
     }
 
     /// <summary>
@@ -186,38 +191,41 @@ internal static class WidgetCompactAnimationCoordinator
             return;
         }
 
-        s_isClockPreArmed = true;
-        s_clockBoostLease ??= CompositorClockBoostCoordinator.Acquire();
-        s_isRenderingSubscribed = true;
-        StartFrameClock();
-        if (s_preArmLingerTimer is null ||
-            !ReferenceEquals(s_preArmLingerDispatcher, dispatcher))
+        try
         {
-            s_preArmLingerDispatcher = dispatcher;
-            s_preArmLingerTimer = dispatcher.CreateTimer();
-            s_preArmLingerTimer.IsRepeating = false;
-            s_preArmLingerTimer.Tick += OnPreArmLingerTick;
-        }
+            s_isClockPreArmed = true;
+            s_clockBoostLease ??= CompositorClockBoostCoordinator.Acquire();
+            s_isRenderingSubscribed = true;
+            StartFrameClock();
+            if (s_preArmLingerTimer is null ||
+                !ReferenceEquals(s_preArmLingerDispatcher, dispatcher))
+            {
+                s_preArmLingerDispatcher = dispatcher;
+                s_preArmLingerTimer = dispatcher.CreateTimer();
+                s_preArmLingerTimer.IsRepeating = false;
+                s_preArmLingerTimer.Tick += OnPreArmLingerTick;
+            }
 
-        s_preArmLingerTimer.Interval = TimeSpan.FromSeconds(PreArmLingerSeconds);
-        s_preArmLingerTimer.Start();
+            s_preArmLingerTimer.Interval = TimeSpan.FromSeconds(PreArmLingerSeconds);
+            s_preArmLingerTimer.Start();
+        }
+        catch
+        {
+            ReleaseIdleClock();
+            throw;
+        }
     }
 
     private static void OnPreArmLingerTick(DispatcherQueueTimer sender, object args)
     {
+        if (!ReferenceEquals(sender, s_preArmLingerTimer)) return;
         sender.Stop();
         if (!s_isClockPreArmed || FrameCallbacks.Count > 0 || !s_isRenderingSubscribed)
         {
             return;
         }
 
-        s_isClockPreArmed = false;
-        s_isRenderingSubscribed = false;
-        StopFrameClock();
-        s_clockBoostLease?.Dispose();
-        s_clockBoostLease = null;
-        WidgetAnimationDisplayTiming.Clear();
-        s_lastFrameTickTimestamp = 0;
+        ReleaseIdleClock();
     }
 
     /// <summary>
@@ -261,30 +269,38 @@ internal static class WidgetCompactAnimationCoordinator
         {
             BoundsTransitionRegistrations.Add(registrationId);
         }
-        if (!s_isRenderingSubscribed)
+        try
         {
-            s_isRenderingSubscribed = true;
-            s_clockBoostLease = CompositorClockBoostCoordinator.Acquire();
-            StartFrameClock();
+            if (!s_isRenderingSubscribed)
+            {
+                s_isRenderingSubscribed = true;
+                s_clockBoostLease = CompositorClockBoostCoordinator.Acquire();
+                StartFrameClock();
+            }
+            else if (s_isClockPreArmed && FrameCallbacks.Count == 1)
+            {
+                // The first real registration adopts a running pre-armed clock.
+                // Idle pre-arm ticks already return before RecordFrameTickCadence,
+                // so keep s_recentOverrunMask intact for backdrop simplification.
+                s_lastFrameTickTimestamp = 0;
+                s_lastWin11RenderingTickTimestamp = Stopwatch.GetTimestamp();
+                s_win11StallLoggedForCurrentRun = false;
+            }
+
+            // Real registrations now own the clock; the last unregister tears it
+            // down, so the pre-arm linger no longer applies.
+            s_isClockPreArmed = false;
+            s_preArmLingerTimer?.Stop();
+
+            EnsureWin11StallWatchdogRunning();
+
+            return new Registration(registrationId);
         }
-        else if (s_isClockPreArmed && FrameCallbacks.Count == 1)
+        catch
         {
-            // The first real registration adopts a running pre-armed clock.
-            // Idle pre-arm ticks already return before RecordFrameTickCadence,
-            // so keep s_recentOverrunMask intact for backdrop simplification.
-            s_lastFrameTickTimestamp = 0;
-            s_lastWin11RenderingTickTimestamp = Stopwatch.GetTimestamp();
-            s_win11StallLoggedForCurrentRun = false;
+            Unregister(registrationId);
+            throw;
         }
-
-        // Real registrations now own the clock; the last unregister tears it
-        // down, so the pre-arm linger no longer applies.
-        s_isClockPreArmed = false;
-        s_preArmLingerTimer?.Stop();
-
-        EnsureWin11StallWatchdogRunning();
-
-        return new Registration(registrationId);
     }
 
     private static void EnsureWin11StallWatchdogRunning()
@@ -294,12 +310,12 @@ internal static class WidgetCompactAnimationCoordinator
             return;
         }
 
-        if (s_lastWin11RenderingTickTimestamp == 0)
-        {
-            s_lastWin11RenderingTickTimestamp = Stopwatch.GetTimestamp();
-        }
-
         StartWin11StallWatchdog();
+
+        // StartWin11StallWatchdog clears the tick stamp, so seed it afterwards.
+        // Seeding first left every fresh clock run deaf until XAML happened to
+        // relayout: the stamp was 0 again and each watchdog tick returned early.
+        s_lastWin11RenderingTickTimestamp = Stopwatch.GetTimestamp();
     }
 
     private static void StartFrameClock()
@@ -438,21 +454,31 @@ internal static class WidgetCompactAnimationCoordinator
     private static void RefreshFrameBudgets()
     {
         double fastestBudget = double.PositiveInfinity;
-        foreach (FrameTarget target in FrameTargets.Values)
+        foreach (var registration in GetFrameCallbackSnapshot())
         {
-            double budget = double.PositiveInfinity;
-            if (target.FrameBudget is not null)
+            if (!FrameTargets.TryGetValue(registration.Key, out var target)) continue;
+            try
             {
-                double provided = target.FrameBudget();
-                budget = double.IsFinite(provided) && provided > 0 ? provided : 1000d / 60;
+                double budget = double.PositiveInfinity;
+                if (target.FrameBudget is not null)
+                {
+                    double provided = target.FrameBudget();
+                    budget = double.IsFinite(provided) && provided > 0 ? provided : 1000d / 60;
+                }
+                else if (target.WindowHandle != IntPtr.Zero)
+                    budget = GetFrameBudgetMilliseconds(target.WindowHandle);
+                else if (target.Windows is not null)
+                    foreach (IntPtr window in target.Windows())
+                        if (window != IntPtr.Zero) budget = Math.Min(budget, GetFrameBudgetMilliseconds(window));
+                target.BudgetMilliseconds = budget;
+                fastestBudget = Math.Min(fastestBudget, budget);
+                target.BudgetUnavailable = false;
             }
-            else if (target.WindowHandle != IntPtr.Zero)
-                budget = GetFrameBudgetMilliseconds(target.WindowHandle);
-            else if (target.Windows is not null)
-                foreach (IntPtr window in target.Windows())
-                    if (window != IntPtr.Zero) budget = Math.Min(budget, GetFrameBudgetMilliseconds(window));
-            target.BudgetMilliseconds = budget;
-            fastestBudget = Math.Min(fastestBudget, budget);
+            catch (Exception ex)
+            {
+                target.BudgetUnavailable = true;
+                RecordFrameFailure(registration.Key, target, ex);
+            }
         }
         if (!double.IsFinite(fastestBudget)) fastestBudget = GetFrameBudgetMilliseconds(IntPtr.Zero);
         if (s_windows10ClockRun is { } run) Volatile.Write(ref run.TargetIntervalMilliseconds, fastestBudget);
@@ -565,7 +591,10 @@ internal static class WidgetCompactAnimationCoordinator
                     bool fromRealClock = s_deferredEscapeFromRealClock;
                     s_deferredEscapeFromRealClock = false;
                     s_deferredCallbackEscapePending = false;
-                    OnRendering(fromRealClock ? null : s_win11StallWatchdogTimer, EventArgs.Empty);
+                    // A modal native callback can pump this post before it returns.
+                    // Leave that tick to the next clock event instead of reposting it.
+                    if (CallbackDepth.Depth == 0)
+                        OnRendering(fromRealClock ? null : s_win11StallWatchdogTimer, EventArgs.Empty);
                 });
             }
 
@@ -576,6 +605,7 @@ internal static class WidgetCompactAnimationCoordinator
         if (!ReferenceEquals(sender, s_win11StallWatchdogTimer))
         {
             s_lastWin11RenderingTickTimestamp = Stopwatch.GetTimestamp();
+            s_win11SawRealTickThisRun = true;
             if (s_win11StallFallbackPacingActive)
             {
                 s_win11StallFallbackPacingActive = false;
@@ -595,14 +625,13 @@ internal static class WidgetCompactAnimationCoordinator
             // that another callback cancelled earlier in the same compositor tick.
             foreach ((long registrationId, Action callback) in GetFrameCallbackSnapshot())
             {
-                if (!FrameCallbacks.ContainsKey(registrationId))
+                if (!FrameTargets.TryGetValue(registrationId, out var target) || target.BudgetUnavailable)
                 {
                     continue;
                 }
 
                 try
                 {
-                    FrameTarget target = FrameTargets[registrationId];
                     double timestampMs = Stopwatch.GetTimestamp() * 1000d / Stopwatch.Frequency;
                     if (target.PaceToDisplay)
                     {
@@ -617,10 +646,11 @@ internal static class WidgetCompactAnimationCoordinator
                         target.Pacing.RecordSubmission(timestampMs, 0);
                     }
                     callback();
+                    target.ConsecutiveFailures = 0;
                 }
                 catch (Exception ex)
                 {
-                    App.Log($"[CompactAnimationClock] Frame callback failed: {ex.Message}");
+                    RecordFrameFailure(registrationId, target, ex);
                 }
             }
         }
@@ -629,6 +659,18 @@ internal static class WidgetCompactAnimationCoordinator
             s_isDispatchingFrame = false;
             FlushPendingBoundsMoves();
         }
+    }
+
+    private static void RecordFrameFailure(long id, FrameTarget target, Exception ex)
+    {
+        if (++target.ConsecutiveFailures == 1)
+            App.Log($"[CompactAnimationClock] Frame callback {id} failed: {ex.Message}");
+        if (target.ConsecutiveFailures < 3 || !FrameCallbacks.ContainsKey(id)) return;
+
+        Interlocked.Increment(ref BackgroundWorkDiagnostics.FailedFrameRegistrations);
+        Unregister(id);
+        try { target.OnFault?.Invoke(); }
+        catch (Exception cleanup) { App.Log($"[CompactAnimationClock] Animation recovery failed: {cleanup.Message}"); }
     }
 
     private static KeyValuePair<long, Action>[] GetFrameCallbackSnapshot()
@@ -745,46 +787,73 @@ internal static class WidgetCompactAnimationCoordinator
             s_frameCallbackSnapshotDirty = true;
         }
         FrameTargets.Remove(registrationId);
-        BoundsTransitionRegistrations.Remove(registrationId);
-        if (FrameCallbacks.Count != 0 || !s_isRenderingSubscribed)
+        bool boundsBecameIdle = BoundsTransitionRegistrations.Remove(registrationId) && BoundsTransitionRegistrations.Count == 0;
+        if (FrameCallbacks.Count == 0 && s_isRenderingSubscribed)
         {
-            return;
+            ReleaseIdleClock();
         }
+        if (boundsBecameIdle) BoundsTransitionsIdle?.Invoke();
+    }
 
-        StopFrameClock();
+    private static void ReleaseIdleClock()
+    {
+        bool wasSubscribed = s_isRenderingSubscribed;
+        var linger = s_preArmLingerTimer;
+        var lease = s_clockBoostLease;
+        s_preArmLingerTimer = null;
+        s_preArmLingerDispatcher = null;
+        s_clockBoostLease = null;
         s_isRenderingSubscribed = false;
         s_isClockPreArmed = false;
-        s_preArmLingerTimer?.Stop();
         s_frameCallbackSnapshot = [];
         s_frameCallbackSnapshotDirty = false;
-        s_clockBoostLease?.Dispose();
-        s_clockBoostLease = null;
+        try
+        {
+            if (wasSubscribed) StopFrameClock();
+        }
+        catch (Exception ex) { App.Log($"[AnimationClock] Clock teardown failed: {ex.Message}"); }
+        if (linger is not null)
+        {
+            try
+            {
+                linger.Tick -= OnPreArmLingerTick;
+                linger.Stop();
+            }
+            catch (Exception ex) { App.LogVerbose($"[AnimationClock] Linger timer closed: {ex.Message}"); }
+        }
+        try { lease?.Dispose(); }
+        catch (Exception ex) { App.LogVerbose($"[AnimationClock] Boost release failed: {ex.Message}"); }
         WidgetAnimationDisplayTiming.Clear();
         s_lastFrameTickTimestamp = 0;
     }
 
     private static void StopFrameClock()
     {
-        switch (s_windows10ClockSource)
+        try
         {
-            case Windows10FrameClockSource.DwmFlushThread:
-                if (s_windows10ClockRun is { } run) run.IsActive = false;
-                s_windows10ClockRun = null;
-                s_windows10FrameDispatcher = null;
-                break;
-            case Windows10FrameClockSource.RefreshTimer:
-                StopWindows10RefreshTimer();
-                s_windows10FrameDispatcher = null;
-                break;
-            case Windows10FrameClockSource.None:
-                // Covers the Win11/no-dispatcher path and is a no-op when
-                // Rendering was never subscribed.
-                CompositionTarget.Rendering -= OnRendering;
-                break;
+            switch (s_windows10ClockSource)
+            {
+                case Windows10FrameClockSource.DwmFlushThread:
+                    if (s_windows10ClockRun is { } run) run.IsActive = false;
+                    s_windows10ClockRun = null;
+                    s_windows10FrameDispatcher = null;
+                    break;
+                case Windows10FrameClockSource.RefreshTimer:
+                    StopWindows10RefreshTimer();
+                    s_windows10FrameDispatcher = null;
+                    break;
+                case Windows10FrameClockSource.None:
+                    // Covers the Win11/no-dispatcher path and is a no-op when
+                    // Rendering was never subscribed.
+                    CompositionTarget.Rendering -= OnRendering;
+                    break;
+            }
         }
-
-        StopWin11StallWatchdog();
-        s_windows10ClockSource = Windows10FrameClockSource.None;
+        finally
+        {
+            s_windows10ClockSource = Windows10FrameClockSource.None;
+            StopWin11StallWatchdog();
+        }
     }
 
     private static void StartWin11StallWatchdog()
@@ -816,6 +885,7 @@ internal static class WidgetCompactAnimationCoordinator
         s_lastWin11RenderingTickTimestamp = 0;
         s_win11StallLoggedForCurrentRun = false;
         s_win11StallFallbackPacingActive = false;
+        s_win11SawRealTickThisRun = false;
     }
 
     private static void OnWin11StallWatchdogTick(DispatcherQueueTimer sender, object args)
@@ -832,6 +902,14 @@ internal static class WidgetCompactAnimationCoordinator
         double elapsedMs = Stopwatch.GetElapsedTime(s_lastWin11RenderingTickTimestamp).TotalMilliseconds;
         if (elapsedMs < Win11StallWatchdogIntervalMs * 0.85)
         {
+            return;
+        }
+
+        if (!s_win11SawRealTickThisRun && BoundsTransitionRegistrations.Count == 0)
+        {
+            // A run that never ticked is a stalled animation only while a
+            // bounds transition waits on frames. Input-coalesced callbacks are
+            // idle until the pointer moves; pumping them is noise.
             return;
         }
 

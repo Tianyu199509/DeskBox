@@ -158,7 +158,10 @@ public sealed class CustomWidgetHostDesignUnificationTests
             WifiEnabled = true,
             BluetoothEnabled = false,
             NetworkConnected = true,
-            KeepAwakeActive = true
+            KeepAwakeActive = true,
+            MediaTitle = "Track B",
+            MediaPlaying = true,
+            MediaCoverPath = "cover-b.png"
         };
 
         const string logicJs = """
@@ -172,6 +175,9 @@ public sealed class CustomWidgetHostDesignUnificationTests
           ctx.computed.dev = ctx.env.device.audioDeviceName;
           ctx.computed.wifi = ctx.env.device.wifiEnabled;
           ctx.computed.awake = ctx.env.device.keepAwake;
+          ctx.computed.track = ctx.env.device.mediaTitle;
+          ctx.computed.art = ctx.env.device.mediaCover;
+          ctx.computed.playing = ctx.env.device.mediaPlaying;
         }
         """;
 
@@ -198,6 +204,9 @@ public sealed class CustomWidgetHostDesignUnificationTests
         Assert.Equal("Studio Monitors", res.Computed["dev"].GetString());
         Assert.Equal("true", res.Computed["wifi"].GetString());
         Assert.Equal("true", res.Computed["awake"].GetString());
+        Assert.Equal("Track B", res.Computed["track"].GetString());
+        Assert.Equal("cover-b.png", res.Computed["art"].GetString());
+        Assert.Equal("true", res.Computed["playing"].GetString());
     }
 
     [Fact]

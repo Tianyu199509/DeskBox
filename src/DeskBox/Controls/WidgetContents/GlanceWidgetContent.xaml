@@ -43,16 +43,12 @@
             Visibility="Collapsed" />
 
         <Grid x:Name="BackgroundImageLayer" IsHitTestVisible="False">
-            <Border x:Name="BackgroundA" Opacity="0" RenderTransformOrigin="0.5,0.5">
-                <Border.RenderTransform>
-                    <CompositeTransform />
-                </Border.RenderTransform>
-            </Border>
-            <Border x:Name="BackgroundB" Opacity="0" RenderTransformOrigin="0.5,0.5">
-                <Border.RenderTransform>
-                    <CompositeTransform />
-                </Border.RenderTransform>
-            </Border>
+            <Grid x:Name="PhotoSlotA" Opacity="0">
+                <Border x:Name="BackgroundA" />
+            </Grid>
+            <Grid x:Name="PhotoSlotB" Opacity="0">
+                <Border x:Name="BackgroundB" />
+            </Grid>
         </Grid>
 
         <Border
@@ -68,6 +64,7 @@
             Opacity="{Binding ReadabilityOpacity}"
             Visibility="{Binding ShowCalendarImageReadability, Converter={StaticResource BoolToVisibility}}" />
         <Border
+            x:Name="NonCalendarBottomScrim"
             IsHitTestVisible="False"
             Opacity="0.34"
             Visibility="{Binding ShowNonCalendarImageReadability, Converter={StaticResource BoolToVisibility}}">

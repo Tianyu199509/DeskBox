@@ -360,6 +360,7 @@ public static class FileItemDragPackage
         StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(sourcePaths);
 
     internal static bool IsProtectedCopyOnlySource(FileItemDragPackageResult result) =>
+        !result.UsesNativeShellDataObject ||
         IsProtectedCopyOnlySource(result.SourcePaths) ||
         (result.PhysicalPaths is { Count: > 0 } physicalPaths &&
          IsProtectedCopyOnlySource(physicalPaths));
@@ -484,6 +485,20 @@ public static class FileItemDragPackage
             : distinctEventItems;
     }
 
+    internal static bool TrySetCompleteStorageItems(
+        DataPackage package,
+        IReadOnlyList<IStorageItem> items,
+        int expectedCount)
+    {
+        if (expectedCount == 0 || items.Count != expectedCount)
+        {
+            return false;
+        }
+
+        package.SetStorageItems(items, readOnly: true);
+        return true;
+    }
+
     public static bool TryPrepare(
         DataPackage dataPackage,
         IReadOnlyList<WidgetItem> draggedItems,
@@ -491,7 +506,18 @@ public static class FileItemDragPackage
         Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject = true)
+        bool allowNativeShellDataObject = true) =>
+        TryPrepare(dataPackage, draggedItems, sourceWidgetId, getStorageItems, getTitle, out result, allowNativeShellDataObject, networkReachabilityVerified: false);
+
+    internal static bool TryPrepare(
+        DataPackage dataPackage,
+        IReadOnlyList<WidgetItem> draggedItems,
+        string sourceWidgetId,
+        Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
+        Func<IReadOnlyList<string>, string> getTitle,
+        out FileItemDragPackageResult result,
+        bool allowNativeShellDataObject,
+        bool networkReachabilityVerified)
     {
         result = default;
         if (draggedItems.Count == 0)
@@ -506,7 +532,8 @@ public static class FileItemDragPackage
                 getTitle,
                 "widget",
                 out result,
-                allowNativeShellDataObject))
+                allowNativeShellDataObject,
+                networkReachabilityVerified))
         {
             return false;
         }
@@ -538,7 +565,18 @@ public static class FileItemDragPackage
         Func<IReadOnlyList<string>, string> getTitle,
         string logSource,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject = true)
+        bool allowNativeShellDataObject = true) =>
+        TryPreparePaths(dataPackage, paths, getStorageItems, getTitle, logSource, out result, allowNativeShellDataObject, networkReachabilityVerified: false);
+
+    private static bool TryPreparePaths(
+        DataPackage dataPackage,
+        IEnumerable<string> paths,
+        Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
+        Func<IReadOnlyList<string>, string> getTitle,
+        string logSource,
+        out FileItemDragPackageResult result,
+        bool allowNativeShellDataObject,
+        bool networkReachabilityVerified)
     {
         result = default;
         string[] sourcePaths = paths
@@ -551,30 +589,13 @@ public static class FileItemDragPackage
             return false;
         }
 
-        bool networkReachabilityVerified = false;
-        if (sourcePaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath))
+        if (!networkReachabilityVerified && sourcePaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath))
         {
-            DesktopOutboundDropCoordinator.BoundedSourcePathProbeResult networkProbe =
-                DesktopOutboundDropCoordinator.FilterExistingPathsWithBoundedNetworkProbe(
-                    sourcePaths,
-                    timeoutMs: 650);
-            if (networkProbe.TimedOut)
+            if (!DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(sourcePaths, 650).GetAwaiter().GetResult())
             {
-                App.Log(
-                    $"[DragStart] Canceled network file drag because bounded " +
-                    $"network probe timed out paths={sourcePaths.Length} source={logSource}");
+                App.Log($"[DragStart] Network selection unavailable paths={sourcePaths.Length} source={logSource}");
                 return false;
             }
-
-            sourcePaths = networkProbe.ExistingPaths;
-            if (sourcePaths.Length == 0)
-            {
-                App.Log(
-                    $"[DragStart] Canceled file drag because no source paths " +
-                    $"exist after network probe source={logSource}");
-                return false;
-            }
-
             networkReachabilityVerified = true;
         }
 
@@ -609,7 +630,7 @@ public static class FileItemDragPackage
             // Never advertise a partial selection or fall back to a
             // coordinate-free filesystem move after Drop.
             storageItems = getStorageItems(sourcePaths);
-            if (storageItems.Count != sourcePaths.Length)
+            if (!TrySetCompleteStorageItems(dataPackage, storageItems, sourcePaths.Length))
             {
                 App.Log(
                     $"[DragStart] Canceled file drag because only a " +
@@ -617,8 +638,6 @@ public static class FileItemDragPackage
                     $"paths={sourcePaths.Length} source={logSource}");
                 return false;
             }
-
-            dataPackage.SetStorageItems(storageItems, readOnly: true);
         }
 
         // No preferred operation: Shell file sources advertise none, so a

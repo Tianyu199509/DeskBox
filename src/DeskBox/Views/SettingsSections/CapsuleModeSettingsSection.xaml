@@ -226,20 +226,6 @@
                     IsOn="{Binding HideSensitiveContent, Mode=TwoWay}" />
             </toolkit:SettingsCard>
 
-            <toolkit:SettingsCard
-                HorizontalContentAlignment="Right"
-                IsEnabled="{Binding IsCapsuleActive}"
-                svc:Localized.DescriptionKey="Settings.Capsule.KeepWarm.Description"
-                svc:Localized.HeaderKey="Settings.Capsule.KeepWarm.Title"
-                svc:InfoTip.TitleKey="Settings.Performance.KeepCapsuleContentWarm.InfoTip.Title"
-                svc:InfoTip.BodyKey="Settings.Performance.KeepCapsuleContentWarm.InfoTip.Description">
-                <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Capsule.KeepWarm.Title"
-                    MinWidth="0"
-                    OffContent=""
-                    OnContent=""
-                    IsOn="{x:Bind Performance.KeepCapsuleContentWarm, Mode=TwoWay}" />
-            </toolkit:SettingsCard>
-
             <StackPanel
                 Margin="0,12,0,0"
                 Spacing="4"

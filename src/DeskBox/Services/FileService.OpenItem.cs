@@ -100,7 +100,7 @@ public sealed partial class FileService
                            $"kind={kind}"))
                 {
                     shortcutMetadata = ShortcutHelper.ReadStoredMetadata(itemPath);
-                    if (string.IsNullOrWhiteSpace(targetPath))
+                    if (string.IsNullOrWhiteSpace(targetPath) || targetPath.Length is 258 or 259)
                     {
                         targetPath = shortcutMetadata?.TargetPath ?? string.Empty;
                         resolvedTargetPath = targetPath;
@@ -462,7 +462,7 @@ public sealed partial class FileService
         {
             try
             {
-                string expandedWorkDir = Environment.ExpandEnvironmentVariables(rawWorkDir.Trim().Trim('"')).Trim();
+                string expandedWorkDir = ShortcutShellPath.Unquote(Environment.ExpandEnvironmentVariables(ShortcutShellPath.Unquote(rawWorkDir)));
                 ShortcutTargetKind workDirKind = ShortcutTargetProbe.Classify(expandedWorkDir);
                 if (workDirKind != ShortcutTargetKind.LocalFileSystem ||
                     Directory.Exists(expandedWorkDir))
@@ -483,8 +483,8 @@ public sealed partial class FileService
         {
             try
             {
-                string unquotedTarget = candidateTarget.Trim().Trim('"');
-                string expandedTarget = Environment.ExpandEnvironmentVariables(unquotedTarget).Trim();
+                string unquotedTarget = ShortcutShellPath.Unquote(candidateTarget);
+                string expandedTarget = ShortcutShellPath.Unquote(Environment.ExpandEnvironmentVariables(unquotedTarget));
                 if (ShortcutTargetProbe.Classify(expandedTarget) == ShortcutTargetKind.LocalFileSystem)
                 {
                     string effectiveTarget = expandedTarget;
@@ -542,7 +542,7 @@ public sealed partial class FileService
 
         try
         {
-            string expandedWorkDir = Environment.ExpandEnvironmentVariables(rawWorkDir.Trim().Trim('"')).Trim();
+            string expandedWorkDir = ShortcutShellPath.Unquote(Environment.ExpandEnvironmentVariables(ShortcutShellPath.Unquote(rawWorkDir)));
             return ShortcutTargetProbe.Classify(expandedWorkDir) == ShortcutTargetKind.LocalFileSystem &&
                    !Directory.Exists(expandedWorkDir);
         }
@@ -665,8 +665,8 @@ public sealed partial class FileService
 
             try
             {
-                string unquotedTarget = rawTarget.Trim().Trim('"');
-                string expanded = Environment.ExpandEnvironmentVariables(unquotedTarget).Trim();
+                string unquotedTarget = ShortcutShellPath.Unquote(rawTarget);
+                string expanded = ShortcutShellPath.Unquote(Environment.ExpandEnvironmentVariables(unquotedTarget));
                 if (ShortcutTargetProbe.Classify(expanded) != ShortcutTargetKind.LocalFileSystem)
                 {
                     return false;

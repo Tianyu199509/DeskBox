@@ -19,6 +19,10 @@ public static class WidgetMaterialKinds
 
     public static bool SupportsMaterialIntensity(string? materialType) =>
         materialType is Acrylic or AcrylicBase or Mica or MicaAlt;
+
+    public static bool UsesGlassBackground(string? materialType, string? backgroundMode) =>
+        WidgetBackgroundModeKinds.Normalize(backgroundMode) == WidgetBackgroundModeKinds.Material &&
+        materialType is Acrylic or AcrylicBase or Mica or MicaAlt;
 }
 
 /// <summary>Canonical widget border color modes and border styles.</summary>

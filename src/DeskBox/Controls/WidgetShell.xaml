@@ -38,36 +38,51 @@
             Grid.RowSpan="2"
             BorderBrush="Transparent"
             BorderThickness="0"
-            CornerRadius="0">
-            <Grid x:Name="CustomBackgroundClipHost" IsHitTestVisible="False">
-                <!-- Solid per-widget color sits at the bottom of the custom
-                     stack (above the material, below any image); the scrim
-                     only tames photos, never the user's chosen color. -->
-                <Border
-                    x:Name="CustomBackgroundColorLayer"
-                    Visibility="Collapsed" />
-                <Grid
-                    x:Name="CustomBackgroundPanoramaHost"
-                    x:Load="False"
-                    Visibility="Collapsed">
-                    <Image
-                        x:Name="CustomBackgroundPanoramaImage"
-                        HorizontalAlignment="Left"
-                        VerticalAlignment="Top"
-                        Stretch="Fill" />
-                </Grid>
+            CornerRadius="0"
+            IsHitTestVisible="False" />
+
+        <Grid
+            x:Name="CustomBackgroundClipHost"
+            Grid.RowSpan="2"
+            IsHitTestVisible="False">
+            <!-- Solid per-widget color sits at the bottom of the custom
+                 stack (above the material, below any image); the scrim
+                 only tames photos, never the user's chosen color. -->
+            <Border
+                x:Name="CustomBackgroundColorLayer"
+                Visibility="Collapsed" />
+            <Grid
+                x:Name="CustomBackgroundPanoramaHost"
+                x:Load="False"
+                Visibility="Collapsed">
                 <Image
-                    x:Name="CustomBackgroundImage"
-                    Stretch="UniformToFill"
-                    Visibility="Collapsed" />
-                <!-- Theme-aware scrim (dark/light from code) keeps the widget
-                     content readable over the user's image. -->
-                <Border
-                    x:Name="CustomBackgroundScrim"
-                    Background="Black"
-                    Visibility="Collapsed" />
+                    x:Name="CustomBackgroundPanoramaImage"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Stretch="Fill" />
             </Grid>
-        </Border>
+            <Border
+                x:Name="CustomBackgroundImageSurface"
+                Visibility="Collapsed">
+                <Border.Background>
+                    <ImageBrush
+                        x:Name="CustomBackgroundImageBrush"
+                        AlignmentX="Center"
+                        AlignmentY="Center"
+                        Stretch="UniformToFill" />
+                </Border.Background>
+            </Border>
+            <Image
+                x:Name="CustomBackgroundImage"
+                Stretch="Uniform"
+                Visibility="Collapsed" />
+            <!-- Theme-aware scrim (dark/light from code) keeps the widget
+                 content readable over the user's image. -->
+            <Border
+                x:Name="CustomBackgroundScrim"
+                Background="Black"
+                Visibility="Collapsed" />
+        </Grid>
 
         <Grid
             x:Name="TitleBarGrid"
@@ -296,20 +311,27 @@
                 </Border.Background>
             </Border>
 
-            <!-- Full-bleed background image (album art etc.) wrapped in clipping Border -->
-            <Border x:Name="CompactFullBleedClip"
-                    Grid.ColumnSpan="4"
-                    Margin="-8,0,-6,0"
-                    IsHitTestVisible="False">
-                <Image x:Name="CompactFullBleedBackground"
-                       Stretch="UniformToFill"
-                       Opacity="0"
-                       RenderTransformOrigin="0.5,0.5">
-                    <Image.RenderTransform>
-                        <ScaleTransform x:Name="FullBleedScaleTransform" ScaleX="1" ScaleY="1" />
-                    </Image.RenderTransform>
-                </Image>
-            </Border>
+            <!-- Full-bleed background image (album art etc.) rendered via a childless Border
+                 so Direct2D anti-aliases rounded corners without CompositionGeometricClip jaggedness -->
+            <Grid x:Name="CompactFullBleedClip"
+                  Grid.ColumnSpan="4"
+                  Margin="-8,0,-6,0"
+                  IsHitTestVisible="False">
+                <Border x:Name="CompactFullBleedBackground"
+                        Opacity="0"
+                        RenderTransformOrigin="0.5,0.5">
+                    <Border.Background>
+                        <ImageBrush x:Name="CompactFullBleedBrush"
+                                    AlignmentX="Center"
+                                    AlignmentY="Center"
+                                    Stretch="UniformToFill">
+                            <ImageBrush.RelativeTransform>
+                                <ScaleTransform x:Name="FullBleedScaleTransform" CenterX="0.5" CenterY="0.5" ScaleX="1" ScaleY="1" />
+                            </ImageBrush.RelativeTransform>
+                        </ImageBrush>
+                    </Border.Background>
+                </Border>
+            </Grid>
 
             <!-- Paused dim overlay (10% black when music paused) -->
             <Border x:Name="CompactPausedDim"

@@ -118,6 +118,18 @@ public sealed class WidgetSurfaceLayoutProfile
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WidgetSurfaceLayoutReference? Reference { get; set; }
+
+    /// <summary>
+    /// Per-resolution hand-tuned placements, keyed by the effective work-area
+    /// frame they were authored on (<c>"{W}x{H}"</c> in DIP). A user edit made
+    /// while the display runs at a different resolution than
+    /// <see cref="Reference"/> is recorded here instead of being inverted back
+    /// into the authored reference, so tuning a widget for a temporary
+    /// resolution never disturbs the layout of the original one; returning to
+    /// a tuned resolution recalls that tuning exactly.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, WidgetSurfaceLayoutReference>? FrameReferences { get; set; }
 }
 
 /// <summary>Placement in DIP against the effective work area (frame) it was authored on.</summary>
@@ -145,6 +157,10 @@ public sealed class WidgetSurfaceLayoutReference
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? CompactPositionMarginY { get; set; }
+
+    /// <summary>When a per-resolution entry was last tuned (retention order).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? AuthoredAtUtc { get; set; }
 
     internal WidgetSurfaceLayoutReference Clone() => (WidgetSurfaceLayoutReference)MemberwiseClone();
 }

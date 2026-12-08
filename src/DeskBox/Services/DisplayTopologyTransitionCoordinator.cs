@@ -16,6 +16,8 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
     private readonly DispatcherQueueTimer _timer;
     private readonly Func<string> _signatureProvider;
     private readonly Func<long, string, Task<bool>> _restoreAction;
+    private readonly Action? _recoverBackdrops;
+    private bool _backdropRecoveryPending;
     private readonly DisplayTopologyStabilityTracker _stabilityTracker = new(requiredObservations: 2);
 
     private long _generation;
@@ -36,16 +38,18 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
     public DisplayTopologyTransitionCoordinator(
         DispatcherQueue dispatcherQueue,
         Func<string> signatureProvider,
-        Func<long, string, Task<bool>> restoreAction)
+        Func<long, string, Task<bool>> restoreAction,
+        Action? recoverBackdrops = null)
     {
         _dispatcherQueue = dispatcherQueue;
         _signatureProvider = signatureProvider;
         _restoreAction = restoreAction;
+        _recoverBackdrops = recoverBackdrops;
         _timer = dispatcherQueue.CreateTimer();
         _timer.IsRepeating = false;
         _timer.Tick += Timer_Tick;
         Gate.GateClosed += _ => OnGateClosed();
-        Gate.GateOpened += _ => OnGateOpened();
+        Gate.GateOpened += OnGateOpened;
     }
 
     private void OnGateClosed()
@@ -70,21 +74,47 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
         }
     }
 
-    private void OnGateOpened()
+    private void OnGateOpened(DisplayTopologyGateReason reason)
     {
         if (!_dispatcherQueue.HasThreadAccess)
         {
-            _dispatcherQueue.TryEnqueue(OnGateOpened);
+            _dispatcherQueue.TryEnqueue(() => OnGateOpened(reason));
             return;
         }
 
-        if (_isDisposed || Gate.IsClosed || string.IsNullOrEmpty(_pendingReasons))
+        if (_isDisposed)
         {
+            return;
+        }
+
+        _backdropRecoveryPending |= reason == DisplayTopologyGateReason.FullscreenApp;
+        if (Gate.IsClosed)
+        {
+            return;
+        }
+
+        if (string.IsNullOrEmpty(_pendingReasons))
+        {
+            // A game can relinquish the desktop without changing the display mode.
+            if (_backdropRecoveryPending)
+            {
+                Schedule(ObservationInterval);
+            }
             return;
         }
 
         App.Log("[DisplayTopology] gate opened; resuming parked restore");
         RequestRestore("gate-open");
+    }
+
+    internal void RequestBackdropRecovery()
+    {
+        if (_isDisposed) return;
+        _backdropRecoveryPending = true;
+        if (!Gate.IsClosed && string.IsNullOrEmpty(_pendingReasons))
+        {
+            Schedule(ObservationInterval);
+        }
     }
 
     private void LogBlockedGateIfChanged()
@@ -110,8 +140,12 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
             return;
         }
 
-        _generation++;
+        // Do not postpone an observation indefinitely during a native event storm.
+        bool observing = _timer.IsRunning && !_isExecuting && !_verificationPending &&
+            !string.IsNullOrEmpty(_pendingReasons);
         _pendingReasons = CombineReasons(_pendingReasons, reason);
+        if (observing) return;
+        _generation++;
         _restoreRetryCount = 0;
         _verificationPending = false;
         _stabilityTracker.Reset();
@@ -133,11 +167,7 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
             return;
         }
 
-        if (_isExecuting)
-        {
-            Schedule(ObservationInterval);
-            return;
-        }
+        if (_isExecuting) return;
 
         long generation = _generation;
         string signature = CaptureSignature();
@@ -154,7 +184,13 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
 
         if (!_stabilityTracker.Observe(signature))
         {
-            Schedule(ObservationInterval);
+            Schedule(_stabilityTracker.ObservationDelay);
+            return;
+        }
+
+        if (_backdropRecoveryPending && string.IsNullOrEmpty(_pendingReasons))
+        {
+            RecoverBackdrops();
             return;
         }
 
@@ -177,8 +213,10 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
 
         // A newer native or polling signal owns the next pass. RequestRestore
         // has already reset the tracker and scheduled its observation timer.
-        if (_isDisposed || generation != _generation || Gate.IsClosed)
+        if (_isDisposed || Gate.IsClosed) return;
+        if (generation != _generation)
         {
+            Schedule(ObservationInterval);
             return;
         }
 
@@ -189,19 +227,35 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
             return;
         }
 
-        if (!isVerification)
+        if (completed && !isVerification)
         {
             _verificationPending = true;
             Schedule(VerificationDelay);
             return;
         }
 
+        string outcome = completed ? "completed" : "failed after retry limit";
+        if (!completed) Interlocked.Increment(ref BackgroundWorkDiagnostics.ExhaustedDisplayRestores);
         App.Log(
-            $"[DisplayTopology] Restore completed generation={generation} " +
+            $"[DisplayTopology] Restore {outcome} generation={generation} " +
             $"reasons={_pendingReasons} signature={signature}");
         _pendingReasons = string.Empty;
         _verificationPending = false;
         _restoreRetryCount = 0;
+        RecoverBackdrops();
+    }
+
+    private void RecoverBackdrops()
+    {
+        _backdropRecoveryPending = false;
+        try
+        {
+            _recoverBackdrops?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Backdrop] Recovery after display transition failed: {ex.Message}");
+        }
     }
 
     private string CaptureSignature()
@@ -261,6 +315,10 @@ internal sealed class DisplayTopologyStabilityTracker
     private readonly int _requiredObservations;
     private string? _lastSignature;
     private int _observationCount;
+    private int _unstableSamples;
+    internal TimeSpan ObservationDelay => _unstableSamples < 12
+        ? DisplayTopologyTransitionCoordinator.ObservationInterval
+        : TimeSpan.FromSeconds(2);
 
     public DisplayTopologyStabilityTracker(int requiredObservations)
     {
@@ -282,12 +340,15 @@ internal sealed class DisplayTopologyStabilityTracker
             _observationCount++;
         }
 
-        return _observationCount >= _requiredObservations;
+        bool stable = _observationCount >= _requiredObservations;
+        _unstableSamples = stable ? 0 : Math.Min(12, _unstableSamples + 1);
+        return stable;
     }
 
     public void Reset()
     {
         _lastSignature = null;
         _observationCount = 0;
+        _unstableSamples = 0;
     }
 }
