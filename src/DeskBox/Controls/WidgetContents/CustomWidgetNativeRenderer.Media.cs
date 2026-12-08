@@ -491,6 +491,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 Uri? posterUri = ResolveAuthorizedMediaUri(trimmed);
                 if (posterUri is null)
                 {
+                    if (System.IO.Path.IsPathRooted(trimmed)) slot.AppliedPoster = "\0";
                     try
                     {
                         mediaElement.PosterSource = null;
@@ -517,6 +518,7 @@ public sealed partial class CustomWidgetNativeRenderer
                         {
                             if (!ok && !slot.IsDisposed && generation == slot.PosterGeneration)
                             {
+                                slot.AppliedPoster = "\0";
                                 try { mediaElement.PosterSource = null; } catch { }
                             }
                         });
@@ -528,6 +530,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
                 catch
                 {
+                    slot.AppliedPoster = "\0";
                 }
             }
 

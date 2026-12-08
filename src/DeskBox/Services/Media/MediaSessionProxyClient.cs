@@ -17,6 +17,7 @@ internal sealed class MediaSessionProxyClient
 {
     private const string ServerArgument = "--media-session-server";
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ArtworkRequestTimeout = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan IdleShutdownDelay = TimeSpan.FromSeconds(5);
     private static readonly Encoding ProtocolEncoding =
@@ -264,7 +265,7 @@ internal sealed class MediaSessionProxyClient
                     ? null
                     : knownCoverFingerprint.ToString(CultureInfo.InvariantCulture)
             },
-            DefaultRequestTimeout).ConfigureAwait(false);
+            ArtworkRequestTimeout).ConfigureAwait(false);
 
         if (reply?.Ok != true || reply.Info is null)
         {
@@ -300,7 +301,7 @@ internal sealed class MediaSessionProxyClient
             ThumbnailBytes: thumbBytes,
             ThumbnailFingerprint: fingerprint,
             ThumbnailUnchanged: dto.HasThumbnail && dto.ThumbnailUnchanged,
-            ThumbnailContentType: dto.ThumbnailContentType);
+            ThumbnailContentType: dto.ThumbnailContentType) { ThumbnailReadFailed = dto.ThumbnailReadFailed };
     }
 
     internal async Task<MusicThumbnailSnapshot?> GetCurrentThumbnailAsync(
@@ -316,7 +317,7 @@ internal sealed class MediaSessionProxyClient
                     ? null
                     : knownCoverFingerprint.ToString(CultureInfo.InvariantCulture)
             },
-            DefaultRequestTimeout).ConfigureAwait(false);
+            ArtworkRequestTimeout).ConfigureAwait(false);
 
         if (reply?.Ok != true || reply.Thumbnail is null)
         {
@@ -360,7 +361,7 @@ internal sealed class MediaSessionProxyClient
             TimeSpan.FromTicks(Math.Max(0L, dto.DurationTicks)),
             MediaSessionProxyProtocol.ParseFileTimeUtc(dto.PositionUpdatedFileTimeTicks),
             double.IsFinite(dto.PlaybackRate) && dto.PlaybackRate is >= 0.05 and <= 4.0 ? dto.PlaybackRate : 1.0,
-            MediaSessionProxyProtocol.ParsePlaybackState(dto.PlaybackState));
+            MediaSessionProxyProtocol.ParsePlaybackState(dto.PlaybackState)) { SessionId = dto.SessionId };
     }
 
     internal async Task<MusicPlaybackSnapshot?> GetCurrentPlaybackAsync(string? preferredSessionId = null)
@@ -389,7 +390,7 @@ internal sealed class MediaSessionProxyClient
             dto.CanSeek,
             dto.CanChangeShuffle,
             dto.CanChangeRepeat,
-            MediaSessionProxyProtocol.ParsePlaybackMode(dto.PlaybackMode));
+            MediaSessionProxyProtocol.ParsePlaybackMode(dto.PlaybackMode)) { SessionId = dto.SessionId };
     }
 
     internal async Task<bool> TrySetPreferredSessionAsync(string sessionId)
@@ -790,12 +791,12 @@ internal sealed class MediaSessionProxyClient
         toDispose?.Dispose(intentional);
     }
 
-    private sealed class ProxyProcess
+    internal sealed class ProxyProcess
     {
         private readonly Process _process;
         private readonly Action<string> _onEvent;
         private readonly Action<ProxyProcess, int, string> _onUnexpectedExit;
-        private readonly SemaphoreSlim _writeGate = new(1, 1);
+        private readonly SemaphoreSlim _requestGate = new(1, 1);
         private readonly ConcurrentDictionary<long, TaskCompletionSource<MediaSessionProxyMessage?>> _pending = new();
         private readonly TaskCompletionSource<bool> _readyTcs =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -859,7 +860,13 @@ internal sealed class MediaSessionProxyClient
             _pending[requestId] = tcs;
             try
             {
-                await _writeGate.WaitAsync(timeout).ConfigureAwait(false);
+                // The native server handles one request at a time. Wait outside its execution
+                // budget so queue pressure cannot terminate another caller's healthy child.
+                if (!await _requestGate.WaitAsync(timeout).ConfigureAwait(false))
+                {
+                    App.LogVerbose("[MediaSessionProxy] Request expired in the local queue.");
+                    return null;
+                }
                 try
                 {
                     if (!IsAlive)
@@ -878,13 +885,13 @@ internal sealed class MediaSessionProxyClient
                         Dispose(intentional: false);
                         throw new TimeoutException("Timed out writing SMTC proxy request.");
                     }
+
+                    return await tcs.Task.WaitAsync(timeout).ConfigureAwait(false);
                 }
                 finally
                 {
-                    _writeGate.Release();
+                    _requestGate.Release();
                 }
-
-                return await tcs.Task.WaitAsync(timeout).ConfigureAwait(false);
             }
             finally
             {

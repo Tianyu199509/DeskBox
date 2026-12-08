@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     io::{self, BufRead},
-    sync::mpsc,
+    sync::{Arc, atomic::{AtomicU8, Ordering}, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -121,8 +121,28 @@ enum SignalKind {
 
 enum LoopMessage {
     Command(CommandRequest),
-    Signal(SignalKind),
+    SignalsReady,
     Shutdown,
+}
+
+// WinRT callbacks run on arbitrary threads. Only the transition from zero
+// pending flags needs a wake; a full channel already wakes the reader.
+#[derive(Clone)]
+struct SignalInbox {
+    tx: mpsc::SyncSender<LoopMessage>,
+    flags: Arc<AtomicU8>,
+}
+
+impl SignalInbox {
+    fn post(&self, kind: SignalKind) {
+        if self.flags.fetch_or(1 << kind as u8, Ordering::AcqRel) == 0 {
+            let _ = self.tx.try_send(LoopMessage::SignalsReady);
+        }
+    }
+
+    fn take(&self) -> u8 {
+        self.flags.swap(0, Ordering::AcqRel)
+    }
 }
 
 struct TrackedSession {
@@ -131,6 +151,20 @@ struct TrackedSession {
     playback_token: Option<i64>,
     media_token: Option<i64>,
     timeline_token: Option<i64>,
+}
+
+impl Drop for TrackedSession {
+    fn drop(&mut self) {
+        if let Some(token) = self.playback_token.take() {
+            let _ = self.session.RemovePlaybackInfoChanged(token);
+        }
+        if let Some(token) = self.media_token.take() {
+            let _ = self.session.RemoveMediaPropertiesChanged(token);
+        }
+        if let Some(token) = self.timeline_token.take() {
+            let _ = self.session.RemoveTimelinePropertiesChanged(token);
+        }
+    }
 }
 
 struct ObservedSession {
@@ -175,9 +209,11 @@ struct MediaServerState {
     sessions_token: Option<i64>,
     current_token: Option<i64>,
     current: Option<TrackedSession>,
+    other_selection: Option<TrackedSession>,
+    tracking_preferred: bool,
     preferred_session_id: Option<String>,
     observed: Vec<ObservedSession>,
-    signal_tx: mpsc::Sender<LoopMessage>,
+    signal_tx: SignalInbox,
     deferred_promotion_deadline: Option<Instant>,
 }
 
@@ -190,13 +226,15 @@ impl Drop for MediaServerState {
 impl MediaServerState {
     fn new(
         manager: GlobalSystemMediaTransportControlsSessionManager,
-        signal_tx: mpsc::Sender<LoopMessage>,
+        signal_tx: SignalInbox,
     ) -> Self {
         let mut state = Self {
             manager,
             sessions_token: None,
             current_token: None,
             current: None,
+            other_selection: None,
+            tracking_preferred: false,
             preferred_session_id: None,
             observed: Vec::new(),
             signal_tx,
@@ -212,7 +250,7 @@ impl MediaServerState {
     fn subscribe_manager_events(&mut self) {
         let tx_sessions = self.signal_tx.clone();
         let sessions_handler = TypedEventHandler::new(move |_, _| {
-            let _ = tx_sessions.send(LoopMessage::Signal(SignalKind::SessionsChanged));
+            tx_sessions.post(SignalKind::SessionsChanged);
             Ok(())
         });
         match self.manager.SessionsChanged(&sessions_handler) {
@@ -222,7 +260,7 @@ impl MediaServerState {
 
         let tx_current = self.signal_tx.clone();
         let current_handler = TypedEventHandler::new(move |_, _| {
-            let _ = tx_current.send(LoopMessage::Signal(SignalKind::CurrentSessionChanged));
+            tx_current.post(SignalKind::CurrentSessionChanged);
             Ok(())
         });
         match self.manager.CurrentSessionChanged(&current_handler) {
@@ -233,6 +271,7 @@ impl MediaServerState {
 
     fn teardown(&mut self) {
         self.detach_current_session();
+        self.other_selection.take();
         self.clear_observed_sessions();
         if let Some(token) = self.sessions_token.take() {
             let _ = self.manager.RemoveSessionsChanged(token);
@@ -243,16 +282,15 @@ impl MediaServerState {
     }
 
     fn detach_current_session(&mut self) {
-        if let Some(tracked) = self.current.take() {
-            if let Some(token) = tracked.playback_token {
-                let _ = tracked.session.RemovePlaybackInfoChanged(token);
-            }
-            if let Some(token) = tracked.media_token {
-                let _ = tracked.session.RemoveMediaPropertiesChanged(token);
-            }
-            if let Some(token) = tracked.timeline_token {
-                let _ = tracked.session.RemoveTimelinePropertiesChanged(token);
-            }
+        self.current.take();
+    }
+
+    // Keep event subscriptions for both a pinned player and the system-following
+    // widgets. Reads from one selection must not detach the other one's handlers.
+    fn use_selection(&mut self, preferred: bool) {
+        if preferred != self.tracking_preferred {
+            std::mem::swap(&mut self.current, &mut self.other_selection);
+            self.tracking_preferred = preferred;
         }
     }
 
@@ -278,6 +316,11 @@ impl MediaServerState {
             }
         }
 
+        if self.other_selection.as_ref().is_some_and(|tracked| {
+            !snapshot.iter().any(|session| is_same_session(session, &tracked.session))
+        }) {
+            self.other_selection.take();
+        }
         let mut i = self.observed.len();
         while i > 0 {
             i -= 1;
@@ -304,7 +347,7 @@ impl MediaServerState {
 
             let tx = self.signal_tx.clone();
             let handler = TypedEventHandler::new(move |_, _| {
-                let _ = tx.send(LoopMessage::Signal(SignalKind::ObservedPlaybackInfoChanged));
+                tx.post(SignalKind::ObservedPlaybackInfoChanged);
                 Ok(())
             });
             if let Ok(token) = session.PlaybackInfoChanged(&handler) {
@@ -355,6 +398,7 @@ impl MediaServerState {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned);
+        self.use_selection(preferred_clean.is_some());
         self.preferred_session_id = preferred_clean.clone();
 
         let previous_session = self.current.as_ref().map(|t| t.session.clone());
@@ -459,9 +503,7 @@ impl MediaServerState {
         let tx_playback = self.signal_tx.clone();
         let playback_token = next_session
             .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_playback.send(LoopMessage::Signal(
-                    SignalKind::SessionPlaybackInfoChanged,
-                ));
+                tx_playback.post(SignalKind::SessionPlaybackInfoChanged);
                 Ok(())
             }))
             .ok();
@@ -469,9 +511,7 @@ impl MediaServerState {
         let tx_media = self.signal_tx.clone();
         let media_token = next_session
             .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_media.send(LoopMessage::Signal(
-                    SignalKind::SessionMediaPropertiesChanged,
-                ));
+                tx_media.post(SignalKind::SessionMediaPropertiesChanged);
                 Ok(())
             }))
             .ok();
@@ -479,9 +519,7 @@ impl MediaServerState {
         let tx_timeline = self.signal_tx.clone();
         let timeline_token = next_session
             .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_timeline.send(LoopMessage::Signal(
-                    SignalKind::SessionTimelinePropertiesChanged,
-                ));
+                tx_timeline.post(SignalKind::SessionTimelinePropertiesChanged);
                 Ok(())
             }))
             .ok();
@@ -495,24 +533,14 @@ impl MediaServerState {
         });
     }
 
-    fn handle_signals(&mut self, signals: &[SignalKind]) -> Vec<&'static str> {
-        let mut has_sessions = false;
-        let mut has_current = false;
-        let mut has_playback = false;
-        let mut has_media = false;
-        let mut has_timeline = false;
-        let mut has_observed = false;
-
-        for signal in signals {
-            match signal {
-                SignalKind::SessionsChanged => has_sessions = true,
-                SignalKind::CurrentSessionChanged => has_current = true,
-                SignalKind::SessionPlaybackInfoChanged => has_playback = true,
-                SignalKind::SessionMediaPropertiesChanged => has_media = true,
-                SignalKind::SessionTimelinePropertiesChanged => has_timeline = true,
-                SignalKind::ObservedPlaybackInfoChanged => has_observed = true,
-            }
-        }
+    fn handle_signals(&mut self, flags: u8) -> Vec<&'static str> {
+        let has = |kind: SignalKind| flags & (1 << kind as u8) != 0;
+        let has_sessions = has(SignalKind::SessionsChanged);
+        let has_current = has(SignalKind::CurrentSessionChanged);
+        let has_playback = has(SignalKind::SessionPlaybackInfoChanged);
+        let has_media = has(SignalKind::SessionMediaPropertiesChanged);
+        let has_timeline = has(SignalKind::SessionTimelinePropertiesChanged);
+        let has_observed = has(SignalKind::ObservedPlaybackInfoChanged);
 
         let mut emitted = Vec::new();
         let pref = self.preferred_session_id.clone();
@@ -736,10 +764,11 @@ impl MediaServerState {
         let can_shuffle = controls.IsShuffleEnabled().unwrap_or(false);
         let can_repeat = controls.IsRepeatEnabled().unwrap_or(false);
 
-        let thumb = media_props
+        let reference = media_props.as_ref().and_then(|p| p.Thumbnail().ok());
+        let thumb = reference
             .as_ref()
-            .and_then(|p| p.Thumbnail().ok())
-            .and_then(|thumb_ref| read_thumbnail_payload(&thumb_ref, known_cover_fingerprint));
+            .and_then(|r| read_thumbnail_payload(r, known_cover_fingerprint));
+        let thumbnail_read_failed = media_props.is_none() || (reference.is_some() && thumb.is_none());
 
         let mut thumb_fields = String::new();
         if let Some(payload) = thumb {
@@ -754,6 +783,7 @@ impl MediaServerState {
                 thumb_fields.push_str(&format!(r#","thumbnailBase64":{}"#, json_string(b64)));
             }
         } else {
+            thumb_fields.push_str(&format!(r#","thumbnailReadFailed":{thumbnail_read_failed}"#));
             thumb_fields.push_str(
                 r#","hasThumbnail":false,"thumbnailFingerprint":"0","thumbnailUnchanged":false"#,
             );
@@ -820,6 +850,7 @@ impl MediaServerState {
 
     fn handle_get_timeline(&mut self, id: u64, preferred_session_id: Option<&str>) -> String {
         let (session, resolved_id) = self.resolve_session(preferred_session_id);
+        let source = json_string(resolved_id.as_deref().unwrap_or_default());
         self.attach_current_session(session.clone(), resolved_id);
         let Some(session) = session else {
             return format!(r#"{{"type":"response","id":{id},"ok":true,"timeline":null}}"#);
@@ -840,13 +871,14 @@ impl MediaServerState {
             .unwrap_or(PlaybackState::Unknown);
 
         format!(
-            r#"{{"type":"response","id":{id},"ok":true,"timeline":{{"positionTicks":{position_ticks},"durationTicks":{duration_ticks},"positionUpdatedFileTimeTicks":{updated_filetime_ticks},"playbackRate":{playback_rate},"playbackState":{}}}}}"#,
+            r#"{{"type":"response","id":{id},"ok":true,"timeline":{{"sessionId":{source},"positionTicks":{position_ticks},"durationTicks":{duration_ticks},"positionUpdatedFileTimeTicks":{updated_filetime_ticks},"playbackRate":{playback_rate},"playbackState":{}}}}}"#,
             json_string(playback_state.as_str())
         )
     }
 
     fn handle_get_playback(&mut self, id: u64, preferred_session_id: Option<&str>) -> String {
         let (session, resolved_id) = self.resolve_session(preferred_session_id);
+        let source = json_string(resolved_id.as_deref().unwrap_or_default());
         self.attach_current_session(session.clone(), resolved_id);
         let Some(session) = session else {
             return format!(r#"{{"type":"response","id":{id},"ok":true,"playback":null}}"#);
@@ -869,7 +901,7 @@ impl MediaServerState {
         let mode = extract_playback_mode(&playback_info);
 
         format!(
-            r#"{{"type":"response","id":{id},"ok":true,"playback":{{"playbackState":{},"playbackRate":{rate},"canPlay":{},"canPause":{},"canGoPrevious":{},"canGoNext":{},"canSeek":{},"canChangeShuffle":{},"canChangeRepeat":{},"playbackMode":{}}}}}"#,
+            r#"{{"type":"response","id":{id},"ok":true,"playback":{{"sessionId":{source},"playbackState":{},"playbackRate":{rate},"canPlay":{},"canPause":{},"canGoPrevious":{},"canGoNext":{},"canSeek":{},"canChangeShuffle":{},"canChangeRepeat":{},"playbackMode":{}}}}}"#,
             json_string(state.as_str()),
             controls.IsPlayEnabled().unwrap_or(false),
             controls.IsPauseEnabled().unwrap_or(false),
@@ -885,6 +917,7 @@ impl MediaServerState {
     fn handle_set_preferred(&mut self, id: u64, session_id: &str) -> String {
         let entries = self.enumerate_session_entries();
         if let Some(entry) = entries.into_iter().find(|e| e.session_id == session_id) {
+            self.use_selection(true);
             self.preferred_session_id = Some(entry.session_id.clone());
             self.attach_current_session(Some(entry.session), Some(entry.session_id));
             format!(r#"{{"type":"response","id":{id},"ok":true,"changed":true}}"#)
@@ -957,8 +990,9 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
         })?;
     let manager = await_async_op(request_op, MANAGER_REQUEST_TIMEOUT, "RequestAsync")?;
 
-    let (tx, rx) = mpsc::channel::<LoopMessage>();
-    let mut state = MediaServerState::new(manager, tx.clone());
+    let (tx, rx) = mpsc::sync_channel::<LoopMessage>(32);
+    let signals = SignalInbox { tx: tx.clone(), flags: Arc::default() };
+    let mut state = MediaServerState::new(manager, signals.clone());
 
     write_line(r#"{"type":"ready"}"#)?;
 
@@ -1005,7 +1039,6 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
         })
         .map_err(|error| format!("failed to spawn media stdin reader: {error}"))?;
 
-    let mut pending_signals: Vec<SignalKind> = Vec::new();
     let mut shutting_down = false;
     let mut idle_trim_deadline: Option<Instant> =
         Some(Instant::now() + INITIAL_IDLE_WORKING_SET_TRIM_DELAY);
@@ -1027,15 +1060,15 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
 
         match recv_result {
             Ok(first_msg) => {
-                process_message(first_msg, &mut state, &mut pending_signals, &mut shutting_down)?;
+                process_message(first_msg, &mut state, &mut shutting_down)?;
                 // Drain bursty messages so rapid WinRT callbacks coalesce cleanly.
-                while !shutting_down {
+                for _ in 1..32 {
+                    if shutting_down { break; }
                     match rx.try_recv() {
                         Ok(next_msg) => {
                             process_message(
                                 next_msg,
                                 &mut state,
-                                &mut pending_signals,
                                 &mut shutting_down,
                             )?;
                         }
@@ -1062,9 +1095,9 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
             }
         }
 
-        if !shutting_down && !pending_signals.is_empty() {
-            let events = state.handle_signals(&pending_signals);
-            pending_signals.clear();
+        let pending = signals.take();
+        if !shutting_down && pending != 0 {
+            let events = state.handle_signals(pending);
             for event_name in events {
                 write_line(&format!(r#"{{"type":"event","name":"{event_name}"}}"#))?;
             }
@@ -1097,18 +1130,13 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
 fn process_message(
     msg: LoopMessage,
     state: &mut MediaServerState,
-    pending_signals: &mut Vec<SignalKind>,
     shutting_down: &mut bool,
 ) -> Result<(), String> {
     match msg {
         LoopMessage::Shutdown => {
             *shutting_down = true;
         }
-        LoopMessage::Signal(signal) => {
-            if !pending_signals.contains(&signal) {
-                pending_signals.push(signal);
-            }
-        }
+        LoopMessage::SignalsReady => {}
         LoopMessage::Command(cmd) => {
             if cmd.op == "shutdown" {
                 write_line(&format!(r#"{{"type":"response","id":{},"ok":true}}"#, cmd.id))?;
@@ -1914,6 +1942,26 @@ fn skip_json_value(bytes: &[u8], pos: &mut usize) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_signals_coalesce_even_when_commands_fill_the_channel() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let inbox = SignalInbox { tx: tx.clone(), flags: Arc::default() };
+        tx.try_send(LoopMessage::Shutdown).unwrap();
+        for _ in 0..5000 {
+            inbox.post(SignalKind::SessionTimelinePropertiesChanged);
+            inbox.post(SignalKind::SessionMediaPropertiesChanged);
+        }
+        assert!(matches!(rx.try_recv(), Ok(LoopMessage::Shutdown)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(inbox.take(), (1 << SignalKind::SessionTimelinePropertiesChanged as u8)
+            | (1 << SignalKind::SessionMediaPropertiesChanged as u8));
+        inbox.post(SignalKind::CurrentSessionChanged);
+        inbox.post(SignalKind::CurrentSessionChanged);
+        assert!(matches!(rx.try_recv(), Ok(LoopMessage::SignalsReady)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(inbox.take(), 1 << SignalKind::CurrentSessionChanged as u8);
+    }
 
     #[test]
     fn command_parser_handles_unicode_escapes_and_numbers() {

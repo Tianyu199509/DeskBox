@@ -108,6 +108,7 @@ public sealed partial class MusicSpectrumControl : Grid
     private int _lastPlayheadIndex = -2;
     private double _silkPhase;
     private float _silkShimmerWeight;
+    private double _bottomCornerInsetDip;
 
     private LinearGradientBrush? _barFillBrush;
     private SolidColorBrush? _capFillBrush;
@@ -251,6 +252,21 @@ public sealed partial class MusicSpectrumControl : Grid
 
     public double ProgressRatio => _progressRatio;
 
+    public void SetBottomCornerInset(double cornerRadiusDip)
+    {
+        double clamped = double.IsFinite(cornerRadiusDip) ? Math.Max(0.0, cornerRadiusDip) : 0.0;
+        if (Math.Abs(_bottomCornerInsetDip - clamped) <= 0.05)
+        {
+            return;
+        }
+
+        _bottomCornerInsetDip = clamped;
+        if (_isBuilt && _mode == MusicSpectrumMode.AuroraSilk)
+        {
+            UpdateAuroraSilkGeometry(force: true);
+        }
+    }
+
     public void SetProgressRatio(double ratio)
     {
         double clamped = double.IsFinite(ratio) ? Math.Clamp(ratio, 0.0, 1.0) : 0.0;
@@ -362,13 +378,18 @@ public sealed partial class MusicSpectrumControl : Grid
             return;
         }
 
+        bool playbackChanged = _shouldAnimate != shouldAnimate || _enableLiveAudioCapture != enableLiveAudioCapture ||
+            _sourceAppUserModelId != sourceAppUserModelId || _sourceDisplayName != sourceDisplayName;
         _shouldAnimate = shouldAnimate;
         _enableLiveAudioCapture = enableLiveAudioCapture;
         _sourceAppUserModelId = sourceAppUserModelId;
         _sourceDisplayName = sourceDisplayName;
-        _matchedSilenceSeconds = 0.0f;
-        _isSilenceSleeping = false;
-        SetFrameTimerInterval(FrameIntervalMs);
+        if (playbackChanged)
+        {
+            _matchedSilenceSeconds = 0.0f;
+            _isSilenceSleeping = false;
+            SetFrameTimerInterval(FrameIntervalMs);
+        }
 
         bool canAnimate = !_isDisposed && IsLoaded && Visibility == Visibility.Visible && shouldAnimate;
         bool canCapture = ShouldAcquireCapture(
@@ -1098,8 +1119,12 @@ public sealed partial class MusicSpectrumControl : Grid
         }
 
         _lastAuroraCommitWidth = viewportWidth;
-        double virtualWidth = Math.Max(SilkMinVirtualWidthPx, viewportWidth);
-        double offsetX = (viewportWidth - virtualWidth) * 0.5;
+        double cornerInset = Math.Min(_bottomCornerInsetDip, viewportWidth * 0.28);
+        double activeSpan = Math.Max(16.0, viewportWidth - (cornerInset * 2.0));
+        double virtualWidth = Math.Max(SilkMinVirtualWidthPx, activeSpan);
+        double offsetX = cornerInset + ((activeSpan - virtualWidth) * 0.5);
+        double leftBound = cornerInset;
+        double rightBound = Math.Max(leftBound + 1.0, viewportWidth - cornerInset);
         double height = _maxBarHeight;
         double baseline = height;
 
@@ -1109,12 +1134,13 @@ public sealed partial class MusicSpectrumControl : Grid
             _lastCommittedSilkBack[i] = _secondarySmoothedBars[i];
 
             double normX = i / (double)(anchorCount - 1);
-            double x = offsetX + (normX * virtualWidth);
+            double rawX = offsetX + (normX * virtualWidth);
+            double x = Math.Clamp(rawX, leftBound, rightBound);
             _silkX[i] = x;
 
             // Keep physical wavelength uncompressed when narrow (center-cropped virtual ribbon)
-            // while tapering smoothly to baseline inside the left/right viewport borders.
-            double edgeTaper = ComputeAuroraEnvelope(normX, x, viewportWidth);
+            // while tapering smoothly to baseline before reaching the bottom rounded corners.
+            double edgeTaper = ComputeAuroraEnvelope(normX, x - leftBound, rightBound - leftBound);
             double frontAmp = _smoothedBars[i] * edgeTaper * (height - 2.0);
             double backAmp = _secondarySmoothedBars[i] * edgeTaper * (height - 3.0);
 
@@ -1349,6 +1375,7 @@ public sealed partial class MusicSpectrumControl : Grid
         {
             _lastTickTimestamp = Stopwatch.GetTimestamp();
             _frameTimer.Start();
+            MusicPlaybackDiagnostics.FrameTimerStarted();
         }
     }
 
@@ -1366,6 +1393,7 @@ public sealed partial class MusicSpectrumControl : Grid
         if (_frameTimer is { IsRunning: true })
         {
             _frameTimer.Stop();
+            MusicPlaybackDiagnostics.FrameTimerStopped();
         }
     }
 
@@ -1377,11 +1405,8 @@ public sealed partial class MusicSpectrumControl : Grid
             return;
         }
 
+        StopFrameTimer();
         _frameTimer = null;
-        if (timer.IsRunning)
-        {
-            timer.Stop();
-        }
 
         timer.Tick -= FrameTimer_Tick;
         PerformanceLogger.RecordTransientUiTimerReleased();
@@ -1855,7 +1880,7 @@ public sealed partial class MusicSpectrumControl : Grid
         }
 
         double totalStripWidth = (_barCount * _barWidth) + (Math.Max(0, _barCount - 1) * _barSpacing);
-        if (viewportWidth >= totalStripWidth - 1.0)
+        if (_bottomCornerInsetDip <= 0.05 && viewportWidth >= totalStripWidth - 1.0)
         {
             return 1.0f;
         }
@@ -1863,18 +1888,21 @@ public sealed partial class MusicSpectrumControl : Grid
         double leftOrigin = (viewportWidth - totalStripWidth) * 0.5;
         double barCenterX = leftOrigin + (barIndex * (_barWidth + _barSpacing)) + (_barWidth * 0.5);
         double distFromEdge = Math.Min(barCenterX, viewportWidth - barCenterX);
-        if (distFromEdge <= -(_barWidth * 0.5))
+        double cornerClearance = _bottomCornerInsetDip * 0.7;
+        if (distFromEdge <= Math.Max(-(_barWidth * 0.5), cornerClearance))
         {
             return 0.0f;
         }
 
-        if (distFromEdge >= BarViewportEdgeSoftenWidthPx)
+        double effectiveSoften = Math.Max(BarViewportEdgeSoftenWidthPx, _bottomCornerInsetDip + 3.0);
+        if (distFromEdge >= effectiveSoften)
         {
             return 1.0f;
         }
 
+        double adjustedSpan = Math.Max(1.0, effectiveSoften - cornerClearance);
         double normalized = Math.Clamp(
-            (distFromEdge + (_barWidth * 0.5)) / (BarViewportEdgeSoftenWidthPx + (_barWidth * 0.5)),
+            (distFromEdge - cornerClearance) / adjustedSpan,
             0.0,
             1.0);
         return (float)Math.Sin(normalized * (Math.PI * 0.5));
