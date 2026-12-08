@@ -7,6 +7,17 @@ namespace DeskBox.Tests;
 
 public sealed class ManagedStoragePathServiceTests
 {
+    [Theory]
+    [InlineData(@"D:\BOX", @"d:\", true)]
+    [InlineData(@"C:\Users\Simon\Documents\Custom", @"C:\Users\Simon\DeskBox", true)]
+    [InlineData(@"D:\BOX", @"E:\DeskBox", false)]
+    [InlineData(@"\\server\share\DeskBox", @"D:\", false)]
+    public void SameDriveRoot_IdentifiesTheVolumeRegardlessOfStorageFolder(
+        string currentPath, string candidate, bool expected)
+    {
+        Assert.Equal(expected, ManagedStoragePathService.SameDriveRoot(currentPath, candidate));
+    }
+
     [Fact]
     public void SelectRecommendedPath_PrefersConciseDDeskBoxWhenDDriveIsSuitable()
     {
