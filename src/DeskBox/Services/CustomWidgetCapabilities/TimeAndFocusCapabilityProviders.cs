@@ -494,6 +494,8 @@ internal sealed class CountdownCapabilityProvider : ICustomWidgetCapabilityProvi
 internal sealed class PomodoroCapabilityProvider : ICustomWidgetCapabilityProvider
 {
     private readonly CustomWidgetViewModel _vm;
+    internal IPomodoroSoundscapePlayer? SoundscapePlayerOverride { get; set; }
+    private IPomodoroSoundscapePlayer SoundscapePlayer => SoundscapePlayerOverride ?? CustomWidgetAudioService.Shared;
     private DispatcherQueueTimer? _pomodoroTimer;
     private string? _activeFocusSoundscape;
     private double _activeFocusSoundscapeVolume = 0.35;
@@ -523,7 +525,7 @@ internal sealed class PomodoroCapabilityProvider : ICustomWidgetCapabilityProvid
         StopFocusSoundscapeIfActive();
         if (!string.IsNullOrWhiteSpace(_vm.Config.Id))
         {
-            CustomWidgetAudioService.Shared.StopTracksForOwner(_vm.Config.Id);
+            SoundscapePlayer.StopTracksForOwner(_vm.Config.Id);
         }
     }
 
@@ -656,7 +658,7 @@ internal sealed class PomodoroCapabilityProvider : ICustomWidgetCapabilityProvid
             if (desiredMode is not null && Math.Abs(_activeFocusSoundscapeVolume - desiredVolume) > 0.005)
             {
                 _activeFocusSoundscapeVolume = desiredVolume;
-                CustomWidgetAudioService.Shared.SetVolume(trackId, desiredVolume);
+                SoundscapePlayer.SetVolume(trackId, desiredVolume);
             }
             return;
         }
@@ -669,7 +671,7 @@ internal sealed class PomodoroCapabilityProvider : ICustomWidgetCapabilityProvid
 
         _activeFocusSoundscape = desiredMode;
         _activeFocusSoundscapeVolume = desiredVolume;
-        _ = CustomWidgetAudioService.Shared.PlayTrack(
+        _ = SoundscapePlayer.PlayTrack(
             trackId,
             $"noise:{desiredMode}",
             volume: desiredVolume,
@@ -685,7 +687,7 @@ internal sealed class PomodoroCapabilityProvider : ICustomWidgetCapabilityProvid
         }
 
         _activeFocusSoundscape = null;
-        CustomWidgetAudioService.Shared.StopTracksForOwner(_vm.Config.Id);
+        SoundscapePlayer.StopTracksForOwner(_vm.Config.Id);
     }
 
     private (string Phase, string Status, string SecondaryStatus, int StageBucket, int CompletedSessions, DateOnly DayKey) ReadProjectedState(DateTimeOffset now)
