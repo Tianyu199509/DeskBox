@@ -14,6 +14,9 @@ internal sealed class MusicTimelineExtrapolator
     private static readonly TimeSpan MaxClockSkewAhead = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StalePlayingExtrapolationSlack = TimeSpan.FromSeconds(5);
 
+    private bool _hasTrackIdentity;
+    public bool HasPlaybackEvidence { get; private set; }
+
     private string _trackKey = string.Empty;
     private TimeSpan _anchorPosition;
     private DateTimeOffset _anchorUtc;
@@ -62,6 +65,8 @@ internal sealed class MusicTimelineExtrapolator
 
     public void Reset()
     {
+        _hasTrackIdentity = false;
+        HasPlaybackEvidence = false;
         _trackKey = string.Empty;
         _anchorPosition = TimeSpan.Zero;
         _anchorUtc = default;
@@ -86,6 +91,7 @@ internal sealed class MusicTimelineExtrapolator
         double playbackRate,
         DateTimeOffset nowUtc)
     {
+        _hasTrackIdentity = !string.IsNullOrWhiteSpace(title);
         string nextTrackKey = BuildTrackKey(sourceAppUserModelId, title, artist);
         bool trackChanged = !string.Equals(_trackKey, nextTrackKey, StringComparison.Ordinal);
         if (trackChanged)
@@ -97,7 +103,6 @@ internal sealed class MusicTimelineExtrapolator
         }
 
         return ApplyCore(
-            hasTrackIdentity: !string.IsNullOrWhiteSpace(title),
             trackChanged,
             playbackState,
             rawPosition,
@@ -116,7 +121,6 @@ internal sealed class MusicTimelineExtrapolator
         DateTimeOffset nowUtc)
     {
         return ApplyCore(
-            hasTrackIdentity: !string.IsNullOrEmpty(_trackKey),
             trackChanged: false,
             playbackState,
             rawPosition,
@@ -174,7 +178,7 @@ internal sealed class MusicTimelineExtrapolator
 
     public TimeSpan GetPosition(DateTimeOffset nowUtc)
     {
-        if (_anchorUtc == default)
+        if (!HasPlaybackEvidence || _anchorUtc == default)
         {
             return TimeSpan.Zero;
         }
@@ -233,7 +237,6 @@ internal sealed class MusicTimelineExtrapolator
     }
 
     private (TimeSpan Position, TimeSpan Duration) ApplyCore(
-        bool hasTrackIdentity,
         bool trackChanged,
         MusicPlaybackState playbackState,
         TimeSpan rawPosition,
@@ -247,10 +250,12 @@ internal sealed class MusicTimelineExtrapolator
         double normalizedRate = NormalizePlaybackRate(playbackRate);
         bool hasSmtcTimeline = normalizedDuration > TimeSpan.Zero || normalizedRaw > TimeSpan.Zero;
 
+        HasPlaybackEvidence = _hasTrackIdentity || hasSmtcTimeline;
+
         if (!hasSmtcTimeline)
         {
             _smtcDuration = TimeSpan.Zero;
-            if (!hasTrackIdentity)
+            if (!_hasTrackIdentity)
             {
                 _usesLocalFallbackClock = false;
                 _anchorPosition = TimeSpan.Zero;

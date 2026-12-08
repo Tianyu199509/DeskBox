@@ -12,6 +12,356 @@ namespace DeskBox.Tests;
 public sealed class MusicPlaybackSyncRegressionTests
 {
     [Fact]
+    public async Task EmptyPlayingSession_DisablesSpectrumAndClockAndRecoversWithoutPlaybackStateChange()
+    {
+        var player = new FakeMusicSessionController
+        {
+            PlaybackState = MusicPlaybackState.Playing, Title = "track", Artist = "",
+            Position = TimeSpan.Zero, Duration = TimeSpan.Zero
+        };
+        using var vm = CreateReadyMusicViewModel(player);
+        await vm.RefreshAsync();
+        Assert.True(vm.HasPlayableMedia);
+        Assert.True(vm.ShouldAdvancePlaybackClock);
+        player.Title = "";
+        await vm.RefreshAsync();
+        Assert.False(vm.HasPlayableMedia);
+        Assert.False(vm.ShouldAdvancePlaybackClock);
+        Assert.Equal(TimeSpan.Zero, vm.Position);
+        Assert.Equal("--:--", vm.PositionText);
+
+        player.Title = "next track";
+        await vm.RefreshAsync();
+        Assert.True(vm.HasPlayableMedia);
+        Assert.True(vm.ShouldAdvancePlaybackClock);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeviceMediaSubscription_UpdatesOnExternalSkipAndReleasesWhenHidden(bool includeMusicSource)
+    {
+        var directory = Directory.CreateTempSubdirectory("deskbox-device-media-");
+        try
+        {
+            const string id = "custom.media-events";
+            var settings = new SettingsService(Path.Combine(directory.FullName, "settings"));
+            var store = new CustomWidgetDataStore(id, Path.Combine(directory.FullName, "widgets"));
+            string musicSource = includeMusicSource ? """, {"type":"music"}""" : string.Empty;
+            await store.WriteWorkspaceBundleAsync($$$"""
+                {
+                  "schemaVersion": 1, "id":"custom.media-events", "name":"Media events",
+                  "sources":[{"type":"deviceState","intervalMs":60000}{{{musicSource}}}],
+                  "root":"label","elements":{"label":{"type":"Text","text":"${$device.mediaTitle}"}}
+                }
+                """, logicJs: null, locales: null);
+            var trust = new CustomWidgetTrustStore(Path.Combine(directory.FullName, "trust"));
+            trust.SetPermissionOverride(id, CustomWidgetPermissionKind.SystemAndClipboard, true);
+            var player = new FakeMusicSessionController { ThumbnailBytes = [1] };
+            var source = new CustomWidgetMusicSource(() => player, () => directory.FullName);
+            using var widget = new CustomWidgetViewModel(
+                new WidgetConfig { Id = id, Name = "Media events", WidgetKind = WidgetKind.Custom },
+                new LocalizationService(settings), store, systemControlService: new(settings) { MusicSource = source },
+                settingsService: settings) { TrustStoreOverride = trust };
+            await widget.InitializeAsync();
+            await WaitUntilAsync(() => widget.CreateEvaluationContext().DeviceState.MediaTitle == player.Title, 3000);
+            player.Title = "Next track";
+            player.ThumbnailBytes = [2];
+            player.RaiseMediaPropertiesChanged();
+            await WaitUntilAsync(() =>
+            {
+                var ctx = widget.CreateEvaluationContext();
+                return ctx.DeviceState.MediaTitle == "Next track" &&
+                    (!includeMusicSource || (ctx.Music.Title == "Next track" && ctx.Music.CoverPath == ctx.DeviceState.MediaCoverPath));
+            }, 3000);
+            Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(widget.CreateEvaluationContext().DeviceState.MediaCoverPath));
+            if (includeMusicSource)
+            {
+                trust.SetPermissionOverride(id, CustomWidgetPermissionKind.SystemAndClipboard, false);
+                widget.CapabilityHost.DeviceState.UpdateSubscription();
+                Assert.Empty(widget.CreateEvaluationContext().DeviceState.MediaCoverPath);
+                Assert.True(source.IsObserved); // The music source still owns its independent subscription.
+                player.Title = "After revocation";
+                player.RaiseMediaPropertiesChanged();
+                await WaitUntilAsync(() => widget.CreateEvaluationContext().Music.Title == "After revocation", 3000);
+                Assert.Empty(widget.CreateEvaluationContext().DeviceState.MediaTitle);
+            }
+
+            widget.OnWindowVisibilityChanged(false);
+            await player.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(source.IsObserved);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CustomWidgetObserver_HoldsKnownPlaceholderAndReloadsRestoredFile()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var clock = new ObserverClock();
+        var fake = new FakeMusicSessionController { Title = "First", ThumbnailBytes = [1] };
+        var observer = new CustomWidgetMusicObserver(fake, () => dir.FullName, null, clock);
+        try
+        {
+            string icon = (await observer.ReadAsync()).CoverPath;
+            fake.ThumbnailBytes = [2];
+            var art = await observer.ReadAsync(forceRefresh: true);
+            Assert.NotEqual(icon, art.CoverPath);
+            fake.Title = "Second";
+            fake.ThumbnailBytes = [1];
+            var held = await observer.ReadAsync(forceRefresh: true);
+            Assert.Equal("Second", held.Title);
+            Assert.Equal(art.CoverPath, held.CoverPath);
+            clock.ElapseWithoutTimer(1000);
+            var fallback = await observer.ReadAsync(forceRefresh: true);
+            Assert.Equal(icon, fallback.CoverPath);
+
+            File.Delete(icon);
+            var restored = await observer.ReadAsync(forceRefresh: true);
+            Assert.Equal(icon, restored.CoverPath);
+            Assert.True(restored.CoverRevision > fallback.CoverRevision);
+            Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(icon));
+
+            fake.ThumbnailBytes = null;
+            fake.Title = "Without artwork";
+            Assert.Empty((await observer.ReadAsync(forceRefresh: true)).CoverPath);
+        }
+        finally
+        {
+            observer.Dispose();
+            await fake.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task CustomWidgetObserver_ProjectsProgressAndRecoversSilentPausedCoverAfterShortProbes()
+    {
+        var dir = Directory.CreateTempSubdirectory("deskbox-music-");
+        var clock = new ObserverClock();
+        var fake = new FakeMusicSessionController { ThumbnailBytes = [1], PlaybackState = MusicPlaybackState.Playing };
+        fake.UtcNow = clock.GetUtcNow;
+        var observer = new CustomWidgetMusicObserver(fake, () => dir.FullName, null, clock);
+        try
+        {
+            var first = await observer.ReadAsync();
+            for (int i = 0; i < 5; i++)
+            {
+                clock.ElapseWithoutTimer(1000);
+                Assert.Equal(first.PositionSeconds + i + 1, (await observer.ReadAsync()).PositionSeconds);
+            }
+            Assert.Equal(1, fake.GetCurrentSessionInfoCallCount);
+            fake.Title = "B";
+            fake.PlaybackState = MusicPlaybackState.Paused;
+            var transition = await observer.ReadAsync(forceRefresh: true);
+            Assert.Equal(first.CoverPath, transition.CoverPath);
+            // Drive each scheduled timer without a native event or a wall-clock delay.
+            foreach (int delay in new[] { 300, 600, 1100, 2000 })
+                await clock.FireAfterAsync(delay);
+            fake.ThumbnailBytes = [2];
+            await clock.FireAfterAsync(30_000);
+            await WaitUntilAsync(() => fake.GetCurrentSessionInfoCallCount >= 7 &&
+                Directory.GetFiles(dir.FullName, "smtc-cover-*.png").Length == 2, timeoutMs: 3000);
+            await clock.WaitForScheduleAsync(30_000);
+            var recovered = await observer.ReadAsync();
+            Assert.Equal("B", recovered.Title);
+            Assert.Equal(transition.PositionSeconds, recovered.PositionSeconds);
+            Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(recovered.CoverPath));
+        }
+        finally
+        {
+            observer.Dispose();
+            await fake.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task CustomWidgetObserver_DiscardsInflightSnapshotAfterSessionChange()
+    {
+        var dir = Directory.CreateTempSubdirectory("deskbox-music-");
+        var fake = new FakeMusicSessionController { ThumbnailBytes = [1] };
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<Task<CustomWidgetMusicSnapshot>>();
+        var observer = new CustomWidgetMusicObserver(fake, () => dir.FullName,
+            source => seen.Enqueue(source.ReadAsync()));
+        try
+        {
+            await observer.ReadAsync();
+            fake.Title = "obsolete";
+            fake.ThumbnailBytes = [2];
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.DelayNextInfo = async () => { entered.SetResult(); await release.Task; };
+            var pending = observer.ReadAsync(forceRefresh: true);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            fake.SessionId = "other-player";
+            fake.Title = "current";
+            fake.ThumbnailBytes = [3];
+            fake.RaiseCurrentSessionChanged();
+            release.SetResult();
+            var snapshot = await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal("current", snapshot.Title);
+            Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(snapshot.CoverPath));
+            Assert.DoesNotContain(await Task.WhenAll(seen), snapshot => snapshot.Title == "obsolete");
+        }
+        finally
+        {
+            observer.Dispose();
+            await fake.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task MetadataDueDuringFailedInitializationObservesCooldownAndRecovers()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var clock = new ObserverClock();
+        var player = new FakeMusicSessionController();
+        var observer = new CustomWidgetMusicObserver(player, () => dir.FullName, null, clock);
+        try
+        {
+            var original = await observer.ReadAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await clock.WaitForScheduleAsync(300);
+            int failures = 0;
+            player.OnInitialize = () =>
+            {
+                Interlocked.Increment(ref failures);
+                clock.ElapseWithoutTimer(200);
+                throw new InvalidOperationException("Session unavailable");
+            };
+            player.RaiseMediaPropertiesChanged();
+            await clock.WaitForScheduleAsync(30_000);
+            for (int i = 0; i < 12; i++)
+                player.RaiseMediaPropertiesChanged();
+            Assert.Equal(original.Title,
+                (await observer.ReadAsync(forceRefresh: true).WaitAsync(TimeSpan.FromSeconds(2))).Title);
+            Assert.Equal(1, Volatile.Read(ref failures));
+
+            player.OnInitialize = null;
+            player.Title = "Recovered";
+            await clock.FireAfterAsync(30_000);
+            await clock.WaitForScheduleAsync(300);
+            Assert.Equal("Recovered", (await observer.ReadAsync()).Title);
+        }
+        finally
+        {
+            observer.Dispose();
+            await player.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            dir.Delete(true);
+        }
+    }
+
+    // One-shot timer controlled by the test; Change publishes the absolute deadline.
+    private sealed class ObserverClock : TimeProvider, ITimer
+    {
+        private long _now;
+        private long _due = -1;
+        private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+        private TimerCallback? _callback;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Interlocked.Read(ref _now);
+        public override DateTimeOffset GetUtcNow() => _start.AddMilliseconds(GetTimestamp());
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _callback = callback;
+            return this;
+        }
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Exchange(ref _due, GetTimestamp() + (long)dueTime.TotalMilliseconds);
+            return true;
+        }
+        public void ElapseWithoutTimer(int ms) => Interlocked.Add(ref _now, ms);
+        public Task WaitForScheduleAsync(int delay) =>
+            WaitUntilAsync(() => Interlocked.Read(ref _due) == GetTimestamp() + delay, timeoutMs: 3000);
+        public async Task FireAfterAsync(int ms)
+        {
+            await WaitForScheduleAsync(ms);
+            Interlocked.Exchange(ref _due, -1);
+            ElapseWithoutTimer(ms);
+            _callback!(null);
+        }
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task CoverCachePrunesOnlyItsOwnPublishedArtwork()
+    {
+        var directory = Directory.CreateTempSubdirectory("deskbox-cover-prune-");
+        try
+        {
+            string userFile = Path.Combine(directory.FullName, "smtc-cover-my-picture.png");
+            await File.WriteAllTextAsync(userFile, "keep");
+            var oldTime = DateTime.UtcNow.AddDays(-2);
+            File.SetLastWriteTimeUtc(userFile, oldTime.AddDays(-1));
+            for (int i = 0; i < 32; i++)
+            {
+                string cached = Path.Combine(directory.FullName, $"smtc-cover-{i:x16}.jpg");
+                await File.WriteAllTextAsync(cached, "old");
+                File.SetLastWriteTimeUtc(cached, oldTime.AddMinutes(i));
+            }
+
+            var cache = new CustomWidgetMusicCoverCache(() => directory.FullName);
+            var player = new FakeMusicSessionController { ThumbnailBytes = [19, 20] };
+            var info = await player.GetCurrentSessionInfoAsync();
+            string fresh = await cache.ResolveAsync(info!);
+            Assert.Equal(new byte[] { 19, 20 }, await File.ReadAllBytesAsync(fresh));
+            Assert.False(File.Exists(Path.Combine(directory.FullName, "smtc-cover-0000000000000000.jpg")));
+            Assert.Equal("keep", await File.ReadAllTextAsync(userFile));
+            Assert.Equal(33, directory.GetFiles().Length);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task CustomWidgetCover_ChangesPathWhenLateBytesArriveAndReusesAlbumArtwork()
+    {
+        var directory = Directory.CreateTempSubdirectory("deskbox-smtc-");
+        try
+        {
+            var cache = new CustomWidgetMusicCoverCache(() => directory.FullName);
+            var player = new FakeMusicSessionController { ThumbnailBytes = [1], Title = "A" };
+            async Task<string> ReadAsync()
+            {
+                var info = await player.GetCurrentSessionInfoAsync(knownCoverFingerprint: cache.KnownFingerprint);
+                return await cache.ResolveAsync(info!);
+            }
+            string first = await ReadAsync();
+            player.Title = "B";
+            Assert.Equal(first, await ReadAsync());
+            player.ThumbnailBytes = [2];
+            string second = await ReadAsync();
+            Assert.NotEqual(first, second);
+            Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(second));
+            player.Title = "C";
+            Assert.Equal(second, await ReadAsync());
+            player.ThumbnailBytes = [1];
+            Assert.Equal(first, await ReadAsync());
+            File.Delete(first);
+            Assert.Equal(first, await ReadAsync());
+            Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(first));
+            player.Title = string.Empty;
+            player.Artist = string.Empty;
+            player.ThumbnailBytes = new byte[4 * 1024 * 1024];
+            string large = await ReadAsync();
+            Assert.Equal(4 * 1024 * 1024, new FileInfo(large).Length);
+            player.ThumbnailBytes = new byte[8 * 1024 * 1024 + 1];
+            Assert.Equal(string.Empty, await ReadAsync());
+            player.ThumbnailBytes = null;
+            Assert.Equal(string.Empty, await ReadAsync());
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task TogglePlayPauseAsync_UpdatesImmediatelyAndHoldsThroughDelayedSmtcTransition()
     {
         var fakeService = new FakeMusicSessionController
@@ -899,6 +1249,9 @@ public sealed class MusicPlaybackSyncRegressionTests
 
     private sealed class FakeMusicSessionController : IMusicSessionController
     {
+        public Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
+        public Func<Task>? DelayNextInfo { get; set; }
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string SessionId { get; set; } = MusicSessionService.CreateSessionId("cloudmusic.exe", 0);
         public string SourceApp { get; set; } = "cloudmusic.exe";
         public string Title { get; set; } = "Test Song";
@@ -927,7 +1280,8 @@ public sealed class MusicPlaybackSyncRegressionTests
         public event EventHandler? TimelinePropertiesChanged;
         public event EventHandler? ConnectionStateChanged;
 
-        public Task InitializeAsync() => Task.CompletedTask;
+        public Func<Task>? OnInitialize { get; set; }
+        public Task InitializeAsync() => OnInitialize?.Invoke() ?? Task.CompletedTask;
 
         public Task<bool> RetryConnectionAsync()
         {
@@ -954,7 +1308,7 @@ public sealed class MusicPlaybackSyncRegressionTests
                 ? MusicWidgetViewModel.ComputeThumbnailFingerprint(ThumbnailBytes)
                 : 0;
             bool unchanged = fp != 0 && knownCoverFingerprint != 0 && fp == knownCoverFingerprint;
-            return Task.FromResult<MusicSessionInfo?>(new MusicSessionInfo(
+            var info = new MusicSessionInfo(
                 SessionId,
                 SourceApp,
                 "网易云音乐",
@@ -964,7 +1318,7 @@ public sealed class MusicPlaybackSyncRegressionTests
                 PlaybackState,
                 Position,
                 Duration,
-                DateTimeOffset.UtcNow,
+                UtcNow(),
                 PlaybackRate: 1.0,
                 CanPlay,
                 CanPause,
@@ -977,7 +1331,16 @@ public sealed class MusicPlaybackSyncRegressionTests
                 ThumbnailBytes: unchanged ? null : ThumbnailBytes,
                 ThumbnailFingerprint: fp,
                 ThumbnailUnchanged: unchanged,
-                ThumbnailContentType: ThumbnailBytes is { Length: > 0 } ? "image/png" : null));
+                ThumbnailContentType: ThumbnailBytes is { Length: > 0 } ? "image/png" : null);
+            var delay = DelayNextInfo;
+            DelayNextInfo = null;
+            return delay is null ? Task.FromResult<MusicSessionInfo?>(info) : WaitForInfoAsync(delay, info);
+        }
+
+        private static async Task<MusicSessionInfo?> WaitForInfoAsync(Func<Task> delay, MusicSessionInfo info)
+        {
+            await delay();
+            return info;
         }
 
         public Task<MusicThumbnailSnapshot?> GetCurrentThumbnailAsync(
@@ -1006,7 +1369,7 @@ public sealed class MusicPlaybackSyncRegressionTests
                 Duration,
                 DateTimeOffset.UtcNow,
                 PlaybackRate: 1.0,
-                PlaybackState));
+                PlaybackState) { SessionId = SessionId });
         }
 
         public Task<MusicPlaybackSnapshot?> GetCurrentPlaybackAsync(string? preferredSessionId = null) =>
@@ -1020,7 +1383,7 @@ public sealed class MusicPlaybackSyncRegressionTests
                 CanSeek: true,
                 CanChangeShuffle: true,
                 CanChangeRepeat: true,
-                MusicPlaybackMode.Normal));
+                MusicPlaybackMode.Normal) { SessionId = SessionId });
 
         public Task<bool> TrySetPreferredSessionAsync(string sessionId) => Task.FromResult(true);
 
@@ -1080,8 +1443,6 @@ public sealed class MusicPlaybackSyncRegressionTests
 
         public void RaiseConnectionStateChanged() => ConnectionStateChanged?.Invoke(this, EventArgs.Empty);
 
-        public void Dispose()
-        {
-        }
+        public void Dispose() => Disposed.TrySetResult();
     }
 }

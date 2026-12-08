@@ -1351,6 +1351,18 @@ public static partial class CustomWidgetScriptEngine
             writer.WriteString("networkConnected", netConnected);
             writer.WriteString("networkType", dev.ResolveToken("wifiStatus", locale));
             writer.WriteString("keepAwake", dev.ResolveToken("keepAwake", locale));
+            writer.WriteString("mediaPlaying", dev.ResolveToken("mediaPlaying", locale));
+            writer.WriteString("mediaStatus", dev.ResolveToken("mediaStatus", locale));
+            writer.WriteString("mediaToggleIcon", dev.ResolveToken("mediaToggleIcon", locale));
+            writer.WriteString("mediaTitle", dev.ResolveToken("mediaTitle", locale));
+            writer.WriteString("mediaArtist", dev.ResolveToken("mediaArtist", locale));
+            writer.WriteString("mediaSummary", dev.ResolveToken("mediaSummary", locale));
+            writer.WriteString("mediaCover", dev.ResolveToken("mediaCover", locale));
+            writer.WriteString("mediaCoverPath", dev.ResolveToken("mediaCoverPath", locale));
+            writer.WriteString("darkTheme", dev.ResolveToken("darkTheme", locale));
+            writer.WriteString("themeStatus", dev.ResolveToken("themeStatus", locale));
+            writer.WriteString("recycleBinCount", dev.ResolveToken("recycleBinCount", locale));
+            writer.WriteString("recycleBinStatus", dev.ResolveToken("recycleBinStatus", locale));
             writer.WriteString("batteryPercent", sys.ResolveToken("battery.percent", input.Settings, locale));
             writer.WriteString("isCharging", sys.BatteryOnAc ? "true" : "false");
             writer.WriteEndObject();

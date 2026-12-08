@@ -20,17 +20,23 @@ public sealed partial class MusicWidgetViewModel
 
     private async Task ApplyInfoAsync(MusicSessionInfo? info)
     {
-        if (ShouldDeferEmptyInfo(info))
+        bool hasNativeTimeline = info is not null && (info.Duration > TimeSpan.Zero || info.Position > TimeSpan.Zero);
+        bool emptyMedia = info is not null && string.IsNullOrWhiteSpace(info.Title) &&
+            string.IsNullOrWhiteSpace(info.Artist) && !hasNativeTimeline;
+        if (!emptyMedia && ShouldDeferEmptyInfo(info))
         {
             ScheduleTransientEmptyInfoRetry();
             return;
         }
 
         ResetTransientEmptyInfoRetry();
+        TimeSpan previousPosition = Position;
+        bool wasPlayable = HasPlayableMedia;
         if (info is null)
         {
             ClearPendingPlayPauseIntent();
             _hasCurrentMediaInfo = false;
+            if (wasPlayable) OnPropertyChanged(nameof(HasPlayableMedia));
             Title = string.Empty;
             Artist = string.Empty;
             Album = string.Empty;
@@ -76,12 +82,13 @@ public sealed partial class MusicWidgetViewModel
             IsLyricsViewOpen = false;
             ClearSourceAppIcon();
             ClearLyricsState();
+            RecordMusicSample("no-session", null, MusicPlaybackState.Unknown, null, null, null, previousPosition);
             RaiseDisplayPropertiesChanged();
             return;
         }
 
         bool preserveMetadataOnTransientBlankRead =
-            _hasCurrentMediaInfo &&
+            !emptyMedia && _hasCurrentMediaInfo &&
             string.Equals(_placeholderCoverSessionId, info.SessionId, StringComparison.Ordinal) &&
             string.IsNullOrWhiteSpace(info.Title) &&
             string.IsNullOrWhiteSpace(info.Artist) &&
@@ -140,6 +147,9 @@ public sealed partial class MusicWidgetViewModel
         PlaybackState = effectivePlaybackState;
         Duration = effectiveDur;
         Position = ShouldExposeTimelinePosition() ? extrapolatedPos : TimeSpan.Zero;
+        if (wasPlayable != HasPlayableMedia) OnPropertyChanged(nameof(HasPlayableMedia));
+        RecordMusicSample("full", info.SessionId, info.PlaybackState, info.Position, info.Duration,
+            info.PositionUpdatedUtc, previousPosition);
         if (_pendingCommandTargetState is { } pendingTarget &&
             !info.CanPlay &&
             !info.CanPause)

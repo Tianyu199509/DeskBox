@@ -153,20 +153,61 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
         get => _currentImage;
         private set
         {
+            string oldPhotoInfoText = PhotoInfoText;
+            bool oldHasPhotoInfo = HasPhotoInfo;
+            bool oldHasCurrentImageContextAction = HasCurrentImageContextAction;
+            bool oldIsCurrentImageOnline = IsCurrentImageOnline;
+            bool oldHasCurrentImage = HasCurrentImage;
+            bool oldHasVisibleCurrentImage = HasVisibleCurrentImage;
+            bool oldShowPhotoControls = ShowPhotoControls;
+            bool oldShowNonCalendarImageReadability = ShowNonCalendarImageReadability;
+            bool oldShowCalendarImageReadability = ShowCalendarImageReadability;
+            bool oldShowExpandedCalendarImageReadability = ShowExpandedCalendarImageReadability;
+
             if (SetProperty(ref _currentImage, value))
             {
                 CancelCompactAnalysis();
                 OnPropertyChanged(nameof(CurrentImagePath));
-                OnPropertyChanged(nameof(PhotoInfoText));
-                OnPropertyChanged(nameof(HasPhotoInfo));
-                OnPropertyChanged(nameof(HasCurrentImageContextAction));
-                OnPropertyChanged(nameof(IsCurrentImageOnline));
-                OnPropertyChanged(nameof(HasCurrentImage));
-                OnPropertyChanged(nameof(HasVisibleCurrentImage));
-                OnPropertyChanged(nameof(ShowPhotoControls));
-                OnPropertyChanged(nameof(ShowNonCalendarImageReadability));
-                OnPropertyChanged(nameof(ShowCalendarImageReadability));
-                OnPropertyChanged(nameof(ShowExpandedCalendarImageReadability));
+                if (!string.Equals(oldPhotoInfoText, PhotoInfoText, StringComparison.Ordinal))
+                {
+                    OnPropertyChanged(nameof(PhotoInfoText));
+                }
+                if (oldHasPhotoInfo != HasPhotoInfo)
+                {
+                    OnPropertyChanged(nameof(HasPhotoInfo));
+                }
+                if (oldHasCurrentImageContextAction != HasCurrentImageContextAction)
+                {
+                    OnPropertyChanged(nameof(HasCurrentImageContextAction));
+                }
+                if (oldIsCurrentImageOnline != IsCurrentImageOnline)
+                {
+                    OnPropertyChanged(nameof(IsCurrentImageOnline));
+                }
+                if (oldHasCurrentImage != HasCurrentImage)
+                {
+                    OnPropertyChanged(nameof(HasCurrentImage));
+                }
+                if (oldHasVisibleCurrentImage != HasVisibleCurrentImage)
+                {
+                    OnPropertyChanged(nameof(HasVisibleCurrentImage));
+                }
+                if (oldShowPhotoControls != ShowPhotoControls)
+                {
+                    OnPropertyChanged(nameof(ShowPhotoControls));
+                }
+                if (oldShowNonCalendarImageReadability != ShowNonCalendarImageReadability)
+                {
+                    OnPropertyChanged(nameof(ShowNonCalendarImageReadability));
+                }
+                if (oldShowCalendarImageReadability != ShowCalendarImageReadability)
+                {
+                    OnPropertyChanged(nameof(ShowCalendarImageReadability));
+                }
+                if (oldShowExpandedCalendarImageReadability != ShowExpandedCalendarImageReadability)
+                {
+                    OnPropertyChanged(nameof(ShowExpandedCalendarImageReadability));
+                }
             }
         }
     }
@@ -291,6 +332,34 @@ public sealed partial class GlanceWidgetViewModel : ObservableObject, IDisposabl
     public GlanceTextColorMode TextColorMode => _settings.TextColorMode;
     public int AppearanceRevision => _appearanceRevision;
     public int CompactForegroundRevision => _compactForegroundRevision;
+
+    internal void NotifyCompactBackgroundReady()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        void Notify()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _compactForegroundRevision++;
+            OnPropertyChanged(nameof(CompactForegroundRevision));
+        }
+
+        if (_dispatcherQueue.HasThreadAccess)
+        {
+            Notify();
+        }
+        else
+        {
+            _dispatcherQueue.TryEnqueue(Notify);
+        }
+    }
     internal bool HasExplicitWidgetForeground =>
         WidgetForegroundSettings.HasExplicitNonDefaultForeground(Config, _settingsService?.Settings);
 

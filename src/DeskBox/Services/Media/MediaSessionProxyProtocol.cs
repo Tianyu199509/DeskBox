@@ -57,6 +57,7 @@ internal sealed class MediaSessionInfoDto
     public bool CanChangeShuffle { get; set; }
     public bool CanChangeRepeat { get; set; }
     public string PlaybackMode { get; set; } = "normal";
+    public bool ThumbnailReadFailed { get; set; }
     public bool HasThumbnail { get; set; }
     public string? ThumbnailFingerprint { get; set; }
     public bool ThumbnailUnchanged { get; set; }
@@ -74,6 +75,7 @@ internal sealed class MediaSessionThumbnailDto
 
 internal sealed class MediaSessionTimelineDto
 {
+    public string? SessionId { get; set; }
     public long PositionTicks { get; set; }
     public long DurationTicks { get; set; }
     public long PositionUpdatedFileTimeTicks { get; set; }
@@ -83,6 +85,7 @@ internal sealed class MediaSessionTimelineDto
 
 internal sealed class MediaSessionPlaybackDto
 {
+    public string? SessionId { get; set; }
     public string PlaybackState { get; set; } = "unknown";
     public double PlaybackRate { get; set; } = 1.0;
     public bool CanPlay { get; set; }

@@ -35,6 +35,16 @@ public sealed class MusicSpectrumFftTests
         Assert.False(fft.IsUsingProceduralFallback);
     }
 
+    [Theory]
+    [InlineData(null, 8000, false)]
+    [InlineData(1000L, 3499L, false)]
+    [InlineData(1000L, 3500L, true)]
+    [InlineData(1000L, 9000L, true)]
+    public void CaptureParksOnlyAfterContinuousMatchedSilence(long? silentSince, long now, bool expected)
+    {
+        Assert.Equal(expected, MusicSpectrumService.ShouldParkCapture(silentSince, now));
+    }
+
     [Fact]
     public void ComputeBands_SustainedSilenceWhilePlaying_SmoothlyTransitionsToProceduralFallbackAndRecovers()
     {

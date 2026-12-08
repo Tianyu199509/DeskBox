@@ -622,6 +622,9 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
     private IDisposable? _recycleBinSubscription;
     private CustomWidgetDeviceStateSnapshot _deviceStateSnapshot = CustomWidgetDeviceStateSnapshot.Empty;
     private int _deviceRefreshInFlight;
+    private int _pendingFields;
+    private int _subscriptionGeneration;
+    private IDisposable? _mediaSubscription;
     private CustomWidgetManifest? _cachedFieldsManifest;
     private CustomWidgetCompiledScript? _cachedFieldsScript;
     private bool _cachedFieldsCollapsed;
@@ -642,6 +645,9 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
 
     public void Stop()
     {
+        Interlocked.Increment(ref _subscriptionGeneration);
+        _mediaSubscription?.Dispose();
+        _mediaSubscription = null;
         _recycleBinSubscription?.Dispose();
         _recycleBinSubscription = null;
         if (_deviceStateTimer is not null)
@@ -670,14 +676,7 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
 
         if (!shouldRun)
         {
-            _recycleBinSubscription?.Dispose();
-            _recycleBinSubscription = null;
-            if (_deviceStateTimer is not null)
-            {
-                _deviceStateTimer.Stop();
-                _deviceStateTimer.Tick -= OnDeviceStateTimerTick;
-                _deviceStateTimer = null;
-            }
+            Stop();
             if (!_vm.IsPermissionAllowed(CustomWidgetPermissionKind.SystemAndClipboard) &&
                 !ReferenceEquals(_deviceStateSnapshot, CustomWidgetDeviceStateSnapshot.Empty))
             {
@@ -689,6 +688,27 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
         }
 
         DeviceStateQueryFields requiredFields = GetRequiredDeviceFields();
+        if ((requiredFields & DeviceStateQueryFields.Media) != 0)
+        {
+            _mediaSubscription ??= _vm.SystemControlServiceInternal.MusicSource.Subscribe((_, _) =>
+            {
+                void RefreshMedia()
+                {
+                    if (_mediaSubscription is not null)
+                        _ = RefreshDeviceStateNowAsync(DeviceStateQueryFields.Media);
+                }
+                if (_vm.DispatcherQueueInternal is { HasThreadAccess: false } dispatcher)
+                    dispatcher.TryEnqueue(RefreshMedia);
+                else
+                    RefreshMedia();
+            });
+        }
+        else if (_mediaSubscription is not null)
+        {
+            Interlocked.Increment(ref _subscriptionGeneration);
+            _mediaSubscription.Dispose();
+            _mediaSubscription = null;
+        }
         if ((requiredFields & DeviceStateQueryFields.RecycleBin) != 0 && _vm.DispatcherQueueInternal is not null)
         {
             _recycleBinSubscription ??= CustomWidgetRecycleBinService.Shared.Subscribe(
@@ -744,13 +764,14 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
         }
     }
 
-    internal async Task RefreshDeviceStateNowAsync()
+    internal async Task RefreshDeviceStateNowAsync(DeviceStateQueryFields fields = DeviceStateQueryFields.All)
     {
         if (_vm.IsDisposedInternal || !ManifestUsesDeviceState() || !_vm.IsPermissionAllowed(CustomWidgetPermissionKind.SystemAndClipboard))
         {
             return;
         }
 
+        Interlocked.Or(ref _pendingFields, (int)fields);
         if (Interlocked.CompareExchange(ref _deviceRefreshInFlight, 1, 0) != 0)
         {
             return;
@@ -758,7 +779,8 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
 
         try
         {
-            DeviceStateQueryFields requiredFields = GetRequiredDeviceFields();
+            int generation = Volatile.Read(ref _subscriptionGeneration);
+            DeviceStateQueryFields requiredFields = GetRequiredDeviceFields() & (DeviceStateQueryFields)Interlocked.Exchange(ref _pendingFields, 0);
             CustomWidgetDeviceStateSnapshot snap = await _vm.SystemControlServiceInternal.RefreshSnapshotAsync(requiredFields);
             if (_vm.IsDisposedInternal)
             {
@@ -767,7 +789,8 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
 
             void ApplyDeviceOnUi()
             {
-                if (_vm.IsDisposedInternal || Equals(_deviceStateSnapshot, snap))
+                if (_vm.IsDisposedInternal || !_vm.IsWindowVisibleInternal || generation != Volatile.Read(ref _subscriptionGeneration) ||
+                    !_vm.IsPermissionAllowed(CustomWidgetPermissionKind.SystemAndClipboard) || Equals(_deviceStateSnapshot, snap))
                 {
                     return;
                 }
@@ -797,6 +820,8 @@ internal sealed class DeviceStateCapabilityProvider : ICustomWidgetCapabilityPro
         finally
         {
             Interlocked.Exchange(ref _deviceRefreshInFlight, 0);
+            if (Volatile.Read(ref _pendingFields) != 0 && _vm.IsWindowVisibleInternal)
+                _ = RefreshDeviceStateNowAsync(DeviceStateQueryFields.None);
         }
     }
 

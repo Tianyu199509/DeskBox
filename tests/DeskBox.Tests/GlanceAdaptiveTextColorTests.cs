@@ -512,6 +512,33 @@ public sealed class GlanceAdaptiveTextColorTests
         Assert.Equal(GlanceTextPolarity.DarkText, lightHost.Polarity);
     }
 
+    [Theory]
+    [InlineData("FollowTheme", "FollowTheme", false)]
+    [InlineData("Dark", "FollowTheme", false)]
+    [InlineData("Custom", null, true)]
+    [InlineData("FollowTheme", "Light", true)]
+    [InlineData("FollowTheme", "Dark", true)]
+    [InlineData("FollowTheme", "Custom", true)]
+    public void AdaptiveMode_UsesEffectiveForegroundRatherThanPresenceOfSavedKey(
+        string globalMode, string? widgetMode, bool fixedColor)
+    {
+        var config = new WidgetConfig { Id = "photo", WidgetKind = WidgetKind.Glance };
+        var settings = new AppSettings { WidgetForegroundMode = globalMode };
+        WidgetForegroundSettings.SetModeOverride(config, widgetMode);
+        bool hasFixedColor = WidgetForegroundSettings.HasExplicitNonDefaultForeground(config, settings);
+        Assert.Equal(fixedColor, hasFixedColor);
+        foreach (byte level in new byte[] { 16, 225 })
+        {
+            var result = GlanceAdaptiveTextColorPolicy.ResolveAppearance(GlanceTextColorMode.Adaptive,
+                false, true, false, true, CreateUniformAnalysis(level, level), GlanceStyle.PhotoClock,
+                GlancePhotoClockAlignment.Center, false, 253, 196, GlanceImageFitMode.Fill,
+                GlanceImageFocus.Center, 1, null, hasFixedColor);
+            Assert.Equal(!fixedColor, result.UseOverride);
+            if (!fixedColor)
+                Assert.Equal(level == 16 ? GlanceTextPolarity.LightText : GlanceTextPolarity.DarkText, result.Polarity);
+        }
+    }
+
     [Fact]
     public void ResolveAppearance_RespectsExplicitNonDefaultWidgetForeground_WhenAdaptive()
     {
