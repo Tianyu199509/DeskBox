@@ -158,6 +158,13 @@ public static partial class AiContextBudgetResolver
             MaxBaseLocaleChars: maxBaseLocaleChars);
     }
 
+    internal static bool NeedsProactiveCompaction(AiContextBudget budget, int estimatedChars)
+    {
+        // Keep room for the next validated edit and uncertainty in character-based estimates.
+        long inputEstimate = (estimatedChars + 2L) / 3 + 1200;
+        return inputEstimate + budget.MaxStudioOutputTokens + 512 > budget.EffectiveContextTokens * 0.85;
+    }
+
     public static int ResolveEffectiveContextTokens(
         ResolvedAiInvocation resolved,
         int? runtimeOrDiscoveredContextTokens = null)

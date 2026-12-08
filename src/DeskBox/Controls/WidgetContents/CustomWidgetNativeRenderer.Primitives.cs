@@ -2749,6 +2749,10 @@ public sealed partial class CustomWidgetNativeRenderer
         return container;
     }
 
+    private Dictionary<string, string>? _previewTabs;
+    internal string PreviewTabSelection => _previewTabs is null ? string.Empty :
+        string.Join("/", _previewTabs.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => t.Key + "=" + t.Value));
+
     private FrameworkElement BuildTabs(
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx,
@@ -2786,6 +2790,12 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         }
 
+        void TrackPreviewTab()
+        {
+            if (_viewModel.IsPreviewOnlyInternal)
+                (_previewTabs ??= new(StringComparer.Ordinal))[spec.Id ?? spec.NodePath] = tabKeys[activeIndex];
+        }
+        TrackPreviewTab();
         var tabBarGrid = new Grid { ColumnSpacing = 2 };
         var tabButtons = new List<Button>(spec.Children.Count);
         var tabLabelBlocks = new List<(string RawLabel, TextBlock Tb)>(spec.Children.Count);
@@ -2885,6 +2895,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     return;
                 }
                 activeIndex = capturedIdx;
+                TrackPreviewTab();
                 for (int j = 0; j < panes.Count; j++)
                 {
                     panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
@@ -2950,6 +2961,7 @@ public sealed partial class CustomWidgetNativeRenderer
             if (nextIdx >= 0 && nextIdx != activeIndex)
             {
                 activeIndex = nextIdx;
+                TrackPreviewTab();
                 for (int j = 0; j < panes.Count; j++)
                 {
                     panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
@@ -3104,7 +3116,6 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetEvaluationContext ctx)
     {
         string rawCol = (spec.Collection ?? spec.Items ?? string.Empty).Trim();
-        int maxRows = spec.MaxLines > 0 ? Math.Clamp(spec.MaxLines, 1, 30) : 8;
         string titleField = string.IsNullOrWhiteSpace(spec.TitleField) ? "title" : spec.TitleField!;
         string valueField = string.IsNullOrWhiteSpace(spec.ValueField) ? "value" : spec.ValueField!;
         string? subtitleField = spec.SubtitleField;
@@ -3132,6 +3143,7 @@ public sealed partial class CustomWidgetNativeRenderer
         string? lastSignature = null;
         void PopulateBarRows(CustomWidgetEvaluationContext evalCtx)
         {
+            int maxRows = CustomWidgetBarList.ResolveLimit(spec, evalCtx);
             List<CustomWidgetRecord> activeRecords;
             if (TryResolveComputedRecords(rawCol, evalCtx, out IReadOnlyList<CustomWidgetRecord> computedRecords))
             {

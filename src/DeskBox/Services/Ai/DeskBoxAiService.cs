@@ -321,8 +321,8 @@ public sealed class DeskBoxAiService
         "Respond ONLY with a single valid JSON object (or JSON array when explicitly requested). " +
         "Never include markdown explanations, code commentary, or surrounding prose.";
 
-    private static readonly Lazy<HttpClient> LazySharedHttpClient = new(
-        static () => new HttpClient(new SameOriginAuthSafeRedirectHandler(new SocketsHttpHandler
+    private static readonly Lazy<HttpClient> LazySharedHttpClient = new(CreateTransport);
+    internal static HttpClient CreateTransport() => new HttpClient(new SameOriginAuthSafeRedirectHandler(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(10),
@@ -338,8 +338,7 @@ public sealed class DeskBoxAiService
             // Streaming requests wait until the upstream gateway/model finishes, errors out,
             // TCP keep-alive detects a dead connection, or the user cancels.
             Timeout = Timeout.InfiniteTimeSpan
-        },
-        System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+        };
 
     private readonly CustomWidgetAiCredentialStore _credentialStore;
     private readonly CustomWidgetStudioPreferencesStore _preferencesStore;
@@ -361,7 +360,9 @@ public sealed class DeskBoxAiService
     private long _totalCompletionTokens;
     private long _lastCallLatencyMs;
 
-    public static DeskBoxAiService Shared { get; } = new();
+    private static readonly Lazy<DeskBoxAiService> SharedInstance = new(() => new());
+    public static DeskBoxAiService Shared => SharedInstance.Value;
+    internal static bool IsSharedCreated => SharedInstance.IsValueCreated;
 
     public DeskBoxAiService(
         CustomWidgetAiCredentialStore? credentialStore = null,
@@ -395,7 +396,11 @@ public sealed class DeskBoxAiService
 
     internal CustomWidgetAiCredentialStore CredentialStore => _credentialStore;
 
-    internal HttpClient HttpClient => _httpClientOverride ?? LazySharedHttpClient.Value;
+    private Lazy<HttpClient>? WidgetTransport { get; init; }
+    internal static DeskBoxAiService CreateWidgetRuntimeService(
+        CustomWidgetAiCredentialStore credentials, CustomWidgetStudioPreferencesStore preferences, Lazy<HttpClient> transport) =>
+        new(credentials, preferences) { WidgetTransport = transport };
+    internal HttpClient HttpClient => _httpClientOverride ?? (WidgetTransport ?? LazySharedHttpClient).Value;
 
     public AiCallTelemetrySnapshot GetTelemetrySnapshot()
     {

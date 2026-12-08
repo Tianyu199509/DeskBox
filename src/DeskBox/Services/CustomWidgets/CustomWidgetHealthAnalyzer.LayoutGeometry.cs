@@ -334,7 +334,14 @@ public static partial class CustomWidgetHealthAnalyzer
                 return node.MaxHeight.Value + padT + padB + marginV;
             }
 
-            int rows = Math.Clamp(node.MaxItems > 0 ? node.MaxItems : 4, 1, 8);
+            CustomWidgetEvaluationContext? defaults = null;
+            if (node.BarListRowLimitBinding is not null && manifest is not null)
+            {
+                var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var setting in manifest.Settings) settings[setting.Key] = setting.DefaultValue ?? string.Empty;
+                defaults = new CustomWidgetEvaluationContext { State = manifest.State, Settings = settings };
+            }
+            int rows = CustomWidgetBarList.ResolveLimit(node, defaults);
             double barRowsH = (rows * 36.0) + (Math.Max(0, rows - 1) * 6.0);
             return barRowsH + padT + padB + marginV;
         }

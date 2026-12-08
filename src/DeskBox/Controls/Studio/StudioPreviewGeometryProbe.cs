@@ -321,13 +321,20 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         _timer.Start();
     }
 
-    private void RunProbe()
+    internal bool MeasureCurrent(CustomWidgetContent content)
+    {
+        if (!ReferenceEquals(content, _content) || !content.HasCurrentPreviewLayout) return false;
+        _timer?.Stop();
+        return RunProbe();
+    }
+
+    private bool RunProbe()
     {
         if (_isDisposed ||
             _content is not { IsLoaded: true, Visibility: Visibility.Visible } content ||
-            content.XamlRoot is null)
+            content.XamlRoot is null || content.ActualHeight <= 0 || content.ActualWidth <= 0)
         {
-            return;
+            return false;
         }
 
         IReadOnlyList<CustomWidgetHealthIssue> issues;
@@ -342,7 +349,7 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         {
             // The probe is advisory telemetry: a failed walk must never disturb the Studio preview.
             System.Diagnostics.Debug.WriteLine($"[StudioPreviewGeometryProbe] probe failed: {ex.Message}");
-            return;
+            return false;
         }
 
         string signature = string.Join('\n', issues.Select(static i => $"{i.Code}|{i.Message}"));
@@ -355,6 +362,7 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         {
             _onFindingsChanged();
         }
+        return true;
     }
 
     private static List<StudioProbeTextBox> CollectTextBoxes(

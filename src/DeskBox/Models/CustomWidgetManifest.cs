@@ -368,6 +368,7 @@ public sealed record CustomWidgetNodeSpec
     public string? IsOpen { get; init; }
     public double? MinItemWidth { get; init; }
     public int MaxItems { get; init; }
+    public string? BarListRowLimitBinding { get; init; }
     public bool ShowPager { get; init; } = true;
     public IReadOnlyList<CustomWidgetMenuItemSpec> MenuItems { get; init; } = [];
     public IReadOnlyList<CustomWidgetMenuItemSpec> ContextMenu { get; init; } = [];

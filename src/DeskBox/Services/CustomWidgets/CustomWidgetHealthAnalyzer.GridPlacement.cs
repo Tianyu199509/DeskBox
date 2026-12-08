@@ -271,7 +271,11 @@ public static partial class CustomWidgetHealthAnalyzer
                     : $"At {label} size {size.Width}×{size.Height} the content is estimated to overflow vertically by ~{overflowPx}px (tallest contributor {node}).",
                 SuggestedPrompt: isZh
                     ? $"请让布局在 {size.Width}×{size.Height} 下也能完整显示：使用 star(*) 行或 Scroll/List 吸收剩余空间、压缩间距或折叠次要内容，不要只调大 defaultSize/minSize。"
-                    : $"Make the layout fit at {size.Width}×{size.Height} too: let star (*) rows or a Scroll/List absorb remaining space, tighten spacing or collapse secondary content instead of just enlarging defaultSize/minSize.");
+                    : $"Make the layout fit at {size.Width}×{size.Height} too: let star (*) rows or a Scroll/List absorb remaining space, tighten spacing or collapse secondary content instead of just enlarging defaultSize/minSize.",
+                Path: node)
+            {
+                Overflow = new(label, size.Width, size.Height, overflowPx, false)
+            };
         }
 
         return null;

@@ -95,7 +95,7 @@ public sealed partial class MarkdownDocumentView : UserControl
     {
     }
 
-    internal MarkdownDocumentView(MarkdownDocumentService markdownService)
+    internal MarkdownDocumentView(MarkdownDocumentService markdownService, bool enableWidgetShadow = true)
     {
         _markdownService = markdownService;
         _scrollViewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
@@ -103,8 +103,11 @@ public sealed partial class MarkdownDocumentView : UserControl
         AutomationProperties.SetAccessibilityView(
             _shadowMirror,
             AccessibilityView.Raw);
-        WidgetTextShadow.SetCast(_shadowMirror, true);
-        _contentRoot.Children.Add(_shadowMirror);
+        if (enableWidgetShadow)
+        {
+            WidgetTextShadow.SetCast(_shadowMirror, true);
+            _contentRoot.Children.Add(_shadowMirror);
+        }
         _contentRoot.Children.Add(_documentText);
         ApplyContentHost();
         _fontSizeCallbackToken = RegisterPropertyChangedCallback(
@@ -196,7 +199,7 @@ public sealed partial class MarkdownDocumentView : UserControl
             QueueShadowSnapshot();
         }
 
-        if (!_shadowSubscribed)
+        if (!_shadowSubscribed && WidgetTextShadow.GetCast(_shadowMirror))
         {
             _shadowSubscribed = true;
             WidgetTextShadow.ShadowSettingChanged += OnShadowSettingChanged;
@@ -624,7 +627,7 @@ public sealed partial class MarkdownDocumentView : UserControl
     }
 
     private bool CanRenderShadowMirror() =>
-        !_visualHandlersReleased &&
+        WidgetTextShadow.GetCast(_shadowMirror) && !_visualHandlersReleased &&
         _isLoaded &&
         _documentText.IsLoaded &&
         XamlRoot?.Content is UIElement &&

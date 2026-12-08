@@ -815,8 +815,6 @@ internal sealed class StudioComposerCardBuilder
             bool isDirectChannel = channel == StudioAiChannelKind.DirectApi;
             bool isAgentMcpChannel = channel == StudioAiChannelKind.AgentMcp;
 
-            _shell.ChannelOnboarding.ActiveAgentEntryTarget = channelSelector;
-
             if (isAgentMcpChannel)
             {
                 string mcpSetupText = _loc.T("CustomWidget.Workshop.Composer.QuickSetupMcp");

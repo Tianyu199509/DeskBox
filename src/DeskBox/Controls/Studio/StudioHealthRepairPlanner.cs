@@ -11,7 +11,11 @@ internal sealed record StudioRepairIssueItem(
     string? SuggestedPrompt,
     bool IsWarning,
     bool IsBlocking,
-    string? ElementId);
+    string? ElementId)
+{
+    internal string? Path { get; init; }
+    internal LayoutOverflowReading? Overflow { get; init; }
+}
 
 /// <summary>Issues of the same code, rendered as one expandable group on the health card.</summary>
 internal sealed record StudioRepairIssueGroup(
@@ -34,7 +38,8 @@ internal enum StudioRepairLoopDecision
     Regressed,
 
     /// <summary>The issue count decreased but the round budget is exhausted.</summary>
-    RoundLimitReached
+    RoundLimitReached,
+    Unverified
 }
 
 /// <summary>
@@ -117,7 +122,7 @@ internal static class StudioHealthRepairPlanner
                     issue.SuggestedPrompt,
                     issue.IsWarning,
                     IsBlockingCode(issue.Code),
-                    ElementId: TryExtractElementId(issue.Path)));
+                    ElementId: TryExtractElementId(issue.Path)) { Path = issue.Path, Overflow = issue.Overflow });
             }
         }
 
@@ -143,7 +148,7 @@ internal static class StudioHealthRepairPlanner
                     $"{diag.Path}: {diag.Message}",
                     IsWarning: !diag.IsError,
                     IsBlocking: diag.IsError || IsBlockingCode(code),
-                    ElementId: TryExtractElementId(diag.Path)));
+                    ElementId: TryExtractElementId(diag.Path)) { Path = diag.Path });
             }
         }
 
@@ -193,6 +198,65 @@ internal static class StudioHealthRepairPlanner
         return completedRound >= maxRounds
             ? StudioRepairLoopDecision.RoundLimitReached
             : StudioRepairLoopDecision.Continue;
+    }
+
+    internal static StudioRepairLoopDecision CompareRound(
+        int round, IReadOnlyList<StudioRepairIssueItem> before, IReadOnlyList<StudioRepairIssueItem> after,
+        bool comparable = true, bool hasLiveMeasure = true, bool lostBinding = false)
+    {
+        if (lostBinding) return StudioRepairLoopDecision.Regressed;
+        if (!comparable || (!hasLiveMeasure && before.Any(i => i.Overflow is not null)))
+            return StudioRepairLoopDecision.Unverified;
+        if (after.Count == 0) return StudioRepairLoopDecision.Resolved;
+        if (after.Count > before.Count || after.Count(i => i.IsBlocking) > before.Count(i => i.IsBlocking))
+            return StudioRepairLoopDecision.Regressed;
+
+        bool improved = false;
+        foreach (var issue in after)
+        {
+            if (issue.Overflow is not { } current) continue;
+            var previous = FindComparableReading(before, issue);
+            if (previous is null) continue;
+            int delta = previous.Pixels - current.Pixels;
+            int threshold = Math.Max(12, (int)Math.Ceiling(previous.Pixels * 0.05));
+            if (delta <= -threshold) return StudioRepairLoopDecision.Regressed;
+            improved |= delta >= threshold;
+        }
+
+        if (after.Any(a => a.IsBlocking && !before.Any(b => b.IsBlocking && b.Code == a.Code)))
+            return StudioRepairLoopDecision.Regressed;
+        if (after.Count == before.Count && improved && after.All(a => before.Any(b => SameIssue(a, b))))
+            return round < MaxRepairRounds ? StudioRepairLoopDecision.Continue : StudioRepairLoopDecision.RoundLimitReached;
+        return DecideAfterRound(round, MaxRepairRounds, before.Count, after.Count);
+    }
+
+    private static bool SameIssue(StudioRepairIssueItem a, StudioRepairIssueItem b) =>
+        a.Code == b.Code && a.Path == b.Path && a.Overflow?.SizeKind == b.Overflow?.SizeKind &&
+        a.Overflow?.Width == b.Overflow?.Width && a.Overflow?.Height == b.Overflow?.Height &&
+        a.Overflow?.Measured == b.Overflow?.Measured;
+
+    internal static LayoutOverflowReading? FindComparableReading(IReadOnlyList<StudioRepairIssueItem> before, StudioRepairIssueItem issue) =>
+        before.FirstOrDefault(b => SameIssue(b, issue))?.Overflow;
+
+    private static bool SameBinding(string a, string b)
+    {
+        static string Unwrap(string value) => value.StartsWith("${", StringComparison.Ordinal) && value.EndsWith('}')
+            ? value[2..^1].Trim() : value.Trim();
+        return Unwrap(a) == Unwrap(b);
+    }
+
+    internal static string? FindLostBarListBinding(CustomWidgetManifest? before, CustomWidgetManifest? after)
+    {
+        if (before is null || after is null) return null;
+        var remaining = after.EnumerateAllNodes().Where(n => n.BarListRowLimitBinding is not null).ToList();
+        foreach (var node in before.EnumerateAllNodes().Where(n => n.BarListRowLimitBinding is not null))
+        {
+            int match = remaining.FindIndex(n => SameBinding(n.BarListRowLimitBinding!, node.BarListRowLimitBinding!) &&
+                (n.Collection ?? n.Items) == (node.Collection ?? node.Items));
+            if (match < 0) return node.Id ?? node.NodePath;
+            remaining.RemoveAt(match);
+        }
+        return null;
     }
 
     /// <summary>

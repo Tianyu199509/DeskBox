@@ -339,6 +339,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
     private void ResetReconcilerState()
     {
+        _previewTabs?.Clear();
         _retainedPatchers.Clear();
         _retainedPatchersVersion++;
         _cachedPatchersSnapshotVersion = -1;

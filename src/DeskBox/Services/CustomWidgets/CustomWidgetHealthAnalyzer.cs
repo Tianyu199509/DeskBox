@@ -10,7 +10,12 @@ public sealed record CustomWidgetHealthIssue(
     string Message,
     string? SuggestedPrompt,
     bool IsWarning = true,
-    string? Path = null);
+    string? Path = null)
+{
+    public LayoutOverflowReading? Overflow { get; init; }
+}
+
+public sealed record LayoutOverflowReading(string SizeKind, int Width, int Height, int Pixels, bool Measured);
 
 public sealed record CustomWidgetHealthReport(
     int TargetWidth,
@@ -75,7 +80,11 @@ public static partial class CustomWidgetHealthAnalyzer
                     SuggestedPrompt: LocalizationService.FormatForCulture(
                         cultureName,
                         "CustomWidget.Health.VerticalOverflowAdviceFormat",
-                        verticalOverflow)));
+                        verticalOverflow),
+                    Path: measuredHeight > 0 ? manifest.View.NodePath : overflowNodePath)
+                {
+                    Overflow = new("defaultSize", targetW, targetH, verticalOverflow, measuredHeight > 0)
+                });
             }
             else if (staticOverflowPx <= 24 &&
                      AnalyzeAdditionalSizeOverflow(rawManifestJson, manifest, cultureName) is { } sizeOverflowIssue)

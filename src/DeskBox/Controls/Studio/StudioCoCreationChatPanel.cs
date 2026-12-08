@@ -61,6 +61,15 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private Button? _applyInPlaceButton;
     private Button? _commitButton;
     private StudioProcessTraceView.LiveProcessTraceCard? _liveProcessTrace;
+    private TextBlock? _discussionPreview;
+    internal StudioTurnIntent DirectTurnIntent { get; set; }
+    private string? DiscussionTitle => DirectTurnIntent switch
+    {
+        StudioTurnIntent.Propose => _loc.T("CustomWidget.Workshop.Stream.PreparingOptions"),
+        StudioTurnIntent.Answer => _loc.T("CustomWidget.Workshop.Stream.Answering"),
+        _ => null
+    };
+
     private string _directActiveProviderName = string.Empty;
     private string _directActiveModelName = string.Empty;
     private long _directStartTickMs;
@@ -121,7 +130,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 _shell.StageViewport.StageGeneratingStatusText.Text = _session.WaitingKind == WaitingKind.AgentMcp
                     ? _loc.T("CustomWidget.Workshop.Stage.StatusWaitingAgent")
-                    : _loc.T("CustomWidget.Workshop.Stage.StatusUpdating");
+                    : DiscussionTitle ?? _loc.T("CustomWidget.Workshop.Stage.StatusUpdating");
                 _shell.StageViewport.StageGeneratingStatusPill.Visibility = Visibility.Visible;
             }
             else
@@ -516,6 +525,13 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             _suggestionChipsPanel.Children.Add(chip);
         }
 
+        var nextStep = _session.CurrentBrief.NextSteps.FirstOrDefault();
+        if (nextStep is not null)
+        {
+            string resume = _loc.Format("CustomWidget.Workshop.Memory.Continue", nextStep);
+            AddPromptChip(StudioManifestInspector.TruncateTextElements(resume, 28), resume);
+        }
+
         if (_session.IsCapsulePreviewMode)
         {
             AddPromptChip(
@@ -620,6 +636,20 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         var desiredChildren = new List<UIElement>();
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
         string themeCultureSalt = $"{_loc.CurrentCultureName}:{StudioUiPrimitives.GetStudioExplicitTheme(_shell)}";
+        if (_session.ChatMessages.FirstOrDefault()?.EarlierPageId is { } earlierPage)
+        {
+            const string key = "history-page";
+            string state = earlierPage + themeCultureSalt;
+            if (!_retainedStreamItems.TryGetValue(key, out var item) || item.StateKey != state)
+            {
+                var earlier = new Button { Content = _loc.T("CustomWidget.Workshop.Memory.Earlier"), HorizontalAlignment = HorizontalAlignment.Center };
+                earlier.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "EarlierMessages", () => ShowEarlierMessagesAsync(earlierPage));
+                item = (state, earlier);
+                _retainedStreamItems[key] = item;
+            }
+            activeKeys.Add(key);
+            desiredChildren.Add(item.Element);
+        }
 
         int prevRenderedCount = _lastRenderedChatMessageCount;
         bool shouldAnimateNewBubbles = _session.ChatMessages.Count > prevRenderedCount &&
@@ -700,7 +730,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 string uState = StudioReferenceImageStripBuilder.BuildChatUserMessageStateKey(
                     msg,
                     _session.TargetWidgetId,
-                    themeCultureSalt);
+                    themeCultureSalt) + $"|{msg.DecisionChanges.Count}|{msg.DecisionRevisionId}";
                 activeKeys.Add(uKey);
                 if (_retainedStreamItems.TryGetValue(uKey, out var cachedUser) &&
                     string.Equals(cachedUser.StateKey, uState, StringComparison.Ordinal))
@@ -756,6 +786,21 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     });
                 }
 
+                if (msg.DecisionChanges.Count > 0)
+                {
+                    var receipt = new Expander
+                    {
+                        Header = _loc.T("CustomWidget.Workshop.CoCreate.BriefButtonActive"),
+                        IsExpanded = false,
+                        Content = new TextBlock
+                        {
+                            Text = string.Join("\n", msg.DecisionChanges),
+                            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+                        }
+                    };
+                    userStack.Children.Add(receipt);
+                }
+
                 Border userBubble = StudioUiPrimitives.CreateUserMessageBubbleChrome(
                     _shell,
                     userStack,
@@ -792,7 +837,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             bool isFollowedByNewerTurn = msgIndex < _session.ChatMessages.Count - 1 ||
                                          (_session.IsInPlaceGenerating && _session.ActivePlanContinuation is null);
             string aKey = $"a:{msgIndex}:{msg.CreatedAtUtcTicks}:{msg.LinkedRevisionId}";
-            string aState = $"{msg.Kind}|{msg.Text}|{msg.IsSuperseded}|{linkedRevIndex}|{linkedRevIndex == _session.RevisionIndex}|{isFollowedByNewerTurn}|{msg.SubmittedSummary}|{_session.IsAnyStudioJobRunning}|{msg.ExecutionSummary}|{msg.ExecutionSteps.Count}|{msg.PlanChecklist.Count}|{msg.Suggestions.Count}|{msg.ActionChips.Count}|{themeCultureSalt}";
+            string aState = $"{msg.Kind}|{msg.Text}|{msg.CandidateNote}|{msg.IsSuperseded}|{linkedRevIndex}|{linkedRevIndex == _session.RevisionIndex}|{isFollowedByNewerTurn}|{msg.SubmittedSummary}|{_session.IsAnyStudioJobRunning}|{msg.ExecutionSummary}|{msg.ExecutionSteps.Count}|{msg.PlanChecklist.Count}|{msg.Suggestions.Count}|{msg.ActionChips.Count}|{themeCultureSalt}";
             activeKeys.Add(aKey);
             if (_retainedStreamItems.TryGetValue(aKey, out var cachedAssistant) &&
                 string.Equals(cachedAssistant.StateKey, aState, StringComparison.Ordinal))
@@ -806,8 +851,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
 
             bool isClarifyTurn = string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase);
-            bool hasClarifyCardPayload = isClarifyTurn && (msg.ClarifyQuestions.Count > 0 || msg.PlanChecklist.Count > 0);
-            bool isActiveClarifyGate = hasClarifyCardPayload &&
+            bool hasClarifyCardPayload = (isClarifyTurn || msg.Kind == "proposal") && (msg.ClarifyQuestions.Count > 0 || msg.PlanChecklist.Count > 0);
+            bool isActiveClarifyGate = isClarifyTurn && hasClarifyCardPayload &&
                                        string.IsNullOrWhiteSpace(msg.SubmittedSummary) &&
                                        !msg.IsSuperseded &&
                                        !isFollowedByNewerTurn;
@@ -819,7 +864,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 Border clarifyFrame = StudioProcessTraceView.BuildActiveClarifyPhaseFrame(
                     _shell,
                     msg,
-                    CreateFormattedAssistantTextBlock(msg.Text),
+                    CreateAssistantMessageBody(msg.Text),
                     clarifyCard,
                     clarifySugWrap);
                 _retainedStreamItems[aKey] = (aState, clarifyFrame);
@@ -834,6 +879,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             bool isUnsupportedTurn = string.Equals(msg.Kind, "unsupported", StringComparison.OrdinalIgnoreCase);
             string badgeText = msg.Kind switch
             {
+                "proposal" => _loc.T("CustomWidget.Workshop.CoCreate.KindProposal"),
                 "answer" => _loc.T("CustomWidget.Workshop.CoCreate.KindAnswer"),
                 "clarify" => _loc.T("CustomWidget.Workshop.CoCreate.KindClarify"),
                 "unsupported" => _loc.T("CustomWidget.Workshop.CoCreate.KindUnsupported"),
@@ -924,7 +970,16 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
             cardStack.Children.Add(metaRow);
 
-            cardStack.Children.Add(CreateFormattedAssistantTextBlock(msg.Text));
+            cardStack.Children.Add(CreateAssistantMessageBody(msg.Text));
+            if (!string.IsNullOrWhiteSpace(msg.CandidateNote))
+            {
+                cardStack.Children.Add(new Expander
+                {
+                    Header = _loc.T("CustomWidget.Workshop.Review.CandidateNote"),
+                    Content = CreateAssistantMessageBody(msg.CandidateNote),
+                    HorizontalAlignment = HorizontalAlignment.Stretch
+                });
+            }
 
             if (!string.IsNullOrWhiteSpace(msg.LimitationNote))
             {
@@ -962,9 +1017,9 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
 
             if (string.Equals(msg.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
-                StudioProcessTraceView.BuildVerifiedChecklistSection(_shell, msg.PlanChecklist) is { } verifiedChecklist)
+                StudioProcessTraceView.BuildPlanChecklistSection(_shell, msg.PlanChecklist) is { } planChecklist)
             {
-                cardStack.Children.Add(verifiedChecklist);
+                cardStack.Children.Add(planChecklist);
             }
 
             if (msg.DiffPills.Count > 0 || linkedRevIndex >= 0)
@@ -1068,6 +1123,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 var actionWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
                 foreach (StudioActionChip chip in msg.ActionChips)
                 {
+                    if (chip.Kind == "confirm_brief_reset" && (_session.PendingBriefResetUpdate is null || msg.IsSuperseded || isFollowedByNewerTurn)) continue;
                     StudioActionChip capturedChip = chip;
                     Button actionBtn = StudioUiPrimitives.CreateChipButton(capturedChip.Label, "\uE8BD");
                     actionBtn.IsEnabled = !_session.IsAnyStudioJobRunning;
@@ -1100,15 +1156,18 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                             }
                             else
                             {
-                                _session.BriefMarkdown = string.Empty;
+                                return;
                             }
 
+                            _session.StampCurrentBrief();
                             if (_session.UncommittedEditCount == 0)
                             {
                                 _session.UncommittedEditCount = 1;
                             }
                             _session.PersistActiveDraftIfDirty();
+                            actionBtn.IsEnabled = false;
                             RefreshBriefButtonChrome();
+                            RefreshSuggestionChips();
                             return;
                         }
 
@@ -1372,7 +1431,19 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     private Border BuildInPlaceDirectStreamingCard()
     {
-        _liveProcessTrace?.Deactivate();
+        ClearDirectStreamingRefs();
+        if (DiscussionTitle is { } title)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            row.Children.Add(new ProgressRing { IsActive = true, Width = 16, Height = 16 });
+            row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+            _discussionPreview = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Visibility = Visibility.Collapsed, FontSize = 13 };
+            var column = new StackPanel { Spacing = 6 };
+            column.Children.Add(row);
+            column.Children.Add(_discussionPreview);
+            return new Border { Padding = new Thickness(12, 8, 12, 8), Child = column };
+        }
         TimeSpan curElapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _directStartTickMs));
         _liveProcessTrace = new StudioProcessTraceView.LiveProcessTraceCard(
             _shell,
@@ -1397,6 +1468,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     internal void ClearDirectStreamingRefs()
     {
+        _discussionPreview = null;
         if (_liveProcessTrace is { } trace)
         {
             trace.Deactivate();
@@ -1698,6 +1770,67 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         };
     }
 
+    private async Task ShowEarlierMessagesAsync(string pageId)
+    {
+        if (_shell.IsDialogOpen || _shell.ShellRootGrid.XamlRoot is null) return;
+        _shell.IsDialogOpen = true;
+        try
+        {
+            var rows = new StackPanel { Spacing = 12 };
+            var scroll = new ScrollViewer { Content = rows, MaxHeight = 440 };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = _shell.ShellRootGrid.XamlRoot,
+                RequestedTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell),
+                Title = _loc.T("CustomWidget.Workshop.Memory.Earlier"),
+                Content = scroll, CloseButtonText = _loc.T("Common.Close"),
+                PrimaryButtonText = _loc.T("CustomWidget.Workshop.Memory.Earlier")
+            };
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            string? widgetId = _session.TargetWidgetId;
+            var store = _shell.SessionStore;
+            async Task ReadPageAsync(string id)
+            {
+                dialog.IsPrimaryButtonEnabled = false;
+                visited.Add(id);
+                var page = await Task.Run(() => store.ReadHistoryPage(widgetId, id));
+                rows.Children.Clear();
+                foreach (var message in page)
+                {
+                    string speaker = message.Role == "user" ? _loc.T("CustomWidget.Workshop.Memory.You") : "AI";
+                    string? revisionId = message.DecisionRevisionId ?? message.LinkedRevisionId ?? message.BaseRevisionId;
+                    int version = _session.Revisions.FindIndex(r => r.RevisionId == revisionId);
+                    string versionLabel = version < 0 ? "" : $" · v{version + 1}";
+                    var parts = new List<string> { $"{speaker}{versionLabel}  {message.Text}" };
+                    parts.AddRange(message.ClarifyQuestions.SelectMany(q => q.Options.Select(o => $"{q.Header} · {o.Label}  {o.Value}")));
+                    parts.AddRange(message.PlanChecklist);
+                    parts.AddRange(message.DecisionChanges);
+                    if (!string.IsNullOrWhiteSpace(message.SubmittedSummary)) parts.Add(message.SubmittedSummary);
+                    rows.Children.Add(new TextBlock
+                    {
+                        Text = string.Join("\n", parts), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+                    });
+                    if (message.ReferenceImages.Count > 0)
+                        rows.Children.Add(StudioReferenceImageStripBuilder.CreateChatBubbleThumbnailsRow(_shell, message.ReferenceImages));
+                }
+                pageId = page.FirstOrDefault()?.EarlierPageId ?? string.Empty;
+                dialog.IsPrimaryButtonEnabled = pageId.Length > 0 && !visited.Contains(pageId);
+                scroll.ChangeView(null, 0, null, true);
+            }
+            await ReadPageAsync(pageId);
+            if (_shell.IsClosed) return;
+            dialog.PrimaryButtonClick += async (_, e) =>
+            {
+                e.Cancel = true;
+                var deferral = e.GetDeferral();
+                try { await StudioUiPrimitives.SafeInvokeAsync(_shell, "ReadEarlierMessages", () => ReadPageAsync(pageId)); }
+                finally { deferral.Complete(); }
+            };
+            await dialog.ShowAsync();
+        }
+        finally { _shell.IsDialogOpen = false; }
+    }
+
     internal Flyout BuildDesignBriefFlyout()
     {
         var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
@@ -1723,7 +1856,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 156,
             MaxHeight = 280,
-            MaxLength = CustomWidgetStudioSessionStore.MaxBriefBytes,
+            MaxLength = CustomWidgetStudioSessionStore.MaxStoredBriefBytes,
             PlaceholderText = _loc.T("CustomWidget.Workshop.CoCreate.BriefPlaceholder")
         };
         ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
@@ -1738,12 +1871,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
 
             _session.BriefMarkdown = trimmed;
+            _session.StampCurrentBrief();
             if (_session.UncommittedEditCount == 0 && !string.IsNullOrWhiteSpace(_session.BriefMarkdown))
             {
                 _session.UncommittedEditCount = 1;
             }
             _session.PersistActiveDraftIfDirty();
             RefreshBriefButtonChrome();
+            RefreshSuggestionChips();
         }
 
         var footer = new Grid { ColumnSpacing = 8 };
@@ -1757,6 +1892,27 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         };
         clearBtn.Click += (_, _) => editor.Text = string.Empty;
         footer.Children.Add(clearBtn);
+
+        var pin = new Button { Content = _loc.T("CustomWidget.Workshop.Memory.Pin"), HorizontalAlignment = HorizontalAlignment.Center };
+        pin.Click += (_, _) =>
+        {
+            if (_session.ChatMessages.LastOrDefault(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) is not { } user) return;
+            var brief = CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text);
+            string text = CustomWidgetWorkshopFlow.SummarizePrompt(user.Text, 120);
+            if (brief.PinnedConstraints.Contains(text, StringComparer.OrdinalIgnoreCase)) return;
+            if (brief.PinnedConstraints.Count >= CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection) return;
+            editor.Text = CustomWidgetStudioSessionStore.FormatBriefMarkdown(
+                brief with { PinnedConstraints = [.. brief.PinnedConstraints, text] }, !_loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
+            int index = _session.ChatMessages.IndexOf(user);
+            _session.ChatMessages[index] = user with
+            {
+                DecisionChanges = [.. user.DecisionChanges, "📌 " + text],
+                DecisionRevisionId = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId
+            };
+            CommitBriefText();
+        };
+        Grid.SetColumn(pin, 1);
+        footer.Children.Add(pin);
 
         var saveBtn = new Button
         {
@@ -1774,7 +1930,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         stack.Children.Add(footer);
 
         StudioUiPrimitives.BindFlyoutToStudioTheme(_shell, flyout, stack);
-        flyout.Opening += (_, _) => editor.Text = _session.BriefMarkdown;
+        flyout.Opening += (_, _) =>
+        {
+            editor.Text = _session.BriefMarkdown;
+            pin.IsEnabled = _session.ChatMessages.Any(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) &&
+                            CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text).PinnedConstraints.Count < CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection;
+        };
         flyout.Closed += (_, _) => CommitBriefText();
 
         flyout.Content = stack;
@@ -2025,7 +2186,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             : thinkTokens + contentTokens;
         _directLastTokenTotal = totalOutTokens;
 
-        if (!string.IsNullOrWhiteSpace(progress.DetectedWidgetName))
+        if (DiscussionTitle is null && !string.IsNullOrWhiteSpace(progress.DetectedWidgetName))
         {
             _session.InFlightDetectedWidgetName = progress.DetectedWidgetName;
             if (_shell.PreviewTheme.BlueprintTitleText is not null)
@@ -2038,7 +2199,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
         }
 
-        string stageTitle = ResolveDirectStageTitle(progress.Stage, progress.ProviderName);
+        string stageTitle = DiscussionTitle ?? ResolveDirectStageTitle(progress.Stage, progress.ProviderName);
         if (_shell.StageViewport.StageGeneratingStatusText is not null)
         {
             _shell.StageViewport.StageGeneratingStatusText.Text = stageTitle;
@@ -2049,6 +2210,11 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             _inFlightTraceSteps = steps;
         }
 
+        if (_discussionPreview is { } preview && !string.IsNullOrWhiteSpace(progress.ReplyPreview))
+        {
+            preview.Text = progress.ReplyPreview;
+            preview.Visibility = Visibility.Visible;
+        }
         _liveProcessTrace?.UpdateProgress(
             progress,
             stageTitle,
@@ -2094,73 +2260,25 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
     }
 
-    private TextBlock CreateFormattedAssistantTextBlock(string? rawText)
+    private static FrameworkElement CreateAssistantMessageBody(string? rawText)
     {
         string text = rawText ?? string.Empty;
-        var tb = new TextBlock
+        // A single unformatted sentence doesn't need a document tree.
+        if (text.Length <= 160 && text.AsSpan().IndexOfAny("\n\r\t#*_`~[]<>|-=+@:\\") < 0 &&
+            !text.StartsWith("    ", StringComparison.Ordinal) &&
+            (text.Length == 0 || !char.IsDigit(text.TrimStart().FirstOrDefault())) &&
+            !text.Contains("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            return new TextBlock { Text = text, FontSize = 13, LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        }
+
+        return new MarkdownDocumentView(new MarkdownDocumentService(), enableWidgetShadow: false)
         {
             FontSize = 13,
-            LineHeight = 19,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true
+            UseInternalScrollViewer = false,
+            Markdown = text
         };
-
-        if (!text.Contains("**", StringComparison.Ordinal) && !text.Contains('`', StringComparison.Ordinal))
-        {
-            tb.Text = text;
-            return tb;
-        }
-
-        var monoFont = new FontFamily("Cascadia Mono, Consolas, Courier New");
-        int i = 0;
-        while (i < text.Length)
-        {
-            if (i + 1 < text.Length && text[i] == '*' && text[i + 1] == '*')
-            {
-                int endBold = text.IndexOf("**", i + 2, StringComparison.Ordinal);
-                if (endBold > i + 2)
-                {
-                    tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-                    {
-                        Text = text[(i + 2)..endBold],
-                        FontWeight = FontWeights.SemiBold
-                    });
-                    i = endBold + 2;
-                    continue;
-                }
-            }
-
-            if (text[i] == '`')
-            {
-                int endCode = text.IndexOf('`', i + 1);
-                if (endCode > i + 1 && text.IndexOf('\n', i + 1, endCode - i - 1) < 0)
-                {
-                    tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-                    {
-                        Text = text[(i + 1)..endCode],
-                        FontFamily = monoFont,
-                        FontSize = 12,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush")
-                    });
-                    i = endCode + 1;
-                    continue;
-                }
-            }
-
-            int nextBold = text.IndexOf("**", i + 1, StringComparison.Ordinal);
-            int nextCode = text.IndexOf('`', i + 1);
-            int nextSpecial = text.Length;
-            if (nextBold >= 0 && nextBold < nextSpecial) nextSpecial = nextBold;
-            if (nextCode >= 0 && nextCode < nextSpecial) nextSpecial = nextCode;
-
-            tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-            {
-                Text = text[i..nextSpecial]
-            });
-            i = nextSpecial;
-        }
-
-        return tb;
     }
 
     internal string? TryResolveNodePathFromDiffPill(string pill)

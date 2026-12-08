@@ -341,6 +341,8 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
 
 }
 
+internal enum PreviewSourceStatus { None, NeedsSetup, Unverified, Verified }
+
 internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvider
 {
     private const int MaxSourceFetchTimestampEntries = 64;
@@ -377,6 +379,28 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
     private int _pendingNetworkRefreshRequested;
     private readonly ConcurrentDictionary<string, string> _lastResolvedSourceUrls = new(StringComparer.Ordinal);
     private bool _isNetworkStandIn;
+    // One observation per manifest source; replacing a bundle releases its previous observations.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<CustomWidgetSourceSpec, string> _verifiedPreviewKeys = new();
+
+    internal PreviewSourceStatus GetPreviewSourceStatus()
+    {
+        bool hasSource = false;
+        bool allVerified = true;
+        foreach (CustomWidgetSourceSpec source in _vm.ManifestInternal.Sources)
+        {
+            if (!string.Equals(source.Type, "rss", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(source.Type, "httpJson", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            hasSource = true;
+            if (string.IsNullOrWhiteSpace(ResolveNetworkSourceUrl(source)) || TryFindMissingReferencedSecretLabel(source, out _))
+                return PreviewSourceStatus.NeedsSetup;
+
+            allVerified &= _verifiedPreviewKeys.TryGetValue(source, out string? key) && key == BuildRuntimeNetworkSourceKey(source);
+        }
+        return !hasSource ? PreviewSourceStatus.None : allVerified ? PreviewSourceStatus.Verified : PreviewSourceStatus.Unverified;
+    }
+
 
     private static string GetSourceUrlTrackingKey(CustomWidgetSourceSpec spec) =>
         string.IsNullOrWhiteSpace(spec.Id) ? spec.Type : spec.Id;
@@ -914,11 +938,13 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
 
                 if (outcome.Succeeded)
                 {
-                    ApplyNetworkOutcomeOnUi(spec, outcome);
+                    ApplyNetworkOutcomeOnUi(spec, outcome, keyAtStart);
                     anyUpdated = true;
                 }
                 else
                 {
+                    if (_vm.IsPreviewOnlyInternal && _verifiedPreviewKeys.Remove(spec))
+                        _vm.NotifyPreviewSourceStatusChanged();
                     ApplyNetworkErrorOnUi(
                         spec.Id,
                         outcome.ErrorMessage ?? "Network fetch failed",
@@ -1024,13 +1050,19 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
 
     internal void ApplyNetworkOutcomeOnUi(
         CustomWidgetSourceSpec spec,
-        CustomWidgetNetworkFetchOutcome outcome)
+        CustomWidgetNetworkFetchOutcome outcome, string? observedKey = null)
     {
         void Apply()
         {
             if (_vm.IsDisposedInternal)
             {
                 return;
+            }
+
+            if (_vm.IsPreviewOnlyInternal && observedKey is not null && (!outcome.FromDiskCache || outcome.NotModified))
+            {
+                _verifiedPreviewKeys.AddOrUpdate(spec, observedKey);
+                _vm.NotifyPreviewSourceStatusChanged();
             }
 
             foreach ((string sk, JsonElement sv) in outcome.StateUpdates)

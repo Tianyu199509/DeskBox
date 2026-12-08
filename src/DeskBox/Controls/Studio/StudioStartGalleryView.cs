@@ -492,6 +492,8 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         (string Emoji, string LabelKey, string PromptKey)[] starterChips =
         [
+            ("📖", "CustomWidget.Workshop.Start.CompareLabel", "CustomWidget.Workshop.Start.ComparePrompt"),
+            ("💡", "CustomWidget.Workshop.Start.AskPrompt", "CustomWidget.Workshop.Start.AskPrompt"),
             ("📚", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Studio.Starter.Schedule.Prompt"),
             ("💰", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Studio.Starter.Expense.Prompt"),
             ("🎛️", "CustomWidget.Studio.Starter.ControlHub.Label", "CustomWidget.Studio.Starter.ControlHub.Prompt"),

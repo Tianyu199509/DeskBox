@@ -15,20 +15,12 @@ namespace DeskBox.Controls.Studio;
 
 /// <summary>
 /// Native WinUI 3 Fluent 2 renderer for the Custom Widget Workshop's 4-phase process record
-/// (<c>1 · 理解需求</c> → <c>2 · 搭建结构</c> → <c>3 · 编写逻辑</c> → <c>4 · 校验修复</c>),
+/// showing phases as activity arrives,
 /// supporting live streaming auto-collapse, paused Phase-1 plan confirmation, verified checklist
 /// badges, and lazy 3-level (<c>L1 Phase → L2 Step/Thought → L3 Raw Detail</c>) retrospective inspection.
 /// </summary>
 internal static class StudioProcessTraceView
 {
-    private static readonly StudioProcessPhase[] AllPhases =
-    [
-        StudioProcessPhase.Understand,
-        StudioProcessPhase.Assemble,
-        StudioProcessPhase.Script,
-        StudioProcessPhase.Validate
-    ];
-
     internal sealed class LiveStepRowRefs
     {
         public required StackPanel Root { get; init; }
@@ -72,6 +64,7 @@ internal static class StudioProcessTraceView
         private readonly TextBlock _stageTitleText;
         private readonly Border _statsBadgeBorder;
         private readonly TextBlock _statsBadgeText;
+        private readonly StackPanel _phasesStack = new() { Spacing = 6 };
         private readonly Dictionary<StudioProcessPhase, LivePhaseSlot> _phaseSlots = new(4);
         private readonly Dictionary<StudioProcessPhase, bool?> _manualPhaseOverride = new(4);
         private readonly Border _liveThinkingBorder;
@@ -287,15 +280,7 @@ internal static class StudioProcessTraceView
                 Child = liveThinkStack
             };
 
-            // 3. Fixed 4-phase skeleton
-            var phasesStack = new StackPanel { Spacing = 6 };
-            foreach (StudioProcessPhase phase in AllPhases)
-            {
-                LivePhaseSlot slot = CreateLivePhaseSlot(phase);
-                _phaseSlots[phase] = slot;
-                phasesStack.Children.Add(slot.Container);
-            }
-            column.Children.Add(phasesStack);
+            column.Children.Add(_phasesStack);
 
             UpdateElapsed(activeModelName, initialElapsed, initialTokenTotal);
             SyncPhases(initialSteps, initialStage, activeToolName: null, liveThoughtTitle: null, rawThinkingText: null);
@@ -322,7 +307,7 @@ internal static class StudioProcessTraceView
 
             var phaseTitleText = new TextBlock
             {
-                Text = FormatPhaseIndexedTitle(_loc, phase),
+                Text = PhaseTitle(_loc, phase),
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -381,7 +366,7 @@ internal static class StudioProcessTraceView
                 BorderThickness = new Thickness(0),
                 Content = headerRow
             };
-            AutomationProperties.SetName(headerBtn, FormatPhaseIndexedTitle(_loc, phase));
+            AutomationProperties.SetName(headerBtn, PhaseTitle(_loc, phase));
 
             var liveThinkingHost = new StackPanel();
             var stepsPanel = new StackPanel { Spacing = 5 };
@@ -495,11 +480,26 @@ internal static class StudioProcessTraceView
                 _lastAutoActivePhase = currentAutoPhase;
             }
 
+            var visible = VisiblePhaseGroups(groups, steps, stage == AiGenerationStage.Thinking &&
+                (!string.IsNullOrWhiteSpace(liveThoughtTitle) || !string.IsNullOrWhiteSpace(rawThinkingText))).ToList();
+            foreach (var group in visible)
+            {
+                if (_phaseSlots.ContainsKey(group.Phase)) continue;
+                var slot = CreateLivePhaseSlot(group.Phase);
+                _phaseSlots.Add(group.Phase, slot);
+                _phasesStack.Children.Add(slot.Container);
+            }
             MountLiveThinkingIntoActivePhase(currentAutoPhase, stage, liveThoughtTitle, rawThinkingText);
 
-            foreach (StudioProcessPhaseGroup group in groups)
+            foreach (var group in groups)
             {
-                LivePhaseSlot slot = _phaseSlots[group.Phase];
+                if (!_phaseSlots.TryGetValue(group.Phase, out var slot)) continue;
+                if (!visible.Contains(group))
+                {
+                    slot.Container.Visibility = Visibility.Collapsed;
+                    continue;
+                }
+                slot.Container.Visibility = Visibility.Visible;
                 ApplyPhaseHeaderVisuals(slot, group);
 
                 bool canExpand = group.VisualState is not StudioProcessPhaseVisualState.Pending &&
@@ -776,8 +776,7 @@ internal static class StudioProcessTraceView
     }
 
     /// <summary>
-    /// Builds the paused Phase-1 (<c>1 · 理解需求</c>) 4-phase frame containing Phase 1 steps,
-    /// the AI's brief explanation, the interactive Plan Confirmation Card, and queued Phases 2–4 below.
+    /// Shows the recorded understanding steps, reply, and interactive confirmation card.
     /// </summary>
     internal static Border BuildActiveClarifyPhaseFrame(
         CustomWidgetStudioWindow shell,
@@ -827,73 +826,53 @@ internal static class StudioProcessTraceView
             translate: key => loc.T(key),
             format: (key, args) => loc.Format(key, args));
 
-        var phasesStack = new StackPanel { Spacing = 6 };
-        foreach (StudioProcessPhaseGroup group in groups)
+        var group = groups.First(g => g.VisualState == StudioProcessPhaseVisualState.AwaitingConfirmation);
+        var p1Header = BuildStaticPhaseHeaderRow(shell, loc, group, isExpanded: true, showChevron: false);
+        var p1Body = new StackPanel
         {
-            if (group.Phase == StudioProcessPhase.Understand)
+            Spacing = 8,
+            Padding = new Thickness(10, 4, 10, 10)
+        };
+
+        if (group.Steps.Count > 0)
+        {
+            var p1StepsStack = new StackPanel { Spacing = 5 };
+            foreach (StudioStreamStepItem step in group.Steps)
             {
-                var p1Header = BuildStaticPhaseHeaderRow(shell, loc, group, isExpanded: true, showChevron: false);
-                var p1Body = new StackPanel
-                {
-                    Spacing = 8,
-                    Padding = new Thickness(10, 4, 10, 10)
-                };
-
-                if (group.Steps.Count > 0)
-                {
-                    var p1StepsStack = new StackPanel { Spacing = 5 };
-                    foreach (StudioStreamStepItem step in group.Steps)
-                    {
-                        LiveStepRowRefs row = CreateStepRowView(shell, step, shell.ChatPanel.TryResolveNodePathFromDiffPill);
-                        p1StepsStack.Children.Add(row.Root);
-                    }
-                    p1Body.Children.Add(p1StepsStack);
-                }
-
-                if (!string.IsNullOrWhiteSpace(msg.Text))
-                {
-                    p1Body.Children.Add(formattedReplyBlock);
-                }
-
-                p1Body.Children.Add(clarifyCard);
-                if (suggestionsWrap is not null)
-                {
-                    p1Body.Children.Add(suggestionsWrap);
-                }
-
-                var p1Stack = new StackPanel { Spacing = 2 };
-                p1Stack.Children.Add(new Border
-                {
-                    Padding = new Thickness(9, 6, 9, 4),
-                    Child = p1Header
-                });
-                p1Stack.Children.Add(p1Body);
-
-                phasesStack.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(7),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = StudioUiPrimitives.ThemeBrush(shell, "DividerStrokeColorDefaultBrush"),
-                    Background = StudioUiPrimitives.ThemeBrush(shell, "SubtleFillColorSecondaryBrush"),
-                    Child = p1Stack
-                });
+                LiveStepRowRefs row = CreateStepRowView(shell, step, shell.ChatPanel.TryResolveNodePathFromDiffPill);
+                p1StepsStack.Children.Add(row.Root);
             }
-            else
-            {
-                phasesStack.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(7),
-                    Padding = new Thickness(9, 5, 9, 5),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = StudioUiPrimitives.ThemeBrush(shell, "DividerStrokeColorDefaultBrush"),
-                    Background = StudioUiPrimitives.ThemeBrush(shell, "SubtleFillColorTertiaryBrush"),
-                    Opacity = 0.72,
-                    Child = BuildStaticPhaseHeaderRow(shell, loc, group, isExpanded: false, showChevron: false)
-                });
-            }
+            p1Body.Children.Add(p1StepsStack);
         }
 
-        outerColumn.Children.Add(phasesStack);
+        if (!string.IsNullOrWhiteSpace(msg.Text))
+        {
+            p1Body.Children.Add(formattedReplyBlock);
+        }
+
+        p1Body.Children.Add(clarifyCard);
+        if (suggestionsWrap is not null)
+        {
+            p1Body.Children.Add(suggestionsWrap);
+        }
+
+        var p1Stack = new StackPanel { Spacing = 2 };
+        p1Stack.Children.Add(new Border
+        {
+            Padding = new Thickness(9, 6, 9, 4),
+            Child = p1Header
+        });
+        p1Stack.Children.Add(p1Body);
+
+        outerColumn.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(1),
+            BorderBrush = StudioUiPrimitives.ThemeBrush(shell, "DividerStrokeColorDefaultBrush"),
+            Background = StudioUiPrimitives.ThemeBrush(shell, "SubtleFillColorSecondaryBrush"),
+            Child = p1Stack
+        });
+
 
         return new Border
         {
@@ -910,7 +889,7 @@ internal static class StudioProcessTraceView
     /// <summary>
     /// Builds the subtle checked-off requirement checklist pills (<c>需求核对</c>) inside L0 Conclusion Cards.
     /// </summary>
-    internal static UIElement? BuildVerifiedChecklistSection(
+    internal static UIElement? BuildPlanChecklistSection(
         CustomWidgetStudioWindow shell,
         IReadOnlyList<string>? checklist)
     {
@@ -948,9 +927,9 @@ internal static class StudioProcessTraceView
             };
             row.Children.Add(new FontIcon
             {
-                Glyph = "\uE73E",
+                Glyph = "\uE738",
                 FontSize = 10,
-                Foreground = StudioUiPrimitives.ThemeBrush(shell, "SystemFillColorSuccessBrush"),
+                Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorSecondaryBrush"),
                 VerticalAlignment = VerticalAlignment.Center
             });
             row.Children.Add(new TextBlock
@@ -994,6 +973,7 @@ internal static class StudioProcessTraceView
         StudioChatMessage msg,
         Func<string, string?> resolveNodePath)
     {
+        if (msg.Kind is "answer" or "proposal" or "unsupported") return null;
         bool hasSteps = msg.ExecutionSteps is { Count: > 0 };
         bool hasThinking = !string.IsNullOrWhiteSpace(msg.ThinkingText);
         if (!hasSteps && !hasThinking)
@@ -1112,24 +1092,8 @@ internal static class StudioProcessTraceView
             translate: key => loc.T(key),
             format: (key, args) => loc.Format(key, args));
 
-        foreach (StudioProcessPhaseGroup group in groups)
+        foreach (var group in VisiblePhaseGroups(groups, normalizedSteps))
         {
-            bool canExpandL2 = group.Steps.Count > 0 && group.VisualState != StudioProcessPhaseVisualState.Skipped;
-            if (!canExpandL2)
-            {
-                l1PhasesHost.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(9, 5, 9, 5),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = StudioUiPrimitives.ThemeBrush(shell, "DividerStrokeColorDefaultBrush"),
-                    Background = StudioUiPrimitives.ThemeBrush(shell, "SubtleFillColorTertiaryBrush"),
-                    Opacity = group.VisualState == StudioProcessPhaseVisualState.Skipped ? 0.66 : 0.9,
-                    Child = BuildStaticPhaseHeaderRow(shell, loc, group, isExpanded: false, showChevron: false)
-                });
-                continue;
-            }
-
             var chevron = new FontIcon
             {
                 Glyph = "\uE76C",
@@ -1214,7 +1178,7 @@ internal static class StudioProcessTraceView
 
         var titleText = new TextBlock
         {
-            Text = FormatPhaseIndexedTitle(loc, group.Phase),
+            Text = PhaseTitle(loc, group.Phase),
             FontSize = 12,
             FontWeight = isHighlight ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = StudioUiPrimitives.ThemeBrush(
@@ -1737,14 +1701,28 @@ internal static class StudioProcessTraceView
         return "TextFillColorSecondaryBrush";
     }
 
-    internal static string FormatPhaseIndexedTitle(LocalizationService loc, StudioProcessPhase phase) =>
-        phase switch
-        {
-            StudioProcessPhase.Understand => $"1 · {loc.T("CustomWidget.Workshop.Stream.StepUnderstand")}",
-            StudioProcessPhase.Assemble => $"2 · {loc.T("CustomWidget.Workshop.Process.StepAssemble")}",
-            StudioProcessPhase.Script => $"3 · {loc.T("CustomWidget.Workshop.Process.StepScript")}",
-            _ => $"4 · {loc.T("CustomWidget.Workshop.Process.StepValidate")}"
-        };
+    internal static IEnumerable<StudioProcessPhaseGroup> VisiblePhaseGroups(
+        IReadOnlyList<StudioProcessPhaseGroup> groups, IReadOnlyList<StudioStreamStepItem> steps, bool hasLiveThought = false)
+    {
+        // The planner retains its full diagnostic model. Only observed phases reach the chat.
+        return groups.Where(g => g.Steps.Count > 0 || (hasLiveThought && g.VisualState == StudioProcessPhaseVisualState.Running))
+            .OrderBy(g => g.Steps.Count == 0 ? int.MaxValue : FirstStepIndex(steps, g.Steps[0]));
+    }
+
+    private static int FirstStepIndex(IReadOnlyList<StudioStreamStepItem> steps, StudioStreamStepItem first)
+    {
+        for (int i = 0; i < steps.Count; i++)
+            if (steps[i].Id == first.Id) return i;
+        return int.MaxValue;
+    }
+
+    private static string PhaseTitle(LocalizationService loc, StudioProcessPhase phase) => loc.T(phase switch
+    {
+        StudioProcessPhase.Understand => "CustomWidget.Workshop.Stream.StepUnderstand",
+        StudioProcessPhase.Assemble => "CustomWidget.Workshop.Process.StepAssemble",
+        StudioProcessPhase.Script => "CustomWidget.Workshop.Process.StepScript",
+        _ => "CustomWidget.Workshop.Process.StepValidate"
+    });
 
     private static string FormatStageHeadline(string stageTitle, string? detectedWidgetName) =>
         string.IsNullOrWhiteSpace(detectedWidgetName)

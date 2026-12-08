@@ -510,7 +510,9 @@ public static class StudioContextCompactor
         for (int i = startIdx; i < eligible.Count; i++)
         {
             StudioChatMessage msg = eligible[i];
-            string trimmed = msg.Text.Trim();
+            string trimmed = msg.Kind is "clarify" or "proposal" && !string.IsNullOrWhiteSpace(msg.SubmittedSummary)
+                ? msg.SubmittedSummary.Trim()
+                : msg.Text.Trim();
             if (maxCharsPerMessage > 120 && trimmed.Length > maxCharsPerMessage)
             {
                 int headLen = Math.Max(80, (maxCharsPerMessage * 2) / 3);
@@ -637,6 +639,38 @@ public static class StudioContextCompactor
         }
 
         return sb.ToString();
+    }
+
+    internal static IReadOnlyList<AiChatTurnMessage> FitRecentToolExchanges(IReadOnlyList<AiChatTurnMessage> turns, int charBudget)
+    {
+        // Keep the latest assistant exchange and its matching tool replies intact. A multimodal
+        // first user message owns the current request, so it can never be evicted.
+        int protectedPrefix = turns.Count > 0 && turns[0].Role == "user" && turns[0].Images is { Count: > 0 } ? 1 : 0;
+        int end = turns.Count;
+        int keepFrom = end;
+        int total = protectedPrefix == 0 ? 0 : StudioAiTurnOrchestrator.EstimateMessageChars(turns[0]);
+        for (int i = end - 1; i >= protectedPrefix; i--)
+        {
+            if (turns[i].Role != "assistant") continue;
+            for (int j = i; j < end; j++)
+                total += StudioAiTurnOrchestrator.EstimateMessageChars(turns[j]);
+            if (keepFrom < turns.Count && total > charBudget) break;
+            keepFrom = i;
+            end = i;
+        }
+        if (keepFrom == turns.Count || keepFrom <= protectedPrefix) return turns;
+        var recent = new List<AiChatTurnMessage>(turns.Count - keepFrom + protectedPrefix);
+        if (protectedPrefix == 1) recent.Add(turns[0]);
+        for (int i = keepFrom; i < turns.Count; i++) recent.Add(turns[i]);
+        return recent;
+    }
+
+    internal static IReadOnlyList<AiChatTurnMessage> ReplaceImagePrompt(IReadOnlyList<AiChatTurnMessage> turns, string prompt)
+    {
+        if (turns.Count == 0 || turns[0].Role != "user" || turns[0].Images is not { Count: > 0 }) return turns;
+        var updated = turns.ToArray();
+        updated[0] = updated[0] with { Content = prompt };
+        return updated;
     }
 
     public static IReadOnlyList<AiChatTurnMessage> CompactSupersededStructuredTurns(
@@ -825,7 +859,7 @@ public static class StudioContextCompactor
         }
 
         var updatedConfirmed = new List<string>(brief.ConfirmedRequirements) { rolledLine };
-        while (updatedConfirmed.Count > CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection)
+        while (updatedConfirmed.Count > CustomWidgetStudioSessionStore.MaxDurableDecisionsPerSection)
         {
             updatedConfirmed.RemoveAt(0);
         }

@@ -735,6 +735,7 @@ public sealed class StudioEditToolsAndProviderTests
             new(Role: "tool", Content: "overview", ToolCallId: "call_0", ToolName: StudioToolTransport.ToolReadWorkspace)
         };
 
+        var requestBudget = new StudioRequestBudget(3);
         StudioStreamRoundOutcome round1 = await AiChatTransportClient.SendStudioStreamingRoundAsync(
             aiService,
             resolved,
@@ -747,7 +748,8 @@ public sealed class StudioEditToolsAndProviderTests
             sw: Stopwatch.StartNew(),
             onProgress: null,
             cancellationToken: CancellationToken.None,
-            allowAutoSynthesisThinking: true);
+            allowAutoSynthesisThinking: true,
+            requestBudget: requestBudget);
 
         Assert.True(round1.Success, round1.ErrorMessage);
         Assert.False(round1.RetriedWithoutTools);
@@ -768,9 +770,18 @@ public sealed class StudioEditToolsAndProviderTests
             sw: Stopwatch.StartNew(),
             onProgress: null,
             cancellationToken: CancellationToken.None,
-            allowAutoSynthesisThinking: true);
+            allowAutoSynthesisThinking: true,
+            requestBudget: requestBudget);
 
         Assert.True(round2.Success, round2.ErrorMessage);
+        Assert.Single(capturedBodies);
+
+        Assert.Equal(0, requestBudget.Remaining);
+        var exhausted = await AiChatTransportClient.SendStudioStreamingRoundAsync(aiService, resolved,
+            "native-sys", "block-sys", "retry", priorTurns, true, true, Stopwatch.StartNew(), null,
+            CancellationToken.None, requestBudget: requestBudget);
+        Assert.False(exhausted.Success);
+        Assert.Equal(Localized.T("CustomWidget.Workshop.Review.Budget"), exhausted.ErrorMessage);
         Assert.Single(capturedBodies);
     }
 

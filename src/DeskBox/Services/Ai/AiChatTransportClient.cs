@@ -197,7 +197,8 @@ internal static partial class AiChatTransportClient
         bool forceIncludeReasoningHistory = false,
         bool omitTemperature = false,
         IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
-        IReadOnlyList<AiChatImagePart>? userImages = null)
+        IReadOnlyList<AiChatImagePart>? userImages = null,
+        bool readOnlyStudioTools = false)
     {
         bool reasoningOnly = AiProviderCatalog.IsReasoningOnlyModel(resolved.Model);
         int? effectiveMaxTokens = ResolveEffectiveMaxOutputTokens(
@@ -276,7 +277,7 @@ internal static partial class AiChatTransportClient
 
             if (includeStudioTools && !isProbe)
             {
-                StudioToolTransport.WriteOpenAiToolsArray(writer);
+                StudioToolTransport.WriteOpenAiToolsArray(writer, readOnlyStudioTools);
             }
 
             bool requireReasoningHistory = ShouldIncludeAssistantReasoningContentInHistory(
@@ -589,7 +590,9 @@ internal static partial class AiChatTransportClient
         bool allowAutoSynthesisThinking = false,
         bool forceReasoningHistory = false,
         IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
-        IReadOnlyList<AiChatImagePart>? userImages = null)
+        IReadOnlyList<AiChatImagePart>? userImages = null,
+        bool readOnlyStudioTools = false,
+        StudioRequestBudget? requestBudget = null)
     {
         if (string.IsNullOrWhiteSpace(resolved.Endpoint))
         {
@@ -653,7 +656,8 @@ internal static partial class AiChatTransportClient
                     forceIncludeReasoningHistory: currentForceReasoningHistory,
                     omitTemperature: currentOmitTemperature,
                     prefixMessages: prefixMessages,
-                    userImages: userImages);
+                    userImages: userImages,
+                    readOnlyStudioTools: readOnlyStudioTools);
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, activeAttemptResolved.Endpoint)
                 {
@@ -662,6 +666,10 @@ internal static partial class AiChatTransportClient
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                 ApplyAuthHeaders(req, activeAttemptResolved.Endpoint, activeAttemptResolved.ApiKey);
+
+                if (requestBudget is not null && !requestBudget.TrySpend())
+                    return new StudioStreamRoundOutcome(false, string.Empty, string.Empty, [], null,
+                        Localized.T("CustomWidget.Workshop.Review.Budget"), currentRetriedWithoutTools);
 
                 using HttpResponseMessage resp = await aiService.HttpClient.SendAsync(
                     req,
@@ -724,7 +732,14 @@ internal static partial class AiChatTransportClient
                         {
                             int learnedLimit = parsedContextLimit ?? 16_384;
                             aiService.RecordLearnedContextLimit(activeAttemptResolved, learnedLimit);
-                            currentUserPrompt = compactUserPromptFactory?.Invoke() ?? currentUserPrompt;
+                            if (compactUserPromptFactory is not null)
+                            {
+                                string compactPrompt = compactUserPromptFactory();
+                                if (currentUserPrompt.Length == 0 && currentTurns.Count > 0 && currentTurns[0].Images is { Count: > 0 })
+                                    currentTurns = StudioContextCompactor.ReplaceImagePrompt(currentTurns, compactPrompt);
+                                else
+                                    currentUserPrompt = compactPrompt;
+                            }
                             currentTurns = StudioContextCompactor.CompactSupersededStructuredTurns(
                                 currentTurns,
                                 compactAllWriteBundles: true,
@@ -916,7 +931,7 @@ internal static partial class AiChatTransportClient
                         lastStage = stage;
                         lastActiveTool = activeTool;
                         lastEmitMs = nowMs;
-                        EmitBoundedProgress(onProgress, stage, activeAttemptResolved, accumulator, sw.Elapsed, sseCompletionTokens);
+                        EmitBoundedProgress(onProgress, stage, activeAttemptResolved, accumulator, sw.Elapsed, sseCompletionTokens, readOnlyStudioTools);
                     }
 
                     if (hasMoreAttempts &&
@@ -1190,7 +1205,8 @@ internal static partial class AiChatTransportClient
         ResolvedAiInvocation resolved,
         StreamingTurnAccumulator accumulator,
         TimeSpan elapsed,
-        int reportedCompletionTokens = 0)
+        int reportedCompletionTokens = 0,
+        bool includeReplyPreview = false)
     {
         if (onProgress is null)
         {
@@ -1218,7 +1234,8 @@ internal static partial class AiChatTransportClient
             ThinkingTokens: thinkTokens,
             ContentTokens: contentTokens,
             TotalOutputTokens: totalOutTokens,
-            LiveThoughtTitle: accumulator.LatestThoughtTitle));
+            LiveThoughtTitle: accumulator.LatestThoughtTitle,
+            ReplyPreview: includeReplyPreview ? accumulator.GetStreamingReply() : null));
     }
 
     internal static async Task<(bool Success, int StatusCode, TimeSpan? RetryAfter, string Content, string? Error)>

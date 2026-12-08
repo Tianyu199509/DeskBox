@@ -983,7 +983,8 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         string? abandonedStageId = null;
         if (!string.IsNullOrWhiteSpace(stagedId))
         {
-            if (string.Equals(json, _session.PendingAgentStageManifest, StringComparison.Ordinal))
+            if (string.Equals(json, _session.PendingAgentStageManifest, StringComparison.Ordinal) &&
+                _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256 == _session.PendingStageRevision)
             {
                 await CommitPendingAgentStageAsync(commitButton, stagedId);
                 return;

@@ -115,7 +115,7 @@ public sealed record AiProviderCredentialEntry(
 public sealed class CustomWidgetAiCredentialStore : IDisposable
 {
     private static readonly Lazy<CustomWidgetAiCredentialStore> SharedInstance =
-        new(() => new CustomWidgetAiCredentialStore(null, watchExternalChanges: true));
+        new(() => CreateWhileObserved());
 
     private readonly object _sync = new();
     private readonly string _filePath;
@@ -142,16 +142,47 @@ public sealed class CustomWidgetAiCredentialStore : IDisposable
         }
     }
 
+    internal static CustomWidgetAiCredentialStore CreateWhileObserved(string? root = null) =>
+        new(root) { _watchWhileObserved = true };
     public static CustomWidgetAiCredentialStore Shared => SharedInstance.Value;
 
     public string FilePath => _filePath;
 
     public long Generation => Interlocked.Read(ref _generation);
 
-    public event EventHandler? CredentialsChanged;
+    private bool _watchWhileObserved;
+    private EventHandler? _credentialsChanged;
+    internal static bool IsSharedCreated => SharedInstance.IsValueCreated;
+    internal bool HasFileWatcher => _watcher is not null;
+    public event EventHandler? CredentialsChanged
+    {
+        add
+        {
+            lock (_sync)
+            {
+                if (_disposed != 0) return;
+                _credentialsChanged += value;
+                if (_watchWhileObserved && _watcher is null && _credentialsChanged is not null)
+                    TryStartFileWatcher(Path.GetDirectoryName(_filePath)!);
+            }
+        }
+        remove
+        {
+            lock (_sync)
+            {
+                _credentialsChanged -= value;
+                if (_watchWhileObserved && _credentialsChanged is null)
+                {
+                    StopFileWatcher();
+                    _cache = null;
+                }
+            }
+        }
+    }
+
 
     private void RaiseCredentialsChanged() =>
-        CredentialsChanged?.Invoke(this, EventArgs.Empty);
+        _credentialsChanged?.Invoke(this, EventArgs.Empty);
 
     public void InvalidateCache()
     {
@@ -373,6 +404,16 @@ public sealed class CustomWidgetAiCredentialStore : IDisposable
             return;
         }
 
+        lock (_sync)
+        {
+            _credentialsChanged = null;
+            StopFileWatcher();
+            _cache = null;
+        }
+    }
+
+    private void StopFileWatcher()
+    {
         FileSystemWatcher? watcher = Interlocked.Exchange(ref _watcher, null);
         if (watcher is not null)
         {
@@ -405,7 +446,7 @@ public sealed class CustomWidgetAiCredentialStore : IDisposable
     {
         if (_cache is null)
         {
-            return CredentialsChanged is not null && currentTicks != 0;
+            return _credentialsChanged is not null && currentTicks != 0;
         }
 
         if (currentTicks == 0)
@@ -1244,32 +1285,27 @@ public sealed class CustomWidgetAiMonitorPreferencesStore
 /// </summary>
 public sealed class CustomWidgetAiMonitorSource
 {
-    public static CustomWidgetAiMonitorSource Shared { get; } = new();
+    private static readonly Lazy<CustomWidgetAiMonitorSource> SharedInstance = new(() => new());
+    public static CustomWidgetAiMonitorSource Shared => SharedInstance.Value;
+    internal static bool IsSharedCreated => SharedInstance.IsValueCreated;
 
     private int _suppressCredentialEventCount;
 
     private CustomWidgetAiMonitorSource()
     {
-        EventHandler onConfigChanged = (_, _) =>
-        {
-            if (Volatile.Read(ref _suppressCredentialEventCount) > 0)
-            {
-                return;
-            }
-
-            _cloudCache.Clear();
-            _cloudRawBodyCache.Clear();
-            if (!_subscribers.IsEmpty)
-            {
-                _ = RefreshNowAsync(forceCloudRefresh: true);
-            }
-        };
-
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged += onConfigChanged;
-        CustomWidgetAiMonitorPreferencesStore.Shared.PreferencesChanged += onConfigChanged;
     }
 
-    private readonly HttpClient _httpClient = new(new DeskBoxAiService.SameOriginAuthSafeRedirectHandler(new SocketsHttpHandler
+    private void OnConfigurationChanged(object? sender, EventArgs args)
+    {
+        if (Volatile.Read(ref _suppressCredentialEventCount) > 0) return;
+        _cloudCache.Clear();
+        _cloudRawBodyCache.Clear();
+        if (!_subscribers.IsEmpty) _ = RefreshNowAsync(forceCloudRefresh: true);
+    }
+
+    private HttpClient? _httpClient;
+    private int _activeCloudRequests;
+    private static HttpClient CreateMonitorClient() => new(new DeskBoxAiService.SameOriginAuthSafeRedirectHandler(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         ConnectTimeout = TimeSpan.FromSeconds(10),
@@ -1281,6 +1317,40 @@ public sealed class CustomWidgetAiMonitorSource
     {
         Timeout = TimeSpan.FromSeconds(8)
     };
+
+    private async Task<(CustomWidgetAiProviderSnapshot Snapshot, string? RawBody)> FetchCloudAsync(
+        AiProviderCredentialEntry entry, DateTimeOffset now, CancellationToken cancellationToken = default, string? cultureName = null)
+    {
+        HttpClient client;
+        lock (_timerLock)
+        {
+            client = _httpClient ??= CreateMonitorClient();
+            _activeCloudRequests++;
+        }
+        try
+        {
+            return await CustomWidgetAiMonitorEngine.FetchCloudProviderInternalAsync(
+                client, entry, now, cancellationToken, cultureName).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_timerLock)
+            {
+                _activeCloudRequests--;
+                ReleaseIdleClient();
+            }
+        }
+    }
+
+    // Called under _timerLock; a request started before the last unsubscribe still owns the transport.
+    private void ReleaseIdleClient()
+    {
+        if (_activeCloudRequests == 0 && _subscribers.IsEmpty)
+        {
+            _httpClient?.Dispose();
+            _httpClient = null;
+        }
+    }
 
     private readonly ConcurrentDictionary<object, int> _subscribers = new();
     private readonly ConcurrentDictionary<string, CustomWidgetAiMonitorEngine.CachedClaudeFileSummary> _claudeCache =
@@ -1308,9 +1378,13 @@ public sealed class CustomWidgetAiMonitorSource
     public void Subscribe(object subscriber, int intervalMs)
     {
         int clamped = Math.Clamp(intervalMs, 15_000, 900_000);
-        bool wasEmpty = _subscribers.IsEmpty;
-        _subscribers[subscriber] = clamped;
-        ReconfigureTimer();
+        bool wasEmpty;
+        lock (_timerLock)
+        {
+            wasEmpty = _subscribers.IsEmpty;
+            _subscribers[subscriber] = clamped;
+            ReconfigureTimer();
+        }
 
         if (wasEmpty || _latest.UpdatedAt == DateTimeOffset.MinValue)
         {
@@ -1320,8 +1394,11 @@ public sealed class CustomWidgetAiMonitorSource
 
     public void Unsubscribe(object subscriber)
     {
-        _subscribers.TryRemove(subscriber, out _);
-        ReconfigureTimer();
+        lock (_timerLock)
+        {
+            _subscribers.TryRemove(subscriber, out _);
+            ReconfigureTimer();
+        }
     }
 
     public AiProviderCredentialEntry? GetEffectiveCredential(string providerId) =>
@@ -1380,8 +1457,7 @@ public sealed class CustomWidgetAiMonitorSource
         };
 
         DateTimeOffset fetchedAt = DateTimeOffset.Now;
-        var (snap, rawBody) = await CustomWidgetAiMonitorEngine.FetchCloudProviderInternalAsync(
-            _httpClient,
+        var (snap, rawBody) = await FetchCloudAsync(
             candidateEntry,
             fetchedAt,
             cancellationToken,
@@ -1566,8 +1642,7 @@ public sealed class CustomWidgetAiMonitorSource
                             AiProviderCredentialEntry captured = entry;
                             cloudTasks.Add(Task.Run(async () =>
                             {
-                                var (fetched, rawBody) = await CustomWidgetAiMonitorEngine.FetchCloudProviderInternalAsync(
-                                    _httpClient,
+                                var (fetched, rawBody) = await FetchCloudAsync(
                                     captured,
                                     now,
                                     cultureName: culture);
@@ -1674,14 +1749,13 @@ public sealed class CustomWidgetAiMonitorSource
                     LocalSummary: localSummary,
                     UpdatedAt: now);
 
-                if (_subscribers.IsEmpty)
+                lock (_timerLock)
                 {
-                    _claudeCache.Clear();
-                    _codexCache.Clear();
-                    _geminiCache.Clear();
+                    if (_subscribers.IsEmpty)
+                        ClearIdleSnapshot();
+                    else
+                        _latest = snapshot;
                 }
-
-                _latest = snapshot;
                 SnapshotUpdated?.Invoke(snapshot);
                 return snapshot;
             });
@@ -1692,32 +1766,44 @@ public sealed class CustomWidgetAiMonitorSource
         }
     }
 
+    private void ClearIdleSnapshot()
+    {
+        _claudeCache.Clear();
+        _codexCache.Clear();
+        _geminiCache.Clear();
+        _cloudCache.Clear();
+        _cloudRawBodyCache.Clear();
+        _latest = CustomWidgetAiMonitorSnapshot.Empty;
+        _lastCloudFetchUtc = DateTimeOffset.MinValue;
+    }
+
+    // Called while updating the subscriber set under _timerLock.
     private void ReconfigureTimer()
     {
-        lock (_timerLock)
+        if (_subscribers.IsEmpty)
         {
-            if (_subscribers.IsEmpty)
+            if (_timer is not null)
             {
-                _timer?.Dispose();
+                CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnConfigurationChanged;
+                CustomWidgetAiMonitorPreferencesStore.Shared.PreferencesChanged -= OnConfigurationChanged;
+                _timer.Dispose();
                 _timer = null;
-                _claudeCache.Clear();
-                _codexCache.Clear();
-                _geminiCache.Clear();
-                _cloudCache.Clear();
-                _cloudRawBodyCache.Clear();
-                _lastCloudFetchUtc = DateTimeOffset.MinValue;
-                return;
             }
+            ClearIdleSnapshot();
+            ReleaseIdleClient();
+            return;
+        }
 
-            int minMs = _subscribers.Values.Min();
-            if (_timer is null)
-            {
-                _timer = new Timer(_ => _ = RefreshNowAsync(forceCloudRefresh: false), null, minMs, minMs);
-            }
-            else
-            {
-                _timer.Change(minMs, minMs);
-            }
+        int minMs = _subscribers.Values.Min();
+        if (_timer is null)
+        {
+            CustomWidgetAiCredentialStore.Shared.CredentialsChanged += OnConfigurationChanged;
+            CustomWidgetAiMonitorPreferencesStore.Shared.PreferencesChanged += OnConfigurationChanged;
+            _timer = new Timer(_ => _ = RefreshNowAsync(forceCloudRefresh: false), null, minMs, minMs);
+        }
+        else
+        {
+            _timer.Change(minMs, minMs);
         }
     }
 

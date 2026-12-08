@@ -156,7 +156,8 @@ internal static class StudioTurnResponseParser
         StudioAgenticActionRequest request,
         bool useNativeTools,
         CancellationToken cancellationToken,
-        bool allowLocalProbe = false)
+        bool allowLocalProbe = false,
+        bool readOnly = false)
     {
         var sb = new StringBuilder(2048);
         if (string.Equals(request.Action, "inspectCapabilities", StringComparison.OrdinalIgnoreCase))
@@ -339,7 +340,7 @@ internal static class StudioTurnResponseParser
             }
         }
 
-        sb.AppendLine(useNativeTools
+        sb.AppendLine(readOnly ? "Use this evidence to complete the read-only turn in the requested response format." : useNativeTools
             ? "Now synthesize your widget changes using `write_bundle` / `edit_manifest` / `patch_script` and call `finish_turn` (or `finish_turn(kind='clarify')` if user input is required)."
             : "Now produce your final studio turn response (`deskbox-meta` + `deskbox-manifest` / `deskbox-manifest-edit` + optional `deskbox-script` + optional `deskbox-sample`, or `kind: \"clarify\"` if user input is required).");
         return sb.ToString().Trim();
@@ -1347,6 +1348,10 @@ internal static class StudioTurnResponseParser
                 : null,
             AddConfirmed = ReadStringListProp(bu, "addConfirmed", maxItems: 6),
             AddRejected = ReadStringListProp(bu, "addRejected", maxItems: 6),
+            RemoveNotes = ReadStringListProp(bu, "removeNotes", maxItems: 8),
+            AddNextSteps = ReadStringListProp(bu, "addNextSteps", maxItems: 8),
+            CompleteSteps = ReadStringListProp(bu, "completeSteps", maxItems: 8),
+            AddOpenQuestions = ReadStringListProp(bu, "addOpenQuestions", maxItems: 8),
             AddStylePreferences = ReadStringListProp(bu, "addStylePreferences", maxItems: 6)
         };
         return spec.HasAnyChange ? spec : null;

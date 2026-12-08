@@ -97,7 +97,19 @@ internal sealed class StudioSessionController
         new(StringComparer.OrdinalIgnoreCase);
 
     // ── Brief, Drafts & Stage Preview State ─────────────────────────────
-    internal string BriefMarkdown { get; set; } = string.Empty;
+    private string _briefMarkdown = string.Empty;
+    private CustomWidgetDesignBrief? _parsedBrief;
+    internal string BriefMarkdown
+    {
+        get => _briefMarkdown;
+        set
+        {
+            if (_briefMarkdown == value) return;
+            _briefMarkdown = value;
+            _parsedBrief = null;
+        }
+    }
+    internal CustomWidgetDesignBrief CurrentBrief => _parsedBrief ??= CustomWidgetStudioSessionStore.ParseBriefMarkdown(BriefMarkdown);
     internal string? PreviewSampleDataJson { get; set; }
     internal StudioDraftSnapshot? PendingRecoveryDraft { get; set; }
     internal bool WasReconciledExternalOnOpen { get; set; }
@@ -143,6 +155,9 @@ internal sealed class StudioSessionController
     internal string? PendingChannelSelectionIdea { get; set; }
     internal string? SelectedStarterPromptText { get; set; }
     internal string? PendingAgentStageId { get; set; }
+    internal string? PendingStageRevision { get; set; }
+    internal string? ReviewedStageId { get; set; }
+    internal System.Text.Json.Nodes.JsonObject? StageReview { get; set; }
     internal string? PendingAgentStageManifest { get; set; }
     internal bool IsCommittingPendingAgentStage { get; set; }
     internal string RefineDraftIdea
@@ -290,10 +305,8 @@ internal sealed class StudioSessionController
         }
 
         RevisionIndex = clamped;
-        if (Revisions[clamped].BriefMarkdown is { } revBrief)
-        {
-            BriefMarkdown = revBrief;
-        }
+        PendingBriefResetUpdate = null;
+        BriefMarkdown = Revisions[clamped].BriefMarkdown ?? string.Empty;
         InvalidateI18nSyncPlanCache();
         SyncChatSupersededWithRevisionIndex();
         return true;
@@ -359,6 +372,8 @@ internal sealed class StudioSessionController
         writer.WriteBoolean("isCapsuleViewport", IsCapsulePreviewMode);
         writer.WriteBoolean("hasUnsavedChanges", HasUnsavedWork);
         writer.WriteNumber("revisionCount", Revisions.Count);
+        string? revision = Revisions.ElementAtOrDefault(RevisionIndex)?.ManifestSha256;
+        writer.WriteString("revision", revision);
 
         writer.WriteStartArray("pinnedCapabilities");
         foreach (string capId in PinnedCapabilityIds)
@@ -384,6 +399,13 @@ internal sealed class StudioSessionController
         if (!string.IsNullOrWhiteSpace(PendingAgentStageId))
         {
             writer.WriteString("pendingPreviewStageId", PendingAgentStageId);
+            writer.WriteString("stageRevision", PendingStageRevision);
+            if (revision == PendingStageRevision && ReviewedStageId == PendingAgentStageId && StageReview is { } receipt &&
+                receipt["revision"]?.GetValue<string>() == revision)
+            {
+                writer.WritePropertyName("previewReview");
+                receipt.WriteTo(writer);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(BriefMarkdown))
@@ -531,6 +553,7 @@ internal sealed class StudioSessionController
                 {
                     UncommittedEditCount--;
                 }
+                BriefMarkdown = Revisions[^1].BriefMarkdown ?? string.Empty;
                 SyncChatSupersededWithRevisionIndex();
                 return Revisions[^1];
             }
@@ -614,12 +637,13 @@ internal sealed class StudioSessionController
         for (int i = 0; i < ChatMessages.Count; i++)
         {
             StudioChatMessage msg = ChatMessages[i];
-            if (!string.IsNullOrWhiteSpace(msg.LinkedRevisionId))
+            string? revision = msg.LinkedRevisionId ?? msg.BaseRevisionId;
+            if (!string.IsNullOrWhiteSpace(revision))
             {
-                bool isSuperseded = !indexByRevisionId.TryGetValue(msg.LinkedRevisionId, out int revIdx) ||
+                bool isSuperseded = !indexByRevisionId.TryGetValue(revision, out int revIdx) ||
                                     revIdx > RevisionIndex;
                 supersededFlags[i] = isSuperseded;
-                if (i > 0 &&
+                if (msg.Role == "assistant" && i > 0 &&
                     string.Equals(ChatMessages[i - 1].Role, "user", StringComparison.OrdinalIgnoreCase))
                 {
                     supersededFlags[i - 1] = isSuperseded;
@@ -636,24 +660,46 @@ internal sealed class StudioSessionController
         }
     }
 
+    internal void AppendImportReview(StudioChatMessage message)
+    {
+        // Opening a staged/imported preview must not replace the user's recoverable draft or archive its chat.
+        // A subsequent user turn or dirty revision resumes the normal draft lifecycle.
+        ChatMessages.Add(message with { BaseRevisionId = message.LinkedRevisionId });
+        _suppressDraftPersistOnExit = true;
+    }
+
     internal void AppendChatMessage(StudioChatMessage message)
     {
         _suppressDraftPersistOnExit = false;
-        ChatMessages.Add(message);
-        IReadOnlyList<StudioChatMessage> trimmed = CustomWidgetStudioSessionStore.TrimChatMessages(ChatMessages);
-        if (trimmed.Count != ChatMessages.Count)
+        if (message.Role == "user") PendingBriefResetUpdate = null;
+        ChatMessages.Add(message with
         {
-            ChatMessages.Clear();
-            ChatMessages.AddRange(trimmed);
+            EarlierPageId = ChatMessages.FirstOrDefault()?.EarlierPageId,
+            BaseRevisionId = message.BaseRevisionId ?? Revisions.ElementAtOrDefault(RevisionIndex)?.RevisionId
+        });
+        if (ChatMessages.Count <= CustomWidgetStudioSessionStore.MaxChatMessages) return;
+        try
+        {
+            int count = CustomWidgetStudioSessionStore.HistoryPageSize;
+            string pageId = _sessionStore.ArchiveChatPage(TargetWidgetId, ChatMessages.GetRange(0, count));
+            ChatMessages.RemoveRange(0, count);
+            for (int i = 0; i < ChatMessages.Count; i++)
+                ChatMessages[i] = ChatMessages[i] with { EarlierPageId = pageId };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _hostBridge.Log($"[Studio] Could not archive earlier messages: {ex.Message}");
+            if (ChatMessages.Count > CustomWidgetStudioSessionStore.MaxChatMessages * 2)
+                ChatMessages.RemoveAt(0);
         }
     }
 
-    internal bool MergeTurnBriefUpdates(StudioBriefUpdateSpec? updates, CustomWidgetManifest? newManifest, string? userPrompt)
+    internal bool MergeTurnBriefUpdates(StudioBriefUpdateSpec? updates, CustomWidgetManifest? newManifest, string? userPrompt, bool stampRevision = true)
     {
-        CustomWidgetDesignBrief current = CustomWidgetStudioSessionStore.ParseBriefMarkdown(BriefMarkdown);
+        CustomWidgetDesignBrief current = CurrentBrief;
         bool hadEmptyBrief = current.IsEmpty || StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(current.Purpose);
 
-        if (IsEditMode && updates is { Reset: true } && !hadEmptyBrief)
+        if ((IsEditMode || current.PinnedConstraints.Count > 0) && updates is { Reset: true } && !current.IsEmpty)
         {
             PendingBriefResetUpdate = updates;
             return true;
@@ -690,15 +736,48 @@ internal sealed class StudioSessionController
             BriefMarkdown = string.Empty;
         }
 
-        if (RevisionIndex >= 0 && RevisionIndex < Revisions.Count)
+        if (updates is { HasAnyChange: true } && !string.IsNullOrWhiteSpace(userPrompt))
         {
-            Revisions[RevisionIndex] = Revisions[RevisionIndex] with
+            int index = ChatMessages.FindLastIndex(m => m.Role == "user" && !m.IsSuperseded && m.Text == userPrompt);
+            if (index >= 0)
             {
-                BriefMarkdown = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown
-            };
+                string[] changes = updates.AddConfirmed.Select(x => "+ " + x)
+                    .Concat(updates.AddRejected.Select(x => "× " + x))
+                    .Concat(updates.RemoveNotes.Select(x => "− " + x))
+                    .Concat(updates.AddStylePreferences.Select(x => "+ " + x))
+                    .Concat(updates.AddNextSteps.Select(x => "☐ " + x))
+                    .Concat(updates.CompleteSteps.Select(x => "☑ " + x))
+                    .Concat(updates.AddOpenQuestions.Select(x => "? " + x))
+                    .Select(x => x.Length > 140 ? x[..140] : x).ToArray();
+                ChatMessages[index] = ChatMessages[index] with
+                {
+                    DecisionChanges = changes,
+                    DecisionRevisionId = Revisions.ElementAtOrDefault(RevisionIndex)?.RevisionId
+                };
+            }
+        }
+        if (stampRevision) StampCurrentBrief();
+        return false;
+    }
+
+    internal bool IsPendingStepContinuation(string prompt)
+    {
+        if (string.IsNullOrWhiteSpace(BriefMarkdown)) return false;
+        string? step = CurrentBrief.NextSteps.FirstOrDefault();
+        if (step is null) return false;
+        string text = prompt.Trim();
+        return text == _loc.Format("CustomWidget.Workshop.Memory.Continue", step) ||
+               text.ToLowerInvariant() is "继续" or "继续制作" or "继续下一步" or "繼續" or "continue" or "continue building";
+    }
+
+    internal void StampCurrentBrief()
+    {
+        string? snapshot = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown;
+        if (RevisionIndex >= 0 && RevisionIndex < Revisions.Count && Revisions[RevisionIndex].BriefMarkdown != snapshot)
+        {
+            Revisions[RevisionIndex] = Revisions[RevisionIndex] with { BriefMarkdown = snapshot };
         }
 
-        return false;
     }
 
     internal void PersistActiveDraftIfDirty()
@@ -1310,6 +1389,8 @@ internal sealed class StudioSessionController
         PendingChannelSelectionIdea = null;
         PendingAgentStageId = null;
         PendingAgentStageManifest = null;
+        PendingStageRevision = ReviewedStageId = null;
+        StageReview = null;
         IsCommittingPendingAgentStage = false;
         LastBrokenJson = null;
         LastBrokenLogicJs = null;

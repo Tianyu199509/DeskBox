@@ -574,6 +574,14 @@ internal sealed partial class StudioStageViewportController
             Flyout = _shell.StageDialogs.BuildSettingsPreviewFlyout()
         };
         leftTools.Children.Add(_settingsPreviewButton);
+        _previewSourceStatus = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed
+        };
+        leftTools.Children.Add(_previewSourceStatus);
 
         _fileDropTestButton = new Button
         {

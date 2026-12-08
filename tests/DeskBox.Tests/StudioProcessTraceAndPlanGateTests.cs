@@ -34,6 +34,33 @@ public sealed class StudioProcessTraceAndPlanGateTests
     }
 
     [Fact]
+    public void VisiblePhases_OnlyObservedActivityInFirstSeenOrder()
+    {
+        StudioStreamStepItem[] steps = [
+            new("script", StudioStreamStepState.Completed, "Script", Phase: StudioProcessPhase.Script),
+            new("edit", StudioStreamStepState.Running, "Edit", Phase: StudioProcessPhase.Assemble)];
+        foreach (bool live in new[] { true, false })
+        {
+            var groups = StudioProcessTracePlanner.BuildPhaseGroups(steps, live, AiGenerationStage.PatchingWorkspace,
+                null, "edit", k => k, (k, _) => k);
+            Assert.Equal([StudioProcessPhase.Script, StudioProcessPhase.Assemble],
+                DeskBox.Controls.Studio.StudioProcessTraceView.VisiblePhaseGroups(groups, steps).Select(g => g.Phase));
+        }
+    }
+
+    [Fact]
+    public void StreamingDiscussionPreview_OnlyShowsTopLevelReplyFromFinish()
+    {
+        var acc = new StreamingTurnAccumulator();
+        acc.AppendToolCallDelta(0, "id", "read_workspace", """{"reply":"internal"}""");
+        Assert.Null(acc.GetStreamingReply());
+        acc.AppendToolCallDelta(1, "fin", "finish_turn", """{"questions":[{"reply":"nested"}],"reply":"first\nseco""");
+        Assert.Equal("first\nseco", acc.GetStreamingReply());
+        acc.AppendToolCallDelta(1, null, null, """nd","other":"hidden"}""");
+        Assert.Equal("first\nsecond", acc.GetStreamingReply());
+    }
+
+    [Fact]
     public void ShouldRequestPlanConfirmation_DistinguishesNewCreationMajorOverhaulMinorTweaksAndOverrides()
     {
         // 1. Turn-0 new widget creation pauses for confirmation by default
@@ -216,7 +243,9 @@ public sealed class StudioProcessTraceAndPlanGateTests
                 Id = "msg-a-1",
                 Role = "assistant",
                 Kind = "edit",
-                Text = "已完成打卡贴。",
+                Text = "当前预览仍有一项问题。",
+                CandidateNote = "已完成打卡贴。",
+                HasPreviewReceipt = true,
                 PlanChecklist = ["2×3 习惯卡片", "28 天热力图"],
                 ExecutionSteps =
                 [
@@ -249,6 +278,9 @@ public sealed class StudioProcessTraceAndPlanGateTests
             StudioDraftSnapshot? loaded = store.TryLoadCreateDraft();
             Assert.NotNull(loaded);
             StudioChatMessage roundTripped = Assert.Single(loaded!.ChatMessages);
+            Assert.Equal(msg.Text, roundTripped.Text);
+            Assert.Equal(msg.CandidateNote, roundTripped.CandidateNote);
+            Assert.True(roundTripped.HasPreviewReceipt);
             Assert.Equal(["2×3 习惯卡片", "28 天热力图"], roundTripped.PlanChecklist);
             Assert.Equal(2, roundTripped.ExecutionSteps.Count);
             Assert.Equal(StudioProcessPhase.Understand, roundTripped.ExecutionSteps[0].Phase);
@@ -410,6 +442,106 @@ public sealed class StudioProcessTraceAndPlanGateTests
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData("格子里的数据存在哪里？", false, null, StudioTurnIntent.Answer)]
+    [InlineData("这个按钮是干什么的？", true, "#button", StudioTurnIntent.Answer)]
+    [InlineData("先别改，只解释一下点这个按钮会发生什么", true, "#button", StudioTurnIntent.Answer)]
+    [InlineData("想做一个读书格子，先给我两个方案。", false, null, StudioTurnIntent.Propose)]
+    [InlineData("给我两个读书格子方案", true, "#button", StudioTurnIntent.Propose)]
+    [InlineData("做个喝水打卡，目标 8 杯，点一下记一杯。", false, null, StudioTurnIntent.Edit)]
+    [InlineData("做个团队排班格子，同步现有数据。", false, null, StudioTurnIntent.Confirm)]
+    public void ResolveTurnIntent_RoutesUserRequest(string prompt, bool existing, string? target, StudioTurnIntent expected)
+    {
+        Assert.Equal(expected, StudioProcessTracePlanner.ResolveTurnIntent(prompt, existing, target));
+    }
+
+    [Fact]
+    public void ProposalSelection_OnlyExplicitBuildStartsEditingAndCarriesChosenBrief()
+    {
+        Assert.Equal(StudioTurnIntent.Propose, StudioProcessTracePlanner.ResolveTurnIntent(
+            "更喜欢第二个，但保留记书摘", false, followingProposal: true));
+        Assert.Equal(StudioTurnIntent.Propose, StudioProcessTracePlanner.ResolveTurnIntent(
+            "第二个方案添加每周统计", false, followingProposal: true));
+        Assert.Equal(StudioTurnIntent.Answer, StudioProcessTracePlanner.ResolveTurnIntent(
+            "这两个方案有什么区别？", false, followingProposal: true));
+        Assert.Equal(StudioTurnIntent.Edit, StudioProcessTracePlanner.ResolveTurnIntent(
+            "按这个做", false, followingProposal: true));
+        var choice = new StudioClarifyCardBuilder.QuestionSelectionState
+        {
+            Spec = new StudioClarifyQuestionSpec("design", "方向", [
+                new("保存摘录和页码", "记书摘"), new("显示当前书名和进度，点击更新页码", "追踪阅读")])
+        };
+        choice.SelectedOptionIndices.Add(1);
+        var (prompt, _) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt([choice], null, null,
+            "zh-CN", loc: null, includeOptionValues: true);
+        Assert.Contains("显示当前书名和进度，点击更新页码", prompt);
+        Assert.DoesNotContain("保存摘录和页码", prompt);
+    }
+
+    [Theory]
+    [InlineData("这个按钮是干什么的？", "answer", true)]
+    [InlineData("给我两个方案", "proposal", true)]
+    [InlineData("给我两个方案", "proposal", false)]
+    [InlineData("只给我两个方案", "proposal", true, "proposal")]
+    [InlineData("只给我两个方案", "proposal", false, "proposal")]
+    public async Task Discussion_AdvertisesReadOnlyToolsAndIgnoresUnexpectedWrites(string prompt, string kind, bool nativeTools, string wireKind = "clarify")
+    {
+        string dir = Directory.CreateTempSubdirectory("deskbox-discussion-").FullName;
+        try
+        {
+            var credentials = new CustomWidgetAiCredentialStore(dir);
+            credentials.Upsert(new AiProviderCredentialEntry("deepseek", "sk-test", CustomModel: "deepseek-chat", ThinkingMode: "disabled"));
+            string finish = $$"""
+                {"kind":"{{wireKind}}","reply":"记页码或存书摘。","deleteScript":true,"resetBrief":true,
+                 "questions":[{"header":"方向","options":[{"label":"页码","value":"记录阅读页数，显示当前书名、剩余页数和阅读进度。点击主按钮输入最新页码，取消时保留原记录。初次使用先添加书籍，完成阅读后仍能查看最后一次进度。"},{"label":"书摘","value":"保存喜欢的句子"}]}]}
+                """;
+            var handler = new SequenceHttpHandler((_, _, _) => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = nativeTools
+                    ? new StringContent(BuildToolCallsSse([
+                        ("write", "patch_script", """{"content":"export function erase() {}"}"""),
+                        ("finish", "finish_turn", finish)]), Encoding.UTF8, "text/event-stream")
+                    : new StringContent(JsonSerializer.Serialize(new
+                    {
+                        choices = new[] { new { message = new { role = "assistant", content = finish }, finish_reason = "stop" } }
+                    }), Encoding.UTF8, "application/json")
+            });
+            using var client = new HttpClient(handler);
+            var service = new DeskBoxAiService(credentials, new CustomWidgetStudioPreferencesStore(Path.Combine(dir, "prefs.json")), client);
+            var generator = new CustomWidgetAiGeneratorService(service, diagnosticArchive: new CustomWidgetDiagnosticArchive(dir));
+            if (!nativeTools)
+            {
+                service.MarkToolsUnsupportedRoute(generator.ResolveEffectiveStudioInvocation("deepseek"));
+            }
+            StudioTurnResult result = await generator.RunStudioTurnAsync("deepseek", prompt,
+                currentLogicJs: "export function keep() {}", targetNodePath: "#page", uiLanguage: "zh-CN");
+
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(kind, result.Kind);
+            Assert.Equal("记页码或存书摘。", result.Reply);
+            Assert.True(string.IsNullOrEmpty(result.ManifestJson));
+            Assert.Equal(StudioLogicJsPatchMode.KeepExisting, result.LogicJsPatchMode);
+            Assert.Null(result.BriefUpdates);
+            Assert.Null(result.PlanChecklist);
+            if (kind == "proposal")
+                Assert.Equal(["记录阅读页数，显示当前书名、剩余页数和阅读进度。点击主按钮输入最新页码，取消时保留原记录。初次使用先添加书籍，完成阅读后仍能查看最后一次进度。", "保存喜欢的句子"], Assert.Single(result.ClarifyQuestions!).Options.Select(o => o.Value));
+            using JsonDocument request = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+            Assert.Equal(nativeTools, request.RootElement.TryGetProperty("tools", out JsonElement tools));
+            if (nativeTools)
+            {
+                Assert.Equal(["read_workspace", "inspect_capabilities", "probe_http", "finish_turn"],
+                    tools.EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()));
+            }
+            string user = request.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
+            Assert.Contains("#page", user);
+            Assert.DoesNotContain("先快速确认", user);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
         }
     }
 
