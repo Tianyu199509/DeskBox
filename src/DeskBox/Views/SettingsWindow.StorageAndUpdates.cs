@@ -924,7 +924,7 @@ public sealed partial class SettingsWindow
         }
         else if (choice == ContentDialogResult.Secondary && spec.OfferMicrosoftStoreSecondaryAction)
         {
-            await LaunchMicrosoftStoreAsync();
+            await LaunchMicrosoftStoreAsync(SettingsViewModel.UpdatePolicyStoreLinks);
         }
     }
 
