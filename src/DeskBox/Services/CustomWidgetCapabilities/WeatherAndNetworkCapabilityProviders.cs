@@ -459,41 +459,56 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
         return map.Count > 0 ? map : null;
     }
 
+    /// <summary>
+    /// Lists the secret keys referenced by an interpolation expression. Mirrors the evaluator,
+    /// which resolves <c>$secrets.key</c> and a bare <c>secrets.key</c> at the start of an
+    /// interpolation, both case-insensitively.
+    /// </summary>
+    internal static IReadOnlyList<string> ScanSecretReferenceKeys(string? expr)
+    {
+        var keys = new List<string>();
+        if (string.IsNullOrWhiteSpace(expr) || !expr.Contains("secrets.", StringComparison.OrdinalIgnoreCase))
+        {
+            return keys;
+        }
+
+        int idx = 0;
+        while ((idx = expr.IndexOf("secrets.", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            // Must be a token prefix ("$secrets." anywhere, or a bare "secrets." opening an
+            // interpolation) so settings such as "mysecrets.note" are never mistaken for one.
+            int prev = idx - 1;
+            bool isSecretToken = prev >= 0 &&
+                                 (expr[prev] == '$' ||
+                                  (expr[prev] == '{' && prev >= 1 && expr[prev - 1] == '$'));
+            int start = idx + "secrets.".Length;
+            int end = start;
+            while (end < expr.Length && (char.IsLetterOrDigit(expr[end]) || expr[end] == '_' || expr[end] == '-'))
+            {
+                end++;
+            }
+
+            if (isSecretToken && end > start)
+            {
+                keys.Add(expr[start..end]);
+            }
+
+            idx = end;
+        }
+
+        return keys;
+    }
+
     internal bool TryFindMissingReferencedSecretLabel(CustomWidgetSourceSpec spec, out string missingLabel)
     {
         missingLabel = string.Empty;
-        static IEnumerable<string> ScanSecretKeys(string? expr)
-        {
-            if (string.IsNullOrWhiteSpace(expr) || !expr.Contains("$secrets.", StringComparison.Ordinal))
-            {
-                yield break;
-            }
 
-            int idx = 0;
-            while ((idx = expr.IndexOf("$secrets.", idx, StringComparison.Ordinal)) >= 0)
-            {
-                int start = idx + "$secrets.".Length;
-                int end = start;
-                while (end < expr.Length && (char.IsLetterOrDigit(expr[end]) || expr[end] == '_' || expr[end] == '-'))
-                {
-                    end++;
-                }
-
-                if (end > start)
-                {
-                    yield return expr[start..end];
-                }
-
-                idx = end;
-            }
-        }
-
-        IEnumerable<string> candidates = ScanSecretKeys(spec.Url);
-        if (spec.Headers is { Count: > 0 })
+        IEnumerable<string> candidates = ScanSecretReferenceKeys(spec.Url);
+        if (spec.Headers is { Count: >0 })
         {
             foreach (string hv in spec.Headers.Values)
             {
-                candidates = candidates.Concat(ScanSecretKeys(hv));
+                candidates = candidates.Concat(ScanSecretReferenceKeys(hv));
             }
         }
 

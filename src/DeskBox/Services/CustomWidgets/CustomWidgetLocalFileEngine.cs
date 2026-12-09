@@ -637,8 +637,18 @@ public static class CustomWidgetLocalFileEngine
             else
             {
                 string tempPath = fullPath + $".{Guid.NewGuid():N}.tmp";
-                await File.WriteAllBytesAsync(tempPath, utf8, ct).ConfigureAwait(false);
-                DeskBox.Platform.CustomWidgetStorageFileOps.MoveFileOverwrite(tempPath, fullPath);
+                try
+                {
+                    await File.WriteAllBytesAsync(tempPath, utf8, ct).ConfigureAwait(false);
+                    DeskBox.Platform.CustomWidgetStorageFileOps.MoveFileOverwrite(tempPath, fullPath);
+                }
+                catch
+                {
+                    // The target may be locked by another app or the write was cancelled:
+                    // never leave the orphaned temp file behind in the user's folder.
+                    try { DeskBox.Platform.CustomWidgetStorageFileOps.DeleteFileIfExists(tempPath); } catch { }
+                    throw;
+                }
             }
 
             return new CustomWidgetFileWriteOutcome(true, null, fullPath, utf8.Length);

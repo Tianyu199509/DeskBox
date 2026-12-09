@@ -1531,7 +1531,12 @@ public sealed partial class StudioWorkspaceEngine
                 var badPops = new List<string>();
                 foreach (KeyValuePair<string, JsonNode?> kv in popMap)
                 {
-                    string? popRoot = (kv.Value as JsonObject)?["root"]?.GetValue<string?>()?.Trim();
+                    // Truncated model output may carry a non-string root; that is a bad
+                    // popover, not a reason to throw out of the salvage routine.
+                    string? popRoot = (kv.Value as JsonObject)?["root"] is JsonValue popRootVal &&
+                                      popRootVal.TryGetValue<string>(out string? popRootRaw)
+                        ? popRootRaw.Trim()
+                        : null;
                     if (string.IsNullOrWhiteSpace(popRoot) || !elementsObj.ContainsKey(popRoot))
                     {
                         badPops.Add(kv.Key);
@@ -1556,7 +1561,9 @@ public sealed partial class StudioWorkspaceEngine
                     continue;
                 }
 
-                if (string.IsNullOrWhiteSpace(elemObj["type"]?.GetValue<string?>()))
+                if (elemObj["type"] is not JsonValue elemTypeVal ||
+                    !elemTypeVal.TryGetValue<string>(out string? elemTypeRaw) ||
+                    string.IsNullOrWhiteSpace(elemTypeRaw))
                 {
                     elementsObj.Remove(kv.Key);
                     RecordPruned(kv.Key);
@@ -1600,7 +1607,10 @@ public sealed partial class StudioWorkspaceEngine
                     {
                         string missingRef = rid.Trim();
                         RecordPruned(missingRef);
-                        string? ownerType = elemObj["type"]?.GetValue<string?>()?.Trim();
+                        string? ownerType = elemObj["type"] is JsonValue ownerTypeVal &&
+                                              ownerTypeVal.TryGetValue<string>(out string? ownerTypeRaw)
+                            ? ownerTypeRaw.Trim()
+                            : null;
                         if (string.Equals(refProp, "itemTemplate", StringComparison.Ordinal) &&
                             (string.Equals(ownerType, "List", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(ownerType, "ItemsGrid", StringComparison.OrdinalIgnoreCase)))

@@ -73,29 +73,40 @@ public static partial class DeskBoxAgentCliEntry
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            (string? messageJson, bool framedWithContentLength) = await ReadNextRpcMessageAsync(reader, cancellationToken);
+            (string? messageJson, bool framedWithContentLength, bool oversizedLine) = await ReadNextRpcMessageAsync(reader, cancellationToken);
             if (messageJson is null)
             {
                 break;
             }
 
-            if (string.IsNullOrWhiteSpace(messageJson))
-            {
-                continue;
-            }
-
             string? responseJson;
-            try
+            if (oversizedLine)
             {
-                responseJson = await HandleMcpRpcMessageAsync(messageJson, pipeNameOverride, cancellationToken);
+                // 超限的那一行已经整行丢弃、读位置回到下一个换行符：回一个错误后继续服务，
+                // 不能让一条畸形请求把整个 stdio 进程带崩。
+                framedWithContentLength = false;
+                responseJson = BuildJsonRpcError(null, -32600, "Invalid Request: message exceeds the 16 MB stdio limit.");
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            else
             {
-                responseJson = BuildJsonRpcError(null, -32603, $"Internal error: {ex.Message}");
-            }
-            if (string.IsNullOrEmpty(responseJson))
-            {
-                continue;
+                if (string.IsNullOrWhiteSpace(messageJson))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    responseJson = await HandleMcpRpcMessageAsync(messageJson, pipeNameOverride, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    responseJson = BuildJsonRpcError(null, -32603, $"Internal error: {ex.Message}");
+                }
+
+                if (string.IsNullOrEmpty(responseJson))
+                {
+                    continue;
+                }
             }
 
             byte[] payloadBytes = utf8.GetBytes(responseJson);
@@ -123,10 +134,16 @@ public static partial class DeskBoxAgentCliEntry
         private readonly byte[] _buffer = new byte[32 * 1024];
         private int _pos;
         private int _len;
+        private bool _lastLineWasOversized;
 
+        /// <summary>
+        /// 读取一行。超过上限的行不抛异常：整行丢弃（读到下一个换行符为止）并返回空串，
+        /// 由 <see cref="ConsumeLastLineOversized"/> 告知调用方这一行是超限被丢的。
+        /// </summary>
         public async Task<string?> ReadLineUtf8Async(CancellationToken cancellationToken)
         {
             using var lineBytes = new MemoryStream(256);
+            bool oversized = false;
             while (true)
             {
                 if (_pos >= _len)
@@ -135,6 +152,12 @@ public static partial class DeskBoxAgentCliEntry
                     _len = await stream.ReadAsync(_buffer.AsMemory(), cancellationToken);
                     if (_len <= 0)
                     {
+                        if (oversized)
+                        {
+                            _lastLineWasOversized = true;
+                            return string.Empty;
+                        }
+
                         if (lineBytes.Length == 0)
                         {
                             return null;
@@ -148,9 +171,11 @@ public static partial class DeskBoxAgentCliEntry
                 if (newlineIndex >= 0)
                 {
                     int sliceLen = newlineIndex - _pos;
-                    if (lineBytes.Length + sliceLen > MaxStdioPayloadBytes)
+                    if (oversized || lineBytes.Length + sliceLen > MaxStdioPayloadBytes)
                     {
-                        throw new InvalidDataException("MCP stdio line exceeds the 16 MB limit.");
+                        oversized = true;
+                        _pos = newlineIndex + 1;
+                        break;
                     }
 
                     if (sliceLen > 0)
@@ -163,13 +188,21 @@ public static partial class DeskBoxAgentCliEntry
                 }
 
                 int chunkLen = _len - _pos;
-                if (lineBytes.Length + chunkLen > MaxStdioPayloadBytes)
+                if (oversized || lineBytes.Length + chunkLen > MaxStdioPayloadBytes)
                 {
-                    throw new InvalidDataException("MCP stdio line exceeds the 16 MB limit.");
+                    oversized = true;
+                    _pos = _len;
+                    continue;
                 }
 
                 lineBytes.Write(_buffer, _pos, chunkLen);
                 _pos = _len;
+            }
+
+            if (oversized)
+            {
+                _lastLineWasOversized = true;
+                return string.Empty;
             }
 
             byte[] raw = lineBytes.GetBuffer();
@@ -180,6 +213,14 @@ public static partial class DeskBoxAgentCliEntry
             }
 
             return length == 0 ? string.Empty : Encoding.UTF8.GetString(raw, 0, length);
+        }
+
+        /// <summary>取回并清除「上一行因超限被丢弃」标记。</summary>
+        public bool ConsumeLastLineOversized()
+        {
+            bool flag = _lastLineWasOversized;
+            _lastLineWasOversized = false;
+            return flag;
         }
 
         public async Task<string> ReadExactUtf8BytesAsync(int byteLength, CancellationToken cancellationToken)
@@ -223,14 +264,19 @@ public static partial class DeskBoxAgentCliEntry
         }
     }
 
-    private static async Task<(string? Json, bool IsContentLengthFramed)> ReadNextRpcMessageAsync(
+    private static async Task<(string? Json, bool IsContentLengthFramed, bool WasOversized)> ReadNextRpcMessageAsync(
         BufferedMcpStdioReader reader,
         CancellationToken cancellationToken)
     {
         string? line = await reader.ReadLineUtf8Async(cancellationToken);
+        if (reader.ConsumeLastLineOversized())
+        {
+            return (string.Empty, false, true);
+        }
+
         if (line is null)
         {
-            return (null, false);
+            return (null, false, false);
         }
 
         if ((line = line.TrimStart('\uFEFF')).StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
@@ -238,12 +284,17 @@ public static partial class DeskBoxAgentCliEntry
             string lenStr = line["Content-Length:".Length..].Trim();
             if (!int.TryParse(lenStr, out int byteLength) || byteLength < 0 || byteLength > 16 * 1024 * 1024)
             {
-                return (string.Empty, true);
+                return (string.Empty, true, false);
             }
 
             while (true)
             {
                 string? headerLine = await reader.ReadLineUtf8Async(cancellationToken);
+                if (reader.ConsumeLastLineOversized())
+                {
+                    return (string.Empty, true, true);
+                }
+
                 if (headerLine is null || headerLine.Length == 0)
                 {
                     break;
@@ -251,10 +302,10 @@ public static partial class DeskBoxAgentCliEntry
             }
 
             string payloadJson = await reader.ReadExactUtf8BytesAsync(byteLength, cancellationToken);
-            return (payloadJson, true);
+            return (payloadJson, true, false);
         }
 
-        return (line, false);
+        return (line, false, false);
     }
 
     public sealed record McpToolSummary(string Name, string DescriptionKey, string FallbackDescription);
