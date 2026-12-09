@@ -77,32 +77,21 @@ jobs:
           if (-not $iscc) {
             throw "The runner image does not expose ISCC.exe."
           }
-          $innoVersion = (Get-Item -LiteralPath $iscc).VersionInfo.FileVersion
-          # Some Inno installations do not stamp ISCC.exe version info; fall
-          # back to the uninstall registration before applying the floor. The
-          # floor guards the installer language arbitration the /LANG update
-          # flow relies on (DeskBox.Updater Program.cs pins /LANG; the
-          # silent-mode no-dialog + /LANG-overrides-previous-language behavior
-          # was verified against Inno Setup 6.4+ sources).
-          if ($innoVersion -in @('', '0.0.0.0')) {
-            foreach ($hive in 'HKLM:', 'HKCU:') {
-              $innoReg = Get-ItemProperty "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" -ErrorAction SilentlyContinue
-              if ($innoReg -and $innoReg.DisplayVersion) {
-                $innoVersion = $innoReg.DisplayVersion
-                break
-              }
-            }
-          }
-          Write-Host "Inno Setup compiler: $iscc ($innoVersion)"
-          $innoParsed = $null
-          if ([version]::TryParse($innoVersion, [ref]$innoParsed)) {
-            if ($innoParsed -lt [version]'6.4.0') {
-              throw "Inno Setup $innoVersion is below the required 6.4.0 (installer language arbitration floor for the /LANG update flow)."
-            }
-          }
-          else {
-            Write-Warning "Inno Setup version '$innoVersion' could not be parsed; skipped the 6.4.0 floor check."
-          }
+          # Check the compiler that will actually build the installer. Both ISCC
+          # and the Chocolatey shim can report a PE file version of 0.0.0.0.
+          $probe = Join-Path $env:RUNNER_TEMP 'deskbox-inno-version.iss'
+          @'
+          #if Ver < EncodeVer(6, 4, 0)
+          #error DeskBox requires Inno Setup 6.4.0 or newer
+          #endif
+          [Setup]
+          AppName=DeskBox compiler probe
+          AppVersion=1
+          DefaultDirName={tmp}\DeskBoxCompilerProbe
+          Output=no
+          '@ | Set-Content -LiteralPath $probe -Encoding utf8
+          & $iscc $probe
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler preflight failed: $iscc" }
 
           $kitsBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
           if (-not (Get-ChildItem -LiteralPath $kitsBin -Filter makeappx.exe -Recurse -File |
