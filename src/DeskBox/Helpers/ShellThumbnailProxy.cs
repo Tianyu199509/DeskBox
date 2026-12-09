@@ -85,8 +85,7 @@ internal static class ShellThumbnailProxy
     private static int s_batchDispatchScheduled;
     private static readonly ConcurrentDictionary<string, bool>
         s_registeredProviderByExtension = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, long>
-        s_recentFailures = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ShellImageRetryCache s_recentFailures = new(MaximumFailureEntries);
     internal static readonly ProxyHealth InstalledProxy = new(Path.Combine(AppContext.BaseDirectory, ExecutableName));
 
     internal sealed class ProxyHealth(string executablePath)
@@ -360,8 +359,8 @@ internal static class ShellThumbnailProxy
             return new(null, ConfirmedNoThumbnail: true);
         }
 
-        string failureKey = BuildFailureKey(normalizedPath, mode);
-        if (IsRecentFailure(failureKey, mode))
+        int normalizedSize = Math.Clamp(requestedSize, 24, 512);
+        if (s_recentFailures.IsCoolingDown(normalizedPath, mode, normalizedSize, Environment.TickCount64))
         {
             return new(null, Transient: true);
         }
@@ -380,7 +379,6 @@ internal static class ShellThumbnailProxy
             return new(null, Transient: true);
         }
 
-        int normalizedSize = Math.Clamp(requestedSize, 24, 512);
         ExtractionResult result = s_batchExtractionDisabled
             ? await ExtractViaSingleProcessAsync(
                 executablePath,
@@ -397,7 +395,7 @@ internal static class ShellThumbnailProxy
         byte[]? output = result.Bytes;
         if (output is null || !IsVisibleBitmapPayload(output))
         {
-            RecordFailure(failureKey);
+            s_recentFailures.Record(normalizedPath, mode, normalizedSize, Environment.TickCount64);
             if (mode == ShellImageMode.Thumbnail && result.ConfirmedNoThumbnail)
             {
                 ShellNoThumbnailLedger.Current.RecordNoThumbnail(normalizedPath);
@@ -414,7 +412,7 @@ internal static class ShellThumbnailProxy
             ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
         }
 
-        s_recentFailures.TryRemove(failureKey, out _);
+        s_recentFailures.Forget(normalizedPath, mode, normalizedSize);
         return new(output);
     }
 
@@ -635,21 +633,26 @@ internal static class ShellThumbnailProxy
             WriteBatchManifest(process.StandardInput.BaseStream, batch);
             using var timeoutSource = new CancellationTokenSource(
                 BatchExtractionTimeout);
+            var failedItems = new List<string>();
             int failedCount = await ReadBatchFramesAsync(
                 process.StandardOutput.BaseStream,
                 batch,
                 fulfilled,
                 timeoutSource.Token,
-                BatchFrameTimeout);
+                BatchFrameTimeout,
+                failedItems);
             await process.WaitForExitAsync(timeoutSource.Token);
             if (failedCount > 0)
             {
                 // Per-item extraction failures are otherwise silent at the
                 // default log level, which hid a whole class of "icon never
                 // loads" regressions during cold startup (2026-09-14).
-                App.Log(
-                    $"[ShellThumbnailProxy] Batch items failed " +
-                    $"count={failedCount}/{batch.Count}");
+                string errors = (await errorTask.WaitAsync(timeoutSource.Token)).Trim();
+                const int maxErrorLength = 1024;
+                if (errors.Length > maxErrorLength) errors = errors[..maxErrorLength];
+                App.Log($"[ShellThumbnailProxy] Batch items failed count={failedCount}/{batch.Count} " +
+                    $"items=[{string.Join(", ", failedItems)}] " +
+                    $"proxy={errors.ReplaceLineEndings(" | ")}");
             }
         }
         catch (Exception ex)
@@ -725,14 +728,15 @@ internal static class ShellThumbnailProxy
     /// the proxy exits early, or the caller's cancellation kills the batch.
     /// Frames may arrive in any order; each request completes as soon as its
     /// frame lands, so one hung extraction cannot hold its batch-mates back.
-    /// Reports how many frames carried an extraction failure.
+    /// Counts extraction errors separately from a provider confirming there is no preview.
     /// </summary>
     internal static async Task<int> ReadBatchFramesAsync(
         Stream stream,
         IReadOnlyList<ProxyBatchRequest> batch,
         bool[] fulfilled,
         CancellationToken cancellationToken,
-        TimeSpan? perFrameTimeout = null)
+        TimeSpan? perFrameTimeout = null,
+        List<string>? failedItems = null)
     {
         byte[] header = new byte[12];
         int remaining = batch.Count;
@@ -794,8 +798,14 @@ internal static class ShellThumbnailProxy
             }
             else
             {
-                failedCount++;
-                batch[(int)index].Completion.TrySetResult(new(null, ConfirmedNoThumbnail: status == 2));
+                ProxyBatchRequest request = batch[(int)index];
+                bool confirmedAbsence = status == 2 && request.Mode == ShellImageMode.Thumbnail;
+                if (!confirmedAbsence)
+                {
+                    failedCount++;
+                    failedItems?.Add($"#{index} {request.Mode} {request.Size}px {Path.GetFileName(request.Path)}");
+                }
+                request.Completion.TrySetResult(new(null, ConfirmedNoThumbnail: confirmedAbsence));
             }
         }
 
@@ -807,16 +817,7 @@ internal static class ShellThumbnailProxy
         string normalizedPath = NormalizePath(path);
         s_batchQueue.Invalidate(normalizedPath);
         ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
-        foreach (ShellImageMode mode in new[]
-                 {
-                     ShellImageMode.Thumbnail,
-                     ShellImageMode.Icon,
-                     ShellImageMode.IconWithOverlays
-                 })
-        {
-            string key = BuildFailureKey(normalizedPath, mode);
-            s_recentFailures.TryRemove(key, out _);
-        }
+        s_recentFailures.Invalidate(normalizedPath);
     }
 
     public static void ClearTransientFailures()
@@ -1142,41 +1143,10 @@ internal static class ShellThumbnailProxy
         BitConverter.GetBytes(value).CopyTo(bytes, offset);
     }
 
-    private static string BuildFailureKey(
-        string normalizedPath,
-        ShellImageMode mode) => $"{mode}:{normalizedPath}";
-
     internal static long GetFailureRetryDelayMilliseconds(ShellImageMode mode) =>
         mode == ShellImageMode.Thumbnail
             ? FailureRetryDelayMilliseconds
             : IconFailureRetryDelayMilliseconds;
-
-    private static bool IsRecentFailure(string path, ShellImageMode mode)
-    {
-        if (!s_recentFailures.TryGetValue(path, out long failedAt))
-        {
-            return false;
-        }
-
-        if (Environment.TickCount64 - failedAt < GetFailureRetryDelayMilliseconds(mode))
-        {
-            return true;
-        }
-
-        s_recentFailures.TryRemove(path, out _);
-        return false;
-    }
-
-    private static void RecordFailure(string path)
-    {
-        if (s_recentFailures.Count >= MaximumFailureEntries &&
-            !s_recentFailures.ContainsKey(path))
-        {
-            s_recentFailures.Clear();
-        }
-
-        s_recentFailures[path] = Environment.TickCount64;
-    }
 
     private static string NormalizePath(string path)
     {

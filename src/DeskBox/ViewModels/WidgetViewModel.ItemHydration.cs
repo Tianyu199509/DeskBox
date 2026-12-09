@@ -730,7 +730,7 @@ public partial class WidgetViewModel
     {
         await HydrateIconsAsync(
             generation,
-            clearCacheBeforeLoad: false,
+            tryWarmIcons: true,
             cancellationToken: cancellationToken);
 
         for (int retry = 0; retry < IconHydrationRetryCount; retry++)
@@ -748,14 +748,14 @@ public partial class WidgetViewModel
                 cancellationToken);
             await HydrateIconsAsync(
                 generation,
-                clearCacheBeforeLoad: true,
+                tryWarmIcons: false,
                 cancellationToken: cancellationToken);
         }
     }
 
     private async Task HydrateIconsAsync(
         int generation,
-        bool clearCacheBeforeLoad,
+        bool tryWarmIcons,
         CancellationToken cancellationToken)
     {
         if (_isIconHydrationDormant)
@@ -782,7 +782,7 @@ public partial class WidgetViewModel
             int batchStart = start;
             WidgetItem[] activeItems = await RunOnHydrationCollectionThreadAsync(() =>
             {
-                if (!clearCacheBeforeLoad && batchStart > 0)
+                if (tryWarmIcons && batchStart > 0)
                 {
                     TryApplyWarmIconsSynchronously();
                 }
@@ -800,7 +800,6 @@ public partial class WidgetViewModel
                 .Select(item => HydrateIconAsync(
                     item,
                     generation,
-                    clearCacheBeforeLoad,
                     cancellationToken))
                 .ToArray();
             if (batch.Length > 0)
@@ -912,7 +911,6 @@ public partial class WidgetViewModel
     private async Task<(WidgetItem? Item, string ExpectedPath, IconHelper.ResolvedWidgetIconResult Result)> HydrateIconAsync(
         WidgetItem item,
         int generation,
-        bool clearCacheBeforeLoad,
         CancellationToken cancellationToken)
     {
         string path = item.Path;
@@ -923,15 +921,8 @@ public partial class WidgetViewModel
 
         try
         {
-            if (clearCacheBeforeLoad)
-            {
-                await _fileService.ClearIconCacheAsync(
-                    path,
-                    _hideShortcutArrowOverlay,
-                    _showImageFilesAsIcons,
-                    resetTransientFailures: true);
-            }
-
+            // Retryable images are not cached as final. A retry must retain the
+            // proxy cooldown and confirmed no-thumbnail evidence for this file.
             IconHelper.ResolvedWidgetIconResult resolved = await _fileService.GetIconDetailedAsync(
                     path,
                     _hideShortcutArrowOverlay,

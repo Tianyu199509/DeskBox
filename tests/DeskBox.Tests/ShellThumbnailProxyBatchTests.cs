@@ -100,8 +100,35 @@ public sealed class ShellThumbnailProxyBatchTests
     {
         var request = NewRequest(ShellThumbnailProxy.ShellImageMode.Thumbnail, "report.docx", 48);
         using var stream = new MemoryStream(BuildFrame(0, status, []));
-        await ShellThumbnailProxy.ReadBatchFramesAsync(stream, [request], new bool[1], CancellationToken.None);
+        var details = new List<string>();
+        int failed = await ShellThumbnailProxy.ReadBatchFramesAsync(stream, [request], new bool[1],
+            CancellationToken.None, failedItems: details);
+        Assert.Equal(confirmed ? 0 : 1, failed);
+        Assert.Equal(confirmed ? Array.Empty<string>() : new[] { "#0 Thumbnail 48px report.docx" }, details);
         Assert.Equal(confirmed, (await request.Completion.Task).ConfirmedNoThumbnail);
+    }
+
+    [Fact]
+    public void RepeatedIconFailuresBackOffWithoutBlockingOtherImagesOrExplicitChanges()
+    {
+        var cache = new ShellImageRetryCache(8);
+        var mode = ShellThumbnailProxy.ShellImageMode.Icon;
+        const string path = "file.lnk";
+        cache.Record(path, mode, 48, 0);
+        cache.Record(path, mode, 48, 100); // Two callers saw the same failed request.
+        Assert.True(cache.IsCoolingDown(path, mode, 48, 799));
+        Assert.False(cache.IsCoolingDown(path, mode, 48, 800));
+        cache.Record(path, mode, 48, 800);
+        Assert.True(cache.IsCoolingDown(path, mode, 48, 2399));
+        Assert.False(cache.IsCoolingDown(path, mode, 48, 2400));
+        Assert.False(cache.IsCoolingDown(path, mode, 96, 1000));
+        Assert.False(cache.IsCoolingDown(path, ShellThumbnailProxy.ShellImageMode.Thumbnail, 48, 1000));
+        cache.Record("other.lnk", mode, 48, 900);
+        cache.Invalidate("FILE.LNK");
+        Assert.False(cache.IsCoolingDown(path, mode, 48, 1200));
+        Assert.True(cache.IsCoolingDown("other.lnk", mode, 48, 1200));
+        cache.Forget("other.lnk", mode, 48);
+        Assert.False(cache.IsCoolingDown("other.lnk", mode, 48, 1200));
     }
 
     [Fact]

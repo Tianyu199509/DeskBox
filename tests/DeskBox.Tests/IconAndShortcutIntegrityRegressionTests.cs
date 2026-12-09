@@ -143,7 +143,7 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
     }
 
     [Fact]
-    public void LoadingPlaceholderAndHydrationRetry_KeepVisibleVectorGlyphAndResetTransientFailures()
+    public void LoadingPlaceholderAndHydrationRetry_KeepVisibleVectorGlyphAndPreserveFailureCooldown()
     {
         string surfaceXaml = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Controls/FileItemSurface.xaml"));
@@ -160,7 +160,9 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
             (string?)node.Attribute("FontFamily") == "{ThemeResource SymbolThemeFontFamily}" &&
             (string?)node.Attribute("Content") == "{TemplateBinding Content}");
         Assert.Contains("EnsureProjectionAndRenderWindowSynchronizedForHydration()", hydrationSource, StringComparison.Ordinal);
-        Assert.Contains("resetTransientFailures: true", hydrationSource, StringComparison.Ordinal);
+        int loadStart = hydrationSource.IndexOf("Result)> HydrateIconAsync(", StringComparison.Ordinal);
+        int loadEnd = hydrationSource.IndexOf("_fileService.GetIconDetailedAsync(", loadStart, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearIconCache", hydrationSource[loadStart..loadEnd], StringComparison.Ordinal);
     }
 
     [Fact]

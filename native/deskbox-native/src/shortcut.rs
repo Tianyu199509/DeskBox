@@ -1,4 +1,5 @@
 use std::slice;
+use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
 
 use windows::{
     Win32::{
@@ -374,6 +375,25 @@ unsafe fn read_filesystem_pidl(shell_link: &IShellLinkW) -> Option<Vec<u16>> {
         }
     }
     Some(normalize_shell_path(&path))
+}
+
+unsafe fn has_namespace_target(shell_link: &IShellLinkW) -> bool {
+    // Both calls inspect the stored ID list without invoking IShellLink::Resolve.
+    let Ok(id) = (unsafe { shell_link.GetIDList() }) else {
+        return false;
+    };
+    let id = ItemIdListGuard(id);
+    if id.0.is_null() {
+        return false;
+    }
+    let Ok(name) = (unsafe { SHGetNameFromIDList(id.0, SIGDN_DESKTOPABSOLUTEPARSING) }) else {
+        return false;
+    };
+    // SAFETY: Shell returns a NUL-terminated, task-allocated parsing name.
+    let namespace_prefix = [b':' as u16, b':' as u16, b'{' as u16];
+    let namespace = !name.is_null() && unsafe { name.as_wide() }.starts_with(&namespace_prefix);
+    unsafe { CoTaskMemFree(Some(name.0.cast())) };
+    namespace
 }
 
 unsafe fn recover_target(shell_link: &IShellLinkW, raw: &[u16]) -> Option<Vec<u16>> {
@@ -1226,6 +1246,15 @@ unsafe fn read_stored_raw(
             description.len() as i32,
         )
     };
+    // Built-in PIDL links (e.g. Control Panel and Run) can return S_FALSE
+    // for GetPath and E_FAIL for their optional localized description.
+    // Preserve the field HRESULT but let callers use the remaining metadata.
+    let missing_namespace_description = description_hresult == windows::Win32::Foundation::E_FAIL
+        && result.present_fields & DESKBOX_SHORTCUT_FIELD_TARGET_PATH == 0
+        && unsafe { has_namespace_target(shell_link) };
+    if missing_namespace_description {
+        description[0] = 0;
+    }
     // SAFETY: The caller-owned output buffer passed ABI validation.
     unsafe {
         capture_field(
@@ -1233,10 +1262,14 @@ unsafe fn read_stored_raw(
             request,
             result,
             &description,
-            description_hresult.0,
+            if missing_namespace_description { DESKBOX_NATIVE_S_FALSE } else { description_hresult.0 },
             false,
         )
     }?;
+    if missing_namespace_description {
+        result.description_hresult = description_hresult.0;
+        result.succeeded_fields &= !ShortcutField::Description.mask();
+    }
 
     let mut arguments = [0_u16; ARGUMENT_FIELD_CAPACITY];
     attempt_field(result, ShortcutField::Arguments);

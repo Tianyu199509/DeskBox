@@ -317,6 +317,26 @@ public sealed class ShortcutNativeDifferentialTests : IDisposable
     }
 
     [Fact]
+    public void StoredRaw_NamespaceLinkWithUnavailableDescriptionRetainsIconAndArguments()
+    {
+        string path = CreatePidlShortcut("virtual.lnk", "shell:ControlPanelFolder", link =>
+        {
+            link.SetDescription(@"@%windir%\DeskBox-missing-resource.dll,-7003");
+            link.SetArguments("--virtual");
+            link.SetIconLocation(Path.Combine(Environment.SystemDirectory, "shell32.dll"), 17);
+        });
+        ShortcutNativeCallResult read = Native.ReadStoredRaw(path);
+
+        Assert.True(read.Success, read.Detail);
+        Assert.Empty(read.Metadata!.TargetPath);
+        Assert.Empty(read.Metadata.Description);
+        Assert.Equal(ShortcutNativeModule.HResultFail, read.DescriptionHResult);
+        Assert.Equal(StoredRawFieldMask, read.AttemptedFields);
+        Assert.Equal("--virtual", read.Metadata.Arguments);
+        Assert.Equal(17, read.Metadata.IconIndex);
+    }
+
+    [Fact]
     public void CorruptedShortcutFailsInBothBackendsWithoutFieldData()
     {
         string link = Path.Combine(_tempRoot, "corrupted.lnk");
@@ -815,7 +835,7 @@ public sealed class ShortcutNativeDifferentialTests : IDisposable
         }
     }
 
-    private string CreatePidlShortcut(string name, string parsingName)
+    private string CreatePidlShortcut(string name, string parsingName, Action<IShellLinkW>? configure = null)
     {
         int hresult = SHParseDisplayName(parsingName, 0, out nint pidl, 0, out _);
         Marshal.ThrowExceptionForHR(hresult);
@@ -827,6 +847,7 @@ public sealed class ShortcutNativeDifferentialTests : IDisposable
             {
                 link.SetIDList(pidl);
                 link.SetDescription("PIDL shortcut");
+                configure?.Invoke(link);
                 ((IPersistFile)link).Save(linkPath, true);
                 return linkPath;
             }
