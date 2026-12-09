@@ -8,7 +8,8 @@ public sealed record EverythingConnectionSnapshot(
     string? Version,
     bool IsRunning,
     bool UsesManualPath,
-    string? DiagnosticCode)
+    string? DiagnosticCode,
+    string ActiveProvider = SearchSettingsSlice.FileIndexProviderEverything)
 {
     public static EverythingConnectionSnapshot Unknown { get; } =
         new(EverythingConnectionState.Unknown, null, null, false, false, null);
@@ -39,7 +40,8 @@ public sealed record SearchPreferences(
     string DesktopHandoffMode = SearchSettingsSlice.DefaultDesktopHandoffMode,
     bool DesktopShowHistory = true,
     bool DesktopShowRecentOpened = true,
-    bool DesktopPrivacyMask = false);
+    bool DesktopPrivacyMask = false,
+    string FileIndexProvider = SearchSettingsSlice.DefaultFileIndexProvider);
 
 public sealed record SearchPreferenceChange(
     bool? EverythingEnabled = null,
@@ -66,7 +68,8 @@ public sealed record SearchPreferenceChange(
     string? DesktopHandoffMode = null,
     bool? DesktopShowHistory = null,
     bool? DesktopShowRecentOpened = null,
-    bool? DesktopPrivacyMask = null);
+    bool? DesktopPrivacyMask = null,
+    string? FileIndexProvider = null);
 
 public sealed record SearchHotkeyState(
     bool Available,
@@ -120,6 +123,11 @@ public interface ISearchConnectionClient
     EverythingConnectionSnapshot CurrentSnapshot { get; }
     event Action<EverythingConnectionSnapshot>? ConnectionChanged;
     Task<EverythingConnectionSnapshot> RefreshConnectionAsync(bool allowIpcProbe, CancellationToken cancellationToken);
+    Task<EverythingConnectionSnapshot> RefreshConnectionAsync(
+        bool allowIpcProbe,
+        string? providerOverride,
+        CancellationToken cancellationToken) =>
+        RefreshConnectionAsync(allowIpcProbe, cancellationToken);
     Task UseAutomaticDetectionAsync(CancellationToken cancellationToken);
     Task<bool> SetExecutablePathAsync(string path, CancellationToken cancellationToken);
     Task<bool> LaunchEverythingAsync(CancellationToken cancellationToken);

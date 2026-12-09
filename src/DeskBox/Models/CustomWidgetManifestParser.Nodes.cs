@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace DeskBox.Models;
 
@@ -442,6 +441,9 @@ public static partial class CustomWidgetManifestParser
             BorderColor = TryGetString(el, "borderColor") ?? TryGetString(el, "stroke"),
             BorderWidth = TryGetScalarAsString(el, "borderWidth") ?? TryGetScalarAsString(el, "borderThickness"),
             FontSize = TryGetDouble(el, "fontSize"),
+            FontSizeExpression = TryGetScalarAsString(el, "fontSize"),
+            LineHeight = TryGetDouble(el, "lineHeight"),
+            LineHeightExpression = TryGetScalarAsString(el, "lineHeight"),
             FontWeight = TryGetScalarAsString(el, "fontWeight") ?? TryGetScalarAsString(el, "weight"),
             FontFamily = TryGetString(el, "fontFamily") ?? TryGetString(el, "font"),
             Opacity = TryGetDouble(el, "opacity"),
@@ -503,6 +505,8 @@ public static partial class CustomWidgetManifestParser
             IsOpen = TryGetScalarAsString(el, "isOpen") ?? TryGetScalarAsString(el, "isPaneOpen"),
             MinItemWidth = TryGetDouble(el, "minItemWidth") ?? TryGetDouble(el, "minColumnWidth"),
             MaxItems = Math.Max(0, GetInt(el, "maxItems", 0)),
+            BarListRowLimitBinding = type.Equals("BarList", StringComparison.OrdinalIgnoreCase) &&
+                TryGetString(el, "maxItems")?.Trim() is { } limit && limit.StartsWith('$') ? limit : null,
             ShowPager = GetBool(el, "showPager", true),
             MenuItems = menuItems,
             ContextMenu = contextMenu,
@@ -771,6 +775,7 @@ public static partial class CustomWidgetManifestParser
             string text = GetScalarAsString(item, "text", GetScalarAsString(item, "value", string.Empty));
             string? color = TryGetString(item, "color") ?? TryGetString(item, "textColor") ?? TryGetString(item, "fg");
             double? fontSize = TryGetDouble(item, "fontSize") ?? TryGetDouble(item, "size");
+            string? fontSizeExpression = TryGetScalarAsString(item, "fontSize") ?? TryGetScalarAsString(item, "size");
             string? fontWeight = TryGetScalarAsString(item, "fontWeight") ?? TryGetScalarAsString(item, "weight");
             string? fontFamily = TryGetString(item, "fontFamily") ?? TryGetString(item, "font");
             bool bold = GetBool(item, "bold", false);
@@ -794,7 +799,8 @@ public static partial class CustomWidgetManifestParser
                 monospace,
                 href,
                 bold,
-                onClick.Count > 0 ? onClick : null));
+                onClick.Count > 0 ? onClick : null,
+                fontSizeExpression));
             idx++;
         }
 
@@ -1358,7 +1364,10 @@ public static partial class CustomWidgetManifestParser
             ItemFieldsJson: itemFieldsJson,
             DueIso: TryGetScalarAsString(el, "dueIso") ?? TryGetScalarAsString(el, "dueDate") ?? TryGetScalarAsString(el, "due"),
             Priority: TryGetScalarAsString(el, "priority"),
-            ArgsJson: structuredArgsJson);
+            ArgsJson: structuredArgsJson,
+            Width: TryGetScalarAsString(el, "width") ?? TryGetScalarAsString(el, "w"),
+            Height: TryGetScalarAsString(el, "height") ?? TryGetScalarAsString(el, "h"),
+            Fit: TryGetScalarAsString(el, "fit") ?? TryGetScalarAsString(el, "autoSize") ?? TryGetScalarAsString(el, "sizeToContent"));
     }
 
     private static IReadOnlyList<string> ParseScalarArray(JsonElement el, string name)
@@ -1681,8 +1690,59 @@ public static partial class CustomWidgetManifestParser
             return false;
         }
 
-        return SecretInterpolationExprRegex().IsMatch(raw);
+        // Linear equivalent of `\$\{[^}]*\bsecrets\.[A-Za-z0-9_]+` (ignore case). The backtracking regex
+        // re-scanned the remainder of the string for every "${" and was quadratic on crafted input such as
+        // "${${${...secrets.[". Only the first "${" of each '}'-delimited segment can match: a hit found from
+        // a later "${" in the same segment is also reachable from the first one, because the prefix before
+        // "secrets" contains no '}' either way. Segments never overlap, so every character is visited once.
+        int length = raw.Length;
+        int searchFrom = 0;
+        while (searchFrom < length)
+        {
+            int open = raw.IndexOf("${", searchFrom, StringComparison.Ordinal);
+            if (open < 0)
+            {
+                break;
+            }
+
+            int close = raw.IndexOf('}', open + 2);
+            int segmentEnd = close < 0 ? length : close;
+            int pos = open + 2;
+            while (pos < segmentEnd)
+            {
+                int hit = raw.IndexOf("secrets", pos, segmentEnd - pos, StringComparison.OrdinalIgnoreCase);
+                if (hit < 0)
+                {
+                    break;
+                }
+
+                int afterKeyword = hit + "secrets".Length;
+                bool hasIdentifierAfterDot =
+                    afterKeyword + 1 < length &&
+                    raw[afterKeyword] == '.' &&
+                    raw[afterKeyword + 1] is ((>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_');
+                if (hasIdentifierAfterDot && !IsRegexWordChar(raw[hit - 1]))
+                {
+                    return true;
+                }
+
+                pos = hit + 1;
+            }
+
+            if (close < 0)
+            {
+                break;
+            }
+
+            searchFrom = close + 1;
+        }
+
+        return false;
     }
+
+    private static bool IsRegexWordChar(char value) =>
+        char.IsLetterOrDigit(value) ||
+        CharUnicodeInfo.GetUnicodeCategory(value) is UnicodeCategory.NonSpacingMark or UnicodeCategory.ConnectorPunctuation;
 
     internal static bool HasUnclosedInterpolation(string? rawTemplate)
     {
@@ -1752,7 +1812,4 @@ public static partial class CustomWidgetManifestParser
 
         return false;
     }
-
-    [GeneratedRegex(@"\$\{[^}]*(?:\$secrets|\bsecrets)\.[A-Za-z0-9_]+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex SecretInterpolationExprRegex();
 }

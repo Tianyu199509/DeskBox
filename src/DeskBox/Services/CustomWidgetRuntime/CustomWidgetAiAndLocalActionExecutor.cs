@@ -135,14 +135,6 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             rawPrompt = rawPrompt[..DeskBoxAiService.MaxPromptChars];
         }
 
-        if (Interlocked.CompareExchange(ref _aiActionInFlight, 1, 0) != 0)
-        {
-            _vm.RaiseFeedback(
-                _vm.LocalizationServiceInternal.T("CustomWidget.AiRun.Busy"),
-                WidgetFeedbackSeverity.Info);
-            return (false, false, null);
-        }
-
         string aiId = !string.IsNullOrWhiteSpace(action.Id)
             ? CustomWidgetExpressionEvaluator.Interpolate(action.Id, evalContext).Trim()
             : (action.Key ?? "ai");
@@ -163,9 +155,20 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         string effectiveJobKey = aiJobKey;
         long startedTimestamp = Stopwatch.GetTimestamp();
 
+        // Claim the in-flight slot only after the pure argument preparation above: everything
+        // from here on runs inside the try/finally that releases the slot again.
+        if (Interlocked.CompareExchange(ref _aiActionInFlight, 1, 0) != 0)
+        {
+            _vm.RaiseFeedback(
+                _vm.LocalizationServiceInternal.T("CustomWidget.AiRun.Busy"),
+                WidgetFeedbackSeverity.Info);
+            return (false, false, null);
+        }
+
         try
         {
-            providerId = _vm.AiServiceInternal.ResolveActiveProviderId(_vm.PreferredAiProviderResolverInternal());
+            using var runtime = _vm.AcquireAiRuntime();
+            providerId = runtime.Service.ResolveActiveProviderId(_vm.PreferredAiProviderResolverInternal());
             string providerToken = string.IsNullOrWhiteSpace(providerId)
                 ? "default"
                 : providerId.Trim().ToLowerInvariant();
@@ -206,7 +209,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                 return (false, true, null);
             }
 
-            long credGen = _vm.AiServiceInternal.CredentialStore.Generation;
+            long credGen = runtime.Service.CredentialStore.Generation;
             if (_lastObservedCredentialGeneration != credGen ||
                 !string.Equals(_lastAiRunProviderId, providerId, StringComparison.OrdinalIgnoreCase))
             {
@@ -263,7 +266,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             effectiveJobKey = aiJob.JobKey;
 
             string systemPrompt = BuildAiRunSystemPrompt(action, _vm.ActiveCultureName);
-            AiStructuredCompletionResult result = await _vm.AiServiceInternal.CompleteJsonAsync(
+            AiStructuredCompletionResult result = await runtime.Service.CompleteJsonAsync(
                 userPrompt: rawPrompt,
                 systemPrompt: systemPrompt,
                 providerIdOverride: providerId,

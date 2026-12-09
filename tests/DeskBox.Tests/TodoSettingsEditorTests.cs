@@ -264,7 +264,7 @@ public sealed class TodoSettingsEditorTests : IDisposable
         editor.ToggleTab(TodoOptionKinds.DefaultFilterOverdue);
         editor.ToggleTab(TodoOptionKinds.DefaultFilterCompleted);
         Assert.True(editor.IsTabSelected(TodoOptionKinds.DefaultFilterAll));
-        Assert.Equal(1, editor.VisibleDefaultFilterOptions.Count);
+        Assert.Single(editor.VisibleDefaultFilterOptions);
         editor.ToggleTab(TodoOptionKinds.DefaultFilterAll);
         Assert.True(editor.IsTabSelected(TodoOptionKinds.DefaultFilterAll));
         Assert.False(editor.CanToggleTab(TodoOptionKinds.DefaultFilterAll));

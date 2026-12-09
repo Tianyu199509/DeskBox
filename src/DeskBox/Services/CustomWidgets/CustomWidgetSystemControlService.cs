@@ -28,6 +28,7 @@ public sealed record CustomWidgetDeviceStateSnapshot
     public bool MediaPlaying { get; init; }
     public string MediaTitle { get; init; } = string.Empty;
     public string MediaArtist { get; init; } = string.Empty;
+    internal long MediaCoverRevision { get; init; }
     public string MediaCoverPath { get; init; } = string.Empty;
     public long RecycleBinItems { get; init; }
 
@@ -173,9 +174,13 @@ public sealed class CustomWidgetSystemControlService
     private (bool WifiAvail, bool WifiOn, bool BtAvail, bool BtOn) _cachedRadios;
     private long _cachedRadiosExpiresTick64;
     private long _emptyMediaBackoffUntilTick64;
+    private long _nextMediaQuery;
+    private long _lastAppliedMediaQuery;
     private long _cachedRecycleBinItems;
     private long _cachedRecycleBinExpiresTick64;
     private CustomWidgetDeviceStateSnapshot _latest = CustomWidgetDeviceStateSnapshot.Empty;
+
+    internal CustomWidgetMusicSource MusicSource { get; init; } = CustomWidgetMusicSource.Shared;
 
     public CustomWidgetSystemControlService(SettingsService? settingsService = null)
     {
@@ -209,6 +214,7 @@ public sealed class CustomWidgetSystemControlService
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        long mediaQuery = fields.HasFlag(DeviceStateQueryFields.Media) ? Interlocked.Increment(ref _nextMediaQuery) : 0;
         int volPct = 50;
         bool isMuted = false;
         if ((fields & DeviceStateQueryFields.Volume) != 0)
@@ -269,9 +275,10 @@ public sealed class CustomWidgetSystemControlService
         string mediaTitle = string.Empty;
         string mediaArtist = string.Empty;
         string mediaCover = string.Empty;
+        long mediaRevision = 0;
         if ((fields & DeviceStateQueryFields.Media) != 0)
         {
-            (mediaPlaying, mediaTitle, mediaArtist, mediaCover) =
+            (mediaPlaying, mediaTitle, mediaArtist, mediaCover, mediaRevision) =
                 await QueryMediaSessionSafeAsync(forceUncached).ConfigureAwait(false);
         }
 
@@ -302,6 +309,10 @@ public sealed class CustomWidgetSystemControlService
         CustomWidgetDeviceStateSnapshot snapshot;
         lock (_subQueryCacheGate)
         {
+            if (mediaQuery > _lastAppliedMediaQuery)
+                _lastAppliedMediaQuery = mediaQuery;
+            else
+                fields &= ~DeviceStateQueryFields.Media;
             CustomWidgetDeviceStateSnapshot latestNow = _latest;
             snapshot = new CustomWidgetDeviceStateSnapshot
             {
@@ -324,6 +335,7 @@ public sealed class CustomWidgetSystemControlService
                 MediaPlaying = (fields & DeviceStateQueryFields.Media) != 0 ? mediaPlaying : latestNow.MediaPlaying,
                 MediaTitle = (fields & DeviceStateQueryFields.Media) != 0 ? mediaTitle : latestNow.MediaTitle,
                 MediaArtist = (fields & DeviceStateQueryFields.Media) != 0 ? mediaArtist : latestNow.MediaArtist,
+                MediaCoverRevision = (fields & DeviceStateQueryFields.Media) != 0 ? mediaRevision : latestNow.MediaCoverRevision,
                 MediaCoverPath = (fields & DeviceStateQueryFields.Media) != 0 ? mediaCover : latestNow.MediaCoverPath,
                 RecycleBinItems = (fields & DeviceStateQueryFields.RecycleBin) != 0
                     ? Math.Max(0, binItems)
@@ -353,7 +365,10 @@ public sealed class CustomWidgetSystemControlService
         {
             case "volume.set":
             {
-                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
+                // IsFinite: "NaN"/"Infinity" parse successfully with NumberStyles.Float and would
+                // otherwise be forwarded to the native volume API unclamped.
+                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct) &&
+                    double.IsFinite(pct))
                 {
                     double clamped = Math.Clamp(pct, 0, 100) / 100.0;
                     bool ok = await _volumeService.TrySetSystemMasterVolumeAsync(clamped).ConfigureAwait(false);
@@ -366,7 +381,8 @@ public sealed class CustomWidgetSystemControlService
 
             case "volume.step":
             {
-                double deltaPct = double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
+                double deltaPct = double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) &&
+                                  double.IsFinite(d)
                     ? d
                     : 10;
                 double cur = await _volumeService.GetSystemMasterVolumeAsync().ConfigureAwait(false);
@@ -393,7 +409,10 @@ public sealed class CustomWidgetSystemControlService
 
             case "brightness.set":
             {
-                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
+                // IsFinite: Math.Clamp(NaN) stays NaN and (int)NaN becomes Int32.MinValue, which
+                // the interop then clamps to 0 and drives the panel to its darkest level.
+                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct) &&
+                    double.IsFinite(pct))
                 {
                     int target = (int)Math.Clamp(Math.Round(pct), 0, 100);
                     bool applied = await Task.Run(() => CustomWidgetSystemControlInterop.TrySetDisplayBrightnessPercent(target)).ConfigureAwait(false);
@@ -455,7 +474,7 @@ public sealed class CustomWidgetSystemControlService
                 {
                     SendVirtualKeyTap(VkMediaPlayPause);
                 }
-                await Task.Delay(120).ConfigureAwait(false);
+                await Task.Delay(180).ConfigureAwait(false);
                 await RefreshSnapshotAsync(DeviceStateQueryFields.Media, forceUncached: true).ConfigureAwait(false);
                 return new(true, false, null);
             }
@@ -466,7 +485,7 @@ public sealed class CustomWidgetSystemControlService
                 {
                     SendVirtualKeyTap(VkMediaNextTrack);
                 }
-                await Task.Delay(120).ConfigureAwait(false);
+                await Task.Delay(180).ConfigureAwait(false);
                 await RefreshSnapshotAsync(DeviceStateQueryFields.Media, forceUncached: true).ConfigureAwait(false);
                 return new(true, false, null);
             }
@@ -478,7 +497,7 @@ public sealed class CustomWidgetSystemControlService
                 {
                     SendVirtualKeyTap(VkMediaPrevTrack);
                 }
-                await Task.Delay(120).ConfigureAwait(false);
+                await Task.Delay(180).ConfigureAwait(false);
                 await RefreshSnapshotAsync(DeviceStateQueryFields.Media, forceUncached: true).ConfigureAwait(false);
                 return new(true, false, null);
             }
@@ -781,11 +800,11 @@ public sealed class CustomWidgetSystemControlService
         }
     }
 
-    private async Task<(bool Playing, string Title, string Artist, string CoverPath)> QueryMediaSessionSafeAsync(bool forceUncached)
+    private async Task<(bool Playing, string Title, string Artist, string CoverPath, long Revision)> QueryMediaSessionSafeAsync(bool forceUncached)
     {
         try
         {
-            bool hasLiveSessionOwner = CustomWidgetHostSnapshotService.HasActiveSharedMusicSession ||
+            bool hasLiveSessionOwner = MusicSource.IsObserved ||
                                        MusicSessionService.SharedManagerReferenceCount > 0;
             if (!forceUncached && !hasLiveSessionOwner)
             {
@@ -793,13 +812,13 @@ public sealed class CustomWidgetSystemControlService
                 {
                     if (Environment.TickCount64 < _emptyMediaBackoffUntilTick64)
                     {
-                        return (false, string.Empty, string.Empty, string.Empty);
+                        return (false, string.Empty, string.Empty, string.Empty, 0);
                     }
                 }
             }
 
             CustomWidgetMusicSnapshot snap =
-                await CustomWidgetHostSnapshotService.CaptureMusicSnapshotAsync().ConfigureAwait(false);
+                await MusicSource.ReadAsync(forceUncached).ConfigureAwait(false);
             if (!snap.HasSession)
             {
                 lock (_subQueryCacheGate)
@@ -807,7 +826,7 @@ public sealed class CustomWidgetSystemControlService
                     _emptyMediaBackoffUntilTick64 = Environment.TickCount64 + EmptyMediaBackoffTtlMs;
                 }
 
-                return (false, string.Empty, string.Empty, string.Empty);
+                return (false, string.Empty, string.Empty, string.Empty, 0);
             }
 
             lock (_subQueryCacheGate)
@@ -815,11 +834,11 @@ public sealed class CustomWidgetSystemControlService
                 _emptyMediaBackoffUntilTick64 = 0;
             }
 
-            return (snap.IsPlaying, snap.Title, snap.Artist, snap.CoverPath);
+            return (snap.IsPlaying, snap.Title, snap.Artist, snap.CoverPath, snap.CoverRevision);
         }
         catch
         {
-            return (false, string.Empty, string.Empty, string.Empty);
+            return (false, string.Empty, string.Empty, string.Empty, 0);
         }
     }
 

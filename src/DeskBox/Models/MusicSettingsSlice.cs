@@ -37,4 +37,12 @@ public sealed class MusicSettingsSlice
     /// <c>"AuroraSilk"</c>, <c>"MatrixLed"</c>, <c>"VinylRadialHalo"</c>.
     /// </summary>
     public string MusicSpectrumStyle { get; set; } = "Auto";
+
+    /// <summary>
+    /// Whether the Music widget captures live system playback audio via WASAPI Loopback
+    /// to drive real-time FFT spectrum animation. Defaults to <see langword="false"/>
+    /// (synthesized motion) because WASAPI audio capture can trigger Windows or antivirus
+    /// microphone/recording indicators.
+    /// </summary>
+    public bool MusicSpectrumLiveAudioCapture { get; set; } = false;
 }

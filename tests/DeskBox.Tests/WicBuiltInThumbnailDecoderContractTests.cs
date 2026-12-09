@@ -225,7 +225,7 @@ public sealed class WicBuiltInThumbnailDecoderContractTests
                 ShellThumbnailProxy.ShellImageMode.Icon,
                 index % 2 == 0 ? notepadPath : windowsFolder,
                 48,
-                new TaskCompletionSource<byte[]?>(
+                new TaskCompletionSource<ShellThumbnailProxy.ExtractionResult>(
                     TaskCreationOptions.RunContinuationsAsynchronously)));
         }
 
@@ -262,7 +262,7 @@ public sealed class WicBuiltInThumbnailDecoderContractTests
         Assert.All(fulfilled, value => Assert.True(value));
         Assert.Equal(0, failedCount);
 
-        byte[]? fileIcon = await batch[0].Completion.Task;
+        byte[]? fileIcon = (await batch[0].Completion.Task).Bytes;
         Assert.True(
             fileIcon is not null &&
             ShellThumbnailProxy.IsVisibleBitmapPayload(fileIcon),

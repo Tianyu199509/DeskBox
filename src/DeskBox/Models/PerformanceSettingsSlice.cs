@@ -15,7 +15,7 @@ public sealed class PerformanceSettingsSlice
     public string HiddenCacheCleanupScope { get; set; } = "Warm";
 
     /// <summary>Finite delay before shrinking recreatable caches while visible widgets are inactive.</summary>
-    public int VisibleIdleCacheCleanupDelaySeconds { get; set; } = 5 * 60;
+    public int VisibleIdleCacheCleanupDelaySeconds { get; set; } = Contracts.PerformanceOptionKinds.CleanupAfter10Seconds;
 
     /// <summary>
     /// Trim the process working set after the fully-hidden idle deep cleanup

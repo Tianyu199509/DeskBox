@@ -341,6 +341,8 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
 
 }
 
+internal enum PreviewSourceStatus { None, NeedsSetup, Unverified, Verified }
+
 internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvider
 {
     private const int MaxSourceFetchTimestampEntries = 64;
@@ -377,6 +379,28 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
     private int _pendingNetworkRefreshRequested;
     private readonly ConcurrentDictionary<string, string> _lastResolvedSourceUrls = new(StringComparer.Ordinal);
     private bool _isNetworkStandIn;
+    // One observation per manifest source; replacing a bundle releases its previous observations.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<CustomWidgetSourceSpec, string> _verifiedPreviewKeys = new();
+
+    internal PreviewSourceStatus GetPreviewSourceStatus()
+    {
+        bool hasSource = false;
+        bool allVerified = true;
+        foreach (CustomWidgetSourceSpec source in _vm.ManifestInternal.Sources)
+        {
+            if (!string.Equals(source.Type, "rss", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(source.Type, "httpJson", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            hasSource = true;
+            if (string.IsNullOrWhiteSpace(ResolveNetworkSourceUrl(source)) || TryFindMissingReferencedSecretLabel(source, out _))
+                return PreviewSourceStatus.NeedsSetup;
+
+            allVerified &= _verifiedPreviewKeys.TryGetValue(source, out string? key) && key == BuildRuntimeNetworkSourceKey(source);
+        }
+        return !hasSource ? PreviewSourceStatus.None : allVerified ? PreviewSourceStatus.Verified : PreviewSourceStatus.Unverified;
+    }
+
 
     private static string GetSourceUrlTrackingKey(CustomWidgetSourceSpec spec) =>
         string.IsNullOrWhiteSpace(spec.Id) ? spec.Type : spec.Id;
@@ -459,41 +483,56 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
         return map.Count > 0 ? map : null;
     }
 
+    /// <summary>
+    /// Lists the secret keys referenced by an interpolation expression. Mirrors the evaluator,
+    /// which resolves <c>$secrets.key</c> and a bare <c>secrets.key</c> at the start of an
+    /// interpolation, both case-insensitively.
+    /// </summary>
+    internal static IReadOnlyList<string> ScanSecretReferenceKeys(string? expr)
+    {
+        var keys = new List<string>();
+        if (string.IsNullOrWhiteSpace(expr) || !expr.Contains("secrets.", StringComparison.OrdinalIgnoreCase))
+        {
+            return keys;
+        }
+
+        int idx = 0;
+        while ((idx = expr.IndexOf("secrets.", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            // Must be a token prefix ("$secrets." anywhere, or a bare "secrets." opening an
+            // interpolation) so settings such as "mysecrets.note" are never mistaken for one.
+            int prev = idx - 1;
+            bool isSecretToken = prev >= 0 &&
+                                 (expr[prev] == '$' ||
+                                  (expr[prev] == '{' && prev >= 1 && expr[prev - 1] == '$'));
+            int start = idx + "secrets.".Length;
+            int end = start;
+            while (end < expr.Length && (char.IsLetterOrDigit(expr[end]) || expr[end] == '_' || expr[end] == '-'))
+            {
+                end++;
+            }
+
+            if (isSecretToken && end > start)
+            {
+                keys.Add(expr[start..end]);
+            }
+
+            idx = end;
+        }
+
+        return keys;
+    }
+
     internal bool TryFindMissingReferencedSecretLabel(CustomWidgetSourceSpec spec, out string missingLabel)
     {
         missingLabel = string.Empty;
-        static IEnumerable<string> ScanSecretKeys(string? expr)
-        {
-            if (string.IsNullOrWhiteSpace(expr) || !expr.Contains("$secrets.", StringComparison.Ordinal))
-            {
-                yield break;
-            }
 
-            int idx = 0;
-            while ((idx = expr.IndexOf("$secrets.", idx, StringComparison.Ordinal)) >= 0)
-            {
-                int start = idx + "$secrets.".Length;
-                int end = start;
-                while (end < expr.Length && (char.IsLetterOrDigit(expr[end]) || expr[end] == '_' || expr[end] == '-'))
-                {
-                    end++;
-                }
-
-                if (end > start)
-                {
-                    yield return expr[start..end];
-                }
-
-                idx = end;
-            }
-        }
-
-        IEnumerable<string> candidates = ScanSecretKeys(spec.Url);
-        if (spec.Headers is { Count: > 0 })
+        IEnumerable<string> candidates = ScanSecretReferenceKeys(spec.Url);
+        if (spec.Headers is { Count: >0 })
         {
             foreach (string hv in spec.Headers.Values)
             {
-                candidates = candidates.Concat(ScanSecretKeys(hv));
+                candidates = candidates.Concat(ScanSecretReferenceKeys(hv));
             }
         }
 
@@ -914,11 +953,13 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
 
                 if (outcome.Succeeded)
                 {
-                    ApplyNetworkOutcomeOnUi(spec, outcome);
+                    ApplyNetworkOutcomeOnUi(spec, outcome, keyAtStart);
                     anyUpdated = true;
                 }
                 else
                 {
+                    if (_vm.IsPreviewOnlyInternal && _verifiedPreviewKeys.Remove(spec))
+                        _vm.NotifyPreviewSourceStatusChanged();
                     ApplyNetworkErrorOnUi(
                         spec.Id,
                         outcome.ErrorMessage ?? "Network fetch failed",
@@ -1024,13 +1065,19 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
 
     internal void ApplyNetworkOutcomeOnUi(
         CustomWidgetSourceSpec spec,
-        CustomWidgetNetworkFetchOutcome outcome)
+        CustomWidgetNetworkFetchOutcome outcome, string? observedKey = null)
     {
         void Apply()
         {
             if (_vm.IsDisposedInternal)
             {
                 return;
+            }
+
+            if (_vm.IsPreviewOnlyInternal && observedKey is not null && (!outcome.FromDiskCache || outcome.NotModified))
+            {
+                _verifiedPreviewKeys.AddOrUpdate(spec, observedKey);
+                _vm.NotifyPreviewSourceStatusChanged();
             }
 
             foreach ((string sk, JsonElement sv) in outcome.StateUpdates)

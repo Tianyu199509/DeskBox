@@ -8,6 +8,9 @@ namespace DeskBox.ViewModels;
 
 public sealed partial class TodoWidgetViewModel
 {
+    public void ToggleRecurringHistoryGroup(TodoItemViewModel? item) =>
+        ToggleRecurringHistoryGroup(item is null ? null : GetRecurringHistoryGroupKey(item));
+
     public void ToggleRecurringHistoryGroup(string? groupKey)
     {
         string? normalizedGroupKey = NormalizeRecurringHistoryGroupKey(groupKey);
@@ -211,7 +214,7 @@ public sealed partial class TodoWidgetViewModel
     public async Task<bool> MoveItemAsync(string itemId, int targetVisibleIndex)
     {
         var item = FindItem(itemId);
-        if (item is null || targetVisibleIndex < 0)
+        if (item is null || targetVisibleIndex < 0 || item.IsRecurringHistoryChild)
         {
             return false;
         }
@@ -222,24 +225,223 @@ public sealed partial class TodoWidgetViewModel
             return false;
         }
 
-        int targetIndex = GetUnderlyingInsertIndex(targetVisibleIndex, item);
-        if (targetIndex == currentIndex)
+        static string GetReorderUnitKey(TodoItemViewModel entry) =>
+            !string.IsNullOrEmpty(entry.ActiveRecurringHistoryGroupKey)
+                ? "group:" + entry.ActiveRecurringHistoryGroupKey
+                : "item:" + entry.Id;
+
+        bool IsInSamePartition(TodoItemViewModel candidate)
+        {
+            if (candidate.IsCompleted != item.IsCompleted)
+            {
+                return false;
+            }
+
+            return item.IsCompleted ||
+                   SelectedFilter != TodoFilter.Today ||
+                   IsOverdueFromPreviousDays(candidate) == IsOverdueFromPreviousDays(item);
+        }
+
+        int originalMovingVisibleIndex = VisibleItems.IndexOf(item);
+        string movingUnitKey = GetReorderUnitKey(item);
+        var visibleWithoutMovingItem = VisibleItems
+            .Where(candidate => !string.Equals(GetReorderUnitKey(candidate), movingUnitKey, StringComparison.Ordinal))
+            .ToList();
+        int clampedVisibleIndex = Math.Clamp(targetVisibleIndex, 0, visibleWithoutMovingItem.Count);
+
+        var unitBounds = new Dictionary<string, (int FirstIndex, int LastIndex)>(StringComparer.Ordinal);
+        var orderedNonMovingUnitKeys = new List<string>();
+        for (int index = 0; index < visibleWithoutMovingItem.Count; index++)
+        {
+            TodoItemViewModel candidate = visibleWithoutMovingItem[index];
+            if (!IsInSamePartition(candidate))
+            {
+                continue;
+            }
+
+            string unitKey = GetReorderUnitKey(candidate);
+            if (string.Equals(unitKey, movingUnitKey, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!unitBounds.TryGetValue(unitKey, out var span))
+            {
+                orderedNonMovingUnitKeys.Add(unitKey);
+                unitBounds[unitKey] = (index, index);
+            }
+            else
+            {
+                unitBounds[unitKey] = (span.FirstIndex, index);
+            }
+        }
+
+        if (orderedNonMovingUnitKeys.Count == 0)
         {
             return true;
         }
 
-        Items.RemoveAt(currentIndex);
-        if (targetIndex > currentIndex)
+        var desiredUnitKeys = new List<string>(orderedNonMovingUnitKeys.Count + 1);
+        bool insertedMoving = false;
+        foreach (string unitKey in orderedNonMovingUnitKeys)
         {
-            targetIndex--;
+            (int firstIdx, int lastIdx) = unitBounds[unitKey];
+            bool placeBeforeMoving = clampedVisibleIndex > lastIdx ||
+                (clampedVisibleIndex > firstIdx &&
+                 originalMovingVisibleIndex >= 0 &&
+                 originalMovingVisibleIndex <= firstIdx);
+            if (!placeBeforeMoving && !insertedMoving)
+            {
+                desiredUnitKeys.Add(movingUnitKey);
+                insertedMoving = true;
+            }
+
+            desiredUnitKeys.Add(unitKey);
         }
 
-        targetIndex = Math.Clamp(targetIndex, 0, Items.Count);
-        Items.Insert(targetIndex, item);
+        if (!insertedMoving)
+        {
+            desiredUnitKeys.Add(movingUnitKey);
+        }
+
+        List<TodoItemViewModel> ExpandReorderUnit(string unitKey)
+        {
+            if (unitKey.StartsWith("group:", StringComparison.Ordinal))
+            {
+                string groupKey = unitKey["group:".Length..];
+                return Items
+                    .Where(candidate =>
+                        candidate.IsCompleted &&
+                        string.Equals(candidate.ActiveRecurringHistoryGroupKey, groupKey, StringComparison.Ordinal))
+                    .OrderByDescending(candidate => candidate.CompletedAt ?? candidate.UpdatedAt)
+                    .ThenByDescending(candidate => candidate.UpdatedAt)
+                    .ToList();
+            }
+
+            string targetId = unitKey["item:".Length..];
+            TodoItemViewModel? resolved = Items.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, targetId, StringComparison.Ordinal));
+            return resolved is not null ? [resolved] : [];
+        }
+
+        var desiredPartitionOrder = new List<TodoItemViewModel>(desiredUnitKeys.Count);
+        foreach (string unitKey in desiredUnitKeys)
+        {
+            desiredPartitionOrder.AddRange(ExpandReorderUnit(unitKey));
+        }
+
+        var partitionSet = desiredPartitionOrder.ToHashSet(ReferenceEqualityComparer.Instance);
+        var slotIndices = new List<int>(desiredPartitionOrder.Count);
+        for (int i = 0; i < Items.Count; i++)
+        {
+            if (partitionSet.Contains(Items[i]))
+            {
+                slotIndices.Add(i);
+            }
+        }
+
+        if (slotIndices.Count != desiredPartitionOrder.Count)
+        {
+            return false;
+        }
+
+        bool slotsChanged = false;
+        bool sortOrdersStrictlyIncreasing = true;
+        for (int i = 0; i < slotIndices.Count; i++)
+        {
+            int slotIndex = slotIndices[i];
+            if (!ReferenceEquals(Items[slotIndex], desiredPartitionOrder[i]))
+            {
+                slotsChanged = true;
+            }
+
+            if (i > 0 &&
+                desiredPartitionOrder[i - 1].SortOrder >= desiredPartitionOrder[i].SortOrder)
+            {
+                sortOrdersStrictlyIncreasing = false;
+            }
+        }
+
+        if (!slotsChanged && sortOrdersStrictlyIncreasing)
+        {
+            return true;
+        }
+
+        if (slotsChanged)
+        {
+            for (int i = 0; i < slotIndices.Count; i++)
+            {
+                int slotIndex = slotIndices[i];
+                if (!ReferenceEquals(Items[slotIndex], desiredPartitionOrder[i]))
+                {
+                    Items[slotIndex] = desiredPartitionOrder[i];
+                }
+            }
+        }
+
         NormalizeSortOrders();
         RefreshVisibleItems();
         await SaveAsync();
         return true;
+    }
+
+    public async Task<string?> AddExternalLinkedFileItemAsync(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return null;
+        }
+
+        string fileName = Path.GetFileName(filePath);
+        DateTimeOffset now = CurrentUtcNow;
+        var todoItem = new TodoItem
+        {
+            Text = fileName,
+            Notes = filePath,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        todoItem.Attachments.Add(new TodoAttachment
+        {
+            FilePath = filePath,
+            DisplayName = fileName,
+            Type = AttachmentStorageService.GetAttachmentType(filePath),
+            StorageMode = TodoAttachment.LinkedStorageMode,
+            AddedAt = now
+        });
+
+        TodoItemViewModel vm = CreateItemViewModel(todoItem);
+        if (NewTaskPosition == SettingsService.TodoNewTaskPositionBottom)
+        {
+            int firstCompletedIndex = -1;
+            for (int i = 0; i < Items.Count; i++)
+            {
+                if (Items[i].IsCompleted)
+                {
+                    firstCompletedIndex = i;
+                    break;
+                }
+            }
+
+            if (firstCompletedIndex >= 0)
+            {
+                Items.Insert(firstCompletedIndex, vm);
+            }
+            else
+            {
+                Items.Add(vm);
+            }
+        }
+        else
+        {
+            Items.Insert(0, vm);
+        }
+
+        NormalizeSortOrders();
+        RefreshVisibleItems();
+        RefreshCountProperties();
+        await SaveAsync();
+        return vm.Id;
     }
 
     public void ToggleTodayOverdueExpanded()

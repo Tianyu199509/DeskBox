@@ -208,7 +208,7 @@ public sealed record CustomWidgetEvaluationContext
 /// Supports <c>${...}</c> interpolation, null-coalescing (<c>??</c>),
 /// ternary (<c>? :</c>), boolean logic (<c>&amp;&amp;</c>, <c>||</c>),
 /// comparisons (<c>==</c>, <c>!=</c>, <c>&gt;=</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&lt;</c>),
-/// numeric arithmetic (<c>+</c>, <c>-</c>, <c>*</c>, <c>/</c>, <c>%</c>), and <c>$rank</c> / <c>$index</c>.
+/// numeric arithmetic (<c>+</c>, <c>-</c>, <c>*</c>, <c>/</c>, <c>%</c>), quoted text concatenation with <c>+</c>, and <c>$rank</c> / <c>$index</c>.
 /// </summary>
 public static class CustomWidgetExpressionEvaluator
 {
@@ -505,7 +505,7 @@ public static class CustomWidgetExpressionEvaluator
             }
         }
 
-        // 6. Numeric additive operators (+, -), left-associative (scan right-to-left)
+        // 6. Additive operators (+, -), including quoted text concatenation, left-associative
         if (!IsDirectHyphenatedIdentifier(expr, context) &&
             TryEvaluateTopLevelArithmetic(expr, context, ['+', '-'], depth + 1, out string additiveResult))
         {
@@ -2367,6 +2367,13 @@ public static class CustomWidgetExpressionEvaluator
             if (!double.TryParse(leftEval, NumberStyles.Float, CultureInfo.InvariantCulture, out double lNum) ||
                 !double.TryParse(rightEval, NumberStyles.Float, CultureInfo.InvariantCulture, out double rNum))
             {
+                // A quoted label can surround an arithmetic result, e.g. 'Remaining ' + (goal - count).
+                // Keep numeric operands (including numeric strings) on the established arithmetic path.
+                if (op == '+' && expr.AsSpan().IndexOfAny('\'', '"') >= 0)
+                {
+                    formattedResult = string.Concat(leftEval, rightEval);
+                    return true;
+                }
                 continue;
             }
 

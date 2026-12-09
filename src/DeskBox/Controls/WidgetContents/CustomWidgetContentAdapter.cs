@@ -57,6 +57,7 @@ public sealed class CustomWidgetContentAdapter :
         ViewModel.FeedbackRequested += ViewModel_FeedbackRequested;
         ViewModel.ManifestIdentityChanged += ViewModel_ManifestIdentityChanged;
         ViewModel.ViewRebuildRequested += ViewModel_ViewRebuildRequested;
+        ViewModel.WindowResizeRequested += ViewModel_WindowResizeRequested;
     }
 
     public CustomWidgetViewModel ViewModel { get; }
@@ -72,6 +73,15 @@ public sealed class CustomWidgetContentAdapter :
     public event EventHandler<WidgetFeedbackRequestedEventArgs>? FeedbackRequested;
     public event EventHandler? ChromePreferenceChanged;
     public event Action<string>? SettingsNavigationRequested;
+    public event Action<CustomWidgetWindowResizeRequest>? WindowResizeRequested;
+
+    internal (double MeasuredWidth, double MeasuredHeight) MeasureNaturalContentSize(double constrainedWidth) =>
+        MaterializedView is CustomWidgetContent content
+            ? content.MeasureNaturalContentSize(constrainedWidth)
+            : (0, 0);
+
+    private void ViewModel_WindowResizeRequested(CustomWidgetWindowResizeRequest request) =>
+        WindowResizeRequested?.Invoke(request);
 
     private void ViewModel_FeedbackRequested(
         object? sender,
@@ -189,38 +199,98 @@ public sealed class CustomWidgetContentAdapter :
     }
 
     public bool CanImportExternalDrop(DataPackageView dataView) =>
-        ViewModel.AcceptsFileDrops &&
-        DeskBoxDragData.HasDroppedFiles(dataView);
+        TryNegotiateExternalDrop(
+            dataView,
+            DataPackageOperation.Copy | DataPackageOperation.Move | DataPackageOperation.Link,
+            out _);
 
-    public async Task<bool> ImportExternalDropAsync(DataPackageView dataView)
+    internal bool TryNegotiateExternalDrop(
+        DataPackageView dataView,
+        DataPackageOperation allowedOperations,
+        out DataPackageOperation negotiatedOperation)
     {
-        if (!CanImportExternalDrop(dataView))
+        if (IsDisposed)
         {
+            negotiatedOperation = DataPackageOperation.None;
             return false;
+        }
+
+        return ViewModel.CanAcceptExternalDataPackage(
+            dataView,
+            allowedOperations,
+            out negotiatedOperation);
+    }
+
+    public async Task<bool> ImportExternalDropAsync(DataPackageView dataView) =>
+        (await ImportExternalDropDetailedAsync(dataView)).Handled;
+
+    internal async Task<(bool Handled, bool WasFileDrop)> ImportExternalDropDetailedAsync(
+        DataPackageView dataView)
+    {
+        if (IsDisposed)
+        {
+            return (false, false);
         }
 
         try
         {
-            using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
-            string[] paths = batch.Files
-                .Select(static f => f.Path)
-                .Where(static p => !string.IsNullOrWhiteSpace(p))
-                .ToArray();
-            bool forceCopy = batch.Files.Any(static f => f.ForceManagedCopy);
-            return paths.Length > 0 &&
-                await ViewModel.ImportDroppedFilesAsync(paths, forceCopyToPortableStore: forceCopy);
+            return await ViewModel.ImportExternalDataPackageAsync(dataView);
         }
         catch (Exception ex)
         {
             App.Log($"[CustomWidget] Capsule drop import failed: {ex.Message}");
-            return false;
+            return (false, false);
         }
     }
 
     public Task<bool> ImportNativeDroppedFilesAsync(
         IReadOnlyList<string> paths,
-        bool forceCopyToPortableStore = false) =>
-        ViewModel.ImportDroppedFilesAsync(paths, forceCopyToPortableStore);
+        bool forceCopyToPortableStore = false,
+        int? screenX = null,
+        int? screenY = null,
+        IntPtr hostHwnd = default) =>
+        MaterializedView is CustomWidgetContent content
+            ? content.HandleNativeDroppedFilesAsync(paths, forceCopyToPortableStore, screenX, screenY, hostHwnd)
+            : ViewModel.ImportDroppedFilesAsync(paths, forceCopyToPortableStore);
+
+    internal bool CanAcceptNativeDroppedText(
+        bool isUrl,
+        int? screenX,
+        int? screenY,
+        IntPtr hostHwnd)
+    {
+        if (IsDisposed || !ViewModel.AcceptsDrops)
+        {
+            return false;
+        }
+
+        if (MaterializedView is CustomWidgetContent content)
+        {
+            return content.CanAcceptNativeDroppedText(isUrl, screenX, screenY, hostHwnd);
+        }
+
+        return ViewModel.AllowsAnyTextDrop();
+    }
+
+    internal Task<bool> ImportNativeDroppedTextAsync(
+        string text,
+        bool isUrl,
+        int? screenX,
+        int? screenY,
+        IntPtr hostHwnd)
+    {
+        if (IsDisposed || string.IsNullOrWhiteSpace(text))
+        {
+            return Task.FromResult(false);
+        }
+
+        if (MaterializedView is CustomWidgetContent content)
+        {
+            return content.HandleNativeDroppedTextAsync(text, isUrl, screenX, screenY, hostHwnd);
+        }
+
+        return ViewModel.ImportDefaultDroppedTextAsync(text, isUrl);
+    }
 
     public bool HasRecycleBinDropTarget => ViewModel.HasRecycleBinDropTarget;
 
@@ -288,6 +358,7 @@ public sealed class CustomWidgetContentAdapter :
         ViewModel.FeedbackRequested -= ViewModel_FeedbackRequested;
         ViewModel.ManifestIdentityChanged -= ViewModel_ManifestIdentityChanged;
         ViewModel.ViewRebuildRequested -= ViewModel_ViewRebuildRequested;
+        ViewModel.WindowResizeRequested -= ViewModel_WindowResizeRequested;
         try
         {
             if (MaterializedView is CustomWidgetContent content)

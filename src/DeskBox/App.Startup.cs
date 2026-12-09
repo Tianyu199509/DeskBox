@@ -220,6 +220,15 @@ public partial class App
             }
         }
 
+        if (IsShuttingDown)
+        {
+            // Exit or a cross-channel handoff began while the tray retry was
+            // being awaited above. The teardown owns the exit now; judging the
+            // surface would raise the fatal dialog over a shutdown that was
+            // already requested.
+            return;
+        }
+
         if (IsStartupLifelineEstablished)
         {
             WatchShellAboveAppTrayFailure(trayCreation);
@@ -312,6 +321,28 @@ public partial class App
     /// </summary>
     private static void RecordStartupDegradation(string name, string? diagnostic) =>
         EnsureStartupPipeline().RecordDegraded(name, diagnostic);
+
+    /// <summary>
+    /// Awaits a decision only a human can make while counting it as startup
+    /// progress. The wipe-recovery offer also surfaces from the
+    /// external-activation path, which runs before the usable-surface check
+    /// has retired the watchdog on a tray-less session; an unanswered question
+    /// must not read as a startup that stopped making progress.
+    /// </summary>
+    internal static async Task<T> AwaitKeepingStartupWatchdogAliveAsync<T>(
+        Task<T> decisionTask,
+        Action? markProgress = null)
+    {
+        ArgumentNullException.ThrowIfNull(decisionTask);
+        Action mark = markProgress ?? MarkStartupProgress;
+        while (!decisionTask.IsCompleted)
+        {
+            mark();
+            await Task.WhenAny(decisionTask, Task.Delay(TimeSpan.FromSeconds(30)));
+        }
+
+        return await decisionTask;
+    }
 
     /// <summary>The startup step results collected so far, for diagnostics.</summary>
     internal static IReadOnlyList<StartupStepResult> StartupStepResults =>
@@ -435,7 +466,10 @@ public partial class App
     /// </summary>
     internal void SyncApplicationRestartRegistration(bool enabled)
     {
-        if (DeskBoxDataPathService.Current.IsDevelopmentRoot || IsShuttingDown)
+        if (DeskBoxDataPathService.Current.IsDevelopmentRoot ||
+            IsShuttingDown ||
+            AppDistributionService.Current.IsStorePackageIdentity ||
+            AppDistributionService.Current.IsMicrosoftStore)
         {
             return;
         }

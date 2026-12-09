@@ -60,35 +60,33 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private Button? _refineSubmitButton;
     private Button? _applyInPlaceButton;
     private Button? _commitButton;
-    private TextBlock? _directStageTitleText;
-    private TextBlock? _directStatsBadgeText;
-    private Border? _directThinkingContainer;
-    private TextBlock? _directThinkingHeaderText;
-    private TextBlock? _directThinkingCollapsedPreviewText;
-    private ScrollViewer? _directThinkingScroller;
-    private TextBlock? _directThinkingText;
-    private StackPanel? _directActionTracePanel;
-    private readonly List<ReconciledTraceEntry<(Grid Row, TextBlock LabelText)>> _renderedTraceRows = [];
-    private TextBlock? _directStreamHintText;
-    private Border? _directStep1Pill;
-    private Border? _directStep2Pill;
-    private Border? _directStep3Pill;
+    private StudioProcessTraceView.LiveProcessTraceCard? _liveProcessTrace;
+    private TextBlock? _discussionPreview;
+    internal StudioTurnIntent DirectTurnIntent { get; set; }
+    private string? DiscussionTitle => DirectTurnIntent switch
+    {
+        StudioTurnIntent.Propose => _loc.T("CustomWidget.Workshop.Stream.PreparingOptions"),
+        StudioTurnIntent.Answer => _loc.T("CustomWidget.Workshop.Stream.Answering"),
+        _ => null
+    };
+
     private string _directActiveProviderName = string.Empty;
     private string _directActiveModelName = string.Empty;
     private long _directStartTickMs;
     private int _directLastCharTotal;
     private int _directLastTokenTotal;
-    private bool _directThinkingCollapsedByUser = true;
     private IReadOnlyList<StudioStreamStepItem> _inFlightTraceSteps = [];
     private readonly List<string> _mcpActivityItems = [];
     private bool _chatStickToBottom = true;
-    private bool _thinkingStickToBottom = true;
+    private double _lastChatScrollOffset;
+    private double _lastChatScrollableHeight;
     private int _programmaticChatScrollDepth;
-    private int _programmaticThinkingScrollDepth;
     private bool _pendingChatStickyScrollQueued;
-    private bool _pendingThinkingStickyScrollQueued;
     private StackPanel? _retainedStreamHostPanel;
     private readonly Dictionary<string, (string StateKey, UIElement Element)> _retainedStreamItems = new(StringComparer.Ordinal);
+    private StudioHealthRepairController? _healthRepair;
+
+    internal StudioHealthRepairController HealthRepair => _healthRepair ??= new StudioHealthRepairController(_shell);
 
     internal int LastRenderedChatMessageCount { get => _lastRenderedChatMessageCount; set => _lastRenderedChatMessageCount = value; }
     internal Button? UndoButton { get => _undoButton; set => _undoButton = value; }
@@ -105,29 +103,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     internal Button? RefineSubmitButton { get => _refineSubmitButton; set => _refineSubmitButton = value; }
     internal Button? ApplyInPlaceButton { get => _applyInPlaceButton; set => _applyInPlaceButton = value; }
     internal Button? CommitButton { get => _commitButton; set => _commitButton = value; }
-    internal TextBlock? DirectStageTitleText { get => _directStageTitleText; set => _directStageTitleText = value; }
-    internal TextBlock? DirectStatsBadgeText { get => _directStatsBadgeText; set => _directStatsBadgeText = value; }
-    internal Border? DirectThinkingContainer { get => _directThinkingContainer; set => _directThinkingContainer = value; }
-    internal TextBlock? DirectThinkingHeaderText { get => _directThinkingHeaderText; set => _directThinkingHeaderText = value; }
-    internal TextBlock? DirectThinkingCollapsedPreviewText { get => _directThinkingCollapsedPreviewText; set => _directThinkingCollapsedPreviewText = value; }
-    internal ScrollViewer? DirectThinkingScroller { get => _directThinkingScroller; set => _directThinkingScroller = value; }
-    internal TextBlock? DirectThinkingText { get => _directThinkingText; set => _directThinkingText = value; }
-    internal StackPanel? DirectActionTracePanel { get => _directActionTracePanel; set => _directActionTracePanel = value; }
-    internal TextBlock? DirectStreamHintText { get => _directStreamHintText; set => _directStreamHintText = value; }
-    internal Border? DirectStep1Pill { get => _directStep1Pill; set => _directStep1Pill = value; }
-    internal Border? DirectStep2Pill { get => _directStep2Pill; set => _directStep2Pill = value; }
-    internal Border? DirectStep3Pill { get => _directStep3Pill; set => _directStep3Pill = value; }
     internal string DirectActiveProviderName { get => _directActiveProviderName; set => _directActiveProviderName = value; }
     internal string DirectActiveModelName { get => _directActiveModelName; set => _directActiveModelName = value; }
     internal long DirectStartTickMs { get => _directStartTickMs; set => _directStartTickMs = value; }
     internal int DirectLastCharTotal { get => _directLastCharTotal; set => _directLastCharTotal = value; }
     internal int DirectLastTokenTotal { get => _directLastTokenTotal; set => _directLastTokenTotal = value; }
-    internal bool DirectThinkingCollapsedByUser { get => _directThinkingCollapsedByUser; set => _directThinkingCollapsedByUser = value; }
     internal IReadOnlyList<StudioStreamStepItem> InFlightTraceSteps { get => _inFlightTraceSteps; set => _inFlightTraceSteps = value; }
     internal bool ChatStickToBottom { get => _chatStickToBottom; set => _chatStickToBottom = value; }
-    internal bool ThinkingStickToBottom { get => _thinkingStickToBottom; set => _thinkingStickToBottom = value; }
     internal bool PendingChatStickyScrollQueued { get => _pendingChatStickyScrollQueued; set => _pendingChatStickyScrollQueued = value; }
-    internal bool PendingThinkingStickyScrollQueued { get => _pendingThinkingStickyScrollQueued; set => _pendingThinkingStickyScrollQueued = value; }
 
     internal void RefreshInPlaceGenerationChrome(bool refreshStream = true)
     {
@@ -147,7 +130,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 _shell.StageViewport.StageGeneratingStatusText.Text = _session.WaitingKind == WaitingKind.AgentMcp
                     ? _loc.T("CustomWidget.Workshop.Stage.StatusWaitingAgent")
-                    : _loc.T("CustomWidget.Workshop.Stage.StatusUpdating");
+                    : DiscussionTitle ?? _loc.T("CustomWidget.Workshop.Stage.StatusUpdating");
                 _shell.StageViewport.StageGeneratingStatusPill.Visibility = Visibility.Visible;
             }
             else
@@ -219,12 +202,26 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         };
         _chatStreamScroller.ViewChanged += (s, _) =>
         {
-            if (_programmaticChatScrollDepth > 0 || s is not ScrollViewer sv)
+            if (s is not ScrollViewer sv)
             {
                 return;
             }
 
-            _chatStickToBottom = (sv.ScrollableHeight - sv.VerticalOffset) <= 24.0;
+            if (_programmaticChatScrollDepth > 0)
+            {
+                _lastChatScrollOffset = sv.VerticalOffset;
+                _lastChatScrollableHeight = sv.ScrollableHeight;
+                return;
+            }
+
+            _chatStickToBottom = StudioUxInteractionHelper.ComputeNextChatStickToBottom(
+                _chatStickToBottom,
+                _lastChatScrollOffset,
+                _lastChatScrollableHeight,
+                sv.VerticalOffset,
+                sv.ScrollableHeight);
+            _lastChatScrollOffset = sv.VerticalOffset;
+            _lastChatScrollableHeight = sv.ScrollableHeight;
         };
         _chatStreamScroller.PointerWheelChanged += (s, e) =>
         {
@@ -405,7 +402,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             maxTextHeight: 164,
             compactToolbar: true,
             includeCodeToolInMore: true,
-            onTextEdited: text => _session.RefineDraftIdea = text.Trim(),
+            onTextEdited: text => _session.RefineDraftIdea = text,
             out TextBox refineBox,
             out Button refineSubmitBtn);
         _refineTextBox = refineBox;
@@ -472,106 +469,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 _shell.StageViewport.IsBlockingPageDiagnosticOpen ||
                 !string.IsNullOrWhiteSpace(_session.LiveRuntimeScriptError);
 
-            CustomWidgetHealthIssue? topIssue = null;
+            bool isUserFork = false;
             if (!suppressHealthBar)
             {
                 CustomWidgetManifest? curManifest = _shell.StageViewport.ResolvePreviewManifestWithSidecar(_session.CurrentManifestJson);
-                bool isUserFork = curManifest is not null &&
+                isUserFork = curManifest is not null &&
                     (curManifest.Id.StartsWith("user.fork-", StringComparison.OrdinalIgnoreCase) ||
                      !string.IsNullOrWhiteSpace(curManifest.ForkedFromId));
-                topIssue = _session.LatestHealthReport is { HasIssues: true }
-                    ? _session.LatestHealthReport.Issues.FirstOrDefault(i =>
-                        !string.IsNullOrWhiteSpace(i.SuggestedPrompt) &&
-                        !i.Code.StartsWith("layout.", StringComparison.OrdinalIgnoreCase) &&
-                        !(isUserFork && string.Equals(i.Code, "i18n.incomplete", StringComparison.OrdinalIgnoreCase)))
-                    : null;
-
-                if (topIssue is null &&
-                    !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) &&
-                    string.Equals(_session.LastBrokenJson, _session.CurrentManifestJson, StringComparison.Ordinal) &&
-                    _session.LastDiagnostics.FirstOrDefault(static d => !d.IsError && !string.IsNullOrWhiteSpace(d.Message)) is { } firstWarn)
-                {
-                    topIssue = new CustomWidgetHealthIssue(
-                        "validation.warning",
-                        firstWarn.Message,
-                        $"{firstWarn.Path}: {firstWarn.Message}",
-                        IsWarning: true);
-                }
             }
 
-            if (topIssue is not null)
-            {
-                var healthGrid = new Grid { ColumnSpacing = 8 };
-                healthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                healthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                healthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var warnIcon = new FontIcon
-                {
-                    Glyph = "\uE7BA",
-                    FontSize = 13,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, topIssue.IsWarning
-                        ? "SystemFillColorCautionBrush"
-                        : "SystemFillColorCriticalBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                healthGrid.Children.Add(warnIcon);
-
-                var msgText = new TextBlock
-                {
-                    Text = topIssue.Message,
-                    FontSize = 12,
-                    LineHeight = 16,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxLines = 2,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                ToolTipService.SetToolTip(msgText, topIssue.Message);
-                Grid.SetColumn(msgText, 1);
-                healthGrid.Children.Add(msgText);
-
-                string issueCode = topIssue.Code;
-                string fixDisplayPrompt = _loc.Format("CustomWidget.Workshop.CoCreate.AutoFixDisplayFormat", topIssue.Message);
-                var autoFixBtn = new Button
-                {
-                    Content = _loc.T("CustomWidget.Workshop.Health.AutoFixBtn"),
-                    Height = 26,
-                    Padding = new Thickness(10, 0, 10, 0),
-                    CornerRadius = new CornerRadius(6),
-                    FontSize = 11.5,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                autoFixBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
-                    _shell,
-                    "HealthDiagnosticAutoFix",
-                    async () =>
-                    {
-                        if (string.Equals(issueCode, "i18n.incomplete", StringComparison.Ordinal))
-                        {
-                            string[]? existingLocaleCodes = _session.CurrentLocales?.Locales.Keys.ToArray();
-                            await _shell.LocaleCenter.RunIncrementalI18nBatchAsync(
-                                existingLocaleCodes is { Length: > 0 } ? existingLocaleCodes : null);
-                            return;
-                        }
-
-                        string combinedFixPrompt = _shell.Generation.BuildCombinedHealthAndDiagnosticsRepairPrompt(topIssue);
-                        await _shell.Generation.BeginGenerationAsync(combinedFixPrompt, displayPrompt: fixDisplayPrompt);
-                    });
-                Grid.SetColumn(autoFixBtn, 2);
-                healthGrid.Children.Add(autoFixBtn);
-
-                _stageHealthDiagnosticBar.Child = healthGrid;
-                _stageHealthDiagnosticBar.Visibility = Visibility.Visible;
-                _stageHealthDiagnosticBar.IsHitTestVisible = !_session.IsAnyStudioJobRunning;
-                _stageHealthDiagnosticBar.Opacity = _session.IsAnyStudioJobRunning ? 0.55 : 1.0;
-            }
-            else
-            {
-                _stageHealthDiagnosticBar.Child = null;
-                _stageHealthDiagnosticBar.Visibility = Visibility.Collapsed;
-            }
+            // P0-4：健康卡片显示“共 N 个问题”（可展开分组）+“修复全部”循环，见 StudioHealthRepairController。
+            HealthRepair.Render(_stageHealthDiagnosticBar, suppressHealthBar, isUserFork);
         }
 
         if (_suggestionChipsPanel is null)
@@ -615,6 +523,13 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 _refineTextBox.Focus(FocusState.Programmatic);
             };
             _suggestionChipsPanel.Children.Add(chip);
+        }
+
+        var nextStep = _session.CurrentBrief.NextSteps.FirstOrDefault();
+        if (nextStep is not null)
+        {
+            string resume = _loc.Format("CustomWidget.Workshop.Memory.Continue", nextStep);
+            AddPromptChip(StudioManifestInspector.TruncateTextElements(resume, 28), resume);
         }
 
         if (_session.IsCapsulePreviewMode)
@@ -721,6 +636,20 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         var desiredChildren = new List<UIElement>();
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
         string themeCultureSalt = $"{_loc.CurrentCultureName}:{StudioUiPrimitives.GetStudioExplicitTheme(_shell)}";
+        if (_session.ChatMessages.FirstOrDefault()?.EarlierPageId is { } earlierPage)
+        {
+            const string key = "history-page";
+            string state = earlierPage + themeCultureSalt;
+            if (!_retainedStreamItems.TryGetValue(key, out var item) || item.StateKey != state)
+            {
+                var earlier = new Button { Content = _loc.T("CustomWidget.Workshop.Memory.Earlier"), HorizontalAlignment = HorizontalAlignment.Center };
+                earlier.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "EarlierMessages", () => ShowEarlierMessagesAsync(earlierPage));
+                item = (state, earlier);
+                _retainedStreamItems[key] = item;
+            }
+            activeKeys.Add(key);
+            desiredChildren.Add(item.Element);
+        }
 
         int prevRenderedCount = _lastRenderedChatMessageCount;
         bool shouldAnimateNewBubbles = _session.ChatMessages.Count > prevRenderedCount &&
@@ -798,7 +727,10 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 FlushManualDividersUpTo(stopBeforeRevIndexExclusive: null, maxCreatedTicksInclusive: msg.CreatedAtUtcTicks);
                 string uKey = $"u:{msgIndex}:{msg.CreatedAtUtcTicks}";
-                string uState = $"{msg.Text}|{msg.TargetNodeLabel}|{msg.TargetNodePath}|{msg.IsSuperseded}|{themeCultureSalt}";
+                string uState = StudioReferenceImageStripBuilder.BuildChatUserMessageStateKey(
+                    msg,
+                    _session.TargetWidgetId,
+                    themeCultureSalt) + $"|{msg.DecisionChanges.Count}|{msg.DecisionRevisionId}";
                 activeKeys.Add(uKey);
                 if (_retainedStreamItems.TryGetValue(uKey, out var cachedUser) &&
                     string.Equals(cachedUser.StateKey, uState, StringComparison.Ordinal))
@@ -807,7 +739,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     continue;
                 }
 
-                var userStack = new StackPanel { Spacing = 4 };
+                var userStack = new StackPanel { Spacing = 6 };
                 string? targetLabel = !string.IsNullOrWhiteSpace(msg.TargetNodeLabel)
                     ? msg.TargetNodeLabel
                     : msg.TargetNodePath;
@@ -835,14 +767,39 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     userStack.Children.Add(targetRow);
                 }
 
-                userStack.Children.Add(new TextBlock
+                if (msg.ReferenceImages.Count > 0)
                 {
-                    Text = msg.Text,
-                    FontSize = 13,
-                    LineHeight = 19,
-                    TextWrapping = TextWrapping.Wrap,
-                    IsTextSelectionEnabled = true
-                });
+                    userStack.Children.Add(StudioReferenceImageStripBuilder.CreateChatBubbleThumbnailsRow(
+                        _shell,
+                        msg.ReferenceImages));
+                }
+
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    userStack.Children.Add(new TextBlock
+                    {
+                        Text = msg.Text,
+                        FontSize = 13,
+                        LineHeight = 19,
+                        TextWrapping = TextWrapping.Wrap,
+                        IsTextSelectionEnabled = true
+                    });
+                }
+
+                if (msg.DecisionChanges.Count > 0)
+                {
+                    var receipt = new Expander
+                    {
+                        Header = _loc.T("CustomWidget.Workshop.CoCreate.BriefButtonActive"),
+                        IsExpanded = false,
+                        Content = new TextBlock
+                        {
+                            Text = string.Join("\n", msg.DecisionChanges),
+                            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+                        }
+                    };
+                    userStack.Children.Add(receipt);
+                }
 
                 Border userBubble = StudioUiPrimitives.CreateUserMessageBubbleChrome(
                     _shell,
@@ -858,6 +815,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 continue;
             }
 
+            if (_session.IsInPlaceGenerating &&
+                _session.ActivePlanContinuation is { } activeCont &&
+                string.Equals(msg.Id, activeCont.ClarifyMessageId, StringComparison.Ordinal))
+            {
+                // Transitional clarify turn is folded live into Phase 1 of the active 4-phase generation card.
+                continue;
+            }
+
             int linkedRevIndex = -1;
             if (!string.IsNullOrWhiteSpace(msg.LinkedRevisionId))
             {
@@ -869,9 +834,10 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 FlushManualDividersUpTo(stopBeforeRevIndexExclusive: linkedRevIndex, maxCreatedTicksInclusive: null);
             }
 
-            bool isFollowedByNewerTurn = msgIndex < _session.ChatMessages.Count - 1;
+            bool isFollowedByNewerTurn = msgIndex < _session.ChatMessages.Count - 1 ||
+                                         (_session.IsInPlaceGenerating && _session.ActivePlanContinuation is null);
             string aKey = $"a:{msgIndex}:{msg.CreatedAtUtcTicks}:{msg.LinkedRevisionId}";
-            string aState = $"{msg.Kind}|{msg.Text}|{msg.IsSuperseded}|{linkedRevIndex}|{linkedRevIndex == _session.RevisionIndex}|{isFollowedByNewerTurn}|{msg.SubmittedSummary}|{_session.IsAnyStudioJobRunning}|{msg.ExecutionSummary}|{msg.ExecutionSteps.Count}|{msg.Suggestions.Count}|{msg.ActionChips.Count}|{themeCultureSalt}";
+            string aState = $"{msg.Kind}|{msg.Text}|{msg.CandidateNote}|{msg.IsSuperseded}|{linkedRevIndex}|{linkedRevIndex == _session.RevisionIndex}|{isFollowedByNewerTurn}|{msg.SubmittedSummary}|{_session.IsAnyStudioJobRunning}|{msg.ExecutionSummary}|{msg.ExecutionSteps.Count}|{msg.PlanChecklist.Count}|{msg.Suggestions.Count}|{msg.ActionChips.Count}|{themeCultureSalt}";
             activeKeys.Add(aKey);
             if (_retainedStreamItems.TryGetValue(aKey, out var cachedAssistant) &&
                 string.Equals(cachedAssistant.StateKey, aState, StringComparison.Ordinal))
@@ -884,9 +850,36 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 continue;
             }
 
+            bool isClarifyTurn = string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase);
+            bool hasClarifyCardPayload = (isClarifyTurn || msg.Kind == "proposal") && (msg.ClarifyQuestions.Count > 0 || msg.PlanChecklist.Count > 0);
+            bool isActiveClarifyGate = isClarifyTurn && hasClarifyCardPayload &&
+                                       string.IsNullOrWhiteSpace(msg.SubmittedSummary) &&
+                                       !msg.IsSuperseded &&
+                                       !isFollowedByNewerTurn;
+            if (isActiveClarifyGate)
+            {
+                bool isZh = _loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+                UIElement clarifyCard = StudioClarifyCardBuilder.Build(_shell, msg, isZh, isFollowedByNewerTurn: false);
+                UIElement? clarifySugWrap = BuildAssistantSuggestionsWrap(msg, isUnsupportedTurn: false);
+                Border clarifyFrame = StudioProcessTraceView.BuildActiveClarifyPhaseFrame(
+                    _shell,
+                    msg,
+                    CreateAssistantMessageBody(msg.Text),
+                    clarifyCard,
+                    clarifySugWrap);
+                _retainedStreamItems[aKey] = (aState, clarifyFrame);
+                desiredChildren.Add(clarifyFrame);
+                if (isNewlyAdded)
+                {
+                    FluentMotionHelper.PlayEntranceSlideAndFade(clarifyFrame, offsetY: 6f, durationMs: 165);
+                }
+                continue;
+            }
+
             bool isUnsupportedTurn = string.Equals(msg.Kind, "unsupported", StringComparison.OrdinalIgnoreCase);
             string badgeText = msg.Kind switch
             {
+                "proposal" => _loc.T("CustomWidget.Workshop.CoCreate.KindProposal"),
                 "answer" => _loc.T("CustomWidget.Workshop.CoCreate.KindAnswer"),
                 "clarify" => _loc.T("CustomWidget.Workshop.CoCreate.KindClarify"),
                 "unsupported" => _loc.T("CustomWidget.Workshop.CoCreate.KindUnsupported"),
@@ -977,7 +970,16 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
             cardStack.Children.Add(metaRow);
 
-            cardStack.Children.Add(CreateFormattedAssistantTextBlock(msg.Text));
+            cardStack.Children.Add(CreateAssistantMessageBody(msg.Text));
+            if (!string.IsNullOrWhiteSpace(msg.CandidateNote))
+            {
+                cardStack.Children.Add(new Expander
+                {
+                    Header = _loc.T("CustomWidget.Workshop.Review.CandidateNote"),
+                    Content = CreateAssistantMessageBody(msg.CandidateNote),
+                    HorizontalAlignment = HorizontalAlignment.Stretch
+                });
+            }
 
             if (!string.IsNullOrWhiteSpace(msg.LimitationNote))
             {
@@ -1012,6 +1014,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush"),
                     Child = limitGrid
                 });
+            }
+
+            if (string.Equals(msg.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
+                StudioProcessTraceView.BuildPlanChecklistSection(_shell, msg.PlanChecklist) is { } planChecklist)
+            {
+                cardStack.Children.Add(planChecklist);
             }
 
             if (msg.DiffPills.Count > 0 || linkedRevIndex >= 0)
@@ -1054,6 +1062,11 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     };
                     pillBtn.Click += (_, _) =>
                     {
+                        if (_session.IsAnyStudioJobRunning)
+                        {
+                            return;
+                        }
+
                         if (_shell.StageViewport.PreviewContent is { } pc &&
                             TryResolveNodePathFromDiffPill(capturedPill) is { } targetPath)
                         {
@@ -1089,187 +1102,20 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 }
             }
 
-            bool hasTraceSteps = msg.ExecutionSteps is { Count: > 0 };
-            bool hasPersistedThinking = !string.IsNullOrWhiteSpace(msg.ThinkingText);
-            if (hasTraceSteps || hasPersistedThinking)
-            {
-                string traceTitle = !string.IsNullOrWhiteSpace(msg.ExecutionSummary)
-                    ? msg.ExecutionSummary!
-                    : (hasTraceSteps
-                        ? _loc.Format("CustomWidget.Workshop.CoCreate.TraceStepsSummaryFormat", msg.ExecutionSteps.Count)
-                        : _loc.Format(
-                            "CustomWidget.Workshop.Stream.ThinkingDone",
-                            StreamingTurnAccumulator.FormatCompactTokensWithUnit(
-                                StreamingTurnAccumulator.EstimateTokenCount(msg.ThinkingText!))));
-                var traceChevron = new FontIcon
-                {
-                    Glyph = "\uE70D",
-                    FontSize = 10,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var traceRow = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                traceRow.Children.Add(traceChevron);
-                traceRow.Children.Add(new TextBlock
-                {
-                    Text = traceTitle,
-                    FontSize = 11.5,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                var traceToggleBtn = new Button
-                {
-                    Padding = new Thickness(6, 2, 8, 2),
-                    CornerRadius = new CornerRadius(5),
-                    Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-                    BorderThickness = new Thickness(0),
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Content = traceRow
-                };
-                var traceStepsStack = new StackPanel
-                {
-                    Spacing = 4,
-                    Padding = new Thickness(8, 2, 0, 2),
-                    Visibility = Visibility.Collapsed
-                };
-                if (hasPersistedThinking)
-                {
-                    string trimmedThinking = msg.ThinkingText!.Trim();
-                    if (trimmedThinking.Length > 2400)
-                    {
-                        trimmedThinking = "…\n" + trimmedThinking[^2400..];
-                    }
-
-                    traceStepsStack.Children.Add(new Border
-                    {
-                        CornerRadius = new CornerRadius(5),
-                        Padding = new Thickness(8, 6, 8, 6),
-                        Margin = new Thickness(0, 0, 0, 2),
-                        Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
-                        Child = new TextBlock
-                        {
-                            Text = trimmedThinking,
-                            FontSize = 11,
-                            LineHeight = 16,
-                            MaxLines = 18,
-                            TextWrapping = TextWrapping.Wrap,
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                            IsTextSelectionEnabled = true,
-                            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush")
-                        }
-                    });
-                }
-
-                if (hasTraceSteps)
-                {
-                    foreach (StudioStreamStepItem step in msg.ExecutionSteps)
-                    {
-                        string stepGlyph = step.State switch
-                        {
-                            StudioStreamStepState.Completed => "\uE73E",
-                            _ => "\uE7BA"
-                        };
-                        string stepBrushKey = step.State switch
-                        {
-                            StudioStreamStepState.Completed => "SystemFillColorSuccessBrush",
-                            _ => "SystemFillColorCautionBrush"
-                        };
-                        var stepRow = new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            Spacing = 6
-                        };
-                        stepRow.Children.Add(new FontIcon
-                        {
-                            Glyph = stepGlyph,
-                            FontSize = 10.5,
-                            Foreground = StudioUiPrimitives.ThemeBrush(_shell, stepBrushKey),
-                            VerticalAlignment = VerticalAlignment.Center
-                        });
-                        stepRow.Children.Add(new TextBlock
-                        {
-                            Text = step.Label,
-                            FontSize = 11.5,
-                            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-                            TextWrapping = TextWrapping.Wrap,
-                            VerticalAlignment = VerticalAlignment.Center
-                        });
-                        traceStepsStack.Children.Add(stepRow);
-                    }
-                }
-
-                traceToggleBtn.Click += (_, _) =>
-                {
-                    bool expand = traceStepsStack.Visibility != Visibility.Visible;
-                    traceStepsStack.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-                    traceChevron.Glyph = expand ? "\uE70E" : "\uE70D";
-                };
-                cardStack.Children.Add(traceToggleBtn);
-                cardStack.Children.Add(traceStepsStack);
-            }
-
-            if (msg.ClarifyQuestions.Count > 0 &&
-                string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase))
+            if (hasClarifyCardPayload)
             {
                 bool isZh = _loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
                 cardStack.Children.Add(StudioClarifyCardBuilder.Build(_shell, msg, isZh, isFollowedByNewerTurn));
             }
 
             if (msg.Suggestions.Count > 0 &&
-                (string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase) ||
+                (isClarifyTurn ||
                  string.Equals(msg.Kind, "answer", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(msg.Kind, "unsupported", StringComparison.OrdinalIgnoreCase)) &&
-                (!string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase) ||
-                 (string.IsNullOrWhiteSpace(msg.SubmittedSummary) && !isFollowedByNewerTurn)))
+                 isUnsupportedTurn) &&
+                (!isClarifyTurn || (string.IsNullOrWhiteSpace(msg.SubmittedSummary) && !isFollowedByNewerTurn)) &&
+                BuildAssistantSuggestionsWrap(msg, isUnsupportedTurn) is { } sugElement)
             {
-                bool isHighlightedPivotTurn =
-                    string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(msg.Kind, "unsupported", StringComparison.OrdinalIgnoreCase);
-                if (isUnsupportedTurn)
-                {
-                    cardStack.Children.Add(new TextBlock
-                    {
-                        Text = _loc.T("CustomWidget.Workshop.CoCreate.UnsupportedAlternativesHint"),
-                        FontSize = 11.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-                        Margin = new Thickness(0, 2, 0, -2)
-                    });
-                }
-                var sugWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
-                foreach (string sug in msg.Suggestions)
-                {
-                    string captured = sug;
-                    Button chip = isHighlightedPivotTurn
-                        ? StudioUiPrimitives.CreateHighlightedClarifyChipButton(_shell, captured, "\uE945")
-                        : StudioUiPrimitives.CreateChipButton(captured, null);
-                    chip.IsEnabled = !_session.IsAnyStudioJobRunning;
-                    chip.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ChatSuggestionChip", async () =>
-                    {
-                        CoreVirtualKeyStates shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
-                        bool editFirst = !isHighlightedPivotTurn || (shiftState & CoreVirtualKeyStates.Down) != 0;
-                        if (editFirst)
-                        {
-                            if (_refineTextBox is not null)
-                            {
-                                _refineTextBox.Text = captured;
-                                _refineTextBox.SelectionStart = _refineTextBox.Text.Length;
-                                _refineTextBox.Focus(FocusState.Programmatic);
-                            }
-                            return;
-                        }
-
-                        await _shell.Generation.BeginGenerationAsync(captured);
-                    });
-                    sugWrap.Children.Add(chip);
-                }
-                cardStack.Children.Add(sugWrap);
+                cardStack.Children.Add(sugElement);
             }
 
             if (msg.ActionChips.Count > 0)
@@ -1277,6 +1123,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 var actionWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
                 foreach (StudioActionChip chip in msg.ActionChips)
                 {
+                    if (chip.Kind == "confirm_brief_reset" && (_session.PendingBriefResetUpdate is null || msg.IsSuperseded || isFollowedByNewerTurn)) continue;
                     StudioActionChip capturedChip = chip;
                     Button actionBtn = StudioUiPrimitives.CreateChipButton(capturedChip.Label, "\uE8BD");
                     actionBtn.IsEnabled = !_session.IsAnyStudioJobRunning;
@@ -1309,26 +1156,36 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                             }
                             else
                             {
-                                _session.BriefMarkdown = string.Empty;
+                                return;
                             }
 
+                            _session.StampCurrentBrief();
                             if (_session.UncommittedEditCount == 0)
                             {
                                 _session.UncommittedEditCount = 1;
                             }
                             _session.PersistActiveDraftIfDirty();
+                            actionBtn.IsEnabled = false;
                             RefreshBriefButtonChrome();
+                            RefreshSuggestionChips();
                             return;
                         }
 
                         if (!string.IsNullOrWhiteSpace(capturedChip.Prompt))
                         {
-                            await _shell.Generation.BeginGenerationAsync(capturedChip.Prompt);
+                            await _shell.Generation.BeginGenerationAsync(
+                                capturedChip.Prompt,
+                                isFromInspirationOrTemplate: string.IsNullOrWhiteSpace(_session.CurrentManifestJson));
                         }
                     });
                     actionWrap.Children.Add(actionBtn);
                 }
                 cardStack.Children.Add(actionWrap);
+            }
+
+            if (StudioProcessTraceView.BuildCompletedProcessExpander(_shell, msg, TryResolveNodePathFromDiffPill) is { } processExpander)
+            {
+                cardStack.Children.Add(processExpander);
             }
 
             var assistantBubble = new Border
@@ -1378,9 +1235,11 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             string pendingDisplay = !string.IsNullOrWhiteSpace(_session.PendingDisplayPrompt)
                 ? _session.PendingDisplayPrompt!
                 : _session.PendingPrompt;
-            if (!string.IsNullOrWhiteSpace(pendingDisplay))
+            IReadOnlyList<StudioReferenceImageAttachment> inFlightImages = _shell.Generation.InFlightReferenceImages;
+            if (_session.ActivePlanContinuation is null &&
+                (!string.IsNullOrWhiteSpace(pendingDisplay) || inFlightImages.Count > 0))
             {
-                var pendingUserStack = new StackPanel { Spacing = 4 };
+                var pendingUserStack = new StackPanel { Spacing = 6 };
                 if (!string.IsNullOrWhiteSpace(_session.InFlightTargetNodeLabel))
                 {
                     var pendingTargetRow = new StackPanel
@@ -1405,14 +1264,24 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     pendingUserStack.Children.Add(pendingTargetRow);
                 }
 
-                pendingUserStack.Children.Add(new TextBlock
+                if (inFlightImages.Count > 0)
                 {
-                    Text = pendingDisplay,
-                    FontSize = 13,
-                    LineHeight = 19,
-                    TextWrapping = TextWrapping.Wrap,
-                    IsTextSelectionEnabled = true
-                });
+                    pendingUserStack.Children.Add(StudioReferenceImageStripBuilder.CreateChatBubbleThumbnailsRow(
+                        _shell,
+                        inFlightImages));
+                }
+
+                if (!string.IsNullOrWhiteSpace(pendingDisplay))
+                {
+                    pendingUserStack.Children.Add(new TextBlock
+                    {
+                        Text = pendingDisplay,
+                        FontSize = 13,
+                        LineHeight = 19,
+                        TextWrapping = TextWrapping.Wrap,
+                        IsTextSelectionEnabled = true
+                    });
+                }
 
                 desiredChildren.Add(StudioUiPrimitives.CreateUserMessageBubbleChrome(_shell, pendingUserStack));
             }
@@ -1434,12 +1303,45 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             };
             desiredChildren.Add(activeWaitingCard);
         }
+        else
+        {
+            ClearDirectStreamingRefs();
+        }
+
+        bool preserveReadingOffset = !_chatStickToBottom && _chatStreamScroller is { VerticalOffset: > 0.5 };
+        double savedReadingOffset = preserveReadingOffset ? _chatStreamScroller!.VerticalOffset : 0;
 
         ReconcilePanelChildren(_chatStreamPanel, desiredChildren);
 
         if (_chatStickToBottom)
         {
             QueueStickyScrollToBottomChat();
+        }
+        else if (preserveReadingOffset && _chatStreamScroller is { } readingScroller)
+        {
+            _shell.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_shell.IsClosed || _chatStickToBottom || !ReferenceEquals(_chatStreamScroller, readingScroller))
+                {
+                    return;
+                }
+
+                double targetOffset = Math.Clamp(savedReadingOffset, 0.0, readingScroller.ScrollableHeight);
+                if (Math.Abs(readingScroller.VerticalOffset - targetOffset) > 1.0)
+                {
+                    _programmaticChatScrollDepth++;
+                    try
+                    {
+                        readingScroller.ChangeView(null, targetOffset, null, disableAnimation: true);
+                        _lastChatScrollOffset = targetOffset;
+                        _lastChatScrollableHeight = readingScroller.ScrollableHeight;
+                    }
+                    finally
+                    {
+                        _programmaticChatScrollDepth--;
+                    }
+                }
+            });
         }
     }
 
@@ -1468,274 +1370,110 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
     }
 
+    private UIElement? BuildAssistantSuggestionsWrap(StudioChatMessage msg, bool isUnsupportedTurn)
+    {
+        if (msg.Suggestions.Count == 0)
+        {
+            return null;
+        }
+
+        bool isHighlightedPivotTurn =
+            string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(msg.Kind, "unsupported", StringComparison.OrdinalIgnoreCase);
+
+        var sugWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
+        foreach (string sug in msg.Suggestions)
+        {
+            string captured = sug;
+            Button chip = isHighlightedPivotTurn
+                ? StudioUiPrimitives.CreateHighlightedClarifyChipButton(_shell, captured, "\uE945")
+                : StudioUiPrimitives.CreateChipButton(captured, null);
+            chip.IsEnabled = !_session.IsAnyStudioJobRunning;
+            chip.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ChatSuggestionChip", async () =>
+            {
+                CoreVirtualKeyStates shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+                bool editFirst = !isHighlightedPivotTurn || (shiftState & CoreVirtualKeyStates.Down) != 0;
+                if (editFirst)
+                {
+                    if (_refineTextBox is not null)
+                    {
+                        _refineTextBox.Text = captured;
+                        _refineTextBox.SelectionStart = _refineTextBox.Text.Length;
+                        _refineTextBox.Focus(FocusState.Programmatic);
+                    }
+                    return;
+                }
+
+                await _shell.Generation.BeginGenerationAsync(
+                    captured,
+                    isFromInspirationOrTemplate: string.IsNullOrWhiteSpace(_session.CurrentManifestJson));
+            });
+            sugWrap.Children.Add(chip);
+        }
+
+        if (!isUnsupportedTurn)
+        {
+            return sugWrap;
+        }
+
+        var container = new StackPanel { Spacing = 6 };
+        container.Children.Add(new TextBlock
+        {
+            Text = _loc.T("CustomWidget.Workshop.CoCreate.UnsupportedAlternativesHint"),
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
+            Margin = new Thickness(0, 2, 0, -2)
+        });
+        container.Children.Add(sugWrap);
+        return container;
+    }
+
     private Border BuildInPlaceDirectStreamingCard()
     {
-        var column = new StackPanel { Spacing = 10 };
-
-        var headerGrid = new Grid { ColumnSpacing = 8 };
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var titleLeft = new Grid { ColumnSpacing = 9, VerticalAlignment = VerticalAlignment.Center };
-        titleLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        titleLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        titleLeft.Children.Add(new ProgressRing
+        ClearDirectStreamingRefs();
+        if (DiscussionTitle is { } title)
         {
-            IsActive = true,
-            Width = 17,
-            Height = 17,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        _directStageTitleText = new TextBlock
-        {
-            Text = FormatDirectStageWithDetectedName(
-                ResolveDirectStageTitle(_session.InFlightStage, _directActiveProviderName),
-                _session.InFlightDetectedWidgetName),
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            MaxLines = 1,
-            TextWrapping = TextWrapping.NoWrap,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        Grid.SetColumn(_directStageTitleText, 1);
-        titleLeft.Children.Add(_directStageTitleText);
-        headerGrid.Children.Add(titleLeft);
-
-        var rightHeaderTools = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            row.Children.Add(new ProgressRing { IsActive = true, Width = 16, Height = 16 });
+            row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+            _discussionPreview = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Visibility = Visibility.Collapsed, FontSize = 13 };
+            var column = new StackPanel { Spacing = 6 };
+            column.Children.Add(row);
+            column.Children.Add(_discussionPreview);
+            return new Border { Padding = new Thickness(12, 8, 12, 8), Child = column };
+        }
         TimeSpan curElapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _directStartTickMs));
-        _directStatsBadgeText = new TextBlock
-        {
-            Text = FormatDirectStatsText(_directActiveModelName, curElapsed, _directLastTokenTotal),
-            FontSize = 11.5,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        rightHeaderTools.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(8, 2, 8, 2),
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = _directStatsBadgeText
-        });
-
-        Grid.SetColumn(rightHeaderTools, 1);
-        headerGrid.Children.Add(rightHeaderTools);
-        column.Children.Add(headerGrid);
-
-        // Friendly 3-step indicator
-        var stepsRow = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
-        _directStep1Pill = CreateStreamStepPill("1 · " + _loc.T("CustomWidget.Workshop.Stream.StepUnderstand"));
-        _directStep2Pill = CreateStreamStepPill("2 · " + _loc.T("CustomWidget.Workshop.Stream.StepAssemble"));
-        _directStep3Pill = CreateStreamStepPill("3 · " + _loc.T("CustomWidget.Workshop.Stream.StepValidate"));
-        stepsRow.Children.Add(_directStep1Pill);
-        stepsRow.Children.Add(_directStep2Pill);
-        stepsRow.Children.Add(_directStep3Pill);
-        UpdateDirectStepPills(_session.InFlightStage);
-        column.Children.Add(stepsRow);
-
-        // Collapsible Reasoning / Thinking summary card (collapsed by default with 1-line live streaming ticker)
-        var thinkingInner = new StackPanel { Spacing = 5 };
-        var thinkingHeaderRow = new Grid { ColumnSpacing = 8 };
-        thinkingHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        thinkingHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        _directThinkingHeaderText = new TextBlock
-        {
-            Text = _loc.T("CustomWidget.Workshop.Stream.ThinkingTitle"),
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        thinkingHeaderRow.Children.Add(_directThinkingHeaderText);
-
-        var toggleThinkBtn = new Button
-        {
-            Height = 22,
-            Padding = new Thickness(7, 0, 7, 0),
-            FontSize = 11,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Content = _loc.T(_directThinkingCollapsedByUser
-                ? "CustomWidget.Workshop.Stream.Expand"
-                : "CustomWidget.Workshop.Stream.Collapse")
-        };
-        Grid.SetColumn(toggleThinkBtn, 1);
-        thinkingHeaderRow.Children.Add(toggleThinkBtn);
-        thinkingInner.Children.Add(thinkingHeaderRow);
-
-        _directThinkingCollapsedPreviewText = new TextBlock
-        {
-            FontSize = 11.5,
-            Height = 18,
-            MaxLines = 1,
-            TextWrapping = TextWrapping.NoWrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
-            IsTextSelectionEnabled = false,
-            Visibility = _directThinkingCollapsedByUser ? Visibility.Visible : Visibility.Collapsed
-        };
-        thinkingInner.Children.Add(_directThinkingCollapsedPreviewText);
-
-        _directThinkingText = new TextBlock
-        {
-            FontSize = 11.5,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = false
-        };
-        _directThinkingScroller = new ScrollViewer
-        {
-            Height = 152,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Visibility = _directThinkingCollapsedByUser ? Visibility.Collapsed : Visibility.Visible,
-            Content = _directThinkingText
-        };
-        _directThinkingScroller.ViewChanged += (s, _) =>
-        {
-            if (_programmaticThinkingScrollDepth > 0 || s is not ScrollViewer sv)
-            {
-                return;
-            }
-
-            _thinkingStickToBottom = (sv.ScrollableHeight - sv.VerticalOffset) <= 20.0;
-        };
-        AttachNestedScrollerWheelHandoff(_directThinkingScroller, v => _thinkingStickToBottom = v);
-        thinkingInner.Children.Add(_directThinkingScroller);
-
-        toggleThinkBtn.Click += (_, _) =>
-        {
-            if (_directThinkingScroller is null)
-            {
-                return;
-            }
-
-            _directThinkingCollapsedByUser = _directThinkingScroller.Visibility == Visibility.Visible;
-            _directThinkingScroller.Visibility = _directThinkingCollapsedByUser
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            if (_directThinkingCollapsedPreviewText is not null)
-            {
-                _directThinkingCollapsedPreviewText.Visibility = _directThinkingCollapsedByUser
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
-            }
-            toggleThinkBtn.Content = _loc.T(_directThinkingCollapsedByUser
-                ? "CustomWidget.Workshop.Stream.Expand"
-                : "CustomWidget.Workshop.Stream.Collapse");
-            if (!_directThinkingCollapsedByUser)
-            {
-                _thinkingStickToBottom = true;
-                QueueStickyScrollToBottomThinking();
-            }
-        };
-
-        _directThinkingContainer = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 7, 10, 8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush"),
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-            Visibility = Visibility.Collapsed,
-            Child = thinkingInner
-        };
-        column.Children.Add(_directThinkingContainer);
-
-        // Structured Agent Action Trace well (replaces raw JSON code dump)
-        var traceInner = new StackPanel { Spacing = 8 };
-        var traceHeaderRow = new Grid { ColumnSpacing = 8 };
-        traceHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        traceHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        traceHeaderRow.Children.Add(new TextBlock
-        {
-            Text = _loc.T("CustomWidget.Workshop.Stream.OutputTitle"),
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-
-        _directStreamHintText = new TextBlock
-        {
-            Text = _loc.T("CustomWidget.Workshop.Stream.WaitingFirstChunk"),
-            FontSize = 11,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(_directStreamHintText, 1);
-        traceHeaderRow.Children.Add(_directStreamHintText);
-        traceInner.Children.Add(traceHeaderRow);
-
-        DeactivateTraceRowRings(_renderedTraceRows);
-        _renderedTraceRows.Clear();
-        _directActionTracePanel = new StackPanel { Spacing = 6 };
-        RenderDirectActionTraceSteps(_inFlightTraceSteps);
-        traceInner.Children.Add(_directActionTracePanel);
-
-        column.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8, 10, 9),
-            BorderThickness = new Thickness(1),
-            BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush"),
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-            Child = traceInner
-        });
-
-        return new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = new CornerRadius(8, 8, 8, 2),
-            Padding = new Thickness(14, 11, 14, 12),
-            BorderThickness = new Thickness(1),
-            BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush"),
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "LayerFillColorAltBrush"),
-            Child = column
-        };
+        _liveProcessTrace = new StudioProcessTraceView.LiveProcessTraceCard(
+            _shell,
+            initialStageTitle: ResolveDirectStageTitle(_session.InFlightStage, _directActiveProviderName),
+            detectedWidgetName: _session.InFlightDetectedWidgetName,
+            activeModelName: _directActiveModelName,
+            initialElapsed: curElapsed,
+            initialTokenTotal: _directLastTokenTotal,
+            initialStage: _session.InFlightStage,
+            initialSteps: _inFlightTraceSteps);
+        return _liveProcessTrace.RootElement;
     }
 
-    private Border CreateStreamStepPill(string label)
+    internal void RefreshDirectElapsedTick()
     {
-        return new Border
+        if (_liveProcessTrace is not null)
         {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(8, 3, 8, 3),
-            BorderThickness = new Thickness(1),
-            BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush"),
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-            Child = new TextBlock
-            {
-                Text = label,
-                FontSize = 11.5,
-                Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush")
-            }
-        };
+            TimeSpan elapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _directStartTickMs));
+            _liveProcessTrace.UpdateElapsed(_directActiveModelName, elapsed, _directLastTokenTotal);
+        }
     }
 
-    private void UpdateDirectStepPills(AiGenerationStage stage)
+    internal void ClearDirectStreamingRefs()
     {
-        int activeStep = stage switch
+        _discussionPreview = null;
+        if (_liveProcessTrace is { } trace)
         {
-            AiGenerationStage.Connecting or AiGenerationStage.Thinking or AiGenerationStage.ReadingWorkspace or AiGenerationStage.InspectingCapabilities or AiGenerationStage.ProbingApi => 1,
-            AiGenerationStage.GeneratingJson or AiGenerationStage.PatchingWorkspace => 2,
-            _ => 3
-        };
-
-        ApplyStepPillState(_directStep1Pill, stepNumber: 1, activeStep);
-        ApplyStepPillState(_directStep2Pill, stepNumber: 2, activeStep);
-        ApplyStepPillState(_directStep3Pill, stepNumber: 3, activeStep);
+            trace.Deactivate();
+            _liveProcessTrace = null;
+        }
     }
 
     private Grid CreateManualRevisionDivider(int revIndex, StudioPersistedRevision rev)
@@ -1800,21 +1538,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         StudioStreamStepState State,
         string Label,
         TRow View);
-
-    private void RenderDirectActionTraceSteps(IReadOnlyList<StudioStreamStepItem> steps)
-    {
-        if (_directActionTracePanel is null)
-        {
-            return;
-        }
-
-        SyncActionTracePanel(
-            _directActionTracePanel,
-            _renderedTraceRows,
-            steps,
-            key => StudioUiPrimitives.ThemeBrush(_shell, key),
-            _loc.T("CustomWidget.Workshop.Stream.StepConnect"));
-    }
 
     internal static void ReconcileTraceRows<TRow>(
         List<ReconciledTraceEntry<TRow>> cache,
@@ -1885,185 +1608,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 TRow view = createRow(step);
                 cache.Add(new ReconciledTraceEntry<TRow>(step.Id, step.State, step.Label, view));
             }
-        }
-    }
-
-    private static void SyncActionTracePanel(
-        StackPanel panel,
-        List<ReconciledTraceEntry<(Grid Row, TextBlock LabelText)>> cache,
-        IReadOnlyList<StudioStreamStepItem> steps,
-        Func<string, Brush> resolveBrush,
-        string emptyFallbackText)
-    {
-        ReconcileTraceRows<(Grid Row, TextBlock LabelText)>(
-            cache,
-            steps,
-            renderEmptyState: () =>
-            {
-                if (cache.Count == 0 &&
-                    panel.Children.Count == 1 &&
-                    panel.Children[0] is TextBlock existingEmpty)
-                {
-                    if (!string.Equals(existingEmpty.Text, emptyFallbackText, StringComparison.Ordinal))
-                    {
-                        existingEmpty.Text = emptyFallbackText;
-                    }
-                    return;
-                }
-
-                DeactivateTraceRowRings(cache);
-                cache.Clear();
-                panel.Children.Clear();
-                panel.Children.Add(new TextBlock
-                {
-                    Text = emptyFallbackText,
-                    FontSize = 11.5,
-                    Foreground = resolveBrush("TextFillColorTertiaryBrush"),
-                    TextWrapping = TextWrapping.Wrap
-                });
-            },
-            clearEmptyStateIfPresent: () =>
-            {
-                if (panel.Children.Count > 0)
-                {
-                    panel.Children.Clear();
-                }
-            },
-            createRow: step =>
-            {
-                var row = new Grid { ColumnSpacing = 8 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-                UIElement indicator = CreateTraceStepIndicator(step.State, resolveBrush);
-                row.Children.Add(indicator);
-
-                var labelText = new TextBlock
-                {
-                    Text = step.Label,
-                    FontSize = 12,
-                    FontWeight = step.State == StudioStreamStepState.Running ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = resolveBrush(ResolveTraceStepForegroundKey(step.State)),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxLines = 1,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                Grid.SetColumn(labelText, 1);
-                row.Children.Add(labelText);
-                ToolTipService.SetToolTip(row, step.Label);
-
-                panel.Children.Add(row);
-                return (Row: row, LabelText: labelText);
-            },
-            updateLabel: (view, newLabel) =>
-            {
-                view.LabelText.Text = newLabel;
-                ToolTipService.SetToolTip(view.Row, newLabel);
-            },
-            updateState: (view, newState) =>
-            {
-                if (view.Row.Children.Count > 0 && view.Row.Children[0] is ProgressRing oldRing)
-                {
-                    oldRing.IsActive = false;
-                }
-                if (view.Row.Children.Count > 0)
-                {
-                    view.Row.Children.RemoveAt(0);
-                }
-                view.Row.Children.Insert(0, CreateTraceStepIndicator(newState, resolveBrush));
-                view.LabelText.FontWeight = newState == StudioStreamStepState.Running
-                    ? FontWeights.SemiBold
-                    : FontWeights.Normal;
-                view.LabelText.Foreground = resolveBrush(ResolveTraceStepForegroundKey(newState));
-            },
-            removeRowAt: (index, view) =>
-            {
-                if (view.Row.Children.Count > 0 && view.Row.Children[0] is ProgressRing ring)
-                {
-                    ring.IsActive = false;
-                }
-                if (index < panel.Children.Count)
-                {
-                    panel.Children.RemoveAt(index);
-                }
-            });
-    }
-
-    private static string ResolveTraceStepForegroundKey(StudioStreamStepState state) =>
-        state switch
-        {
-            StudioStreamStepState.Warning => "SystemFillColorCautionBrush",
-            StudioStreamStepState.Running => "TextFillColorPrimaryBrush",
-            _ => "TextFillColorSecondaryBrush"
-        };
-
-    private static UIElement CreateTraceStepIndicator(
-        StudioStreamStepState state,
-        Func<string, Brush> resolveBrush) =>
-        state switch
-        {
-            StudioStreamStepState.Completed => new FontIcon
-            {
-                Glyph = "\uE73E",
-                FontSize = 11,
-                Foreground = resolveBrush("SystemFillColorSuccessBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            StudioStreamStepState.Warning => new FontIcon
-            {
-                Glyph = "\uE7BA",
-                FontSize = 11,
-                Foreground = resolveBrush("SystemFillColorCautionBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            StudioStreamStepState.Running => new ProgressRing
-            {
-                IsActive = true,
-                Width = 12,
-                Height = 12,
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            _ => new FontIcon
-            {
-                Glyph = "\uEA3A",
-                FontSize = 10,
-                Foreground = resolveBrush("TextFillColorTertiaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-
-    private static void DeactivateTraceRowRings(IList<ReconciledTraceEntry<(Grid Row, TextBlock LabelText)>> rows)
-    {
-        for (int i = 0; i < rows.Count; i++)
-        {
-            Grid row = rows[i].View.Row;
-            if (row.Children.Count > 0 && row.Children[0] is ProgressRing ring)
-            {
-                ring.IsActive = false;
-            }
-        }
-    }
-
-    private void ApplyStepPillState(Border? pill, int stepNumber, int activeStep)
-    {
-        if (pill is null)
-        {
-            return;
-        }
-
-        bool isActive = stepNumber == activeStep;
-        bool isCompleted = stepNumber < activeStep;
-        pill.BorderThickness = new Thickness(isActive ? 0 : 1);
-        pill.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush");
-        pill.Background = isActive || isCompleted
-            ? StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush")
-            : StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush");
-        if (pill.Child is TextBlock tb)
-        {
-            tb.FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal;
-            tb.Foreground = isActive
-                ? StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush")
-                : (isCompleted ? StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush") : StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"));
         }
     }
 
@@ -2226,6 +1770,67 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         };
     }
 
+    private async Task ShowEarlierMessagesAsync(string pageId)
+    {
+        if (_shell.IsDialogOpen || _shell.ShellRootGrid.XamlRoot is null) return;
+        _shell.IsDialogOpen = true;
+        try
+        {
+            var rows = new StackPanel { Spacing = 12 };
+            var scroll = new ScrollViewer { Content = rows, MaxHeight = 440 };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = _shell.ShellRootGrid.XamlRoot,
+                RequestedTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell),
+                Title = _loc.T("CustomWidget.Workshop.Memory.Earlier"),
+                Content = scroll, CloseButtonText = _loc.T("Common.Close"),
+                PrimaryButtonText = _loc.T("CustomWidget.Workshop.Memory.Earlier")
+            };
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            string? widgetId = _session.TargetWidgetId;
+            var store = _shell.SessionStore;
+            async Task ReadPageAsync(string id)
+            {
+                dialog.IsPrimaryButtonEnabled = false;
+                visited.Add(id);
+                var page = await Task.Run(() => store.ReadHistoryPage(widgetId, id));
+                rows.Children.Clear();
+                foreach (var message in page)
+                {
+                    string speaker = message.Role == "user" ? _loc.T("CustomWidget.Workshop.Memory.You") : "AI";
+                    string? revisionId = message.DecisionRevisionId ?? message.LinkedRevisionId ?? message.BaseRevisionId;
+                    int version = _session.Revisions.FindIndex(r => r.RevisionId == revisionId);
+                    string versionLabel = version < 0 ? "" : $" · v{version + 1}";
+                    var parts = new List<string> { $"{speaker}{versionLabel}  {message.Text}" };
+                    parts.AddRange(message.ClarifyQuestions.SelectMany(q => q.Options.Select(o => $"{q.Header} · {o.Label}  {o.Value}")));
+                    parts.AddRange(message.PlanChecklist);
+                    parts.AddRange(message.DecisionChanges);
+                    if (!string.IsNullOrWhiteSpace(message.SubmittedSummary)) parts.Add(message.SubmittedSummary);
+                    rows.Children.Add(new TextBlock
+                    {
+                        Text = string.Join("\n", parts), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+                    });
+                    if (message.ReferenceImages.Count > 0)
+                        rows.Children.Add(StudioReferenceImageStripBuilder.CreateChatBubbleThumbnailsRow(_shell, message.ReferenceImages));
+                }
+                pageId = page.FirstOrDefault()?.EarlierPageId ?? string.Empty;
+                dialog.IsPrimaryButtonEnabled = pageId.Length > 0 && !visited.Contains(pageId);
+                scroll.ChangeView(null, 0, null, true);
+            }
+            await ReadPageAsync(pageId);
+            if (_shell.IsClosed) return;
+            dialog.PrimaryButtonClick += async (_, e) =>
+            {
+                e.Cancel = true;
+                var deferral = e.GetDeferral();
+                try { await StudioUiPrimitives.SafeInvokeAsync(_shell, "ReadEarlierMessages", () => ReadPageAsync(pageId)); }
+                finally { deferral.Complete(); }
+            };
+            await dialog.ShowAsync();
+        }
+        finally { _shell.IsDialogOpen = false; }
+    }
+
     internal Flyout BuildDesignBriefFlyout()
     {
         var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
@@ -2251,7 +1856,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 156,
             MaxHeight = 280,
-            MaxLength = CustomWidgetStudioSessionStore.MaxBriefBytes,
+            MaxLength = CustomWidgetStudioSessionStore.MaxStoredBriefBytes,
             PlaceholderText = _loc.T("CustomWidget.Workshop.CoCreate.BriefPlaceholder")
         };
         ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
@@ -2266,12 +1871,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
 
             _session.BriefMarkdown = trimmed;
+            _session.StampCurrentBrief();
             if (_session.UncommittedEditCount == 0 && !string.IsNullOrWhiteSpace(_session.BriefMarkdown))
             {
                 _session.UncommittedEditCount = 1;
             }
             _session.PersistActiveDraftIfDirty();
             RefreshBriefButtonChrome();
+            RefreshSuggestionChips();
         }
 
         var footer = new Grid { ColumnSpacing = 8 };
@@ -2285,6 +1892,27 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         };
         clearBtn.Click += (_, _) => editor.Text = string.Empty;
         footer.Children.Add(clearBtn);
+
+        var pin = new Button { Content = _loc.T("CustomWidget.Workshop.Memory.Pin"), HorizontalAlignment = HorizontalAlignment.Center };
+        pin.Click += (_, _) =>
+        {
+            if (_session.ChatMessages.LastOrDefault(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) is not { } user) return;
+            var brief = CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text);
+            string text = CustomWidgetWorkshopFlow.SummarizePrompt(user.Text, 120);
+            if (brief.PinnedConstraints.Contains(text, StringComparer.OrdinalIgnoreCase)) return;
+            if (brief.PinnedConstraints.Count >= CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection) return;
+            editor.Text = CustomWidgetStudioSessionStore.FormatBriefMarkdown(
+                brief with { PinnedConstraints = [.. brief.PinnedConstraints, text] }, !_loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
+            int index = _session.ChatMessages.IndexOf(user);
+            _session.ChatMessages[index] = user with
+            {
+                DecisionChanges = [.. user.DecisionChanges, "📌 " + text],
+                DecisionRevisionId = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId
+            };
+            CommitBriefText();
+        };
+        Grid.SetColumn(pin, 1);
+        footer.Children.Add(pin);
 
         var saveBtn = new Button
         {
@@ -2302,7 +1930,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         stack.Children.Add(footer);
 
         StudioUiPrimitives.BindFlyoutToStudioTheme(_shell, flyout, stack);
-        flyout.Opening += (_, _) => editor.Text = _session.BriefMarkdown;
+        flyout.Opening += (_, _) =>
+        {
+            editor.Text = _session.BriefMarkdown;
+            pin.IsEnabled = _session.ChatMessages.Any(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) &&
+                            CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text).PinnedConstraints.Count < CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection;
+        };
         flyout.Closed += (_, _) => CommitBriefText();
 
         flyout.Content = stack;
@@ -2466,32 +2099,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         });
     }
 
-    private void QueueStickyScrollToBottomThinking()
-    {
-        if (_pendingThinkingStickyScrollQueued || !_thinkingStickToBottom)
-        {
-            return;
-        }
-
-        _pendingThinkingStickyScrollQueued = true;
-        _shell.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            _pendingThinkingStickyScrollQueued = false;
-            if (_shell.IsClosed || !_thinkingStickToBottom || _directThinkingScroller is not { Visibility: Visibility.Visible } scroller)
-            {
-                return;
-            }
-
-            ScrollToBottomExact(scroller, ref _programmaticThinkingScrollDepth);
-        });
-    }
-
-    private static void ScrollToBottomExact(ScrollViewer scroller, ref int programmaticDepth)
+    private void ScrollToBottomExact(ScrollViewer scroller, ref int programmaticDepth)
     {
         programmaticDepth++;
         try
         {
             scroller.ChangeView(null, double.MaxValue, null, disableAnimation: true);
+            if (ReferenceEquals(scroller, _chatStreamScroller))
+            {
+                _lastChatScrollOffset = scroller.ScrollableHeight;
+                _lastChatScrollableHeight = scroller.ScrollableHeight;
+            }
         }
         finally
         {
@@ -2499,7 +2117,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
     }
 
-    private void AttachNestedScrollerWheelHandoff(ScrollViewer innerScroller, Action<bool> setStickToBottom)
+    internal void AttachScrollerWheelHandoff(ScrollViewer innerScroller, Action<bool>? setStickToBottom = null)
     {
         innerScroller.PointerWheelChanged += (_, e) =>
         {
@@ -2517,7 +2135,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
             if (delta > 0 && innerScroller.ScrollableHeight > 1.0)
             {
-                setStickToBottom(false);
+                setStickToBottom?.Invoke(false);
             }
 
             bool canScrollInnerUp = delta > 0 && innerScroller.VerticalOffset > 0.5;
@@ -2568,7 +2186,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             : thinkTokens + contentTokens;
         _directLastTokenTotal = totalOutTokens;
 
-        if (!string.IsNullOrWhiteSpace(progress.DetectedWidgetName))
+        if (DiscussionTitle is null && !string.IsNullOrWhiteSpace(progress.DetectedWidgetName))
         {
             _session.InFlightDetectedWidgetName = progress.DetectedWidgetName;
             if (_shell.PreviewTheme.BlueprintTitleText is not null)
@@ -2581,93 +2199,28 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
         }
 
-        string stageTitle = ResolveDirectStageTitle(progress.Stage, progress.ProviderName);
-        if (_directStageTitleText is not null)
-        {
-            _directStageTitleText.Text = FormatDirectStageWithDetectedName(stageTitle, _session.InFlightDetectedWidgetName);
-        }
-
+        string stageTitle = DiscussionTitle ?? ResolveDirectStageTitle(progress.Stage, progress.ProviderName);
         if (_shell.StageViewport.StageGeneratingStatusText is not null)
         {
             _shell.StageViewport.StageGeneratingStatusText.Text = stageTitle;
         }
 
-        UpdateDirectStepPills(progress.Stage);
-
-        if (_directStatsBadgeText is not null)
-        {
-            _directStatsBadgeText.Text = FormatDirectStatsText(
-                progress.Model,
-                progress.Elapsed,
-                _directLastTokenTotal);
-        }
-
-        if (_directThinkingContainer is not null &&
-            _directThinkingText is not null &&
-            _directThinkingHeaderText is not null)
-        {
-            if (progress.ReasoningChars > 0 || thinkTokens > 0)
-            {
-                _directThinkingContainer.Visibility = Visibility.Visible;
-                string thinkTokensLabel = StreamingTurnAccumulator.FormatCompactTokensWithUnit(Math.Max(1, thinkTokens));
-                _directThinkingHeaderText.Text = progress.Stage == AiGenerationStage.Thinking
-                    ? _loc.Format("CustomWidget.Workshop.Stream.ThinkingLive", thinkTokensLabel)
-                    : _loc.Format("CustomWidget.Workshop.Stream.ThinkingDone", thinkTokensLabel);
-
-                if (_directThinkingCollapsedPreviewText is not null)
-                {
-                    string latestLine = StudioManifestInspector.ExtractLatestNonEmptySingleLine(progress.ThinkingText);
-                    if (!string.IsNullOrEmpty(latestLine))
-                    {
-                        _directThinkingCollapsedPreviewText.Text = latestLine;
-                    }
-                }
-
-                string thinkTail = progress.ThinkingText.Length > 2800
-                    ? "…\n" + progress.ThinkingText[^2800..]
-                    : progress.ThinkingText;
-                _directThinkingText.Text = thinkTail;
-
-                if (_directThinkingScroller is { Visibility: Visibility.Visible } && _thinkingStickToBottom)
-                {
-                    QueueStickyScrollToBottomThinking();
-                }
-            }
-        }
-
         if (progress.Steps is { Count: > 0 } steps)
         {
             _inFlightTraceSteps = steps;
-            RenderDirectActionTraceSteps(_inFlightTraceSteps);
         }
 
-        if (_directStreamHintText is not null)
+        if (_discussionPreview is { } preview && !string.IsNullOrWhiteSpace(progress.ReplyPreview))
         {
-            string? streamHint = string.IsNullOrWhiteSpace(progress.StreamingHint)
-                ? null
-                : progress.StreamingHint.Trim();
-            if (progress.ContentChars > 0 || contentTokens > 0)
-            {
-                string tokensText = _loc.Format(
-                    "CustomWidget.Workshop.Stream.CharsReceived",
-                    StreamingTurnAccumulator.FormatCompactTokensWithUnit(Math.Max(1, contentTokens)));
-                _directStreamHintText.Text = streamHint is not null
-                    ? $"{tokensText} · {streamHint}"
-                    : tokensText;
-            }
-            else if (streamHint is not null)
-            {
-                _directStreamHintText.Text = streamHint;
-            }
-            else if (progress.Stage == AiGenerationStage.Thinking)
-            {
-                _directStreamHintText.Text = _loc.T("CustomWidget.Workshop.Stream.ThinkingWaitOutput");
-            }
-            else
-            {
-                _directStreamHintText.Text = stageTitle;
-            }
+            preview.Text = progress.ReplyPreview;
+            preview.Visibility = Visibility.Visible;
         }
+        _liveProcessTrace?.UpdateProgress(
+            progress,
+            stageTitle,
+            _session.InFlightDetectedWidgetName,
+            _inFlightTraceSteps,
+            _directLastTokenTotal);
     }
 
     internal void ClearMcpActivities() => _mcpActivityItems.Clear();
@@ -2707,76 +2260,28 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
     }
 
-    private TextBlock CreateFormattedAssistantTextBlock(string? rawText)
+    private static FrameworkElement CreateAssistantMessageBody(string? rawText)
     {
         string text = rawText ?? string.Empty;
-        var tb = new TextBlock
+        // A single unformatted sentence doesn't need a document tree.
+        if (text.Length <= 160 && text.AsSpan().IndexOfAny("\n\r\t#*_`~[]<>|-=+@:\\") < 0 &&
+            !text.StartsWith("    ", StringComparison.Ordinal) &&
+            (text.Length == 0 || !char.IsDigit(text.TrimStart().FirstOrDefault())) &&
+            !text.Contains("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            return new TextBlock { Text = text, FontSize = 13, LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        }
+
+        return new MarkdownDocumentView(new MarkdownDocumentService(), enableWidgetShadow: false)
         {
             FontSize = 13,
-            LineHeight = 19,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true
+            UseInternalScrollViewer = false,
+            Markdown = text
         };
-
-        if (!text.Contains("**", StringComparison.Ordinal) && !text.Contains('`', StringComparison.Ordinal))
-        {
-            tb.Text = text;
-            return tb;
-        }
-
-        var monoFont = new FontFamily("Cascadia Mono, Consolas, Courier New");
-        int i = 0;
-        while (i < text.Length)
-        {
-            if (i + 1 < text.Length && text[i] == '*' && text[i + 1] == '*')
-            {
-                int endBold = text.IndexOf("**", i + 2, StringComparison.Ordinal);
-                if (endBold > i + 2)
-                {
-                    tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-                    {
-                        Text = text[(i + 2)..endBold],
-                        FontWeight = FontWeights.SemiBold
-                    });
-                    i = endBold + 2;
-                    continue;
-                }
-            }
-
-            if (text[i] == '`')
-            {
-                int endCode = text.IndexOf('`', i + 1);
-                if (endCode > i + 1 && text.IndexOf('\n', i + 1, endCode - i - 1) < 0)
-                {
-                    tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-                    {
-                        Text = text[(i + 1)..endCode],
-                        FontFamily = monoFont,
-                        FontSize = 12,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush")
-                    });
-                    i = endCode + 1;
-                    continue;
-                }
-            }
-
-            int nextBold = text.IndexOf("**", i + 1, StringComparison.Ordinal);
-            int nextCode = text.IndexOf('`', i + 1);
-            int nextSpecial = text.Length;
-            if (nextBold >= 0 && nextBold < nextSpecial) nextSpecial = nextBold;
-            if (nextCode >= 0 && nextCode < nextSpecial) nextSpecial = nextCode;
-
-            tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-            {
-                Text = text[i..nextSpecial]
-            });
-            i = nextSpecial;
-        }
-
-        return tb;
     }
 
-    private string? TryResolveNodePathFromDiffPill(string pill)
+    internal string? TryResolveNodePathFromDiffPill(string pill)
     {
         string? manifestJson = _session.CurrentManifestJson;
         if (string.IsNullOrWhiteSpace(pill) || string.IsNullOrWhiteSpace(manifestJson))
@@ -2882,38 +2387,25 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _revisionsMenuButton = null;
         _retainedStreamHostPanel = null;
         _retainedStreamItems.Clear();
-        _directStageTitleText = null;
-        _directStatsBadgeText = null;
-        _directThinkingContainer = null;
-        _directThinkingHeaderText = null;
-        _directThinkingCollapsedPreviewText = null;
-        _directThinkingScroller = null;
-        _directThinkingText = null;
-        DeactivateTraceRowRings(_renderedTraceRows);
-        _renderedTraceRows.Clear();
-        _directActionTracePanel = null;
-        _directStreamHintText = null;
-        _directStep1Pill = null;
-        _directStep2Pill = null;
-        _directStep3Pill = null;
+        ClearDirectStreamingRefs();
     }
 
     internal void ResetRenderState()
     {
         _lastRenderedChatMessageCount = 0;
         _chatStickToBottom = true;
-        _thinkingStickToBottom = true;
+        _lastChatScrollOffset = 0;
+        _lastChatScrollableHeight = 0;
         _pendingChatStickyScrollQueued = false;
-        _pendingThinkingStickyScrollQueued = false;
         _inFlightTraceSteps = [];
         _mcpActivityItems.Clear();
         _retainedStreamItems.Clear();
-        DeactivateTraceRowRings(_renderedTraceRows);
-        _renderedTraceRows.Clear();
+        ClearDirectStreamingRefs();
     }
 
     public void Dispose()
     {
+        _healthRepair?.Dispose();
         ClearPreviewElementRefs();
         ResetRenderState();
     }

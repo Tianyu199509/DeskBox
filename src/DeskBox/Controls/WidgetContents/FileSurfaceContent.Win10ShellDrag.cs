@@ -137,20 +137,13 @@ public sealed partial class FileSurfaceContent
         return rejectedByNonExplorer;
     }
 
-    private static WidgetItem[] ExpandExistingStackMembers(WidgetStackItem stack)
+    private static WidgetItem[] ExpandStackDragMembers(WidgetStackItem stack)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var members = new List<WidgetItem>(stack.Members.Count);
         foreach (WidgetItem member in stack.Members)
         {
             if (member is WidgetStackItem || string.IsNullOrWhiteSpace(member.Path))
-            {
-                continue;
-            }
-
-            if (!DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(member.Path) &&
-                !File.Exists(member.Path) &&
-                !Directory.Exists(member.Path))
             {
                 continue;
             }
@@ -182,9 +175,9 @@ public sealed partial class FileSurfaceContent
     private void PrepareCollapsedStackXamlDrag(
         DragStartingEventArgs e,
         WidgetStackItem stack,
+        WidgetItem[] memberItems,
         Action<string> cancelDrag)
     {
-        WidgetItem[] memberItems = ExpandExistingStackMembers(stack);
         string[] memberPaths = memberItems
             .Select(static item => Path.GetFullPath(item.Path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -214,7 +207,8 @@ public sealed partial class FileSurfaceContent
                 WidgetId,
                 paths => _fileService.GetStorageItems(paths),
                 paths => paths.Count == 1 ? Path.GetFileName(paths[0]) : stack.Name,
-                out result);
+                out result,
+                allowNativeShellDataObject: true, availabilityVerified: true);
 
         if (preparedFiles)
         {
@@ -222,8 +216,7 @@ public sealed partial class FileSurfaceContent
             {
                 _activeDragSourcePaths = result.SourcePaths.ToArray();
                 _activeDragHasStorageItems = result.HasStorageItems;
-                bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result) ||
-                    (!WindowsCompatibilityService.IsWindows11OrLater && !result.UsesNativeShellDataObject);
+                bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result);
                 bool isDefaultCopySpecialMedia = FileItemDragPackage.IsDefaultCopySpecialMediaSource(result);
                 string managedDragOutAction = _settingsService.Settings.FileWidget.ManagedDragOutAction;
                 bool isWin10MoveMode = !WindowsCompatibilityService.IsWindows11OrLater &&
@@ -277,7 +270,13 @@ public sealed partial class FileSurfaceContent
                 if (_activeDragSessionId is not null)
                 {
                     ActiveDeskBoxDragRegistry.End(_activeDragSessionId);
+                    // The drag is cancelled below, so DropCompleted never
+                    // arrives. Without this the surface keeps reporting an
+                    // active outbound drag until the next gesture starts here.
+                    _sourceDragSession.Complete(_activeDragSessionId);
                 }
+
+                _activeDragSessionId = null;
                 e.Cancel = true;
                 return;
             }
@@ -353,7 +352,7 @@ public sealed partial class FileSurfaceContent
                 activeView,
                 dropPosition,
                 _externalDropInsertionIndex);
-            bool removed = DetachStackItemsToSurfaceIndex(
+            bool removed = CommitDetachStackItemsTransaction(
                 sourceStack.StackKey,
                 detachItems,
                 detachIndex);
@@ -530,13 +529,15 @@ public sealed partial class FileSurfaceContent
             return false;
         }
 
-        bool reordered = ReorderStackPopoverMembers(sameStack, reorderItems, reorderTargetIndex);
+        bool reordered = CommitSameStackReorderTransaction(() =>
+            ReorderStackPopoverMembers(sameStack, reorderItems, reorderTargetIndex));
         if (!reordered)
         {
             QueueStackPopoverReconciliation();
         }
 
         PersistSurfaceReorder();
+        NotifyHostWidgetShellDropCompleted();
         return reordered;
     }
 
@@ -582,18 +583,12 @@ public sealed partial class FileSurfaceContent
         bool removed = false;
         ApplyStackProjectionChange(() =>
         {
-            removed = ViewModel.RemoveItemsFromStack(
-                sourceStackKey,
-                detachItems);
-            if (removed && detachInsertionIndex >= 0)
-            {
-                for (int i = 0; i < detachItems.Length; i++)
-                {
-                    ViewModel.MoveVisibleItemForReorder(
-                        detachItems[i],
-                        detachInsertionIndex + i);
-                }
-            }
+            removed = detachInsertionIndex < 0
+                ? ViewModel.RemoveItemsFromStack(sourceStackKey, detachItems)
+                : ViewModel.DetachStackItemsToVisibleIndex(
+                    sourceStackKey,
+                    detachItems,
+                    detachInsertionIndex);
         });
         return removed;
     }

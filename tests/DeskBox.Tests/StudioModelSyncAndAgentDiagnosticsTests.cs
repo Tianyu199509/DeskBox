@@ -522,6 +522,167 @@ public sealed class StudioModelSyncAndAgentDiagnosticsTests
         Assert.Contains("addCourse", overview, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("网速格子，突出下载速率", "sys-pulse", "txt_network_down_rate", "txt_network_up_rate")]
+    [InlineData("显示 CPU 占用和趋势", "sys-pulse", "txt_cpu_percent", "spark_cpu_history")]
+    [InlineData("Make an RSS news feed", "news-rss", "txt_lead_title", "btn_open_lead_article")]
+    public void FirstPreviewPrompt_IncludesOnlyTheMatchingBuiltInExcerpt(string request, string templateId, string primary, string interaction)
+    {
+        string prompt = CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock(null, request, true);
+        using var manifest = JsonDocument.Parse(CustomWidgetTemplates.GetTemplateBundle(templateId).ManifestJson);
+        var elements = manifest.RootElement.GetProperty("elements");
+        Assert.Contains(elements.GetProperty(primary).GetRawText(), prompt);
+        Assert.Contains(elements.GetProperty(interaction).GetRawText(), prompt);
+        Assert.DoesNotContain("多列工作台", prompt);
+        Assert.Empty(CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock("{}", request, true));
+    }
+
+    [Theory]
+    [InlineData("做个起身打卡，目标 6 次", false)]
+    [InlineData("做个起身打卡，显示最近一周热力图", true)]
+    public void RecordingTurn_UsesVisibleCounterAndRecallsChartsOnRequest(string request, bool wantsChart)
+    {
+        string prompt = CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(request, uiLanguage: "zh-CN");
+        Assert.Contains(CustomWidgetArchetypeCatalog.RecordingExample, prompt);
+        Assert.Equal(wantsChart, prompt.Contains("(`micro-charts`)", StringComparison.Ordinal));
+        Assert.DoesNotContain("vessel_water_card", prompt);
+        string pinned = CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(request,
+            uiLanguage: "zh-CN", pinnedCapabilityIds: ["micro-charts"]);
+        Assert.Contains("[MUST-USE]", pinned);
+        Assert.Contains("(`micro-charts`)", pinned);
+    }
+
+    [Theory]
+    [InlineData(true, "sampleData")]
+    [InlineData(false, "deskbox-sample")]
+    public void NewRecordingPrompt_SeparatesFirstUseFromPreviewData(bool nativeTools, string sampleLocation)
+    {
+        string prompt = CustomWidgetTemplates.BuildStudioCoCreationUserPrompt("喝水打卡", allowSampleData: true,
+            uiLanguage: "zh-CN", useNativeTools: nativeTools);
+        Assert.Contains("首次点击后应从 0 变成 1", prompt);
+        Assert.Contains($"独立的 {sampleLocation}", prompt);
+        Assert.DoesNotContain("2-5 条真实感", prompt);
+    }
+
+    [Theory]
+    [InlineData("0", "还差 6 次")]
+    [InlineData("1", "还差 5 次")]
+    [InlineData("6", "已达成")]
+    public void RecordingGoalLabel_RendersRemainingCountWithoutExpressionText(string count, string expected)
+    {
+        var context = new CustomWidgetEvaluationContext
+        {
+            State = new Dictionary<string, string> { ["count"] = count },
+            Settings = new Dictionary<string, string> { ["goal"] = "6" }
+        };
+        Assert.Equal(expected, CustomWidgetExpressionEvaluator.Interpolate(
+            "${state.count >= $settings.goal ? '已达成' : '还差 ' + ($settings.goal - state.count) + ' 次'}", context));
+        Assert.Equal("5", CustomWidgetExpressionEvaluator.Interpolate("${'2' + '3'}", context));
+        Assert.Equal("A+B", CustomWidgetExpressionEvaluator.Interpolate("${'A+B'}", context));
+    }
+
+    [Fact]
+    public async Task RecordingExample_OnePressIncrementsTheDisplayedValue()
+    {
+        string dir = Directory.CreateTempSubdirectory("studio-counter-").FullName;
+        try
+        {
+            using var vm = new DeskBox.ViewModels.CustomWidgetViewModel(
+                new WidgetConfig { Id = "recording-example", WidgetKind = WidgetKind.Custom },
+                new LocalizationService(new SettingsService(Path.Combine(dir, "settings.json"))), isPreviewOnly: true);
+            vm.ApplyPreviewBundle(CustomWidgetArchetypeCatalog.RecordingExample, null);
+            var value = vm.Manifest.View.Children[0];
+            var button = vm.Manifest.View.Children[1];
+            Assert.Equal("Button", button.Type);
+            Assert.Equal("Record +1", button.Text);
+            Assert.Equal("0", CustomWidgetExpressionEvaluator.Interpolate(value.Text, vm.CreateEvaluationContext()));
+            await vm.ExecuteActionsAsync(button.OnClick);
+            Assert.Equal("1", CustomWidgetExpressionEvaluator.Interpolate(value.Text, vm.CreateEvaluationContext()));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void StudioNamedFeedSources_ReachRuntimeWithTheirIdAndUrl()
+    {
+        const string json = """
+            {"schemaVersion":1,"name":"Python","id":"python","sources":{"pythonFeed":{"type":"rss",
+            "targetCollection":"items","url":"https://blog.python.org/feeds/posts/default?alt=rss"}},
+            "root":"title","elements":{"title":{"type":"Text","text":"Python"}}}
+            """;
+        var workspace = new StudioWorkspaceEngine(json, null);
+        workspace.NormalizeDomInPlace();
+        var source = Assert.Single(CustomWidgetManifestParser.Parse(workspace.GetManifestJson()!).Manifest!.Sources);
+        Assert.Equal("pythonFeed", source.Id);
+        Assert.Equal("https://blog.python.org/feeds/posts/default?alt=rss", source.Url);
+        Assert.Equal("items", source.TargetCollection);
+        workspace.NormalizeDomInPlace();
+        Assert.Single(CustomWidgetManifestParser.Parse(workspace.GetManifestJson()!).Manifest!.Sources);
+
+        var other = new StudioWorkspaceEngine(json.Replace("\"rss\"", "\"command\""), null);
+        other.NormalizeDomInPlace();
+        using var untouched = JsonDocument.Parse(other.GetManifestJson()!);
+        Assert.Equal(JsonValueKind.Object, untouched.RootElement.GetProperty("sources").ValueKind);
+    }
+
+    [Theory]
+    [InlineData("Button", "", true)]
+    [InlineData("Button", "${$item.title}", false)]
+    [InlineData("Grid", "", false)]
+    public void FeedPreview_RejectsInvisibleButtonChildrenEvenWithoutSamples(string type, string label, bool blank)
+    {
+        string json = """
+            {"schemaVersion":1,"id":"feed-check","name":"Feed","sources":[{"type":"rss","url":"https://example.com/rss","targetCollection":"articles"}],
+             "collections":{"articles":{"maxItems":5}},"root":"list","elements":{
+             "list":{"type":"List","items":"articles","itemTemplate":"row"},
+             "row":{"type":"ROW_TYPE","text":"ROW_LABEL","children":["headline"]},
+             "headline":{"type":"Text","text":"${$item.title}"}
+             }}
+            """.Replace("ROW_TYPE", type).Replace("ROW_LABEL", label);
+        var manifest = CustomWidgetManifestParser.Parse(json).Manifest;
+        Assert.NotNull(manifest);
+        var diagnostics = StudioBehavioralSmokeVerifier.Verify(manifest, json, null, null, null);
+        Assert.Equal(blank, diagnostics.Any(d => d.Code == "BehavioralBlankItemTemplate"));
+    }
+
+    [Fact]
+    public async Task StudioPreviewSourceStatus_RequiresCurrentNetworkEvidence()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var settings = new SettingsService(Path.Combine(dir, "settings.json"));
+            using var vm = new DeskBox.ViewModels.CustomWidgetViewModel(
+                new WidgetConfig { Id = "preview-provenance", WidgetKind = WidgetKind.Custom },
+                new LocalizationService(settings), isPreviewOnly: true)
+            { IsUntrustedStagePreview = true };
+            const string template = """
+                {"schemaVersion":1,"id":"preview-news","name":"News","version":"1.0.0",
+                 "settings":[{"key":"feed","type":"text","label":"Feed","default":""}],
+                 "sources":[{"type":"rss","id":"news","url":"${$settings.feed}","targetCollection":"articles"}],
+                 "collections":{"articles":{"maxItems":10}},"root":"title","elements":{"title":{"type":"Text","text":"News"}}}
+                """;
+            vm.ApplyPreviewBundle(template, null);
+            Assert.Equal(PreviewSourceStatus.NeedsSetup, vm.PreviewNetworkSourceStatus);
+            await vm.SetSettingValueAsync("feed", "https://example.com/rss");
+            vm.ApplyPreviewSampleDataJson("""{"state":{"sourceStatus":"ok"},"collections":{"articles":[{"title":"Example"}]}}""");
+            Assert.Equal(PreviewSourceStatus.Unverified, vm.PreviewNetworkSourceStatus);
+
+            using var network = new NetworkCapabilityProvider(vm);
+            var source = Assert.Single(vm.Manifest.Sources);
+            string originalKey = network.BuildRuntimeNetworkSourceKey(source);
+            var cached = new CustomWidgetNetworkFetchOutcome(true, true, false, null, DateTime.UtcNow.Ticks,
+                new Dictionary<string, JsonElement>(), []);
+            network.ApplyNetworkOutcomeOnUi(source, cached, originalKey);
+            Assert.Equal(PreviewSourceStatus.Unverified, network.GetPreviewSourceStatus());
+            network.ApplyNetworkOutcomeOnUi(source, cached with { NotModified = true }, originalKey);
+            Assert.Equal(PreviewSourceStatus.Verified, network.GetPreviewSourceStatus());
+            await vm.SetSettingValueAsync("feed", "https://example.com/another-feed");
+            Assert.Equal(PreviewSourceStatus.Unverified, network.GetPreviewSourceStatus());
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     [Fact]
     public void ArchetypeCatalog_TimetableRequest_EmitsItemsGridTwoDimensionalPattern()
     {

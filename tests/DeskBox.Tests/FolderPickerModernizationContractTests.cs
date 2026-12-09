@@ -367,8 +367,8 @@ public sealed class FolderPickerModernizationContractTests
             _ = Win32Helper.DestroyWindow(Hwnd);
             while (Win32Helper.PeekMessage(out Win32Helper.MSG msg, IntPtr.Zero, 0, 0, Win32Helper.PM_REMOVE))
             {
-                Win32Helper.TranslateMessage(ref msg);
-                Win32Helper.DispatchMessage(ref msg);
+                Win32Helper.TranslateMessage(in msg);
+                Win32Helper.DispatchMessage(in msg);
             }
         }
     }

@@ -62,6 +62,8 @@ public sealed class RemoteSettingsHotkeyActions : ISettingsHotkeyActions
                         is { } state)
                 {
                     _cachedRuntimeState = state;
+                    DeskBox.Platform.UiDispatch.RunOrDefer(
+                        () => InfoTip.SetElevatedHotkeyNoticeSuppressed(state.IsUIAccessActive));
                 }
             }
             catch (Exception ex)
@@ -135,7 +137,8 @@ public sealed class RemoteSettingsHotkeyActions : ISettingsHotkeyActions
                 IsRegistered: true,
                 LastError: null,
                 CurrentGestureText: _formatActivation(activation),
-                CurrentActivation: activation);
+                CurrentActivation: activation,
+                IsUIAccessActive: _cachedRuntimeState?.IsUIAccessActive == true);
         }
     }
 

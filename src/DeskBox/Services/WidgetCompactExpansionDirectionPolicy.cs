@@ -18,6 +18,25 @@ internal static class WidgetCompactExpansionDirectionPolicy
         SettingsService.NormalizeWidgetCompactExpansionDirection(configuredDirection) !=
         SettingsService.WidgetCompactExpansionDirectionAuto;
 
+    public static string? NormalizeOverride(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string trimmed = value.Trim();
+        foreach (string known in OverrideValues)
+        {
+            if (string.Equals(trimmed, known, StringComparison.OrdinalIgnoreCase))
+            {
+                return known;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// Per-widget direction override stored in <see cref="WidgetConfig.Metadata"/>.
     /// Null means the capsule follows the global setting.
@@ -30,28 +49,58 @@ internal static class WidgetCompactExpansionDirectionPolicy
             return null;
         }
 
-        foreach (string known in OverrideValues)
-        {
-            if (string.Equals(value, known, StringComparison.OrdinalIgnoreCase))
-            {
-                return known;
-            }
-        }
-
-        return null;
+        return NormalizeOverride(value);
     }
 
     public static void SetOverride(WidgetConfig config, string? direction)
     {
-        if (direction is null)
+        string? normalized = NormalizeOverride(direction);
+        if (normalized is null)
         {
             config.Metadata?.Remove(OverrideMetadataKey);
             return;
         }
 
         config.Metadata ??= [];
-        config.Metadata[OverrideMetadataKey] =
-            SettingsService.NormalizeWidgetCompactExpansionDirection(direction);
+        config.Metadata[OverrideMetadataKey] = normalized;
+    }
+
+    public static string ResolveDerivedPositionAnchor(
+        string? positionAnchor,
+        string? configuredDirection)
+    {
+        WidgetCompactExpansionAnchor sourceAnchor =
+            WidgetCompactExpansionCalculator.FromPositionAnchor(positionAnchor) ??
+            WidgetCompactExpansionAnchor.LeftTop;
+        WidgetCompactExpansionAnchor resolvedAnchor =
+            Apply(configuredDirection, [sourceAnchor])[0];
+        return WidgetCompactExpansionCalculator.ToPositionAnchor(resolvedAnchor);
+    }
+
+    public static bool PlacementsMatch(
+        WidgetCompactPlacement? first,
+        WidgetCompactPlacement? second)
+    {
+        if (ReferenceEquals(first, second))
+        {
+            return true;
+        }
+
+        if (first is null || second is null)
+        {
+            return false;
+        }
+
+        return first.X == second.X &&
+               first.Y == second.Y &&
+               string.Equals(first.PositionAnchor, second.PositionAnchor, StringComparison.Ordinal) &&
+               first.PositionMarginX == second.PositionMarginX &&
+               first.PositionMarginY == second.PositionMarginY &&
+               string.Equals(first.PositionMonitorKey, second.PositionMonitorKey, StringComparison.Ordinal) &&
+               string.Equals(first.PositionMonitorDeviceName, second.PositionMonitorDeviceName, StringComparison.Ordinal) &&
+               string.Equals(first.PositionMonitorStableId, second.PositionMonitorStableId, StringComparison.Ordinal) &&
+               first.PositionMonitorWasPrimary == second.PositionMonitorWasPrimary &&
+               first.BoundsCoordinateVersion == second.BoundsCoordinateVersion;
     }
 
     public static string ResolveEffective(WidgetConfig config, string? globalDirection) =>

@@ -1304,19 +1304,12 @@ public sealed class FileSurfaceParityContractTests
             root,
             "src/DeskBox/ViewModels/WidgetStackItem.AotBindableProperties.cs"));
 
-        int stackTemplatesStart = xaml.IndexOf(
-            "<DataTemplate x:Key=\"SurfaceFileStackIconTemplate\">",
-            StringComparison.Ordinal);
-        int stackTemplatesEnd = xaml.IndexOf(
-            "<controls:WidgetItemTemplateSelector",
-            stackTemplatesStart,
-            StringComparison.Ordinal);
-        Assert.True(stackTemplatesStart >= 0);
-        Assert.True(stackTemplatesEnd > stackTemplatesStart);
-
-        string stackTemplates = xaml.Substring(
-            stackTemplatesStart,
-            stackTemplatesEnd - stackTemplatesStart);
+        XNamespace xamlNs = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var templates = XDocument.Parse(xaml).Descendants()
+            .Where(element => element.Name.LocalName == "DataTemplate").ToList();
+        var icon = Assert.Single(templates, element => (string?)element.Attribute(xamlNs + "Key") == "SurfaceFileStackIconTemplate");
+        var list = Assert.Single(templates, element => (string?)element.Attribute(xamlNs + "Key") == "SurfaceFileStackListTemplate");
+        string stackTemplates = icon.ToString() + list;
         string[] rootBindingPaths = Regex.Matches(
                 stackTemplates,
                 @"\{Binding\s+([A-Za-z_][A-Za-z0-9_.]*)(?<options>[^}]*)\}")

@@ -71,6 +71,12 @@ public sealed class ClipboardWidgetContentAdapter :
             ? content.IsReadyForReuse
             : ViewModel.IsInitialized);
 
+    public bool HasActiveOutboundDrag =>
+        !IsDisposed &&
+        MaterializedView is ClipboardWidgetContent { HasActiveOutboundDrag: true };
+
+    public event EventHandler? OutboundDragCompleted;
+
     public event EventHandler<WidgetFeedbackRequestedEventArgs>? FeedbackRequested;
 
     protected override void OnViewMaterialized(FrameworkElement view)
@@ -80,6 +86,7 @@ public sealed class ClipboardWidgetContentAdapter :
         {
             content.OwnerWidgetId = WidgetId;
             content.FeedbackRequested += Content_FeedbackRequested;
+            content.OutboundDragCompleted += Content_OutboundDragCompleted;
             content.OnCompactStateChanged(_isCompactCollapsed);
             content.OnWindowVisibilityChanged(_isWindowVisible);
             content.SyncFromResidentViewModel();
@@ -91,6 +98,7 @@ public sealed class ClipboardWidgetContentAdapter :
         if (view is ClipboardWidgetContent content)
         {
             content.FeedbackRequested -= Content_FeedbackRequested;
+            content.OutboundDragCompleted -= Content_OutboundDragCompleted;
             content.DisposeLeafOnly();
         }
 
@@ -276,9 +284,24 @@ public sealed class ClipboardWidgetContentAdapter :
         return false;
     }
 
+    internal async Task<bool> ImportNativeDroppedTextAsync(string text)
+    {
+        if (IsDisposed || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return await ViewModel.ImportDroppedTextAsync(text);
+    }
+
     private void Content_FeedbackRequested(object? sender, WidgetFeedbackRequestedEventArgs e)
     {
         FeedbackRequested?.Invoke(this, e);
+    }
+
+    private void Content_OutboundDragCompleted(object? sender, EventArgs e)
+    {
+        OutboundDragCompleted?.Invoke(this, e);
     }
 
     protected override void Dispose(bool disposing)
@@ -286,6 +309,7 @@ public sealed class ClipboardWidgetContentAdapter :
         if (MaterializedView is ClipboardWidgetContent content)
         {
             content.FeedbackRequested -= Content_FeedbackRequested;
+            content.OutboundDragCompleted -= Content_OutboundDragCompleted;
             content.DisposeLeafOnly();
         }
 

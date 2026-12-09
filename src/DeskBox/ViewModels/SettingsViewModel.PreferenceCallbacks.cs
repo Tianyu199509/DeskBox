@@ -183,6 +183,16 @@ public partial class SettingsViewModel
         _interactionSettings.SetAutoDownloadUpdates(value);
     }
 
+    partial void OnAutoSwitchUpdateRouteChanged(bool value)
+    {
+        if (_isRestoringDefaults)
+        {
+            return;
+        }
+
+        _interactionSettings.SetAutoSwitchUpdateRoute(value);
+    }
+
     partial void OnShowUpdateToastNotificationChanged(bool value)
     {
         if (_isRestoringDefaults)

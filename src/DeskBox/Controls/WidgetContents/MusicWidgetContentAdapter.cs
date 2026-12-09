@@ -9,10 +9,23 @@ namespace DeskBox.Controls.WidgetContents;
 public sealed class MusicWidgetContentAdapter :
     WidgetContentAdapterBase,
     IWidgetResponsiveLayoutContent,
-    IWidgetPerformanceAwareContent
+    IWidgetPerformanceAwareContent,
+    IWidgetFullBleedCornerContent
 {
     private bool _isWindowVisible = true;
     private bool _isCompactCollapsed;
+    private CornerRadius? _hostContentCornerRadius;
+
+    public event Action? OuterCornerFillOpacityChanged;
+
+    public bool HasOpaqueOuterCornerFill =>
+        MaterializedView is MusicWidgetContent { HasOpaqueOuterCornerFill: true };
+
+    public void ApplyHostContentCornerRadius(CornerRadius contentCornerRadius)
+    {
+        _hostContentCornerRadius = contentCornerRadius;
+        (MaterializedView as MusicWidgetContent)?.ApplyHostContentCornerRadius(contentCornerRadius);
+    }
 
     public MusicWidgetContentAdapter(
         WidgetConfig config,
@@ -49,20 +62,53 @@ public sealed class MusicWidgetContentAdapter :
 
     public MusicWidgetViewModel ViewModel { get; }
 
+    internal bool HasActiveInternalPointerInteraction =>
+        MaterializedView is MusicWidgetContent { HasActiveInternalPointerInteraction: true };
+
     protected override void OnViewMaterialized(FrameworkElement view)
     {
         base.OnViewMaterialized(view);
         if (view is MusicWidgetContent content)
         {
+            content.OuterCornerFillOpacityChanged += OnContentOuterCornerFillOpacityChanged;
+            if (_hostContentCornerRadius is { } cornerRadius)
+            {
+                content.ApplyHostContentCornerRadius(cornerRadius);
+            }
+
             content.OnWindowVisibilityChanged(_isWindowVisible);
             content.OnCompactStateChanged(_isCompactCollapsed);
             content.ApplyPerformanceSettings();
+            OuterCornerFillOpacityChanged?.Invoke();
+        }
+
+        if (_isWindowVisible)
+        {
+            _ = ViewModel.InitializeAsync();
         }
     }
 
     protected override void OnHibernatingView(FrameworkElement view)
     {
-        (view as MusicWidgetContent)?.Dispose();
+        if (view is MusicWidgetContent musicContent)
+        {
+            musicContent.OuterCornerFillOpacityChanged -= OnContentOuterCornerFillOpacityChanged;
+            musicContent.Dispose();
+        }
+
+        ViewModel.OnHostHibernating();
+        OuterCornerFillOpacityChanged?.Invoke();
+    }
+
+    private void OnContentOuterCornerFillOpacityChanged()
+    {
+        OuterCornerFillOpacityChanged?.Invoke();
+    }
+
+    public override void OnWindowLongHidden()
+    {
+        base.OnWindowLongHidden();
+        ViewModel.OnWindowLongHidden();
     }
 
     public override Task InitializeAsync()
@@ -161,6 +207,7 @@ public sealed class MusicWidgetContentAdapter :
         // ViewModel reference. The setter removes the event handler.
         if (MaterializedView is MusicWidgetContent musicContent)
         {
+            musicContent.OuterCornerFillOpacityChanged -= OnContentOuterCornerFillOpacityChanged;
             musicContent.Dispose();
         }
 

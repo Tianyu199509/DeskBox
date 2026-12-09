@@ -62,10 +62,15 @@ internal sealed class QuickRevealDesktopDismissTracker
 
         uint firstToSecond = unchecked(sequence.SecondTime - sequence.FirstTime);
         uint firstToDismiss = unchecked(dismissTime - sequence.FirstTime);
+        bool matchesFirstClick =
+            Math.Abs(dismissX - sequence.FirstX) <= _maximumDeltaX &&
+            Math.Abs(dismissY - sequence.FirstY) <= _maximumDeltaY;
+        bool matchesSecondClick =
+            Math.Abs(dismissX - sequence.SecondX) <= _maximumDeltaX &&
+            Math.Abs(dismissY - sequence.SecondY) <= _maximumDeltaY;
         return firstToSecond <= _maximumIntervalMilliseconds &&
                firstToDismiss <= _maximumIntervalMilliseconds &&
-               Math.Abs(dismissX - sequence.FirstX) <= _maximumDeltaX &&
-               Math.Abs(dismissY - sequence.FirstY) <= _maximumDeltaY;
+               (matchesFirstClick || matchesSecondClick);
     }
 
     public void Clear()

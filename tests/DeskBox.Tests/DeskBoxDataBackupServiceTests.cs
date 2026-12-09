@@ -12,6 +12,32 @@ namespace DeskBox.Tests;
 public sealed class DeskBoxDataBackupServiceTests : IDisposable
 {
     [Fact]
+    public async Task FullRestoreFromDefaultManualExportKeepsPreviousClipboardInSafetyArchive()
+    {
+        string sourceRoot = Path.Combine(_appDataRoot, "source");
+        string data = Directory.CreateDirectory(Path.Combine(sourceRoot, "data")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(data, "settings.json"), "{}");
+        var sourceClipboard = Directory.CreateDirectory(Path.Combine(data, "clipboard", "payloads")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(sourceClipboard, "captured.bin"), "source");
+        var export = await new DeskBoxDataBackupService(sourceRoot).ExportBackupAsync(_exportRoot);
+        using (var zip = ZipFile.OpenRead(export))
+            Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("clipboard/", StringComparison.OrdinalIgnoreCase));
+
+        var target = new DeskBoxDataBackupService(_appDataRoot);
+        string current = Directory.CreateDirectory(Path.Combine(_appDataRoot, "data", "clipboard", "payloads")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(_appDataRoot, "data", "settings.json"), "{}");
+        await File.WriteAllTextAsync(Path.Combine(current, "captured.bin"), "retained");
+        await target.PrepareRestoreAsync(export);
+        Assert.True(await target.ConfirmPendingFullRestoreAsync());
+        await target.ApplyPendingRestoreAsync();
+        Assert.False(File.Exists(Path.Combine(current, "captured.bin")));
+        using var safety = ZipFile.OpenRead(Assert.Single(Directory.GetFiles(target.PreRestoreBackupDirectory, "*.zip")));
+        var entry = Assert.Single(safety.Entries, e => e.FullName.EndsWith("clipboard/payloads/captured.bin", StringComparison.Ordinal));
+        using var reader = new StreamReader(entry.Open());
+        Assert.Equal("retained", await reader.ReadToEndAsync());
+    }
+
+    [Fact]
     public async Task DetailedSnapshotResult_DistinguishesEmptyDataFromFilesystemFailure()
     {
         var empty = new DeskBoxDataBackupService(_appDataRoot);

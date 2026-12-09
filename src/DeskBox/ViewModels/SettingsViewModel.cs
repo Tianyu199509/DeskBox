@@ -43,11 +43,12 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     private const string RepositoryUrl = "https://github.com/Tianyu199509/DeskBox";
     private const string OfficialWebsiteUrl = "https://deskbox.fun";
     private const string MicrosoftStoreProductId = "9PBZSNB4D69H";
-    private const string MicrosoftStoreCampaignId = "deskbox_about_support";
-    private const string MicrosoftStoreUrl =
-        "https://apps.microsoft.com/detail/" + MicrosoftStoreProductId + "?cid=" + MicrosoftStoreCampaignId;
-    private const string MicrosoftStoreAppUrl =
-        "ms-windows-store://pdp/?ProductId=" + MicrosoftStoreProductId + "&cid=" + MicrosoftStoreCampaignId;
+    internal static (string App, string Web) SupportBadgeStoreLinks { get; } = CreateStoreLinks("deskbox_support_badge");
+    internal static (string App, string Web) UpdatePolicyStoreLinks { get; } = CreateStoreLinks("deskbox_update_policy");
+
+    private static (string App, string Web) CreateStoreLinks(string campaignId) =>
+        ($"ms-windows-store://pdp/?ProductId={MicrosoftStoreProductId}&cid={campaignId}",
+         $"https://apps.microsoft.com/detail/{MicrosoftStoreProductId}?cid={campaignId}");
 
     private readonly SettingsService _settingsService;
     private readonly ThemeService _themeService;
@@ -157,6 +158,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool AutoCheckForUpdates { get; set; } = true;
     [ObservableProperty] public partial bool ShowReleaseNotesAfterUpdate { get; set; } = true;
     [ObservableProperty] public partial bool AutoDownloadUpdates { get; set; } = true;
+    [ObservableProperty] public partial bool AutoSwitchUpdateRoute { get; set; } = true;
     [ObservableProperty] public partial bool ShowUpdateToastNotification { get; set; } = true;
     [ObservableProperty] public partial bool SilentStartup { get; set; }
     [ObservableProperty] public partial bool ShowHoverButtons { get; set; } = true;
@@ -222,7 +224,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         _themeService = themeService;
         _localizationService = localizationService ?? new LocalizationService(settingsService);
         _widgetContentFactory = new WidgetContentFactory(_localizationService);
-        _appUpdateService = appUpdateService ?? AppUpdateServiceFactory.Create(AppDistributionService.Current);
+        _appUpdateService = appUpdateService ?? AppUpdateServiceFactory.Create(AppDistributionService.Current, () => settingsService.Settings.Core.AutoSwitchUpdateRoute);
         // The service owns download state so a background auto-download is
         // visible here too; the mirror skips results this VM initiated.
         _appUpdateService.DownloadProgressChanged += OnServiceDownloadProgress;
@@ -251,6 +253,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         AutoCheckForUpdates = settings.AutoCheckForUpdates;
         ShowReleaseNotesAfterUpdate = settings.ShowReleaseNotesAfterUpdate;
         AutoDownloadUpdates = settings.AutoDownloadUpdates;
+        AutoSwitchUpdateRoute = settings.Core.AutoSwitchUpdateRoute;
         ShowUpdateToastNotification = settings.ShowUpdateToastNotification;
         SilentStartup = settings.SilentStartup;
         ShowHoverButtons = settings.ShowHoverButtons;

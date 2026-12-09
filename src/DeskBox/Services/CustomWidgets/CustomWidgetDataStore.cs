@@ -404,7 +404,7 @@ public sealed class CustomWidgetDataStore
         try
         {
             return File.Exists(_manifestPath)
-                ? await File.ReadAllTextAsync(_manifestPath)
+                ? await File.ReadAllTextAsync(_manifestPath).ConfigureAwait(false)
                 : null;
         }
         finally
@@ -423,7 +423,7 @@ public sealed class CustomWidgetDataStore
         {
             if (File.Exists(_manifestPath))
             {
-                string existing = await File.ReadAllTextAsync(_manifestPath);
+                string existing = await File.ReadAllTextAsync(_manifestPath).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(existing))
                 {
                     if (CustomWidgetManifestMetadataStamper.ShouldAllowAutomaticOfficialUpgrade(existing))
@@ -793,13 +793,77 @@ public sealed class CustomWidgetDataStore
         await _gate.WaitAsync();
         try
         {
-            return Clone(await EnsureCachedNoLockAsync());
+            // The gate stays held across the store I/O, so nothing inside this block may depend
+            // on the caller's SynchronizationContext (see RunWithoutCallerContextAsync).
+            return Clone(await EnsureCachedNoLockAsync().ConfigureAwait(false));
         }
         finally
         {
             _gate.Release();
         }
     }
+
+    /// <summary>
+    /// Runs <paramref name="operation"/> without letting it capture the caller's
+    /// SynchronizationContext. <see cref="ResilientJsonStore"/> does not use
+    /// <c>ConfigureAwait(false)</c>, so when it is started on a thread with a context (the UI
+    /// thread) every internal continuation is posted back to that thread. Because the caller holds
+    /// <c>_gate</c> across this I/O, a synchronous read issued on that same thread in the meantime
+    /// (<c>ReadLogicJsOrNull</c> and friends) would block the very thread that releases the gate,
+    /// hanging the UI for good. The context is only hidden while the operation starts, so a store
+    /// I/O that completes synchronously still completes synchronously.
+    /// </summary>
+    private static async Task<T> RunWithoutCallerContextAsync<T>(Func<Task<T>> operation)
+    {
+        SynchronizationContext? previous = SynchronizationContext.Current;
+        if (previous is not null)
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+        }
+
+        Task<T> task;
+        try
+        {
+            task = operation();
+        }
+        finally
+        {
+            if (previous is not null)
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        }
+
+        return await task.ConfigureAwait(false);
+    }
+
+    private static Task RunWithoutCallerContextAsync(Func<Task> operation) =>
+        RunWithoutCallerContextAsync<object?>(async () =>
+        {
+            await operation().ConfigureAwait(false);
+            return null;
+        });
+
+    private static Task<(CustomWidgetStorePayload Payload, string ContentHash)> LoadStoreFromDiskAsync(
+        string storePath) =>
+        RunWithoutCallerContextAsync(async () =>
+        {
+            string loadedHash = string.Empty;
+            CustomWidgetStorePayload payload = await ResilientJsonStore.LoadUtf8Async(
+                storePath,
+                utf8Json =>
+                {
+                    loadedHash = ComputeUtf8ContentHash(utf8Json.Span);
+                    CustomWidgetStorePayload normalized = Normalize(JsonSerializer.Deserialize(
+                        utf8Json.Span,
+                        CustomWidgetStoreJsonContext.Default.CustomWidgetStorePayload));
+                    normalized.LoadedFromDisk = true;
+                    return normalized;
+                },
+                static () => new CustomWidgetStorePayload(),
+                nameof(CustomWidgetDataStore)).ConfigureAwait(false);
+            return (payload, loadedHash);
+        });
 
     private async Task<CustomWidgetStorePayload> EnsureCachedNoLockAsync()
     {
@@ -817,20 +881,9 @@ public sealed class CustomWidgetDataStore
 
         if (_cached is null)
         {
-            string loadedHash = string.Empty;
-            _cached = await ResilientJsonStore.LoadUtf8Async(
-                _storePath,
-                utf8Json =>
-                {
-                    loadedHash = ComputeUtf8ContentHash(utf8Json.Span);
-                    CustomWidgetStorePayload normalized = Normalize(JsonSerializer.Deserialize(
-                        utf8Json.Span,
-                        CustomWidgetStoreJsonContext.Default.CustomWidgetStorePayload));
-                    normalized.LoadedFromDisk = true;
-                    return normalized;
-                },
-                static () => new CustomWidgetStorePayload(),
-                nameof(CustomWidgetDataStore));
+            (CustomWidgetStorePayload loaded, string loadedHash) =
+                await LoadStoreFromDiskAsync(_storePath).ConfigureAwait(false);
+            _cached = loaded;
             Volatile.Write(ref _lastSavedStoreContentHash, loadedHash);
         }
 
@@ -842,20 +895,9 @@ public sealed class CustomWidgetDataStore
         await _gate.WaitAsync();
         try
         {
-            string loadedHash = string.Empty;
-            _cached = await ResilientJsonStore.LoadUtf8Async(
-                _storePath,
-                utf8Json =>
-                {
-                    loadedHash = ComputeUtf8ContentHash(utf8Json.Span);
-                    CustomWidgetStorePayload normalized = Normalize(JsonSerializer.Deserialize(
-                        utf8Json.Span,
-                        CustomWidgetStoreJsonContext.Default.CustomWidgetStorePayload));
-                    normalized.LoadedFromDisk = true;
-                    return normalized;
-                },
-                static () => new CustomWidgetStorePayload(),
-                nameof(CustomWidgetDataStore));
+            (CustomWidgetStorePayload reloaded, string loadedHash) =
+                await LoadStoreFromDiskAsync(_storePath).ConfigureAwait(false);
+            _cached = reloaded;
             Volatile.Write(ref _lastSavedStoreContentHash, loadedHash);
             return Clone(_cached);
         }
@@ -961,7 +1003,9 @@ public sealed class CustomWidgetDataStore
             Volatile.Write(ref _lastSavedStoreContentHash, nextHash);
             try
             {
-                await ResilientJsonStore.SaveAsync(_storePath, utf8Bytes);
+                // Off the caller's context: see RunWithoutCallerContextAsync for why the gate
+                // release must not depend on the thread that started this save.
+                await RunWithoutCallerContextAsync(() => ResilientJsonStore.SaveAsync(_storePath, utf8Bytes)).ConfigureAwait(false);
             }
             catch
             {
@@ -989,7 +1033,7 @@ public sealed class CustomWidgetDataStore
             await _gate.WaitAsync();
             try
             {
-                _ = await EnsureCachedNoLockAsync();
+                _ = await EnsureCachedNoLockAsync().ConfigureAwait(false);
                 fresh = new CustomWidgetStorePayload();
                 if (_cached is not null)
                 {
@@ -1011,7 +1055,7 @@ public sealed class CustomWidgetDataStore
         await _gate.WaitAsync();
         try
         {
-            _ = await EnsureCachedNoLockAsync();
+            _ = await EnsureCachedNoLockAsync().ConfigureAwait(false);
             var fresh = new CustomWidgetStorePayload();
             if (_cached is not null)
             {
@@ -1029,7 +1073,9 @@ public sealed class CustomWidgetDataStore
             Volatile.Write(ref _lastSavedStoreContentHash, nextHash);
             try
             {
-                await ResilientJsonStore.SaveAsync(_storePath, utf8Bytes);
+                // Off the caller's context: see RunWithoutCallerContextAsync for why the gate
+                // release must not depend on the thread that started this save.
+                await RunWithoutCallerContextAsync(() => ResilientJsonStore.SaveAsync(_storePath, utf8Bytes)).ConfigureAwait(false);
             }
             catch
             {

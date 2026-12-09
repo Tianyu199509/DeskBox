@@ -195,6 +195,28 @@
                     Toggled="EverythingEnableToggle_Toggled" />
                 <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard
+                        x:Name="EverythingProviderCard"
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.Search.Everything.Provider.Description"
+                        svc:Localized.HeaderKey="Settings.Search.Everything.Provider.Title">
+                        <ComboBox svc:Localized.AutomationNameKey="Settings.Search.Everything.Provider.Title"
+                            x:Name="EverythingProviderComboBox"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            SelectionChanged="EverythingProviderComboBox_SelectionChanged">
+                            <ComboBoxItem Tag="auto">
+                                <TextBlock svc:Localized.Key="Settings.Search.Everything.Provider.Auto" />
+                            </ComboBoxItem>
+                            <ComboBoxItem Tag="everything">
+                                <TextBlock svc:Localized.Key="Settings.Search.Everything.Provider.Everything" />
+                            </ComboBoxItem>
+                            <ComboBoxItem Tag="lertaro">
+                                <TextBlock svc:Localized.Key="Settings.Search.Everything.Provider.Lertaro" />
+                            </ComboBoxItem>
+                        </ComboBox>
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
                         x:Name="EverythingConnectionDetailsCard"
                         ContentAlignment="Vertical"
                         HorizontalContentAlignment="Stretch"
@@ -230,20 +252,26 @@
                                     Click="EverythingLaunchButton_Click"
                                     Style="{StaticResource ActionButtonStyle}"
                                     Visibility="Collapsed">
-                                    <TextBlock svc:Localized.Key="Settings.Search.Everything.Launch" />
+                                    <TextBlock
+                                        x:Name="EverythingLaunchButtonText"
+                                        svc:Localized.Key="Settings.Search.Everything.Launch" />
                                 </Button>
                                 <Button
                                     x:Name="EverythingBrowseButton"
                                     Click="EverythingBrowseButton_Click"
                                     Style="{StaticResource ActionButtonStyle}">
-                                    <TextBlock svc:Localized.Key="Settings.Search.Everything.Browse" />
+                                    <TextBlock
+                                        x:Name="EverythingBrowseButtonText"
+                                        svc:Localized.Key="Settings.Search.Everything.Browse" />
                                 </Button>
                                 <Button
                                     x:Name="EverythingDownloadButton"
                                     Click="EverythingDownloadButton_Click"
                                     Style="{StaticResource ActionButtonStyle}"
                                     Visibility="Collapsed">
-                                    <TextBlock svc:Localized.Key="Settings.Search.Everything.Download" />
+                                    <TextBlock
+                                        x:Name="EverythingDownloadButtonText"
+                                        svc:Localized.Key="Settings.Search.Everything.Download" />
                                 </Button>
                                 <Button
                                     x:Name="EverythingHelpButton"
@@ -417,7 +445,11 @@
                         svc:Localized.DescriptionKey="Settings.Search.QuickCreate.Todo.Description"
                         svc:Localized.HeaderKey="Settings.Search.QuickCreate.Todo.Title">
                         <toolkit:SettingsCard.HeaderIcon>
-                            <ImageIcon Width="18" Height="18" Source="ms-appx:///Assets/WidgetTitleIcons/todo.svg" />
+                            <ImageIcon Width="18" Height="18">
+                                <ImageIcon.Source>
+                                    <SvgImageSource UriSource="ms-appx:///Assets/WidgetTitleIcons/todo.svg" />
+                                </ImageIcon.Source>
+                            </ImageIcon>
                         </toolkit:SettingsCard.HeaderIcon>
                         <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Search.QuickCreate.Todo.Title"
                             x:Name="SearchQuickCreateTodoToggle"
@@ -433,7 +465,11 @@
                         svc:Localized.DescriptionKey="Settings.Search.QuickCreate.Note.Description"
                         svc:Localized.HeaderKey="Settings.Search.QuickCreate.Note.Title">
                         <toolkit:SettingsCard.HeaderIcon>
-                            <ImageIcon Width="18" Height="18" Source="ms-appx:///Assets/WidgetTitleIcons/quick-capture.svg" />
+                            <ImageIcon Width="18" Height="18">
+                                <ImageIcon.Source>
+                                    <SvgImageSource UriSource="ms-appx:///Assets/WidgetTitleIcons/quick-capture.svg" />
+                                </ImageIcon.Source>
+                            </ImageIcon>
                         </toolkit:SettingsCard.HeaderIcon>
                         <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Search.QuickCreate.Note.Title"
                             x:Name="SearchQuickCreateNoteToggle"
@@ -517,17 +553,8 @@
                             x:Name="SearchDefaultTabComboBox"
                             MinWidth="{StaticResource SettingsControlMinWidth}"
                             MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            SelectionChanged="SearchDefaultTabComboBox_SelectionChanged">
-                            <ComboBoxItem Tag="all">
-                                <TextBlock svc:Localized.Key="Search.Tab.All" />
-                            </ComboBoxItem>
-                            <ComboBoxItem Tag="file">
-                                <TextBlock svc:Localized.Key="Search.Tab.File" />
-                            </ComboBoxItem>
-                            <ComboBoxItem Tag="image">
-                                <TextBlock svc:Localized.Key="Search.Tab.Image" />
-                            </ComboBoxItem>
-                        </ComboBox>
+                            DropDownClosed="SearchDefaultTabComboBox_DropDownClosed"
+                            SelectionChanged="SearchDefaultTabComboBox_SelectionChanged" />
                     </toolkit:SettingsCard>
 
                     <toolkit:SettingsCard

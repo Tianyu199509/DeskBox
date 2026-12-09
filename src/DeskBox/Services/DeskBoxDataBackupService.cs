@@ -1540,9 +1540,9 @@ public sealed partial class DeskBoxDataBackupService
                     continue;
                 }
 
-                // Snapshot-faithful domain replace: live domain files absent
-                // from the staged snapshot are deleted, then staged files
-                // are copied in. Non-domain paths are never enumerated.
+                // Snapshot-faithful domain replace, copy FIRST: only once the whole domain
+                // has landed are live domain files absent from the snapshot deleted, so a
+                // mid-copy failure never leaves the domain with deleted-and-not-replaced files.
                 string? preservedLiveMirrorFolderPath = null;
                 if (domain == CloudBackupDomain.QuickCaptureData)
                 {
@@ -1562,6 +1562,30 @@ public sealed partial class DeskBoxDataBackupService
                     }
                 }
 
+                var restoredRelativePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // ignore case: live paths keep their on-disk casing
+                if (Directory.Exists(stagedDataDirectory))
+                {
+                    foreach (string stagedFile in Directory.EnumerateFiles(
+                             stagedDataDirectory, "*", SearchOption.AllDirectories))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        string stagedRelative = Path
+                            .GetRelativePath(stagedDataDirectory, stagedFile)
+                            .Replace(Path.DirectorySeparatorChar, '/');
+                        if (!CloudBackupDomains.IsInDomain(domain, stagedRelative))
+                        {
+                            continue;
+                        }
+
+                        string destinationPath = Path.Combine(
+                            DataDirectory,
+                            stagedRelative.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+                        File.Copy(stagedFile, destinationPath, overwrite: true);
+                        restoredRelativePaths.Add(stagedRelative);
+                    }
+                }
+
                 foreach (string liveFile in Directory
                              .EnumerateFiles(DataDirectory, "*", SearchOption.AllDirectories)
                              .ToArray())
@@ -1569,34 +1593,10 @@ public sealed partial class DeskBoxDataBackupService
                     string liveRelative = Path
                         .GetRelativePath(DataDirectory, liveFile)
                         .Replace(Path.DirectorySeparatorChar, '/');
-                    if (CloudBackupDomains.IsInDomain(domain, liveRelative))
+                    if (CloudBackupDomains.IsInDomain(domain, liveRelative) && !restoredRelativePaths.Contains(liveRelative))
                     {
                         File.Delete(liveFile);
                     }
-                }
-
-                if (!Directory.Exists(stagedDataDirectory))
-                {
-                    continue;
-                }
-
-                foreach (string stagedFile in Directory.EnumerateFiles(
-                             stagedDataDirectory, "*", SearchOption.AllDirectories))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string stagedRelative = Path
-                        .GetRelativePath(stagedDataDirectory, stagedFile)
-                        .Replace(Path.DirectorySeparatorChar, '/');
-                    if (!CloudBackupDomains.IsInDomain(domain, stagedRelative))
-                    {
-                        continue;
-                    }
-
-                    string destinationPath = Path.Combine(
-                        DataDirectory,
-                        stagedRelative.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
-                    File.Copy(stagedFile, destinationPath, overwrite: true);
                 }
 
                 if (domain == CloudBackupDomain.QuickCaptureData)
@@ -2473,8 +2473,8 @@ public sealed partial class DeskBoxDataBackupService
         DeskBoxBackupManifest manifest;
         try
         {
-            ZipArchiveEntry? manifestEntry = archive.Entries.SingleOrDefault(entry =>
-                string.Equals(entry.FullName, "manifest.json", StringComparison.Ordinal));
+            List<ZipArchiveEntry> manifests = ManifestEntries(archive);
+            ZipArchiveEntry? manifestEntry = manifests.Count == 1 ? manifests[0] : null;
             if (manifestEntry is null)
             {
                 throw new InvalidDataException("The backup manifest is missing.")
@@ -3273,7 +3273,7 @@ public sealed partial class DeskBoxDataBackupService
         catch (JsonException) when (ResilientJsonStore.TryReadSchemaVersion(rawQc, out int v) && v > 4) { return; }
         if (data is null) throw new InvalidDataException("Quick Capture backup data is invalid.");
         bool changed = false;
-        foreach (QuickCaptureItem item in (data.Items ?? []).Concat(data.RecentItems ?? []))
+        foreach (QuickCaptureItem item in (data.Items ?? []).Concat(data.RecentItems ?? []).Where(item => item is not null))
         {
             var rebasedPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (TodoAttachment attachment in (item.Attachments ?? []).Where(attachment =>
@@ -3361,9 +3361,9 @@ public sealed partial class DeskBoxDataBackupService
         }
 
         bool changed = false;
-        foreach (TodoAttachment attachment in (data.Items ?? [])
-                     .SelectMany(item => item.Attachments ?? [])
-                     .Where(attachment => attachment is not null && attachment.IsManagedCopy))
+        foreach (TodoAttachment attachment in (data.Items ?? []).Where(item => item is not null)
+                 .SelectMany(item => item.Attachments ?? [])
+                 .Where(attachment => attachment is not null && attachment.IsManagedCopy))
         {
             if (TryRebaseManagedPath(attachment.FilePath, sourceDataPath, stagedDataDirectory, storeRelativePaths, widgetIdRemaps) is { } nextPath &&
                 !string.Equals(nextPath, attachment.FilePath, StringComparison.Ordinal))
@@ -3889,8 +3889,8 @@ public sealed partial class DeskBoxDataBackupService
                 bufferSize: 81920,
                 useAsync: true);
             using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: false);
-            ZipArchiveEntry? manifestEntry = archive.Entries.SingleOrDefault(entry =>
-                string.Equals(entry.FullName, "manifest.json", StringComparison.Ordinal));
+            List<ZipArchiveEntry> manifests = ManifestEntries(archive);
+            ZipArchiveEntry? manifestEntry = manifests.Count == 1 ? manifests[0] : null;
             if (manifestEntry is null || manifestEntry.Length > 1024 * 1024)
             {
                 return SnapshotManifestSummary.Unreadable;
@@ -3923,6 +3923,9 @@ public sealed partial class DeskBoxDataBackupService
             return SnapshotManifestSummary.Unreadable;
         }
     }
+
+    // Both manifest readers need "exactly one": SingleOrDefault throws InvalidOperationException on a duplicate, past their typed catch filters.
+    private static List<ZipArchiveEntry> ManifestEntries(ZipArchive archive) => archive.Entries.Where(entry => string.Equals(entry.FullName, "manifest.json", StringComparison.Ordinal)).Take(2).ToList();
 
     private async Task CreateDataSnapshotAsync(
         string snapshotDataDirectory,
@@ -4318,91 +4321,6 @@ public sealed partial class DeskBoxDataBackupService
         {
             return false;
         }
-    }
-
-    /// <summary>
-    /// ResilientJsonStore sidecars only ever sit next to a DeskBox *.json
-    /// store: "&lt;store&gt;.json.bak" and
-    /// "&lt;store&gt;.json.corrupt-&lt;timestamp&gt;-&lt;guid&gt;". Scoped to
-    /// that exact namespace so user files under attachments/ (which keep
-    /// their original names) are never filtered out.
-    /// </summary>
-    private static bool IsInternalStoreRecoveryArtifact(string relativePath) =>
-        relativePath.EndsWith(".json.bak", StringComparison.OrdinalIgnoreCase) ||
-        relativePath.Contains(".future-v", StringComparison.OrdinalIgnoreCase) ||
-        relativePath.Contains(".json.corrupt-", StringComparison.OrdinalIgnoreCase);
-
-    private static bool ShouldIncludeInBackup(
-        string relativePath,
-        bool includeClipboard = true,
-        string backupKind = "automatic")
-    {
-        bool isManualExport = string.Equals(backupKind, "manual", StringComparison.OrdinalIgnoreCase);
-        if (isManualExport &&
-            (string.Equals(relativePath, "widget-permissions.key", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(relativePath, "widget-permissions.json", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(relativePath, "widget-secrets.json", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(relativePath, "ai-credentials.json", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(relativePath, "clipboard/hmac-key.bin", StringComparison.OrdinalIgnoreCase)))
-        {
-            return false;
-        }
-
-        if (!includeClipboard && relativePath.StartsWith("clipboard/", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-        // Exclude disposable caches, derived thumbnails/exports, device.id, and device-local sync cursors.
-        if (relativePath.StartsWith("quick-capture/thumbnails/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("quick-capture/exports/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("clipboard/thumbnails/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("clipboard/exports/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("cache/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("sync/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("custom-widgets/_studio-draft/", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.StartsWith("custom-widgets/__studio_template_", StringComparison.OrdinalIgnoreCase) ||
-            (relativePath.StartsWith("custom-widgets/", StringComparison.OrdinalIgnoreCase) &&
-             (relativePath.EndsWith("/studio-chat.json", StringComparison.OrdinalIgnoreCase) ||
-              relativePath.EndsWith("/studio-draft.json", StringComparison.OrdinalIgnoreCase))) ||
-            string.Equals(relativePath, "weather-cache.json", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(relativePath, "device.id", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        // Managed attachments are user data with their ORIGINAL filenames —
-        // no extension or sidecar heuristic may ever drop them (a user file
-        // literally named "config.json.bak" or "file.tmp" must still be
-        // backed up, or restore leaves dangling attachment metadata).
-        if (IsAttachmentPath(relativePath))
-        {
-            return true;
-        }
-
-        // Exclude .tmp files, ResilientJsonStore sidecars, style-restore journals, and session offer markers.
-        if (relativePath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
-            relativePath.Contains(".style-restore.", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(relativePath, RecoveryOfferStore.MarkerFileName, StringComparison.OrdinalIgnoreCase) ||
-            IsInternalStoreRecoveryArtifact(relativePath))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Managed attachment directories hold user files under their original
-    /// names — "attachments/" as a path segment anywhere under the data
-    /// root marks user content (widgets/&lt;id&gt;/attachments/,
-    /// quick-capture/attachments/, ...), which must never be filtered by
-    /// extension or store-sidecar heuristics.
-    /// </summary>
-    private static bool IsAttachmentPath(string relativePath)
-    {
-        string normalized = relativePath.Replace('\\', '/');
-        return normalized.StartsWith("attachments/", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("/attachments/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<(long Length, string Sha256)> CopyAndHashAsync(

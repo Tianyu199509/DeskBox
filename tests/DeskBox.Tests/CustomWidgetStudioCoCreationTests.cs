@@ -142,7 +142,7 @@ public sealed class CustomWidgetStudioCoCreationTests
 
         CustomWidgetNodeSpec checkBox = manifest.View.Children[1];
         Assert.Equal("CheckBox", checkBox.Type);
-        Assert.Equal(true, checkBox.Strikethrough);
+        Assert.True(checkBox.Strikethrough);
         Assert.NotEmpty(checkBox.OnChange);
 
         CustomWidgetNodeSpec slider = manifest.View.Children[2];
@@ -156,12 +156,12 @@ public sealed class CustomWidgetStudioCoCreationTests
         Assert.Equal(144, textArea.MaxHeight);
 
         CustomWidgetNodeSpec expander = manifest.View.Children[5];
-        Assert.Equal(true, expander.DefaultExpanded);
+        Assert.True(expander.DefaultExpanded);
         Assert.Equal("Sparkline", expander.Children[0].Type);
         Assert.Equal("logs", expander.Children[0].Collection);
         Assert.Equal("amount", expander.Children[0].ValueField);
-        Assert.Equal(true, expander.Children[0].ShowArea);
-        Assert.Equal(true, expander.Children[0].ShowLatest);
+        Assert.True(expander.Children[0].ShowArea);
+        Assert.True(expander.Children[0].ShowLatest);
 
         Assert.Equal("HeatmapGrid", expander.Children[1].Type);
         Assert.Equal(28, expander.Children[1].Days);
@@ -537,6 +537,9 @@ public sealed class CustomWidgetStudioCoCreationTests
             await File.WriteAllTextAsync(Path.Combine(srcWidgetDir, "studio-chat.json"), """{"version":1,"messages":[{"id":"secret","role":"user","kind":"prompt","text":"Private chat"}]}""");
             await File.WriteAllTextAsync(Path.Combine(srcWidgetDir, "studio-draft.json"), """{"version":2}""");
 
+            string historyDir = Directory.CreateDirectory(Path.Combine(srcWidgetDir, "studio-history")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(historyDir, "page.json"), "private earlier conversation");
+            await File.WriteAllTextAsync(Path.Combine(historyDir, "draft-meta.json"), "private draft");
             string draftDir = Directory.CreateDirectory(Path.Combine(srcDataDir, "custom-widgets", "_studio-draft")).FullName;
             await File.WriteAllTextAsync(Path.Combine(draftDir, "manifest.json"), v160Manifest);
 
@@ -553,6 +556,7 @@ public sealed class CustomWidgetStudioCoCreationTests
                 Assert.NotNull(zip.GetEntry("data/custom-widgets/w-habit/revisions.json"));
                 Assert.Null(zip.GetEntry("data/custom-widgets/w-habit/studio-chat.json"));
                 Assert.Null(zip.GetEntry("data/custom-widgets/w-habit/studio-draft.json"));
+                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("/studio-history/", StringComparison.OrdinalIgnoreCase));
                 Assert.Null(zip.GetEntry("data/custom-widgets/_studio-draft/manifest.json"));
             }
 

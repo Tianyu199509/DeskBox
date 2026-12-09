@@ -150,7 +150,8 @@ public partial class SettingsViewModel
         _appearanceSettings.UpdateHostEnvironment(
             !WindowsCompatibilityService.IsWindows11OrLater,
             WindowsCompatibilityService.SupportsWidgetCorners,
-            ResolveSupportedMaterialKinds(WindowsCompatibilityService.IsWindows11OrLater));
+            ResolveSupportedMaterialKinds(WindowsCompatibilityService.IsWindows11OrLater),
+            DeskBox.Services.Performance.CompositorPressureCoordinator.Current.VisibleIndependentWindowCount);
     }
 
     /// <summary>

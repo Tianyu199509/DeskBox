@@ -280,6 +280,12 @@ public sealed partial class TodoWidgetContent
             }
         }
 
+        if (e.Key == VirtualKey.Escape && _elevatedReorderController?.CancelActiveDrag() == true)
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == VirtualKey.Escape && HasCopySelection())
         {
             ClearCopySelection();
@@ -308,6 +314,12 @@ public sealed partial class TodoWidgetContent
             ViewModel is null ||
             DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
         {
+            return;
+        }
+
+        if (_elevatedReorderController?.CancelActiveDrag() == true)
+        {
+            e.Handled = true;
             return;
         }
 
@@ -349,6 +361,16 @@ public sealed partial class TodoWidgetContent
             Win32Helper.IsKeyPressed(VirtualKey.Shift) ||
             !CanStartTodoBoxSelection(e.OriginalSource))
         {
+            if (properties.IsLeftButtonPressed &&
+                !IsInteractiveTodoSource(e.OriginalSource) &&
+                !TransientInputFocusGuard.IsInsideTextInputControl(e.OriginalSource as DependencyObject))
+            {
+                DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+                    this,
+                    "todo-list-select",
+                    expectTextInput: false);
+            }
+
             if (CanStartTodoBoxSelection(e.OriginalSource))
             {
                 ViewModel?.CollapseAllExpanded();
@@ -419,6 +441,10 @@ public sealed partial class TodoWidgetContent
         {
             listView.ReleasePointerCapture(e.Pointer);
             e.Handled = true;
+            if (HasCopySelection())
+            {
+                TransientInputFocusGuard.EnsureControlFocusIfOutsideScope(this, TodoListView);
+            }
         }
 
         ResetTodoReorderVisualState();
@@ -505,6 +531,12 @@ public sealed partial class TodoWidgetContent
 
     private async void TodoListView_ItemClick(object sender, ItemClickEventArgs e)
     {
+        if (_elevatedReorderController?.ShouldSuppressItemClick() == true)
+        {
+            ClearTodoListContainerSelection();
+            return;
+        }
+
         if (e.ClickedItem is not TodoItemViewModel item || ViewModel is null)
         {
             return;
@@ -568,11 +600,20 @@ public sealed partial class TodoWidgetContent
         UIElement? animationTarget = (UIElement?)rowRoot ?? args.ItemContainer;
         if (args.InRecycleQueue)
         {
+            if (rowRoot is not null)
+            {
+                rowRoot.Opacity = 1.0;
+            }
             if (animationTarget is not null)
             {
                 ElementCompositionPreview.GetElementVisual(animationTarget).Opacity = 1f;
             }
             return;
+        }
+
+        if (rowRoot is not null)
+        {
+            _elevatedReorderController?.ApplyRealizedRowOpacity(rowRoot, args.Item as TodoItemViewModel);
         }
 
         ApplyHostFocusSelectionVisualToRow(container);

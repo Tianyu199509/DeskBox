@@ -20,7 +20,10 @@ public sealed class NeutralInteractionPaletteContractTests
     {
         string visuals = Read("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ItemVisuals.cs");
         string todo = Read("src/DeskBox/Controls/WidgetContents/TodoWidgetContent.EditingAndUndo.cs");
-        string quickCapture = Read("src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.xaml.cs");
+        string quickCapture =
+            Read("src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.xaml.cs") + "\n" +
+            Read("src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.ReorderAndDrop.cs") + "\n" +
+            Read("src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.InlineComposer.cs");
         string search = Read("src/DeskBox/Views/SearchPopupWindow.xaml");
 
         Assert.Contains("NeutralInteractionBrush.Fill(", visuals, StringComparison.Ordinal);
@@ -43,7 +46,7 @@ public sealed class NeutralInteractionPaletteContractTests
         string visuals = Read("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ItemVisuals.cs");
         string surface = Read("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs");
         string todoRowVisuals = Read("src/DeskBox/Controls/Todo/TodoRowVisualController.cs");
-        string quickCapture = Read("src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.xaml.cs");
+        string quickCapture = Read("src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.ReorderAndDrop.cs");
         string stackPopover = Read("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopover.cs");
 
         string reorderDrop = MethodBody(todoRowVisuals, "void ApplyReorderDropState(");

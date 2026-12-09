@@ -9,7 +9,10 @@ internal static class WidgetForegroundMenuBuilder
         WidgetConfig config,
         LocalizationService localizationService,
         Action<string?> applyModeOverride,
-        Action chooseCustomColor)
+        Action chooseCustomColor,
+        string? overrideNoticeText = null,
+        string? resetOverrideActionText = null,
+        Action? resetOverrideAction = null)
     {
         string? modeOverride = WidgetForegroundSettings.GetModeOverride(config);
         var menu = new MenuFlyoutSubItem
@@ -17,6 +20,24 @@ internal static class WidgetForegroundMenuBuilder
             Text = localizationService.T("Widget.Foreground.Menu"),
             Icon = new FontIcon { Glyph = "\uE790" }
         };
+
+        if (!string.IsNullOrWhiteSpace(overrideNoticeText) &&
+            !string.IsNullOrWhiteSpace(resetOverrideActionText) &&
+            resetOverrideAction is not null)
+        {
+            menu.Items.Add(new MenuFlyoutItem
+            {
+                Text = overrideNoticeText,
+                IsEnabled = false
+            });
+            var resetItem = new MenuFlyoutItem
+            {
+                Text = resetOverrideActionText
+            };
+            resetItem.Click += (_, _) => resetOverrideAction();
+            menu.Items.Add(resetItem);
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
 
         menu.Items.Add(CreateChoice(
             localizationService.T("Widget.Foreground.UseGlobal"),

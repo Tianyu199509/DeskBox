@@ -32,19 +32,80 @@ namespace DeskBox.Services;
 /// height (~1.5x font) so long CJK explanations stay readable; bold marks
 /// the lead term of each point, matching Microsoft's help-copy style.
 /// </remarks>
-public static class InfoTip
+public static partial class InfoTip
 {
+    internal const string ElevatedHotkeyNoticeTitleKey = "Settings.GlobalHotkey.ElevatedNotice.Title";
+
+    private static readonly object s_elevatedNoticeGate = new();
+    private static readonly List<WeakReference<Button>> s_elevatedNoticeButtons = new();
+    private static volatile bool s_elevatedHotkeyNoticeSuppressed;
+
+    public static bool IsElevatedHotkeyNoticeSuppressed => s_elevatedHotkeyNoticeSuppressed;
+
+    public static void SetElevatedHotkeyNoticeSuppressed(bool suppressed)
+    {
+        s_elevatedHotkeyNoticeSuppressed = suppressed;
+
+        List<Button> liveButtons = new();
+        lock (s_elevatedNoticeGate)
+        {
+            for (int i = s_elevatedNoticeButtons.Count - 1; i >= 0; i--)
+            {
+                if (s_elevatedNoticeButtons[i].TryGetTarget(out Button? btn))
+                {
+                    liveButtons.Add(btn);
+                }
+                else
+                {
+                    s_elevatedNoticeButtons.RemoveAt(i);
+                }
+            }
+        }
+
+        Visibility desired = suppressed ? Visibility.Collapsed : Visibility.Visible;
+        for (int i = 0; i < liveButtons.Count; i++)
+        {
+            Button btn = liveButtons[i];
+            if (btn.DispatcherQueue is { HasThreadAccess: false } dq)
+            {
+                dq.TryEnqueue(() => ApplyAnchorVisibility(btn, desired));
+            }
+            else
+            {
+                ApplyAnchorVisibility(btn, desired);
+            }
+        }
+    }
+
+    private static void ApplyAnchorVisibility(Button button, Visibility desired)
+    {
+        try
+        {
+            if (button.Visibility != desired)
+            {
+                button.Visibility = desired;
+                (button.Parent as FrameworkElement)?.InvalidateMeasure();
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public static readonly DependencyProperty TitleKeyProperty =
         RegisterAttachedSafe("TitleKey", typeof(string), typeof(InfoTip), OnKeyChanged);
 
     public static readonly DependencyProperty BodyKeyProperty =
         RegisterAttachedSafe("BodyKey", typeof(string), typeof(InfoTip), OnKeyChanged);
 
+    public static readonly DependencyProperty BodyAppendixProperty =
+        RegisterAttachedSafe("BodyAppendix", typeof(string), typeof(InfoTip), null);
+
     private static DependencyProperty RegisterAttachedSafe(
         string name,
         Type propertyType,
         Type ownerType,
-        PropertyChangedCallback callback)
+        PropertyChangedCallback? callback)
     {
         try
         {
@@ -78,6 +139,16 @@ public static class InfoTip
     public static void SetBodyKey(DependencyObject obj, string? value)
     {
         obj.SetValue(BodyKeyProperty, value);
+    }
+
+    public static string? GetBodyAppendix(DependencyObject obj)
+    {
+        return (string?)obj.GetValue(BodyAppendixProperty);
+    }
+
+    public static void SetBodyAppendix(DependencyObject obj, string? value)
+    {
+        obj.SetValue(BodyAppendixProperty, value);
     }
 
     private static void OnKeyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -177,14 +248,94 @@ public static class InfoTip
             header.Style = headerStyle;
         }
 
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6
-        };
+        var panel = new InfoTipHeaderPanel();
         panel.Children.Add(header);
-        panel.Children.Add(CreateAnchorButton(titleKey, bodyKey));
+        Button anchor = CreateAnchorButton(titleKey, bodyKey);
+        anchor.Tag = card;
+        panel.Children.Add(anchor);
         return panel;
+    }
+
+    /// <summary>
+    /// Two-child header panel (wrapping title TextBlock + "?" badge Button).
+    /// Unlike a horizontal StackPanel — which measures children with infinite
+    /// width and breaks TextWrapping.Wrap on long localized headers — this panel
+    /// reserves the badge width first, constrains the TextBlock to the remaining
+    /// card column width so multi-language titles wrap cleanly, and still hugs
+    /// the "?" badge directly beside short single-line titles.
+    /// </summary>
+    private sealed partial class InfoTipHeaderPanel : Panel
+    {
+        private const double Spacing = 6.0;
+
+        protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
+        {
+            if (Children.Count < 2)
+            {
+                return default;
+            }
+
+            UIElement textChild = Children[0];
+            UIElement badgeChild = Children[1];
+
+            bool badgeCollapsed = badgeChild.Visibility == Visibility.Collapsed;
+            double effectiveSpacing = badgeCollapsed ? 0.0 : Spacing;
+            badgeChild.Measure(new Windows.Foundation.Size(double.PositiveInfinity, availableSize.Height));
+            Windows.Foundation.Size badgeSize = badgeCollapsed ? default : badgeChild.DesiredSize;
+
+            double maxTextWidth = double.IsInfinity(availableSize.Width)
+                ? double.PositiveInfinity
+                : Math.Max(0, availableSize.Width - badgeSize.Width - effectiveSpacing);
+
+            textChild.Measure(new Windows.Foundation.Size(maxTextWidth, availableSize.Height));
+            Windows.Foundation.Size textSize = textChild.DesiredSize;
+
+            double totalWidth = badgeCollapsed
+                ? textSize.Width
+                : (textSize.Width > 0
+                    ? textSize.Width + effectiveSpacing + badgeSize.Width
+                    : badgeSize.Width);
+            if (!double.IsInfinity(availableSize.Width))
+            {
+                totalWidth = Math.Min(availableSize.Width, Math.Ceiling(totalWidth * 64.0) / 64.0);
+            }
+
+            return new Windows.Foundation.Size(totalWidth, Math.Max(textSize.Height, badgeSize.Height));
+        }
+
+        protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size finalSize)
+        {
+            if (Children.Count < 2)
+            {
+                return finalSize;
+            }
+
+            UIElement textChild = Children[0];
+            UIElement badgeChild = Children[1];
+
+            bool badgeCollapsed = badgeChild.Visibility == Visibility.Collapsed;
+            double effectiveSpacing = badgeCollapsed ? 0.0 : Spacing;
+            Windows.Foundation.Size badgeSize = badgeCollapsed ? default : badgeChild.DesiredSize;
+            Windows.Foundation.Size textSize = textChild.DesiredSize;
+            double maxTextWidth = Math.Max(0, finalSize.Width - badgeSize.Width - effectiveSpacing);
+            double actualTextWidth = Math.Min(textSize.Width, maxTextWidth);
+            double textY = Math.Max(0, (finalSize.Height - textSize.Height) / 2.0);
+            textChild.Arrange(new Windows.Foundation.Rect(0, textY, actualTextWidth, textSize.Height));
+
+            if (badgeCollapsed)
+            {
+                badgeChild.Arrange(new Windows.Foundation.Rect(0, 0, 0, 0));
+                return finalSize;
+            }
+
+            double badgeX = actualTextWidth > 0 ? actualTextWidth + effectiveSpacing : 0;
+            double firstLineHeight = Math.Min(textSize.Height, Math.Max(badgeSize.Height, 20.0));
+            double badgeY = textSize.Height > badgeSize.Height * 1.6
+                ? Math.Max(0, (firstLineHeight - badgeSize.Height) / 2.0)
+                : Math.Max(0, (finalSize.Height - badgeSize.Height) / 2.0);
+            badgeChild.Arrange(new Windows.Foundation.Rect(badgeX, badgeY, badgeSize.Width, badgeSize.Height));
+            return finalSize;
+        }
     }
 
     /// <summary>
@@ -224,6 +375,16 @@ public static class InfoTip
         string helpLabel = Localized.T("Common.Help");
         AutomationProperties.SetName(button, helpLabel);
         ToolTipService.SetToolTip(button, helpLabel);
+
+        if (string.Equals(titleKey, ElevatedHotkeyNoticeTitleKey, StringComparison.Ordinal))
+        {
+            button.Visibility = s_elevatedHotkeyNoticeSuppressed ? Visibility.Collapsed : Visibility.Visible;
+            lock (s_elevatedNoticeGate)
+            {
+                s_elevatedNoticeButtons.Add(new WeakReference<Button>(button));
+            }
+        }
+
         return button;
     }
 
@@ -248,7 +409,17 @@ public static class InfoTip
         s_sharedTitleBlock.Visibility = string.IsNullOrEmpty(s_sharedTitleBlock.Text)
             ? Visibility.Collapsed
             : Visibility.Visible;
-        FillBody(s_sharedBodyHost!, string.IsNullOrWhiteSpace(bodyKey) ? string.Empty : Localized.T(bodyKey!));
+        string bodyText = string.IsNullOrWhiteSpace(bodyKey) ? string.Empty : Localized.T(bodyKey!);
+        string? appendix = GetBodyAppendix(button)
+            ?? (button.Tag is DependencyObject owner ? GetBodyAppendix(owner) : null);
+        if (!string.IsNullOrWhiteSpace(appendix))
+        {
+            bodyText = string.IsNullOrWhiteSpace(bodyText)
+                ? appendix
+                : $"{bodyText}\n\n{appendix}";
+        }
+
+        FillBody(s_sharedBodyHost!, bodyText);
 
         // Reset per show: anchors can live in different windows/roots, and a
         // stale XamlRoot or startup-pinned PopupRoot theme would break ShowAt

@@ -135,18 +135,26 @@ public sealed class InProcessSettingsAppActions : ISettingsAppActions
     public Task SyncManagedStorageDesktopShortcutAsync(string oldRootPath) =>
         _app.ManagedStorageDesktopShortcutService.SyncAsync(oldRootPath);
 
-    public async Task<string> ExportDiagnosticBundleAsync(string destinationDirectory)
+    public Task<string> ExportDiagnosticBundleAsync(string destinationDirectory) =>
+        ExportDiagnosticBundleAsync(destinationDirectory, includeStudioRecentContext: true);
+
+    public async Task<string> ExportDiagnosticBundleAsync(
+        string destinationDirectory,
+        bool includeStudioRecentContext)
     {
         DeskBoxDiagnosticSnapshot snapshot = await _app.CreateDiagnosticSnapshotSafeAsync(TimeSpan.FromSeconds(2));
         return await _app.DiagnosticsBundleService.ExportAsync(
             destinationDirectory,
             snapshot,
-            DeskBoxDataPathService.Current.LogFilePath);
+            DeskBoxDataPathService.Current.LogFilePath,
+            includeStudioRecentContext: includeStudioRecentContext);
     }
 
     public async Task<bool> UploadDiagnosticsForFeedbackAsync(long feedbackId, string tempDirectory)
     {
-        string archivePath = await ExportDiagnosticBundleAsync(tempDirectory);
+        string archivePath = await ExportDiagnosticBundleAsync(
+            tempDirectory,
+            includeStudioRecentContext: false);
         try
         {
             DeskBoxFeedbackDiagnosticsStatus status = await FeedbackService.UploadDiagnosticsAsync(

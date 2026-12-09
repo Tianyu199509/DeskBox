@@ -27,6 +27,7 @@ namespace DeskBox.ViewModels;
     nameof(PlayPauseTooltip),
     nameof(PositionText),
     nameof(PreviousTooltip),
+    nameof(SpectrumLiveAudioCapture),
     nameof(SubtitleText),
     nameof(SystemVolumeLabel),
     nameof(SystemVolumeText),

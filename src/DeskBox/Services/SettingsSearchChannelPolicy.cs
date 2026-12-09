@@ -26,6 +26,7 @@ internal static class SettingsSearchChannelPolicy
     {
         SettingsKeyPrefix + "Update.AutoCheck",
         SettingsKeyPrefix + "Update.AutoDownload",
+        SettingsKeyPrefix + "Update.AutoSwitchRoute",
         SettingsKeyPrefix + "Update.ShowUpdateToast",
         SettingsKeyPrefix + "About.StoreSupportTitle"
     };
@@ -40,7 +41,8 @@ internal static class SettingsSearchChannelPolicy
     internal static bool IsHiddenInStore(string headerKey) => DirectOnlyHeaderKeys.Contains(headerKey);
 
     /// <summary>True when the settings-search entry must not surface in Direct builds.</summary>
-    internal static bool IsHiddenInDirect(string headerKey) => StoreOnlyHeaderKeys.Contains(headerKey);
+    internal static bool IsHiddenInDirect(string headerKey) => StoreOnlyHeaderKeys.Contains(headerKey) ||
+        (headerKey == SettingsKeyPrefix + "Update.AutoSwitchRoute" && !UpdateDownloadRoutes.IsChinaRegion());
 
     /// <summary>True when the settings-search entry has no visible UI in the active distribution channel.</summary>
     internal static bool IsHiddenForChannel(string headerKey, bool isStoreBuild) =>

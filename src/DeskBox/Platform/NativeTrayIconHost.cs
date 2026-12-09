@@ -197,6 +197,17 @@ internal sealed class NativeTrayIconHost : IDisposable
         set => _desiredVisible = value;
     }
 
+    /// <summary>
+    /// Optional owner-supplied recovery for the re-registration that follows
+    /// a taskbar restart. Runs on the UI dispatcher, outside the WndProc
+    /// callback frame, and returns true when the icon is registered now.
+    /// When null the host makes a single <see cref="TryCreateIcon"/> attempt,
+    /// which loses the icon for the rest of the session when the freshly
+    /// started taskbar is not ready to accept it yet (the same early-shell
+    /// race the startup retry loop exists for).
+    /// </summary>
+    internal Func<bool>? TaskbarRestartRecovery { get; set; }
+
     public event Action? LeftClickRequested;
 
     public event Action? RightClickRequested;
@@ -253,25 +264,11 @@ internal sealed class NativeTrayIconHost : IDisposable
 
         uint dpi = GetEffectiveDpi(_windowHandle);
         if (string.Equals(_iconPath, iconPath, StringComparison.OrdinalIgnoreCase) &&
-            _loadedIconDpi == dpi &&
-            (_iconHandle != IntPtr.Zero || string.IsNullOrWhiteSpace(iconPath)))
-        {
+            _loadedIconDpi == dpi && _iconHandle != IntPtr.Zero)
             return;
-        }
 
         _iconPath = iconPath;
         ReloadIconHandle(dpi);
-
-        if (_isCreated)
-        {
-            uint flags = NifIcon;
-            if (_notifyIconVersion >= NotifyIconVersion4)
-            {
-                flags |= NifTip | NifShowTip;
-            }
-
-            _ = TryModifyNotifyIcon(flags);
-        }
     }
 
     public void SetToolTipText(string? toolTipText)
@@ -310,9 +307,11 @@ internal sealed class NativeTrayIconHost : IDisposable
             return true;
         }
 
-        if (_iconHandle == IntPtr.Zero && !string.IsNullOrWhiteSpace(_iconPath))
+        uint dpi = GetEffectiveDpi(_windowHandle);
+        if (_iconHandle == IntPtr.Zero || dpi != _loadedIconDpi)
         {
-            ReloadIconHandle(GetEffectiveDpi(_windowHandle));
+            ReloadIconHandle(dpi);
+            if (_iconHandle == IntPtr.Zero) return false;
         }
 
         if (_usesGuidIdentity)
@@ -610,21 +609,16 @@ internal sealed class NativeTrayIconHost : IDisposable
 
     private unsafe bool TryAddNotifyIconCore(bool useGuid)
     {
-        uint flags = NifMessage | NifTip;
-        if (_iconHandle != IntPtr.Zero)
-        {
-            flags |= NifIcon;
-        }
-
+        if (_iconHandle == IntPtr.Zero) return false;
         NOTIFYICONDATAW data = default;
-        PopulateIdentity(ref data, useGuid, flags);
+        PopulateIdentity(ref data, useGuid, NifMessage | NifTip | NifIcon);
         data.uCallbackMessage = TrayCallbackMessage;
         data.hIcon = _iconHandle;
         CopyFixedUtf16(data.szTip, 128, _toolTipText);
         return Shell_NotifyIconW(NimAdd, &data) != 0;
     }
 
-    private unsafe bool TryModifyNotifyIcon(uint extraFlags)
+    private unsafe bool TryModifyNotifyIcon(uint extraFlags, IntPtr replacementIcon = default)
     {
         if (!_isCreated || _windowHandle == IntPtr.Zero)
         {
@@ -634,7 +628,7 @@ internal sealed class NativeTrayIconHost : IDisposable
         NOTIFYICONDATAW data = default;
         PopulateIdentity(ref data, _usesGuidIdentity, extraFlags);
         data.uCallbackMessage = TrayCallbackMessage;
-        data.hIcon = _iconHandle;
+        data.hIcon = replacementIcon != IntPtr.Zero ? replacementIcon : _iconHandle;
         CopyFixedUtf16(data.szTip, 128, _toolTipText);
         return Shell_NotifyIconW(NimModify, &data) != 0;
     }
@@ -670,27 +664,40 @@ internal sealed class NativeTrayIconHost : IDisposable
 
     private void ReloadIconHandle(uint dpi)
     {
+        int cx = GetSmallIconMetric(SmCxSmIcon, dpi);
+        int cy = GetSmallIconMetric(SmCySmIcon, dpi);
+        IntPtr next = string.IsNullOrWhiteSpace(_iconPath) ? IntPtr.Zero :
+            LoadImageW(IntPtr.Zero, _iconPath, ImageIcon, cx, cy, LrLoadFromFile);
+        bool requestedIconLoaded = next != IntPtr.Zero;
+        if (!requestedIconLoaded)
+        {
+            _loadedIconDpi = 0; // Retry the requested style on the next update.
+            if (_iconHandle != IntPtr.Zero) return;
+            // The executable also embeds the brand icon, independently of Assets.
+            next = ExtractEmbeddedBrandIcon(cx);
+            if (next == IntPtr.Zero) return;
+        }
+
+        if (_isCreated && !TryModifyNotifyIcon(NifIcon, next))
+        {
+            _ = DestroyIcon(next);
+            _loadedIconDpi = 0;
+            return;
+        }
+
         IntPtr previous = _iconHandle;
-        _iconHandle = IntPtr.Zero;
-        _loadedIconDpi = dpi;
+        _iconHandle = next;
+        _loadedIconDpi = requestedIconLoaded ? dpi : 0;
+        if (previous != IntPtr.Zero) _ = DestroyIcon(previous);
+    }
 
-        if (!string.IsNullOrWhiteSpace(_iconPath) && File.Exists(_iconPath))
-        {
-            int cx = GetSmallIconMetric(SmCxSmIcon, dpi);
-            int cy = GetSmallIconMetric(SmCySmIcon, dpi);
-            _iconHandle = LoadImageW(
-                IntPtr.Zero,
-                _iconPath,
-                ImageIcon,
-                cx,
-                cy,
-                LrLoadFromFile);
-        }
-
-        if (previous != IntPtr.Zero)
-        {
-            _ = DestroyIcon(previous);
-        }
+    private static unsafe IntPtr ExtractEmbeddedBrandIcon(int size)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "DeskBox.exe");
+        int result = ShellIconNativeMethods.SHDefExtractIcon(path, 0, 0, out IntPtr icon, null, (uint)size);
+        if (result == 0) return icon;
+        if (icon != IntPtr.Zero) _ = DestroyIcon(icon);
+        return IntPtr.Zero;
     }
 
     private IntPtr GetOrCreateGlyphBitmap(char glyph, uint dpi, bool isDarkTheme, bool isEnabled)
@@ -964,41 +971,48 @@ internal sealed class NativeTrayIconHost : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static IntPtr TrayWindowProc(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam)
     {
-        if (s_hostsByWindow.TryGetValue(hWnd, out NativeTrayIconHost? host))
+        try
         {
-            try
+            if (s_hostsByWindow.TryGetValue(hWnd, out NativeTrayIconHost? host))
             {
-                if (msg == TrayCallbackMessage)
+                try
                 {
-                    host.OnTrayCallbackMessage(lParam);
-                    return IntPtr.Zero;
-                }
+                    if (msg == TrayCallbackMessage)
+                    {
+                        host.OnTrayCallbackMessage(lParam);
+                        return IntPtr.Zero;
+                    }
 
-                if (s_taskbarCreatedMessage != 0 && msg == s_taskbarCreatedMessage)
-                {
-                    host.OnTaskbarCreated();
-                    return IntPtr.Zero;
-                }
+                    if (s_taskbarCreatedMessage != 0 && msg == s_taskbarCreatedMessage)
+                    {
+                        host.OnTaskbarCreated();
+                        return IntPtr.Zero;
+                    }
 
-                if (msg == WmDpiChanged)
-                {
-                    uint newDpi = (uint)((ulong)wParam & 0xFFFF);
-                    host.OnDpiChanged(newDpi);
-                    return IntPtr.Zero;
-                }
+                    if (msg == WmDpiChanged)
+                    {
+                        uint newDpi = (uint)((ulong)wParam & 0xFFFF);
+                        host.OnDpiChanged(newDpi);
+                        return IntPtr.Zero;
+                    }
 
-                if (msg == WmDestroy)
+                    if (msg == WmDestroy)
+                    {
+                        s_hostsByWindow.TryRemove(hWnd, out _);
+                    }
+                }
+                catch (Exception ex)
                 {
-                    s_hostsByWindow.TryRemove(hWnd, out _);
+                    try { global::DeskBox.App.Log($"[Tray] NativeTrayIconHost WndProc error: {ex.Message}"); } catch { }
                 }
             }
-            catch (Exception ex)
-            {
-                global::DeskBox.App.Log($"[Tray] NativeTrayIconHost WndProc error: {ex.Message}");
-            }
+
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
-
-        return DefWindowProcW(hWnd, msg, wParam, lParam);
+        catch
+        {
+            return IntPtr.Zero;
+        }
     }
 
     private void OnTrayCallbackMessage(IntPtr lParam)
@@ -1058,12 +1072,27 @@ internal sealed class NativeTrayIconHost : IDisposable
 
         UiDispatch.PostAfterCallback(() =>
         {
-            if (!_disposed && _desiredVisible && !_isCreated)
+            if (_disposed || !_desiredVisible || _isCreated)
             {
-                if (TryCreateIcon())
-                {
-                    global::DeskBox.App.Log("[Tray] Re-registered native tray icon after taskbar restart");
-                }
+                return;
+            }
+
+            bool created;
+            try
+            {
+                created = TaskbarRestartRecovery is { } recover ? recover() : TryCreateIcon();
+            }
+            catch (Exception ex)
+            {
+                global::DeskBox.App.Log(
+                    "[Tray] Tray icon re-registration after taskbar restart threw: " +
+                    $"{ex.Message}");
+                created = false;
+            }
+
+            if (created)
+            {
+                global::DeskBox.App.Log("[Tray] Re-registered native tray icon after taskbar restart");
             }
         });
     }
@@ -1077,16 +1106,12 @@ internal sealed class NativeTrayIconHost : IDisposable
 
         UiDispatch.PostAfterCallback(() =>
         {
-            if (_disposed || string.IsNullOrWhiteSpace(_iconPath))
+            if (_disposed)
             {
                 return;
             }
 
             ReloadIconHandle(newDpi);
-            if (_isCreated)
-            {
-                _ = TryModifyNotifyIcon(NifIcon | NifShowTip);
-            }
         });
     }
 

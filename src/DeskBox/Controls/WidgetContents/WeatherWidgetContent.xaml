@@ -63,34 +63,35 @@
                         Color="{x:Bind ViewModel.RichBackdropBottomColor, Mode=OneWay}" />
                 </LinearGradientBrush>
             </Border.Background>
-            <Grid>
-                <Ellipse
-                    Width="220"
-                    Height="220"
-                    Margin="0,-105,-75,0"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Top"
-                    Opacity="0.12">
-                    <Ellipse.Fill>
-                        <RadialGradientBrush>
-                            <GradientStop Offset="0" Color="#48FFFFFF" />
-                            <GradientStop Offset="1" Color="Transparent" />
-                        </RadialGradientBrush>
-                    </Ellipse.Fill>
-                </Ellipse>
-                <Border
-                    x:Name="RichGlossOverlay"
-                    Height="58"
-                    VerticalAlignment="Top"
-                    CornerRadius="8,8,0,0">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                            <GradientStop Offset="0" Color="#18FFFFFF" />
-                            <GradientStop Offset="1" Color="Transparent" />
-                        </LinearGradientBrush>
-                    </Border.Background>
-                </Border>
-            </Grid>
+        </Border>
+        <Border
+            x:Name="RichAtmosphereGlow"
+            IsHitTestVisible="False"
+            Opacity="0.12"
+            Visibility="{x:Bind ViewModel.RichSkinVisibility, Mode=OneWay}">
+            <Border.Background>
+                <RadialGradientBrush
+                    Center="0.92,0.0"
+                    GradientOrigin="0.92,0.0"
+                    RadiusX="0.58"
+                    RadiusY="0.45">
+                    <GradientStop Offset="0" Color="#48FFFFFF" />
+                    <GradientStop Offset="1" Color="Transparent" />
+                </RadialGradientBrush>
+            </Border.Background>
+        </Border>
+        <Border
+            x:Name="RichGlossOverlay"
+            Height="58"
+            VerticalAlignment="Top"
+            IsHitTestVisible="False"
+            Visibility="{x:Bind ViewModel.RichSkinVisibility, Mode=OneWay}">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Offset="0" Color="#18FFFFFF" />
+                    <GradientStop Offset="1" Color="Transparent" />
+                </LinearGradientBrush>
+            </Border.Background>
         </Border>
 
         <!-- Mini: one open hero, with no nested cards or metric pills. -->
@@ -699,6 +700,7 @@
 
             <Grid
                 x:Name="ExpandedHourlyForecastSection"
+                x:Load="{x:Bind IsExpandedHourlyForecastLoaded}"
                 Grid.Row="5"
                 Visibility="{x:Bind ViewModel.ForecastVisibility, Mode=OneWay}">
                 <Border
@@ -798,6 +800,7 @@
 
             <Border
                 x:Name="ExpandedWeekForecastSection"
+                x:Load="{x:Bind IsExpandedWeekForecastLoaded}"
                 Grid.Row="5"
                 Padding="0,2,0,0"
                 BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
@@ -917,9 +920,11 @@
 
         <Grid
             x:Name="LoadingOverlay"
-            Background="{ThemeResource LayerFillColorDefaultBrush}"
             IsHitTestVisible="False"
             Visibility="{x:Bind ViewModel.LoadingVisibility, Mode=OneWay}">
+            <Border
+                x:Name="LoadingOverlayBackdrop"
+                Background="{ThemeResource LayerFillColorDefaultBrush}" />
             <StackPanel
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
@@ -943,6 +948,7 @@
              header stays operable; only the retry button is interactive. -->
         <Grid x:Name="ErrorOverlay" Visibility="{x:Bind ViewModel.ErrorVisibility, Mode=OneWay}">
             <Border
+                x:Name="ErrorOverlayBackdrop"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 IsHitTestVisible="False" />
             <StackPanel

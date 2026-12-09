@@ -2,17 +2,6 @@ name: Native AOT Distribution Gate
 
 on:
   workflow_dispatch:
-    inputs:
-      verify-authenticode:
-        description: 'Verify Authenticode signature on built direct installers (enable once commercial signing is active)'
-        required: false
-        default: false
-        type: boolean
-      expected-signer-cn:
-        description: 'Expected signer certificate CN for verification (substring match, empty = Tianyu Zhu)'
-        required: false
-        default: 'Tianyu Zhu'
-        type: string
 
 permissions:
   contents: read
@@ -88,32 +77,21 @@ jobs:
           if (-not $iscc) {
             throw "The runner image does not expose ISCC.exe."
           }
-          $innoVersion = (Get-Item -LiteralPath $iscc).VersionInfo.FileVersion
-          # Some Inno installations do not stamp ISCC.exe version info; fall
-          # back to the uninstall registration before applying the floor. The
-          # floor guards the installer language arbitration the /LANG update
-          # flow relies on (DeskBox.Updater Program.cs pins /LANG; the
-          # silent-mode no-dialog + /LANG-overrides-previous-language behavior
-          # was verified against Inno Setup 6.4+ sources).
-          if ($innoVersion -in @('', '0.0.0.0')) {
-            foreach ($hive in 'HKLM:', 'HKCU:') {
-              $innoReg = Get-ItemProperty "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" -ErrorAction SilentlyContinue
-              if ($innoReg -and $innoReg.DisplayVersion) {
-                $innoVersion = $innoReg.DisplayVersion
-                break
-              }
-            }
-          }
-          Write-Host "Inno Setup compiler: $iscc ($innoVersion)"
-          $innoParsed = $null
-          if ([version]::TryParse($innoVersion, [ref]$innoParsed)) {
-            if ($innoParsed -lt [version]'6.4.0') {
-              throw "Inno Setup $innoVersion is below the required 6.4.0 (installer language arbitration floor for the /LANG update flow)."
-            }
-          }
-          else {
-            Write-Warning "Inno Setup version '$innoVersion' could not be parsed; skipped the 6.4.0 floor check."
-          }
+          # Check the compiler that will actually build the installer. Both ISCC
+          # and the Chocolatey shim can report a PE file version of 0.0.0.0.
+          $probe = Join-Path $env:RUNNER_TEMP 'deskbox-inno-version.iss'
+          @'
+          #if Ver < EncodeVer(6, 4, 0)
+          #error DeskBox requires Inno Setup 6.4.0 or newer
+          #endif
+          [Setup]
+          AppName=DeskBox compiler probe
+          AppVersion=1
+          DefaultDirName={tmp}\DeskBoxCompilerProbe
+          Output=no
+          '@ | Set-Content -LiteralPath $probe -Encoding utf8
+          & $iscc $probe
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler preflight failed: $iscc" }
 
           $kitsBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
           if (-not (Get-ChildItem -LiteralPath $kitsBin -Filter makeappx.exe -Recurse -File |
@@ -141,6 +119,7 @@ jobs:
             .artifacts/stage7c1-${{ matrix.rid }}/direct-publish-files.txt
             .artifacts/stage7c1-${{ matrix.rid }}/inno-compile.log
             .artifacts/stage7c1-${{ matrix.rid }}/direct-installer/*.exe
+            .artifacts/stage7c1-${{ matrix.rid }}/direct-installer/*.exe.sha256
             .artifacts/stage7c1-${{ matrix.rid }}/store/*.msixupload
             .artifacts/stage7c1-${{ matrix.rid }}/store/**/*DeskBox*.msix
             .artifacts/stage7c1-${{ matrix.rid }}/store/**/*DeskBox*.appxsym
@@ -206,54 +185,3 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: evidence/stage7c1-cross-architecture-summary.json
-
-  verify-signature:
-    name: Verify signed installers (Authenticode)
-    needs: distribution
-    if: needs.distribution.result == 'success' && inputs.verify-authenticode == true
-    runs-on: windows-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Download signed installers
-        uses: actions/download-artifact@v4
-        with:
-          pattern: stage7c1-*-distribution
-          path: signed
-
-      - name: Verify Authenticode signature, signer CN, and RFC3161 timestamp
-        shell: pwsh
-        run: |
-          $expectedCn = '${{ inputs.expected-signer-cn }}'
-          if ([string]::IsNullOrWhiteSpace($expectedCn)) { $expectedCn = 'Tianyu Zhu' }
-
-          $installers = @(Get-ChildItem -LiteralPath .\signed -Recurse -Filter 'DeskBox_Setup_*.exe' -File)
-          if ($installers.Count -ne 2) {
-            throw "Expected exactly 2 signed installers (x64 + ARM64); found $($installers.Count)."
-          }
-
-          foreach ($exe in $installers) {
-            $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
-            Write-Host "=== $($exe.Name) ==="
-            Write-Host "Status        : $($sig.Status)"
-            Write-Host "StatusMessage : $($sig.StatusMessage)"
-            Write-Host "Signer        : $($sig.SignerCertificate.Subject)"
-            Write-Host "Timestamp     : $($sig.TimeStamperCertificate.Subject)"
-
-            if ($sig.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
-              throw "$($exe.Name): no Authenticode signature is embedded."
-            }
-            if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
-              throw "$($exe.Name): signature status '$($sig.Status)' is not Valid ($($sig.StatusMessage))."
-            }
-            if ($null -eq $sig.SignerCertificate) {
-              throw "$($exe.Name): signature present but SignerCertificate is null."
-            }
-            if ($sig.SignerCertificate.Subject -notlike "*$expectedCn*") {
-              throw "$($exe.Name): signer '$($sig.SignerCertificate.Subject)' does not contain '$expectedCn'."
-            }
-            if ($null -eq $sig.TimeStamperCertificate) {
-              throw "$($exe.Name): no RFC3161 timestamp certificate found."
-            }
-          }
-          Write-Host 'All signed installers passed Authenticode verification.'

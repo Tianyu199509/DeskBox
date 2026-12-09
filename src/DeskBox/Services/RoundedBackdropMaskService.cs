@@ -16,6 +16,7 @@ internal static unsafe class RoundedBackdropMaskService
 {
     private const int D3dDriverTypeHardware = 1;
     private const int D3dDriverTypeWarp = 5;
+    private const uint D3d11CreateDevicePreventInternalThreadingOptimizations = 0x8;
     private const uint D3d11CreateDeviceBgraSupport = 0x20;
     private const uint D3d11SdkVersion = 7;
     private const int SupersampleGrid = 16;
@@ -33,11 +34,14 @@ internal static unsafe class RoundedBackdropMaskService
     {
         private CompositorMaskCache? _owner;
         private MaskEntry? _entry;
+        private readonly Action? _onInvalidated;
 
-        internal MaskLease(CompositorMaskCache owner, MaskEntry entry)
+        internal MaskLease(CompositorMaskCache owner, MaskEntry entry, Action? onInvalidated)
         {
             _owner = owner;
             _entry = entry;
+            _onInvalidated = onInvalidated;
+            entry.Invalidated += onInvalidated;
             entry.RefCount++;
         }
 
@@ -56,6 +60,7 @@ internal static unsafe class RoundedBackdropMaskService
             _entry = null;
             if (owner is not null && entry is not null)
             {
+                entry.Invalidated -= _onInvalidated;
                 owner.ReleaseEntry(entry);
             }
         }
@@ -73,9 +78,13 @@ internal static unsafe class RoundedBackdropMaskService
         public Windows.UI.Composition.CompositionNineGridBrush NineGridBrush { get; } = nineGridBrush;
         public int RefCount { get; set; }
         public long LastUsedSequence { get; set; }
+        public event Action? Invalidated;
 
         public void DisposeResources()
         {
+            // Active targets must stop sampling this surface before device teardown.
+            Invalidated?.Invoke();
+            Invalidated = null;
             try { NineGridBrush.Source = null; } catch { }
             try { NineGridBrush.Dispose(); } catch { }
             try { SurfaceBrush.Surface = null; } catch { }
@@ -262,7 +271,8 @@ internal static unsafe class RoundedBackdropMaskService
         Windows.UI.Composition.Compositor compositor,
         double radiusDip,
         double rasterizationScale,
-        MaskLease? existingLease = null)
+        MaskLease? existingLease = null,
+        Action? onInvalidated = null)
     {
         if (!double.IsFinite(radiusDip) || radiusDip <= 0.01)
         {
@@ -298,7 +308,7 @@ internal static unsafe class RoundedBackdropMaskService
 
                 if (cache.TryGetReusableEntry(desiredKey, out MaskEntry? cached) && cached is not null)
                 {
-                    return new MaskLease(cache, cached);
+                    return new MaskLease(cache, cached, onInvalidated);
                 }
 
                 double quantizedRadiusPx = desiredKey.HalfRadiusPx * 0.5;
@@ -337,7 +347,7 @@ internal static unsafe class RoundedBackdropMaskService
 
                 var created = new MaskEntry(desiredKey, surface, surfaceBrush, nineGridBrush);
                 cache.StoreEntry(created);
-                return new MaskLease(cache, created);
+                return new MaskLease(cache, created, onInvalidated);
             }
             catch (COMException ex) when (attempt == 0 &&
                 (ex.HResult == DxgiErrorDeviceRemoved || ex.HResult == DxgiErrorDeviceReset))
@@ -487,9 +497,15 @@ internal static unsafe class RoundedBackdropMaskService
         }
 
         ReleaseD3dDeviceOnly();
+        // Prefer the inbox WARP adapter for these tiny (~36x36 = 5 KB) static
+        // CPU-rasterized 9-grid masks: UploadRoundedMaskPixels performs a single
+        // UpdateSubresource memcpy with zero shader execution, and using WARP
+        // avoids instantiating a second hardware GPU device context in DeskBox.exe
+        // (~13 driver worker threads + ~13 MB private driver arenas on discrete GPUs)
+        // while preserving full ID3D10Multithread support for DirectComposition.
         int hr = D3D11CreateDevice(
             IntPtr.Zero,
-            D3dDriverTypeHardware,
+            D3dDriverTypeWarp,
             IntPtr.Zero,
             D3d11CreateDeviceBgraSupport,
             IntPtr.Zero,
@@ -502,7 +518,22 @@ internal static unsafe class RoundedBackdropMaskService
         {
             hr = D3D11CreateDevice(
                 IntPtr.Zero,
-                D3dDriverTypeWarp,
+                D3dDriverTypeHardware,
+                IntPtr.Zero,
+                D3d11CreateDeviceBgraSupport | D3d11CreateDevicePreventInternalThreadingOptimizations,
+                IntPtr.Zero,
+                0,
+                D3d11SdkVersion,
+                out t_d3dDevice,
+                out _,
+                out t_d3dContext);
+        }
+
+        if (hr < 0)
+        {
+            hr = D3D11CreateDevice(
+                IntPtr.Zero,
+                D3dDriverTypeHardware,
                 IntPtr.Zero,
                 D3d11CreateDeviceBgraSupport,
                 IntPtr.Zero,
@@ -691,7 +722,7 @@ internal static unsafe class RoundedBackdropMaskService
         }
     }
 
-    private static void ResetThreadD3dState()
+    internal static void ResetThreadD3dState()
     {
         if (t_caches is { } caches)
         {
@@ -734,8 +765,11 @@ internal sealed partial class MaskedBackdropTargetProxy :
     IDisposable
 {
     private readonly ICompositionSupportsSystemBackdrop _realTarget;
+    private readonly Action? _requestBrushRefresh;
+    private readonly Action _onMaskInvalidated;
     private Windows.UI.Composition.CompositionBrush? _sourceBrush;
     private Windows.UI.Composition.CompositionBrush? _appliedTargetBrush;
+    private bool _retryBrush;
     private Windows.UI.Composition.CompositionMaskBrush? _maskBrush;
     private Windows.UI.Composition.Compositor? _maskCompositor;
     private RoundedBackdropMaskService.MaskLease? _maskLease;
@@ -746,9 +780,12 @@ internal sealed partial class MaskedBackdropTargetProxy :
     internal MaskedBackdropTargetProxy(
         ICompositionSupportsSystemBackdrop realTarget,
         double cornerRadiusDip,
-        double rasterizationScale)
+        double rasterizationScale,
+        Action? requestBrushRefresh = null)
     {
         _realTarget = realTarget;
+        _requestBrushRefresh = requestBrushRefresh;
+        _onMaskInvalidated = OnMaskInvalidated;
         _cornerRadiusDip = Math.Max(0.0, cornerRadiusDip);
         _rasterizationScale = rasterizationScale > 0.0 ? rasterizationScale : 1.0;
     }
@@ -780,6 +817,7 @@ internal sealed partial class MaskedBackdropTargetProxy :
         if (Math.Abs(_cornerRadiusDip - clampedRadius) < 0.01 &&
             Math.Abs(_rasterizationScale - clampedScale) < 0.001)
         {
+            RetryPendingBrush();
             return;
         }
 
@@ -791,6 +829,26 @@ internal sealed partial class MaskedBackdropTargetProxy :
         }
     }
 
+    internal void RetryPendingBrush()
+    {
+        if (_retryBrush && !_disposed && _sourceBrush is not null)
+        {
+            SyncTargetBrush();
+        }
+    }
+
+    private void OnMaskInvalidated()
+    {
+        // A sibling can detect device loss first. Keep this target displaying
+        // its controller's brush until a new mask can be acquired after reset.
+        bool applied = TryApplyBrushToRealTarget(_sourceBrush);
+        _retryBrush = _sourceBrush is not null;
+        if (applied && _retryBrush)
+        {
+            _requestBrushRefresh?.Invoke();
+        }
+    }
+
     internal void ReleaseSuspendedResources()
     {
         if (_disposed)
@@ -799,7 +857,7 @@ internal sealed partial class MaskedBackdropTargetProxy :
         }
 
         _sourceBrush = null;
-        ApplyBrushToRealTarget(null);
+        TryApplyBrushToRealTarget(null);
         ReleaseMaskResources();
     }
 
@@ -812,7 +870,7 @@ internal sealed partial class MaskedBackdropTargetProxy :
 
         _disposed = true;
         _sourceBrush = null;
-        ApplyBrushToRealTarget(null);
+        TryApplyBrushToRealTarget(null);
         ReleaseMaskResources();
     }
 
@@ -826,14 +884,14 @@ internal sealed partial class MaskedBackdropTargetProxy :
                 // Release _maskBrush and _maskLease immediately while the controller's
                 // Compositor is still open (RemoveSystemBackdropTarget clears SystemBackdrop
                 // before closing its internal Compositor when the last target detaches).
-                ApplyBrushToRealTarget(null);
+                TryApplyBrushToRealTarget(null);
                 ReleaseMaskResources();
                 return;
             }
 
             if (_cornerRadiusDip <= 0.01)
             {
-                ApplyBrushToRealTarget(activeBrush);
+                TryApplyBrushToRealTarget(activeBrush);
                 ReleaseMaskResources();
                 return;
             }
@@ -843,7 +901,7 @@ internal sealed partial class MaskedBackdropTargetProxy :
             {
                 if (_maskBrush is not null && ReferenceEquals(_appliedTargetBrush, _maskBrush))
                 {
-                    ApplyBrushToRealTarget(activeBrush);
+                    TryApplyBrushToRealTarget(activeBrush);
                 }
 
                 ReleaseMaskResources();
@@ -854,41 +912,56 @@ internal sealed partial class MaskedBackdropTargetProxy :
                 compositor,
                 _cornerRadiusDip,
                 _rasterizationScale,
-                _maskLease);
+                _maskLease,
+                _onMaskInvalidated);
             if (_maskLease is null)
             {
-                ApplyBrushToRealTarget(activeBrush);
+                TryApplyBrushToRealTarget(activeBrush);
                 return;
             }
 
             _maskBrush ??= compositor.CreateMaskBrush();
             _maskBrush.Source = activeBrush;
             _maskBrush.Mask = _maskLease.NineGridBrush;
-            ApplyBrushToRealTarget(_maskBrush);
+            if (!TryApplyBrushToRealTarget(_maskBrush))
+            {
+                TryApplyBrushToRealTarget(activeBrush);
+                _retryBrush = true;
+            }
         }
         catch (Exception ex)
         {
             App.LogVerbose($"[MaskedBackdropProxy] Falling back to raw backdrop brush: {ex.Message}");
             ReleaseMaskResources();
-            ApplyBrushToRealTarget(_sourceBrush);
+            TryApplyBrushToRealTarget(_sourceBrush);
         }
     }
 
-    private void ApplyBrushToRealTarget(Windows.UI.Composition.CompositionBrush? brush)
+    private bool TryApplyBrushToRealTarget(Windows.UI.Composition.CompositionBrush? brush)
     {
-        if (ReferenceEquals(_appliedTargetBrush, brush))
+        if (!_retryBrush && ReferenceEquals(_appliedTargetBrush, brush))
         {
-            return;
+            return true;
         }
 
         try
         {
             _realTarget.SystemBackdrop = brush;
             _appliedTargetBrush = brush;
+            _retryBrush = false;
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            bool firstFailure = !_retryBrush && brush is not null;
             _appliedTargetBrush = null;
+            _retryBrush = true;
+            if (firstFailure)
+            {
+                App.Log($"[MaskedBackdropProxy] Target rejected backdrop HR=0x{ex.HResult:X8}");
+                _requestBrushRefresh?.Invoke();
+            }
+            return false;
         }
     }
 

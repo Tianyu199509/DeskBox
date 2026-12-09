@@ -1169,6 +1169,8 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
     private string _searchText = string.Empty;
     private string? _pendingDebouncedSearchText;
     private CancellationTokenSource? _searchDebounceCts;
+    private CancellationTokenSource? _progressiveOcrSearchCts;
+    private string? _activeProgressiveOcrQuery;
     private const int SearchInputDebounceMs = 35;
     private bool _isSearchOpen;
     private bool _isInitialized;
@@ -1510,8 +1512,13 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
     public string PauseToggleTooltip => IsPaused
         ? _localizationService.T("Clipboard.Action.ResumeCapture")
         : _localizationService.T("Clipboard.Action.PauseCapture");
-    public string PausedBannerText => _localizationService.T("Clipboard.Banner.Paused");
-    public string ResumeActionText => _localizationService.T("Clipboard.Action.Resume");
+    // A user who never recorded (new profile, quick-paste hotkey only) is
+    // asked to turn recording on; a user who paused an existing history resumes it.
+    private bool HasRecordedHistory => _service is { Items.Count: > 0 };
+    public string PausedBannerText => _localizationService.T(
+        HasRecordedHistory ? "Clipboard.Banner.Paused" : "Clipboard.Banner.RecordingOff");
+    public string ResumeActionText => _localizationService.T(
+        HasRecordedHistory ? "Clipboard.Action.Resume" : "Clipboard.Action.TurnOnRecording");
 
     public bool IsMultiSelectMode => _isMultiSelectMode;
     public Visibility MultiSelectBarVisibility => _isMultiSelectMode ? Visibility.Visible : Visibility.Collapsed;
@@ -1644,6 +1651,9 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             : ClipboardSettingsSlice.ViewModeCompact);
     }
 
+    // The pause button is the same persisted switch as Settings → 剪贴板 →
+    // 记录剪贴板历史 and the quick-paste popup's banner: an explicit choice,
+    // so closing the Clipboard widget later leaves recording as the user set it.
     public void TogglePause()
     {
         if (_service is null)
@@ -1651,12 +1661,17 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             return;
         }
 
-        _service.SetPaused(!_service.IsPaused);
+        // Paused → turn recording back on; recording → turn it off.
+        ClipboardRecordingPolicy.SetRecordingByUser(_settingsService.Settings.Clipboard, IsPaused);
+        _settingsService.SaveDebounced();
+        NotifyPauseStateChanged();
     }
 
     public void ResumeMonitoring()
     {
-        _service?.SetPaused(false);
+        ClipboardRecordingPolicy.SetRecordingByUser(_settingsService.Settings.Clipboard, true);
+        _settingsService.SaveDebounced();
+        NotifyPauseStateChanged();
     }
 
     public async Task<bool> CopyItemAsync(ClipboardItemViewModel item, bool forcePlainText = false)
@@ -1677,6 +1692,18 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         }
 
         return await _service.PasteItemToExternalWindowAsync(item.Id, forcePlainText).ConfigureAwait(true);
+    }
+
+    internal async Task<(bool Copied, DeskBox.Platform.ClipboardPasteOutcome Outcome)> PasteItemWithOutcomeAsync(
+        ClipboardItemViewModel item,
+        bool forcePlainText = false)
+    {
+        if (_service is null)
+        {
+            return (false, DeskBox.Platform.ClipboardPasteOutcome.CopiedFallback);
+        }
+
+        return await _service.PasteItemToExternalWindowWithOutcomeAsync(item.Id, forcePlainText).ConfigureAwait(true);
     }
 
     public async Task TogglePinAsync(ClipboardItemViewModel item)
@@ -2054,6 +2081,14 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             : Task.FromResult((false, false));
     }
 
+    internal Task<(bool Copied, DeskBox.Platform.ClipboardPasteOutcome Outcome)> PasteNextQueueItemWithOutcomeAsync(
+        bool forcePlainText = false)
+    {
+        return _service is not null
+            ? _service.PasteNextFromQueueWithOutcomeAsync(forcePlainText)
+            : Task.FromResult((false, DeskBox.Platform.ClipboardPasteOutcome.CopiedFallback));
+    }
+
     public Task<bool> SkipQueueHeadAsync()
     {
         return _service is not null
@@ -2101,6 +2136,8 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         _isViewAttached = isAttached;
         if (!isAttached)
         {
+            CancelSearchDebounce();
+            CancelProgressiveOcrSearch();
             _isDirty = true;
             ReleaseCachedThumbnails();
             VisibleItems.Clear();
@@ -2314,6 +2351,9 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         string secretMode = slice.ClipboardSensitiveProtectionMode;
         bool showSourceApp = slice.ClipboardShowSourceApp;
         string query = _searchText.Trim();
+        ClipboardFilterKind effectiveFilter = _isSearchOpen && !string.IsNullOrWhiteSpace(query)
+            ? ClipboardFilterKind.All
+            : _activeFilter;
 
         var filtered = new List<ClipboardItemViewModel>(source.Count);
         List<ClipboardItemViewModel>? fileItemsToVerify = null;
@@ -2323,7 +2363,7 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         foreach (ClipboardHistoryItem item in source)
         {
             aliveIds.Add(item.Id);
-            if (!MatchesFilter(item, _activeFilter) || !MatchesQuery(item, query))
+            if (!MatchesFilter(item, effectiveFilter) || !MatchesQuery(item, query))
             {
                 continue;
             }
@@ -2420,6 +2460,117 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         {
             _ = RefreshFileExistenceAsync(fileItemsToVerify);
         }
+
+        UpdateProgressiveOcrSearch(query, source);
+    }
+
+    private volatile bool _isProgressiveOcrScanning;
+
+    private static int CountPendingOcrImages(IReadOnlyList<ClipboardHistoryItem> items)
+    {
+        int count = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (ClipboardHistoryService.IsEligibleForProgressiveSearchOcr(items[i]))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private void UpdateProgressiveOcrSearch(
+        string query,
+        IReadOnlyList<ClipboardHistoryItem> source)
+    {
+        ClipboardFilterKind effectiveFilter = _isSearchOpen && !string.IsNullOrWhiteSpace(query)
+            ? ClipboardFilterKind.All
+            : _activeFilter;
+        bool filterIncludesImages = effectiveFilter is
+            ClipboardFilterKind.All or
+            ClipboardFilterKind.Images or
+            ClipboardFilterKind.Pinned;
+        if (_isDisposed ||
+            _service is null ||
+            string.IsNullOrWhiteSpace(query) ||
+            !filterIncludesImages ||
+            !ClipboardOcrService.IsSupported)
+        {
+            CancelProgressiveOcrSearch();
+            return;
+        }
+
+        if (CountPendingOcrImages(source) == 0)
+        {
+            CancelProgressiveOcrSearch();
+            return;
+        }
+
+        if (_isProgressiveOcrScanning &&
+            _progressiveOcrSearchCts is { IsCancellationRequested: false } &&
+            string.Equals(_activeProgressiveOcrQuery, query, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        CancelProgressiveOcrSearch();
+        _activeProgressiveOcrQuery = query;
+        var cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
+        _progressiveOcrSearchCts = cts;
+        _isProgressiveOcrScanning = true;
+        ClipboardHistoryService service = _service;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(300, token).ConfigureAwait(false);
+                while (!_isDisposed && _isViewAttached && !token.IsCancellationRequested)
+                {
+                    int beforePending = CountPendingOcrImages(service.Items);
+                    if (beforePending == 0)
+                    {
+                        break;
+                    }
+
+                    _ = await service.ScanPendingImagesForSearchAsync(maxImages: 14, token).ConfigureAwait(false);
+                    int afterPending = CountPendingOcrImages(service.Items);
+                    if (afterPending == 0 || afterPending >= beforePending)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                if (Interlocked.CompareExchange(ref _progressiveOcrSearchCts, null, cts) == cts)
+                {
+                    _isProgressiveOcrScanning = false;
+                }
+
+                cts.Dispose();
+            }
+        });
+    }
+
+    private void CancelProgressiveOcrSearch()
+    {
+        _activeProgressiveOcrQuery = null;
+        _isProgressiveOcrScanning = false;
+        if (Interlocked.Exchange(ref _progressiveOcrSearchCts, null) is { } cts)
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
     }
 
     private static bool MatchesFilter(ClipboardHistoryItem item, ClipboardFilterKind filter)
@@ -2442,51 +2593,52 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             return true;
         }
 
+        string foldedQuery = SettingsSearchMatcher.FoldTurkishI(query);
         if (!string.IsNullOrEmpty(item.Note) &&
-            item.Note.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.Note).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.UrlTitle) &&
-            item.UrlTitle.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.UrlTitle).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.CodeLanguage) &&
-            item.CodeLanguage.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.CodeLanguage).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.SummaryText) &&
-            item.SummaryText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.SummaryText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.PlainText) &&
-            item.PlainText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.PlainText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.OcrText) &&
-            item.OcrText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            SettingsSearchMatcher.FoldTurkishI(item.OcrText).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (!string.IsNullOrEmpty(item.SourceAppName) &&
-            (item.SourceAppName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-             ClipboardClassifier.NormalizeFriendlyAppDisplayName(item.SourceAppName).Contains(query, StringComparison.OrdinalIgnoreCase)))
+            (SettingsSearchMatcher.FoldTurkishI(item.SourceAppName).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase) ||
+             SettingsSearchMatcher.FoldTurkishI(ClipboardClassifier.NormalizeFriendlyAppDisplayName(item.SourceAppName)).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         if (item.FilePaths.Count > 0 &&
-            item.FilePaths.Any(path => path.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            item.FilePaths.Any(path => SettingsSearchMatcher.FoldTurkishI(path).Contains(foldedQuery, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
@@ -2643,10 +2795,17 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
 
     private void Service_ItemsChanged(object? sender, EventArgs e)
     {
-        DispatchToUi(RebuildVisibleItems);
+        DispatchToUi(() =>
+        {
+            RebuildVisibleItems();
+            OnPropertyChanged(nameof(PausedBannerText));
+            OnPropertyChanged(nameof(ResumeActionText));
+        });
     }
 
-    private void Service_MonitoringStateChanged(object? sender, EventArgs e)
+    private void Service_MonitoringStateChanged(object? sender, EventArgs e) => NotifyPauseStateChanged();
+
+    private void NotifyPauseStateChanged()
     {
         DispatchToUi(() =>
         {
@@ -2655,6 +2814,8 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             OnPropertyChanged(nameof(StatusBannersVisibility));
             OnPropertyChanged(nameof(PauseToggleGlyph));
             OnPropertyChanged(nameof(PauseToggleTooltip));
+            OnPropertyChanged(nameof(PausedBannerText));
+            OnPropertyChanged(nameof(ResumeActionText));
             _capsuleRevision++;
             OnPropertyChanged(nameof(CapsuleRevision));
             SummaryChanged?.Invoke(this, EventArgs.Empty);
@@ -2791,6 +2952,7 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
 
         _isDisposed = true;
         CancelSearchDebounce();
+        CancelProgressiveOcrSearch();
         if (_service is not null)
         {
             _service.ItemsChanged -= Service_ItemsChanged;

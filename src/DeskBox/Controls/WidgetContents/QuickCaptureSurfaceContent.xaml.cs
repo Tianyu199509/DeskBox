@@ -99,6 +99,8 @@ public sealed partial class QuickCaptureSurfaceContent :
     private IReadOnlyList<QuickCaptureDeletedItemSnapshot> _pendingCleanupSnapshots = [];
     private KeyEventHandler? _surfaceKeyDownHandler;
     private PointerEventHandler? _surfacePointerPressedHandler;
+    private ElevatedListPointerReorderController<QuickCaptureItemViewModel>? _elevatedReorderController;
+    private Border? _activeReorderDropBorder;
 
     public QuickCaptureSurfaceContent(
         QuickCaptureWidgetViewModel viewModel,
@@ -133,6 +135,17 @@ public sealed partial class QuickCaptureSurfaceContent :
         if (DragDropPermissionService.IsCurrentProcessElevatedCached())
         {
             ItemsList.CanDragItems = false;
+            _elevatedReorderController = new ElevatedListPointerReorderController<QuickCaptureItemViewModel>(
+                ItemsList,
+                dispatcherQueue,
+                "QuickCaptureSurfaceItemRoot",
+                CanStartElevatedQuickCaptureReorder,
+                IsInteractiveQuickCaptureSource,
+                static item => item.Id,
+                static (_, _) => true,
+                ApplyQuickCaptureReorderDropState,
+                ClearQuickCaptureReorderDropState,
+                CommitElevatedQuickCaptureReorderAsync);
         }
         ViewModel.PropertyChanged += ViewModel_PropertyChanged;
         if (config.Metadata.TryGetValue(MasterPaneWidthMetadataKey, out string? persisted) &&
@@ -177,6 +190,12 @@ public sealed partial class QuickCaptureSurfaceContent :
     internal string WidgetId => Config.Id;
 
     internal bool IsReadyForReuse => _isInitialized && !_isDisposed;
+
+    internal bool HasActiveReorderDrag =>
+        _isInternalQuickCaptureDrag || _elevatedReorderController?.IsDragging == true;
+
+    internal bool HasActiveInlineOverlay =>
+        _isInlineComposerOpen || _isDetailEditing;
 
     internal async Task InitializeContentAsync()
     {
@@ -255,28 +274,65 @@ public sealed partial class QuickCaptureSurfaceContent :
         {
             ApplyPendingFocus();
         }
+        else if (IsLoaded &&
+                 !_isInlineComposerOpen &&
+                 !_isDetailEditing &&
+                 !ViewModel.IsSearchExpanded &&
+                 !DeskBox.Helpers.TransientInputFocusGuard.IsHostingShellEditingTitle(this))
+        {
+            DispatcherQueue.TryEnqueue(
+                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                () =>
+                {
+                    if (!_isDisposed &&
+                        !_isInlineComposerOpen &&
+                        !_isDetailEditing &&
+                        !ViewModel.IsSearchExpanded &&
+                        !DeskBox.Helpers.TransientInputFocusGuard.IsHostingShellEditingTitle(this) &&
+                        !Win32Helper.IsAnyMouseButtonDown())
+                    {
+                        DeskBox.Helpers.TransientInputFocusGuard.EnsureControlFocusIfOutsideScope(
+                            this,
+                            ItemsList);
+                    }
+                });
+        }
 
         DispatcherQueue.TryEnqueue(UpdateOwnerFocusSelectionVisuals);
     }
 
     internal async void OnDeactivated()
     {
-        _isWindowActivated = false;
-        UpdateOwnerFocusSelectionVisuals();
-        DispatcherQueue.TryEnqueue(UpdateOwnerFocusSelectionVisuals);
-        _lastFocusTarget = GetCurrentFocusTarget();
-        await FlushPendingDetailSaveAsync();
+        try
+        {
+            _isWindowActivated = false;
+            UpdateOwnerFocusSelectionVisuals();
+            DispatcherQueue.TryEnqueue(UpdateOwnerFocusSelectionVisuals);
+            _lastFocusTarget = GetCurrentFocusTarget();
+            await FlushPendingDetailSaveAsync();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[QuickCaptureSurface] OnDeactivated failed: {ex.Message}");
+        }
     }
 
     internal async void OnWindowVisibilityChanged(bool visible)
     {
-        _isWindowVisible = visible;
-        UpdateRelativeTimestampTimerState(refreshNowIfActive: visible);
-        if (!visible)
+        try
         {
-            _isWindowRevealCompleted = false;
-            ViewModel.SuspendWindowRefresh();
-            await FlushPendingDetailSaveAsync();
+            _isWindowVisible = visible;
+            UpdateRelativeTimestampTimerState(refreshNowIfActive: visible);
+            if (!visible)
+            {
+                _isWindowRevealCompleted = false;
+                ViewModel.SuspendWindowRefresh();
+                await FlushPendingDetailSaveAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[QuickCaptureSurface] OnWindowVisibilityChanged failed: {ex.Message}");
         }
     }
 
@@ -544,7 +600,7 @@ public sealed partial class QuickCaptureSurfaceContent :
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         StartRelativeTimestampTimer();
-        RebuildFilterChipBar();
+        RebuildFilterChipBarIfNeeded();
         UpdateInlineComposerPresentation();
         if (_isWindowRevealCompleted)
         {
@@ -560,12 +616,32 @@ public sealed partial class QuickCaptureSurfaceContent :
                 ReconcileDetailSelection();
             }
         }
-        RefreshItemMaterialSurfaces();
+        RefreshItemMaterialSurfacesIfNeeded();
         QueueSegmentedRestore();
+        if (_isInternalQuickCaptureDrag && !Win32Helper.IsAnyMouseButtonDown())
+        {
+            ClearStaleQuickCaptureOutboundDrag(raiseCompleted: true);
+        }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _elevatedReorderController?.CancelActiveDrag();
+        ClearQuickCaptureReorderDropState();
+        if (_isInternalQuickCaptureDrag && !_isDisposed)
+        {
+            if (!Win32Helper.IsAnyMouseButtonDown())
+            {
+                ClearStaleQuickCaptureOutboundDrag(raiseCompleted: true);
+            }
+            else
+            {
+                _ = DetachedOutboundDragWatchdog.Start(
+                    DispatcherQueue,
+                    () => !_isDisposed && _isInternalQuickCaptureDrag,
+                    () => ClearStaleQuickCaptureOutboundDrag(raiseCompleted: true));
+            }
+        }
         StopRelativeTimestampTimer();
         // A cached group member can be detached before its former host settles
         // a responsive transition. Those flags only describe the old visual
@@ -714,6 +790,23 @@ public sealed partial class QuickCaptureSurfaceContent :
     {
         if (!_isDualPane)
         {
+            if (_showDetailInSinglePane && !_isCreatingDetail && _detailItem is not null)
+            {
+                QuickCaptureItemViewModel? singleRefreshed = ViewModel.Items.FirstOrDefault(
+                    item => item.Id == _detailItem.Id);
+                if (singleRefreshed is null)
+                {
+                    ClearDetailForViewChange();
+                    return;
+                }
+
+                if (!_isDetailEditing &&
+                    !_detailHasUnsavedChanges &&
+                    HasRenderedDetailSignatureChanged(singleRefreshed))
+                {
+                    OpenDetail(singleRefreshed);
+                }
+            }
             return;
         }
 
@@ -726,10 +819,16 @@ public sealed partial class QuickCaptureSurfaceContent :
                 // Cached group members are detached and reattached without
                 // changing their item instances. Reopening the same detail
                 // would rebuild attachment projections and, for image notes,
-                // clear and decode the same 1200px preview again.
+                // clear and decode the same 1200px preview again unless the
+                // underlying item's rendered fields actually changed in-place.
                 if (ReferenceEquals(refreshed, _detailItem))
                 {
-                    return;
+                    if (_isDetailEditing ||
+                        _detailHasUnsavedChanges ||
+                        !HasRenderedDetailSignatureChanged(refreshed))
+                    {
+                        return;
+                    }
                 }
 
                 if (_isDetailEditing || _detailHasUnsavedChanges)
@@ -1280,6 +1379,11 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void ItemsList_ItemClick(object sender, ItemClickEventArgs e)
     {
+        if (_elevatedReorderController?.ShouldSuppressItemClick() == true)
+        {
+            return;
+        }
+
         if (_isDisposed || e.ClickedItem is not QuickCaptureItemViewModel item)
         {
             return;
@@ -1443,6 +1547,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
         ApplyResponsiveLayout();
         RefreshDetailPresentation();
+        RecordRenderedDetailSignature(item);
         if (_isDetailEditing)
         {
             InteractionBreadcrumbRecorder.Record("qc-detail-open-edit", $"dual={_isDualPane}");
@@ -1998,6 +2103,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             RefreshDetailAttachments();
             ApplyDetailMaterialSurface();
             RefreshDetailPresentation();
+            RecordRenderedDetailSignature(refreshed);
             if (!_isDetailEditing)
             {
                 SetDetailEditorText(string.Empty);
@@ -2734,6 +2840,15 @@ public sealed partial class QuickCaptureSurfaceContent :
         {
             ItemsList.CanReorderItems = false;
         }
+
+        if (!_isDisposed &&
+            !_isInlineComposerOpen &&
+            !_isDetailEditing &&
+            !ViewModel.IsSearchExpanded &&
+            !DeskBox.Helpers.TransientInputFocusGuard.IsHostingShellEditingTitle(this))
+        {
+            DeskBox.Helpers.TransientInputFocusGuard.EnsureControlFocusIfOutsideScope(this, ItemsList);
+        }
     }
 
     private void ItemsList_DragItemsStarting(
@@ -2757,10 +2872,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         QuickCaptureItemViewModel? draggedItem = draggedItems.Count == 1
             ? draggedItems[0]
             : null;
-        bool canReorder = draggedItem is not null &&
-                          (ViewModel.SelectedView is
-                              QuickCaptureViewMode.Records or QuickCaptureViewMode.Pinned) &&
-                          !ViewModel.HasSearchText;
+        bool canReorder = draggedItem is not null && ViewModel.CanReorderVisibleItems;
         if (!QuickCaptureDragPackage.TryPrepare(
                 e.Data,
                 draggedItems,
@@ -2807,8 +2919,13 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void ItemsList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
     {
+        bool wasDragging = _isInternalQuickCaptureDrag;
         FileDragSourceGuardDataObject.ClearActiveManagedRoot();
         ResetInternalQuickCaptureDrag();
+        if (wasDragging)
+        {
+            OutboundDragCompleted?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private void QuickCaptureTab_DragOver(object sender, DragEventArgs e)
@@ -2963,6 +3080,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         _internalQuickCaptureDragCanReorder = false;
         _isInternalQuickCaptureDrag = false;
         ItemsList.CanReorderItems = false;
+        ClearQuickCaptureReorderDropState();
     }
 
     private static bool IsInteractiveQuickCaptureSource(object? originalSource)
@@ -3044,6 +3162,13 @@ public sealed partial class QuickCaptureSurfaceContent :
                 e.Handled = true;
                 await DeleteSelectedQuickCaptureItemsAsync(selectedItems);
             }
+            return;
+        }
+
+        if (e.Key == Windows.System.VirtualKey.Escape &&
+            _elevatedReorderController?.CancelActiveDrag() == true)
+        {
+            e.Handled = true;
             return;
         }
 
@@ -3215,162 +3340,6 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
     }
 
-    internal static bool CanImportExternalDrop(DataPackageView? dataView)
-    {
-        if (dataView is null)
-        {
-            return false;
-        }
-
-        return DeskBoxDragData.TryGetTodoDragItems(dataView) is { Count: > 0 } ||
-               DeskBoxDragData.HasDroppedFiles(dataView) ||
-               dataView.Contains(DeskBoxDragData.TextFormat) ||
-               dataView.Contains(StandardDataFormats.Text) ||
-               dataView.Contains(StandardDataFormats.WebLink);
-    }
-
-    internal async Task<bool> ImportExternalDropAsync(DataPackageView? dataView)
-    {
-        if (dataView is null || _isDisposed)
-        {
-            return false;
-        }
-
-        DataPackageOperation op = await ImportExternalDropCoreAsync(
-            dataView,
-            DataPackageOperation.Copy | DataPackageOperation.Move | DataPackageOperation.Link);
-        return op != DataPackageOperation.None;
-    }
-
-    private async Task<DataPackageOperation> ImportExternalDropCoreAsync(
-        DataPackageView dataView,
-        DataPackageOperation allowedOperations)
-    {
-        if (DeskBoxDragData.TryGetTodoDragItems(dataView) is { Count: > 0 } todoItems)
-        {
-            int imported = await ViewModel.ImportTodoItemsAsync(todoItems);
-            if (imported <= 0)
-            {
-                return DataPackageOperation.None;
-            }
-
-            RaiseFeedback(
-                T("QuickCapture.Dropped"),
-                WidgetFeedbackSeverity.Success,
-                "quick-todo-drop");
-            return allowedOperations.HasFlag(DataPackageOperation.Copy)
-                ? DataPackageOperation.Copy
-                : DeskBoxDragData.ResolveInternalMetadataOperation(allowedOperations);
-        }
-
-        if (DeskBoxDragData.HasDroppedFiles(dataView))
-        {
-            using DroppedFileBatch batch =
-                await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
-            QuickCaptureItemViewModel? created =
-                await ViewModel.AddItemWithAttachmentsAsync(batch.Files);
-            if (created is null)
-            {
-                return DataPackageOperation.None;
-            }
-
-            RaiseFeedback(
-                T("QuickCapture.Dropped"),
-                WidgetFeedbackSeverity.Success,
-                "quick-drop");
-            return DeskBoxDragData.GetFileAssociationDropCompletionOperation(dataView, allowedOperations, WidgetId);
-        }
-
-        string? text = await DeskBoxDragData.TryGetTextAsync(dataView);
-        if (!string.IsNullOrWhiteSpace(text))
-        {
-            QuickCaptureWriteResult result = await ViewModel.AddTextAsync(text);
-            ReportBodyTruncation(result);
-            if (result.Saved)
-            {
-                RaiseFeedback(
-                    T("QuickCapture.Dropped"),
-                    WidgetFeedbackSeverity.Success,
-                    "quick-drop");
-                return DataPackageOperation.Copy;
-            }
-        }
-
-        return DataPackageOperation.None;
-    }
-
-    private void Root_DragOver(object sender, DragEventArgs e)
-    {
-        if (_isInternalQuickCaptureDrag)
-        {
-            return;
-        }
-
-        if (!CanImportExternalDrop(e.DataView))
-        {
-            return;
-        }
-
-        if (DeskBoxDragData.TryGetTodoDragItems(e.DataView) is { Count: > 0 })
-        {
-            e.AcceptedOperation = e.AllowedOperations.HasFlag(DataPackageOperation.Copy)
-                ? DataPackageOperation.Copy
-                : DeskBoxDragData.ResolveInternalMetadataOperation(e.AllowedOperations);
-            e.DragUIOverride.IsContentVisible = true;
-            e.DragUIOverride.IsGlyphVisible = true;
-            e.DragUIOverride.IsCaptionVisible = true;
-            e.DragUIOverride.Caption = T("Widget.Compact.QuickCaptureDropHint");
-            e.Handled = true;
-            return;
-        }
-
-        bool hasFiles = DeskBoxDragData.HasDroppedFiles(e.DataView);
-        e.AcceptedOperation = hasFiles
-            ? DeskBoxDragData.GetFileAssociationOperation(
-                e.DataView,
-                e.AllowedOperations)
-            : DataPackageOperation.Copy;
-        if (hasFiles)
-        {
-            ApplyFileAssociationDragFeedback(e);
-        }
-        else
-        {
-            e.DragUIOverride.IsCaptionVisible = false;
-        }
-        e.Handled = true;
-    }
-
-    private async void Root_Drop(object sender, DragEventArgs e)
-    {
-        if (_isInternalQuickCaptureDrag)
-        {
-            return;
-        }
-
-        e.Handled = true;
-        var deferral = e.GetDeferral();
-        try
-        {
-            e.AcceptedOperation = await ImportExternalDropCoreAsync(
-                e.DataView,
-                e.AllowedOperations);
-        }
-        catch (Exception ex)
-        {
-            e.AcceptedOperation = DataPackageOperation.None;
-            App.Log($"[WidgetSurface] Quick Capture drop failed id={WidgetId}: {ex}");
-            RaiseFeedback(
-                T("Common.OperationFailedRetry"),
-                WidgetFeedbackSeverity.Error,
-                "quick-drop-error");
-        }
-        finally
-        {
-            deferral.Complete();
-        }
-    }
-
     private void QuickCaptureItem_DragOver(
         object sender,
         DragEventArgs e)
@@ -3418,7 +3387,8 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void ApplyFileAssociationDragFeedback(DragEventArgs e)
     {
-        if (!DeskBoxDragData.IsInternalFileDrag(e.DataView))
+        if (!DeskBoxDragData.IsInternalFileDrag(e.DataView) &&
+            NativeDropTarget.HasAnyActiveShellDragWindow)
         {
             SuppressNativeFileDragOverride(e);
             return;
@@ -3438,9 +3408,44 @@ public sealed partial class QuickCaptureSurfaceContent :
         e.DragUIOverride.IsCaptionVisible = false;
     }
 
-    internal async Task<bool> ImportNativeDroppedFilesAsync(
+    internal Task<bool> ImportNativeDroppedFilesAsync(
         IReadOnlyList<DroppedFilePath> files,
-        QuickCaptureItemViewModel? targetItem)
+        QuickCaptureItemViewModel? targetItem,
+        int? screenX = null,
+        int? screenY = null,
+        IntPtr hostHwnd = default)
+    {
+        return ImportNativeDroppedFilesCoreAsync(
+            files,
+            targetItem,
+            TryMapScreenPointToControl(screenX, screenY, hostHwnd));
+    }
+
+    internal async Task<bool> ImportNativeDroppedTextAsync(string text)
+    {
+        if (_isDisposed || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        QuickCaptureWriteResult res = await ViewModel.AddTextAsync(text);
+        ReportBodyTruncation(res);
+        if (res.Saved)
+        {
+            RaiseFeedback(
+                T("QuickCapture.Dropped"),
+                WidgetFeedbackSeverity.Success,
+                "quick-text-drop");
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task<bool> ImportNativeDroppedFilesCoreAsync(
+        IReadOnlyList<DroppedFilePath> files,
+        QuickCaptureItemViewModel? targetItem,
+        Windows.Foundation.Point? dropPointInControl)
     {
         if (files.Count == 0)
         {
@@ -3449,12 +3454,23 @@ public sealed partial class QuickCaptureSurfaceContent :
 
         try
         {
+            if (targetItem is null &&
+                await TryRouteDroppedFilesToActiveSurfaceAsync(files, dropPointInControl))
+            {
+                return true;
+            }
+
             QuickCaptureItemViewModel? imported = targetItem is null
                 ? await ViewModel.AddItemWithAttachmentsAsync(files)
                 : await ViewModel.AddAttachmentsAsync(targetItem, files);
             if (imported is null)
             {
                 return false;
+            }
+
+            if (targetItem is not null)
+            {
+                RefreshOpenDetailIfMatchingTarget(imported);
             }
 
             RaiseFeedback(
@@ -3486,7 +3502,10 @@ public sealed partial class QuickCaptureSurfaceContent :
                 border,
                 active: false,
                 insertAfter: false);
-            ApplyQuickCaptureItemDropState(border, active: false);
+            if (!_isInternalQuickCaptureDrag)
+            {
+                ApplyQuickCaptureItemDropState(border, active: false);
+            }
         }
     }
 
@@ -3526,6 +3545,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 : DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowedOperations, WidgetId);
             if (updated is not null)
             {
+                RefreshOpenDetailIfMatchingTarget(updated);
                 RaiseFeedback(
                     T("QuickCapture.Dropped"),
                     WidgetFeedbackSeverity.Success,
@@ -3550,22 +3570,34 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
     }
 
-    private async Task DropQuickCaptureItemAtRowAsync(
+    private Task DropQuickCaptureItemAtRowAsync(
         Border border,
         QuickCaptureItemViewModel targetItem,
         DragEventArgs e)
     {
+        bool insertAfter = e.GetPosition(border).Y >= border.ActualHeight / 2;
+        return DropQuickCaptureItemAtBoundaryAsync(border, targetItem, insertAfter, e);
+    }
+
+    private async Task DropQuickCaptureItemAtBoundaryAsync(
+        Border border,
+        QuickCaptureItemViewModel targetItem,
+        bool insertAfter,
+        DragEventArgs e)
+    {
+        e.Handled = true;
         string? draggedItemId = _draggedQuickCaptureItemId;
         QuickCaptureViewMode? dragView = _internalQuickCaptureDragView;
         if (!_internalQuickCaptureDragCanReorder ||
+            !ViewModel.CanReorderVisibleItems ||
             string.IsNullOrWhiteSpace(draggedItemId) ||
             dragView != ViewModel.SelectedView)
         {
             e.AcceptedOperation = DataPackageOperation.None;
+            ClearQuickCaptureReorderDropState();
             return;
         }
 
-        bool insertAfter = e.GetPosition(border).Y >= border.ActualHeight / 2;
         int targetIndex = QuickCaptureDragPackage.ResolveManualDropTargetIndex(
             ViewModel.Items,
             draggedItemId,
@@ -3574,28 +3606,20 @@ public sealed partial class QuickCaptureSurfaceContent :
         if (targetIndex < 0)
         {
             e.AcceptedOperation = DataPackageOperation.None;
+            ClearQuickCaptureReorderDropState();
             return;
         }
 
-        e.Handled = true;
         DataPackageOperation allowedOperations = e.AllowedOperations;
-        ApplyQuickCaptureReorderDropState(
-            border,
-            active: false,
-            insertAfter: false);
+        ApplyQuickCaptureReorderDropState(border, active: false, insertAfter: false);
         var deferral = e.GetDeferral();
         try
         {
             QuickCaptureItemViewModel? draggedItem = ViewModel.Items.FirstOrDefault(
-                entry => string.Equals(
-                    entry.Id,
-                    draggedItemId,
-                    StringComparison.Ordinal));
+                entry => string.Equals(entry.Id, draggedItemId, StringComparison.Ordinal));
             bool persisted = draggedItem is not null &&
                 (dragView == QuickCaptureViewMode.Pinned
-                    ? await ViewModel.MovePinnedItemToIndexAsync(
-                        draggedItem,
-                        targetIndex)
+                    ? await ViewModel.MovePinnedItemToIndexAsync(draggedItem, targetIndex)
                     : await ViewModel.MoveItemAsync(draggedItem, targetIndex));
             await ViewModel.RefreshItemsAsync();
             e.AcceptedOperation = persisted
@@ -3604,53 +3628,15 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
         catch (Exception ex)
         {
-            App.Log(
-                $"[WidgetSurface] Quick Capture reorder failed " +
-                $"id={WidgetId}: {ex}");
+            App.Log($"[WidgetSurface] Quick Capture reorder failed id={WidgetId}: {ex}");
             e.AcceptedOperation = DataPackageOperation.None;
             await ViewModel.RefreshItemsAsync();
         }
         finally
         {
-            ApplyQuickCaptureReorderDropState(
-                border,
-                active: false,
-                insertAfter: false);
+            ApplyQuickCaptureReorderDropState(border, active: false, insertAfter: false);
             deferral.Complete();
         }
-    }
-
-    private static void ApplyQuickCaptureReorderDropState(
-        Border border,
-        bool active,
-        bool insertAfter)
-    {
-        // Insertion position is a drag state, so it draws the neutral
-        // interaction line rather than the accent.
-        border.BorderBrush = active
-            ? new SolidColorBrush(NeutralInteractionBrush.Line(border))
-            : new SolidColorBrush(Colors.Transparent);
-        border.BorderThickness = active
-            ? insertAfter
-                ? new Thickness(0, 0, 0, 2)
-                : new Thickness(0, 2, 0, 0)
-            : new Thickness(0);
-    }
-
-    private static void ApplyQuickCaptureItemDropState(
-        Border border,
-        bool active)
-    {
-        // As in the file surface, a drop target reads as the neutral hover
-        // surface: neutral wash plus a neutral border, with no accent and no
-        // hardcoded fallback colour.
-        border.Background = active
-            ? new SolidColorBrush(NeutralInteractionBrush.Fill(border))
-            : new SolidColorBrush(Colors.Transparent);
-        border.BorderBrush = active
-            ? new SolidColorBrush(NeutralInteractionBrush.Line(border))
-            : new SolidColorBrush(Colors.Transparent);
-        border.BorderThickness = new Thickness(active ? 1 : 0);
     }
 
     private Brush ResolveBrush(string key, Color fallback)
@@ -3710,6 +3696,10 @@ public sealed partial class QuickCaptureSurfaceContent :
     {
         if (args.InRecycleQueue)
         {
+            if (args.ItemContainer?.ContentTemplateRoot is Border recycledBorder)
+            {
+                recycledBorder.Opacity = 1.0;
+            }
             QuickCaptureItemViewModel? recycledItem =
                 args.Item as QuickCaptureItemViewModel ??
                 (args.ItemContainer?.ContentTemplateRoot as FrameworkElement)?.DataContext as QuickCaptureItemViewModel;
@@ -3812,6 +3802,10 @@ public sealed partial class QuickCaptureSurfaceContent :
         if (sender is Border border)
         {
             SetQuickCaptureItemActionButtonsVisible(border, false);
+            ApplyQuickCaptureReorderDropState(border, active: false, insertAfter: false);
+            _elevatedReorderController?.ApplyRealizedRowOpacity(
+                border,
+                args.NewValue as QuickCaptureItemViewModel);
             // ListView virtualizes and reuses this Border. Reapply the
             // material for every new item so clipboard entries cannot inherit
             // a colored record background from the previous DataContext.
@@ -3830,6 +3824,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             return;
         }
 
+        InvalidateFilterAndMaterialSurfaceCaches();
         ApplyDetailMaterialSurface();
         RefreshItemMaterialSurfaces();
         RebuildFilterChipBar();
@@ -3845,6 +3840,8 @@ public sealed partial class QuickCaptureSurfaceContent :
         {
             return;
         }
+
+        MarkItemMaterialSurfacesRefreshed();
 
         foreach (QuickCaptureItemViewModel item in ViewModel.Items)
         {
@@ -4007,7 +4004,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             ? null
             : FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         return ResolveFocusTargetName(
-            IsVisualDescendantOrSelf(focused, InlineComposerTextBox),
+            InlineComposerTextBox is not null && IsVisualDescendantOrSelf(focused, InlineComposerTextBox),
             DetailMarkdownEditor is not null && IsVisualDescendantOrSelf(focused, DetailMarkdownEditor),
             IsVisualDescendantOrSelf(focused, SearchTextBox),
             ReferenceEquals(focused, ItemsList));
@@ -4349,6 +4346,10 @@ public sealed partial class QuickCaptureSurfaceContent :
         ReleaseDetailStripAttachmentThumbnails();
         _pendingDetailAttachments.Clear();
         _isDisposed = true;
+        ClearStaleQuickCaptureOutboundDrag(raiseCompleted: false);
+        _elevatedReorderController?.Dispose();
+        _elevatedReorderController = null;
+        ClearQuickCaptureReorderDropState();
         _detailImageLoadVersion++;
         DetailPrimaryImage.Source = null;
         SetDetailPrimaryImageEstimatedBytes(0);

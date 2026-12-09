@@ -16,7 +16,7 @@ public sealed class CustomWidgetPomodoroV5Tests
     private static readonly string[] AllLocales =
     [
         "ar-SA", "bn-BD", "de-DE", "en-US", "es-ES", "fr-FR",
-        "hi-IN", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "zh-CN", "zh-TW"
+        "hi-IN", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW"
     ];
 
     private static DateTimeOffset At(int hour, int minute = 0, int second = 0) =>
@@ -77,7 +77,8 @@ public sealed class CustomWidgetPomodoroV5Tests
     {
         CustomWidgetTemplateBundle bundle =
             CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.PomodoroTemplateId);
-        Assert.False(bundle.Locales.IsEmpty);
+        Assert.NotNull(bundle.Locales);
+        Assert.False(bundle.Locales!.IsEmpty);
 
         CustomWidgetParseResult parsed = CustomWidgetManifestParser.Parse(bundle.ManifestJson);
         Assert.NotNull(parsed.Manifest);
@@ -494,6 +495,21 @@ public sealed class CustomWidgetPomodoroV5Tests
         Assert.True(afterConfirm.SedentaryIsRunning);
     }
 
+    private sealed class RecordingSoundscapePlayer : IPomodoroSoundscapePlayer
+    {
+        internal List<(string? Track, string? Source, double Volume, bool Loop, string? Owner)> Starts { get; } = [];
+        internal List<(string? Track, double Volume)> VolumeChanges { get; } = [];
+
+        public bool PlayTrack(string? trackId, string? sourceUriOrPreset, double volume, bool loop, string? ambientOwnerId)
+        {
+            Starts.Add((trackId, sourceUriOrPreset, volume, loop, ambientOwnerId));
+            return true;
+        }
+
+        public void SetVolume(string? trackId, double volume) => VolumeChanges.Add((trackId, volume));
+        public void StopTracksForOwner(string ownerId) { }
+    }
+
     [Fact]
     public async System.Threading.Tasks.Task DualTrack_LinkedTodoTitleAndSoundVolumeSync_WorksEndToEnd()
     {
@@ -535,6 +551,8 @@ public sealed class CustomWidgetPomodoroV5Tests
                 store: store,
                 dispatcherQueue: null,
                 settingsService: settingsSvc);
+            var player = new RecordingSoundscapePlayer();
+            vm.CapabilityHost.Pomodoro.SoundscapePlayerOverride = player;
             await vm.InitializeAsync();
 
             await vm.SetSettingValueAsync("focusSoundscape", "rain");
@@ -543,17 +561,15 @@ public sealed class CustomWidgetPomodoroV5Tests
                 vm.CreateEvaluationContext());
 
             string trackId = $"ambient:{widgetId}";
-            Assert.True(CustomWidgetAudioService.Shared.IsTrackPlaying(trackId));
-            Assert.Equal(0.35, CustomWidgetAudioService.Shared.GetTrackVolume(trackId), precision: 2);
+            Assert.Equal((trackId, "noise:rain", 0.35, true, widgetId), Assert.Single(player.Starts));
 
             await vm.ExecuteActionsAsync(
                 [new CustomWidgetActionSpec("state.set", Key: "state.soundVolume", Value: "75")],
                 vm.CreateEvaluationContext());
-            Assert.Equal(0.75, CustomWidgetAudioService.Shared.GetTrackVolume(trackId), precision: 2);
+            Assert.Equal((trackId, 0.75), Assert.Single(player.VolumeChanges));
         }
         finally
         {
-            CustomWidgetAudioService.Shared.StopTracksForOwner(widgetId);
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }

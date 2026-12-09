@@ -28,6 +28,43 @@ public sealed partial class SettingsWindow
             return;
         }
 
+        var includeStudioCheckBox = new CheckBox
+        {
+            IsChecked = true,
+            Content = new TextBlock
+            {
+                Text = _localizationService.T("Settings.Diagnostics.IncludeStudioContext"),
+                TextWrapping = TextWrapping.Wrap
+            }
+        };
+        var confirmPanel = new StackPanel { Spacing = 12 };
+        confirmPanel.Children.Add(new TextBlock
+        {
+            Text = _localizationService.T("Settings.Diagnostics.ConfirmBody"),
+            TextWrapping = TextWrapping.Wrap
+        });
+        confirmPanel.Children.Add(includeStudioCheckBox);
+
+        var confirmDialog = new ContentDialog
+        {
+            XamlRoot = SettingsRoot.XamlRoot,
+            RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(SettingsRoot),
+            Title = _localizationService.T("Settings.Diagnostics.ConfirmTitle"),
+            PrimaryButtonText = _localizationService.T("Settings.Diagnostics.ConfirmExport"),
+            CloseButtonText = _localizationService.T("Common.Cancel"),
+            DefaultButton = ContentDialogButton.Primary,
+            Content = confirmPanel
+        };
+
+        if (await ShowDialogWhenFreeAsync(() => confirmDialog) != ContentDialogResult.Primary ||
+            _isClosed ||
+            SettingsRoot.XamlRoot is null)
+        {
+            return;
+        }
+
+        bool includeStudioRecentContext = includeStudioCheckBox.IsChecked == true;
+
         FolderPickResult pick = await FolderPickerService.PickFolderWithOutcomeAsync(
             _hWnd,
             "Settings.ExportDiagnostics");
@@ -58,7 +95,9 @@ public sealed partial class SettingsWindow
         ExportDiagnosticsButton.IsEnabled = false;
         try
         {
-            string archivePath = await _appActions.ExportDiagnosticBundleAsync(folderPath);
+            string archivePath = await _appActions.ExportDiagnosticBundleAsync(
+                folderPath,
+                includeStudioRecentContext);
             ShellLaunchService.FireAndForgetRevealInExplorer(archivePath);
             if (!_isClosed && SettingsRoot.XamlRoot is not null)
             {
@@ -494,14 +533,24 @@ public sealed partial class SettingsWindow
             return;
         }
 
-        _backupSettingsViewModel.UpdateLocalDirectory(folderPath);
+        var (isSlotValid, validatedBackupPath) = await ValidateNonAppDataSlotAndShowErrorAsync(
+            StoragePathSlot.AutomaticBackup,
+            folderPath);
+        if (!isSlotValid)
+        {
+            return;
+        }
+
+        _backupSettingsViewModel.UpdateLocalDirectory(validatedBackupPath);
         await RefreshBackupSnapshotInventoryAsync();
+        await RefreshStorageOverviewCardsAsync();
     }
 
     private async void ResetAutomaticBackupDirectoryButton_Click(object sender, RoutedEventArgs e)
     {
         _backupSettingsViewModel.UpdateLocalDirectory(string.Empty);
         await RefreshBackupSnapshotInventoryAsync();
+        await RefreshStorageOverviewCardsAsync();
     }
 
     private void OpenBackupFolderButton_Click(object sender, RoutedEventArgs e)

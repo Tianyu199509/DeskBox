@@ -12,6 +12,7 @@ internal enum ShellFolderNotificationKind
     Updated,
     DirectoryReload,
     FolderIconChanged,
+    WatchedRootRenamed,
 }
 
 internal readonly record struct ShellFolderNotification(
@@ -861,7 +862,26 @@ internal sealed class ShellChangeNotificationService
                 rawPath2,
                 out ReadOnlySpan<char> child2Span);
 
-            if (match1 == PathMatchKind.WatchedRoot || match2 == PathMatchKind.WatchedRoot)
+            if (match1 == PathMatchKind.WatchedRoot)
+            {
+                string oldRootPath = NormalizeWatchedRoot(rawPath1.ToString());
+                string newRootPath = NormalizeWatchedRoot(rawPath2.ToString());
+                if (!string.IsNullOrEmpty(oldRootPath) &&
+                    !string.IsNullOrEmpty(newRootPath) &&
+                    !IsDesktopNamespaceRoot(normalizedRoot))
+                {
+                    primary = new ShellFolderNotification(
+                        ShellFolderNotificationKind.WatchedRootRenamed,
+                        Path: newRootPath,
+                        OldPath: oldRootPath);
+                    return true;
+                }
+
+                primary = new ShellFolderNotification(ShellFolderNotificationKind.DirectoryReload);
+                return true;
+            }
+
+            if (match2 == PathMatchKind.WatchedRoot)
             {
                 primary = new ShellFolderNotification(ShellFolderNotificationKind.DirectoryReload);
                 return true;
@@ -1056,21 +1076,28 @@ internal sealed class ShellChangeNotificationService
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static IntPtr ShellNotifyWindowProc(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam)
     {
-        if (msg == ShellNotifyMessage)
+        try
         {
-            try
+            if (msg == ShellNotifyMessage)
             {
-                Shared.OnShellNotificationMessage(wParam, lParam);
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[ShellChangeNotify] Message dispatch failed: {ex.Message}");
+                try
+                {
+                    Shared.OnShellNotificationMessage(wParam, lParam);
+                }
+                catch (Exception ex)
+                {
+                    try { App.Log($"[ShellChangeNotify] Message dispatch failed: {ex.Message}"); } catch { }
+                }
+
+                return IntPtr.Zero;
             }
 
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
+        }
+        catch
+        {
             return IntPtr.Zero;
         }
-
-        return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
     internal sealed class PreparedTarget : IDisposable

@@ -12,7 +12,11 @@ public sealed class AppUpdateManifest
     public string NotifyMode { get; set; } = "normal";
     public bool PushPaused { get; set; }
     public string PublicVersion { get; set; } = string.Empty;
-    public List<string> BlockedVersions { get; set; } = [];
+    public List<string> BlockedVersions
+    {
+        get => _blockedVersions;
+        set => _blockedVersions = value ?? [];
+    }
     public bool ServerControlled { get; set; }
     public string DownloadUrl { get; set; } = string.Empty;
     /// <summary>
@@ -21,19 +25,43 @@ public sealed class AppUpdateManifest
     /// </summary>
     public string Arm64DownloadUrl { get; set; } = string.Empty;
     public string ManualDownloadUrl { get; set; } = string.Empty;
+    // Omitted in legacy feeds. An empty list disables all public routes for this release.
+    public List<string>? ChinaMirrorHosts { get; set; }
+    public string? ChinaDownloadUrl { get; set; }
+    public string? Arm64ChinaDownloadUrl { get; set; }
     public string MirrorUrl { get; set; } = string.Empty;
     public string Sha256 { get; set; } = string.Empty;
     public string Arm64Sha256 { get; set; } = string.Empty;
     public long Size { get; set; }
     public long Arm64Size { get; set; }
     public string ReleaseNotesUrl { get; set; } = string.Empty;
-    public Dictionary<string, string> Summary { get; set; } = [];
+
+    // A feed may publish an explicit JSON null for a collection. The
+    // deserializer hands that null straight to the setter even though the
+    // property is non-nullable, and every consumer (blocked-version gating,
+    // release-notes display, the IPC mirror) dereferences these directly.
+    // Normalize at the model boundary so one malformed field cannot turn
+    // into a NullReferenceException in the update check or notes window.
+    private Dictionary<string, string> _summary = [];
+    private Dictionary<string, string> _releaseNotes = [];
+    private List<string> _blockedVersions = [];
+
+    public Dictionary<string, string> Summary
+    {
+        get => _summary;
+        set => _summary = value ?? [];
+    }
+
     /// <summary>
     /// Full release notes in Markdown, keyed by locale. This is optional so
     /// older manifests remain compatible with clients that only understand
     /// the short summary fields.
     /// </summary>
-    public Dictionary<string, string> ReleaseNotes { get; set; } = [];
+    public Dictionary<string, string> ReleaseNotes
+    {
+        get => _releaseNotes;
+        set => _releaseNotes = value ?? [];
+    }
 
     public string GetLocalizedSummary(string cultureName)
     {
@@ -235,11 +263,21 @@ public sealed class AppUpdateCheckResult
 public sealed class AppUpdateDownloadProgress
 {
     public AppUpdateDownloadProgress(long bytesReceived, long? totalBytes)
+        : this(bytesReceived, totalBytes, null)
     {
+    }
+
+    [System.Text.Json.Serialization.JsonConstructor]
+    public AppUpdateDownloadProgress(long bytesReceived, long? totalBytes, string? routeHost, bool restarted = false)
+    {
+        RouteHost = routeHost;
+        Restarted = restarted;
         BytesReceived = bytesReceived;
         TotalBytes = totalBytes;
     }
 
+    public string? RouteHost { get; }
+    public bool Restarted { get; }
     public long BytesReceived { get; }
     public long? TotalBytes { get; }
     public double Percent =>
@@ -256,7 +294,8 @@ public enum AppUpdateDownloadFailureKind
     HashMismatch,
     Network,
     FileSystem,
-    Cancelled
+    Cancelled,
+    SignatureInvalid
 }
 
 public sealed class AppUpdateDownloadResult

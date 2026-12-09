@@ -30,7 +30,8 @@ public partial class SettingsViewModel
         LocalizationService.LanguageArabic,
         LocalizationService.LanguageBengali,
         LocalizationService.LanguageRussian,
-        SettingsService.LanguageKorean
+        SettingsService.LanguageKorean,
+        SettingsService.LanguageTurkish
     ];
     public string[] AvailableLanguageDisplayNames => _cachedLanguageDisplayNames ??= AvailableLanguages.Select(_localizationService.GetLanguageDisplayName).ToArray();
 
@@ -242,7 +243,7 @@ public partial class SettingsViewModel
                     break;
                 case WidgetKind.Clipboard:
                     _settingsService.MutateGraphUnderLock(() =>
-                        SettingsService.ApplyDefaultClipboardPreferences(_settingsService.Settings.Clipboard));
+                        ClipboardRecordingPolicy.ApplyDefaultClipboardPreferences(_settingsService.Settings));
                     break;
                 case WidgetKind.Search:
                     _settingsService.MutateGraphUnderLock(() =>

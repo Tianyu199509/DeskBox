@@ -140,7 +140,7 @@ public static class CustomWidgetCompilerPipeline
                     softDiagnostics.Add(new CustomWidgetCompilerDiagnostic(
                         Code: issue.Code,
                         Message: issue.Message,
-                        Path: rootPath,
+                        Path: string.IsNullOrWhiteSpace(issue.Path) ? rootPath : issue.Path!,
                         SuggestedPrompt: issue.SuggestedPrompt,
                         IsBlocking: false));
                 }
@@ -209,6 +209,10 @@ public static class CustomWidgetCompilerPipeline
             "layout.vertical_overflow" or
             "layout.cjk_column_squeeze" or
             "layout.empty_container" or
+            CustomWidgetGridPlacementPlanner.CellCollisionCode or
+            CustomWidgetGridPlacementPlanner.FixedRowsOverflowCode or
+            CustomWidgetGridPlacementPlanner.OutOfRangeCollapsedCode or
+            CustomWidgetGridPlacementPlanner.CapacityExceededCode or
             "view.unconditional_loading_text" or
             "view.cold_start_split_state" or
             "view.sample_data_incomplete_state";

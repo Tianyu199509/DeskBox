@@ -8,9 +8,10 @@ param(
     [string]$SignThumbprint = "",
 
     [string[]]$TimestampUrls = @(
+        "http://timestamp.sectigo.com",
+        "http://timestamp.acs.microsoft.com",
         "http://time.certum.pl",
-        "http://timestamp.digicert.com",
-        "http://timestamp.sectigo.com"
+        "http://timestamp.digicert.com"
     )
 )
 
@@ -425,6 +426,7 @@ foreach ($dirName in @(
         "ko-KR",
         "pt-BR",
         "ru-RU",
+        "tr-TR",
         "zh-CN",
         "zh-TW")) {
     [void]$retainedTopLevelDirectories.Add($dirName)
@@ -461,8 +463,11 @@ $requiredFiles = @(
     "DeskBox.exe",
     "DeskBox.Updater.exe",
     "DeskBox.ThumbnailProxy.exe",
+    "DeskBox.UIAccess.exe",
+    "DeskBox.Shell.msix",
     "DeskBox.pri",
     "deskbox_native.dll",
+    "deskbox_shell_ext.dll",
     "deskbox_qjs.dll",
     "Microsoft.UI.Input.dll",
     "Microsoft.UI.Xaml.Phone.dll",
@@ -480,6 +485,7 @@ $requiredFiles = @(
     "Strings\ko-KR.json",
     "Strings\pt-BR.json",
     "Strings\ru-RU.json",
+    "Strings\tr-TR.json",
     "Strings\zh-CN.json",
     "Strings\zh-TW.json",
     "Assets\CustomWidgets\Templates\agent-hud\manifest.json",
@@ -509,7 +515,9 @@ foreach ($requiredSymbolFile in @(
         "DeskBox.pdb",
         "DeskBox.Updater.pdb",
         "DeskBox.ThumbnailProxy.pdb",
+        "DeskBox.UIAccess.pdb",
         "deskbox_native.pdb",
+        "deskbox_shell_ext.pdb",
         "deskbox_qjs.pdb")) {
     if (-not ($symbolFiles | Where-Object Name -eq $requiredSymbolFile)) {
         throw "AOT retail symbols are missing '$requiredSymbolFile'."
@@ -564,17 +572,15 @@ if ($forbiddenFiles.Count -gt 0) {
 
 if (-not [string]::IsNullOrWhiteSpace($SignThumbprint)) {
     $signHelperPath = Join-Path $PSScriptRoot "Sign-DeskBoxFiles.ps1"
-    $firstPartyPePaths = @(
-        "DeskBox.exe",
-        "DeskBox.Updater.exe",
-        "DeskBox.ThumbnailProxy.exe",
-        "deskbox_native.dll",
-        "deskbox_qjs.dll"
-    ) | ForEach-Object { Join-Path $publishDir $_ }
+    # Single source of truth: Get-DeskBoxSignableFiles.ps1 resolves core payloads plus
+    # 1.6.3 DeskBox.UIAccess.exe, deskbox_shell_ext.dll, and DeskBox.Shell.msix.
+    $signableListScript = Join-Path $PSScriptRoot "Get-DeskBoxSignableFiles.ps1"
+    $firstPartySignablePaths = @(& $signableListScript -PublishDirectory $publishDir)
     & $signHelperPath `
         -Thumbprint $SignThumbprint `
         -TimestampUrls $TimestampUrls `
-        -FilePaths $firstPartyPePaths | Out-Null
+        -FilePaths $firstPartySignablePaths | Out-Null
+    & $signableListScript -PublishDirectory $publishDir -VerifySigned | Out-Null
     $nativePublishSha256 = (Get-FileHash -LiteralPath $nativePublishPath -Algorithm SHA256).Hash
     $qjsPublishSha256 = (Get-FileHash -LiteralPath $qjsPublishPath -Algorithm SHA256).Hash
 }
@@ -584,7 +590,9 @@ $peResults = @(
             "DeskBox.exe",
             "DeskBox.Updater.exe",
             "DeskBox.ThumbnailProxy.exe",
+            "DeskBox.UIAccess.exe",
             "deskbox_native.dll",
+            "deskbox_shell_ext.dll",
             "deskbox_qjs.dll",
             "Microsoft.WindowsAppRuntime.Insights.Resource.dll")) {
         $path = Join-Path $publishDir $fileName
@@ -633,19 +641,23 @@ if ($smokeHarnessMatches.Count -gt 0) {
 $warningCodeRegex = [regex]::new(
     "\b(?:IL|CS|MSB|WMC|MVVMTK|CsWinRT|NETSDK|SYSLIB)\d+\b",
     [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-$warningCodes = @(
-    @(
-        foreach ($line in @(Get-Content -LiteralPath $logPath)) {
-            foreach ($match in $warningCodeRegex.Matches($line)) {
-                $match.Value.ToUpperInvariant()
-            }
+$matchedWarningCodes = @(
+    foreach ($line in @(Get-Content -LiteralPath $logPath)) {
+        foreach ($match in $warningCodeRegex.Matches($line)) {
+            $match.Value.ToUpperInvariant()
         }
-    ) | Sort-Object -Unique
+    }
 )
+$warningCodes = @($matchedWarningCodes | Sort-Object -Unique)
 $allowedWarningCodes = @("CS0108", "CS0169", "CS0414", "CS8601", "CS8602", "WMC1510")
 $unexpectedWarningCodes = @($warningCodes | Where-Object { $_ -notin $allowedWarningCodes })
 if ($unexpectedWarningCodes.Count -gt 0) {
     throw "AOT retail publish produced unexpected warning codes: $($unexpectedWarningCodes -join ', ')."
+}
+$maximumWmc1510Count = 788
+$actualWmc1510Count = @($matchedWarningCodes | Where-Object { $_ -eq "WMC1510" }).Count
+if ($actualWmc1510Count -gt $maximumWmc1510Count) {
+    throw "AOT retail publish WMC1510 warning count exceeded ratchet: maximum=$maximumWmc1510Count actual=$actualWmc1510Count."
 }
 
 $sourceSnapshotAfter = Get-WorkingTreeSnapshot
@@ -689,6 +701,8 @@ $summary = [ordered]@{
     warningCodes = $warningCodes
     allowedWarningCodes = $allowedWarningCodes
     unexpectedWarningCodes = $unexpectedWarningCodes
+    wmc1510Count = $actualWmc1510Count
+    maximumWmc1510Count = $maximumWmc1510Count
     smokeHarnessSourceExclusions = @("**\*.Aot*Smoke.cs", "Services\Aot*Fixture.cs")
     smokeHarnessScannedTokens = $smokeHarnessTokens
     smokeHarnessBinaryMatches = $smokeHarnessMatches

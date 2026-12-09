@@ -82,6 +82,27 @@ public sealed class DirectStartupServiceTests
             ExecutablePath));
     }
 
+    [Theory]
+    [InlineData("DisallowStartIfOnBatteries", null, false)]
+    [InlineData("StopIfGoingOnBatteries", null, false)]
+    [InlineData("RunOnlyIfNetworkAvailable", "true", false)]
+    [InlineData("RunOnlyIfNetworkAvailable", "1", false)]
+    [InlineData("RunOnlyIfNetworkAvailable", null, true)]
+    [InlineData("DisallowStartIfOnBatteries", "0", true)]
+    public void IsPreferred_UsesEffectivePowerAndNetworkConditions(
+        string settingName, string? xmlValue, bool expectedPreferred)
+    {
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var document = System.Xml.Linq.XDocument.Parse(
+            DirectStartupTaskBackend.BuildTaskXml(ExecutablePath, identity.User!.Value));
+        var root = document.Root!;
+        var ns = root.Name.Namespace;
+        root.Element(ns + "Settings")!.SetElementValue(ns + settingName, xmlValue);
+
+        var registration = DirectStartupTaskBackend.ParseTaskXml(document.ToString());
+        Assert.Equal(expectedPreferred, new DirectStartupTaskBackend().IsPreferred(registration, ExecutablePath));
+    }
+
     [Fact]
     public void IsCurrentUserId_AcceptsSidDomainAccountAndResolvedAlias()
     {

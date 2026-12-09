@@ -252,13 +252,23 @@ public sealed class RemoteSettingsAppActions : ISettingsAppActions
     public Task SyncManagedStorageDesktopShortcutAsync(string oldRootPath) =>
         RequestVoidAsync(SettingsIpcMethods.AppSyncShortcut, oldRootPath);
 
-    public async Task<string> ExportDiagnosticBundleAsync(string destinationDirectory)
+    public Task<string> ExportDiagnosticBundleAsync(string destinationDirectory) =>
+        ExportDiagnosticBundleAsync(destinationDirectory, includeStudioRecentContext: true);
+
+    public async Task<string> ExportDiagnosticBundleAsync(
+        string destinationDirectory,
+        bool includeStudioRecentContext)
     {
+        string wirePayload = includeStudioRecentContext
+            ? destinationDirectory
+            : SettingsIpcPayload.Encode(
+                new SettingsIpcExportDiagnostics(destinationDirectory, IncludeStudioRecentContext: false),
+                SettingsIpcJsonContext.Default.SettingsIpcExportDiagnostics);
         try
         {
             Task<(bool Ok, string? Payload, string? Error)> ipcTask = _client.RequestAsync(
                 SettingsIpcMethods.AppExportDiagnostics,
-                destinationDirectory);
+                wirePayload);
             Task completed = await Task.WhenAny(ipcTask, Task.Delay(TimeSpan.FromSeconds(15)))
                 .ConfigureAwait(false);
             if (ReferenceEquals(completed, ipcTask))
@@ -271,20 +281,29 @@ public sealed class RemoteSettingsAppActions : ISettingsAppActions
 
                 App.Log($"[DiagnosticsBundle] Main IPC export failed ({error ?? "empty payload"}); exporting emergency host bundle.");
                 return await new DeskBoxDiagnosticsBundleService()
-                    .ExportEmergencyFromHostAsync(destinationDirectory, $"MainIpcFailed:{error ?? "empty"}")
+                    .ExportEmergencyFromHostAsync(
+                        destinationDirectory,
+                        $"MainIpcFailed:{error ?? "empty"}",
+                        includeStudioRecentContext: includeStudioRecentContext)
                     .ConfigureAwait(false);
             }
 
             App.Log("[DiagnosticsBundle] Main IPC export timed out after 15s; exporting emergency host bundle.");
             return await new DeskBoxDiagnosticsBundleService()
-                .ExportEmergencyFromHostAsync(destinationDirectory, "MainIpcTimeout15s")
+                .ExportEmergencyFromHostAsync(
+                    destinationDirectory,
+                    "MainIpcTimeout15s",
+                    includeStudioRecentContext: includeStudioRecentContext)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             App.Log($"[DiagnosticsBundle] Main IPC export threw ({ex.Message}); exporting emergency host bundle.");
             return await new DeskBoxDiagnosticsBundleService()
-                .ExportEmergencyFromHostAsync(destinationDirectory, $"MainIpcException:{ex.GetType().Name}")
+                .ExportEmergencyFromHostAsync(
+                    destinationDirectory,
+                    $"MainIpcException:{ex.GetType().Name}",
+                    includeStudioRecentContext: includeStudioRecentContext)
                 .ConfigureAwait(false);
         }
     }

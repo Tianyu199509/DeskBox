@@ -314,9 +314,7 @@ public static class ShortcutHelper
             !string.IsNullOrWhiteSpace(candidateTarget))
         {
             string expanded = Environment.ExpandEnvironmentVariables(candidateTarget);
-            if (expanded.Length < 258 ||
-                File.Exists(StorageMigrationNativeMethods.Extended(expanded)) ||
-                Directory.Exists(StorageMigrationNativeMethods.Extended(expanded)))
+            if (expanded.Length is < 258 or > 259)
             {
                 return candidateTarget;
             }
@@ -346,7 +344,8 @@ public static class ShortcutHelper
             }
         }
 
-        return hasShortCompressedLongPath ? expandedFromShort : candidateTarget;
+        if (hasShortCompressedLongPath) return expandedFromShort;
+        return candidateTarget?.Length is 258 or 259 ? null : candidateTarget;
     }
 
     private static ShortcutInfo? RecoverLongTargetMetadata(
@@ -374,10 +373,9 @@ public static class ShortcutHelper
                 0);
         }
 
-        return string.Equals(recoveredTarget, metadata.TargetPath, StringComparison.Ordinal) ||
-               string.IsNullOrWhiteSpace(recoveredTarget)
+        return string.Equals(recoveredTarget, metadata.TargetPath, StringComparison.Ordinal)
             ? metadata
-            : metadata with { TargetPath = recoveredTarget };
+            : metadata with { TargetPath = recoveredTarget ?? string.Empty };
     }
 
     private static ShortcutInfo? ReadStoredMetadataUncached(string shortcutPath)

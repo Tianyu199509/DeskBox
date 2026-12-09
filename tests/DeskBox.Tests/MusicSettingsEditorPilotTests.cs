@@ -2,6 +2,7 @@ using DeskBox.Contracts;
 using DeskBox.Features.Music;
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.Lyrics;
 
 namespace DeskBox.Tests;
 
@@ -40,14 +41,30 @@ public sealed class MusicSettingsEditorPilotTests : IDisposable
     }
 
     [Fact]
-    public void Defaults_EnableLyricsDisplayOutOfTheBox()
+    public void Defaults_EnableLyricsDisplayAndSynthesizedSpectrumOutOfTheBox()
     {
         (SettingsService settings, MusicSettingsViewModel editor) = CreateEditor(_root);
 
         Assert.True(settings.Settings.Music.MusicShowLyrics);
         Assert.True(settings.Settings.Music.MusicShowCapsuleLyrics);
+        Assert.False(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
         Assert.True(editor.ShowLyrics);
         Assert.True(editor.ShowCapsuleLyrics);
+        Assert.True(editor.IsSpectrumEnabled);
+        Assert.False(editor.SpectrumLiveAudioCapture);
+
+        editor.SpectrumStyle = MusicSpectrumStyles.Off;
+        Assert.False(editor.IsSpectrumEnabled);
+
+        editor.SpectrumLiveAudioCapture = true;
+        Assert.True(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
+
+        var coordinator = new FeatureWidgetsSettingsCoordinator(settings);
+        coordinator.ResetMusicPresentationPreferences();
+        editor.SyncPresentation();
+        Assert.False(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
+        Assert.False(editor.SpectrumLiveAudioCapture);
+        Assert.True(editor.IsSpectrumEnabled);
     }
 
     [Fact]
@@ -231,6 +248,72 @@ public sealed class MusicSettingsEditorPilotTests : IDisposable
         {
             Assert.DoesNotContain(properties, property => property.Name == name);
         }
+    }
+
+    [Fact]
+    public void AutoDetectLocalLyricsFolders_AppendsDeduplicated_FormatsLocalizedStatus_AndClearsOnEmpty()
+    {
+        bool useEnglish = false;
+        string Localize(string key) => (useEnglish, key) switch
+        {
+            (false, "Settings.Music.LocalLyricsFolder.AutoDetect.Found") => "已识别并填入：{0}",
+            (false, "Settings.Music.LocalLyricsFolder.Player.QqMusic") => "QQ音乐",
+            (false, "Settings.Music.LocalLyricsFolder.Player.KuGou") => "酷狗音乐",
+            (false, "Settings.Music.LocalLyricsFolder.Player.NetEase") => "网易云音乐",
+            (true, "Settings.Music.LocalLyricsFolder.AutoDetect.Found") => "Detected and added: {0}",
+            (true, "Settings.Music.LocalLyricsFolder.Player.QqMusic") => "QQ Music",
+            (true, "Settings.Music.LocalLyricsFolder.Player.KuGou") => "KuGou Music",
+            (true, "Settings.Music.LocalLyricsFolder.Player.NetEase") => "NetEase Cloud Music",
+            (_, "Settings.Music.LocalLyricsFolder.AutoDetect.None") => "未检测到默认目录",
+            _ => key
+        };
+
+        var settings = new SettingsService(_root);
+        var coordinator = new FeatureWidgetsSettingsCoordinator(settings);
+        var editor = new MusicSettingsViewModel(coordinator, Localize)
+        {
+            LocalLyricsFolder = @"D:\MyCustomLrc"
+        };
+
+        DetectedPlayerLyricsCache[] stubDetected =
+        [
+            new(DetectedLyricsPlayerKind.QqMusic, @"F:\QQMusicCache\QQMusicLyricNew"),
+            new(DetectedLyricsPlayerKind.KuGouMusic, @"F:\KuGou\Lyric"),
+            new(DetectedLyricsPlayerKind.NetEaseCloudMusic, @"C:\Users\demo\AppData\Local\NetEase\CloudMusic\Cache")
+        ];
+
+        int count = editor.AutoDetectLocalLyricsFolders(() => stubDetected);
+        Assert.Equal(3, count);
+        Assert.Equal(
+            @"D:\MyCustomLrc;F:\QQMusicCache\QQMusicLyricNew;F:\KuGou\Lyric;C:\Users\demo\AppData\Local\NetEase\CloudMusic\Cache",
+            editor.LocalLyricsFolder);
+        Assert.Equal(editor.LocalLyricsFolder, settings.Settings.Music.MusicLocalLyricsFolder);
+        Assert.True(editor.HasAutoDetectStatusText);
+        Assert.Equal("已识别并填入：QQ音乐 / 酷狗音乐 / 网易云音乐", editor.AutoDetectStatusText);
+
+        // Re-running auto-detect does not duplicate already-configured folders.
+        _ = editor.AutoDetectLocalLyricsFolders(() => stubDetected);
+        Assert.Equal(
+            @"D:\MyCustomLrc;F:\QQMusicCache\QQMusicLyricNew;F:\KuGou\Lyric;C:\Users\demo\AppData\Local\NetEase\CloudMusic\Cache",
+            editor.LocalLyricsFolder);
+
+        // Language switch re-localizes the status text in place.
+        useEnglish = true;
+        editor.RefreshLocalization();
+        Assert.Equal(
+            "Detected and added: QQ Music / KuGou Music / NetEase Cloud Music",
+            editor.AutoDetectStatusText);
+
+        // Clearing the folder clears the auto-detect status line.
+        editor.LocalLyricsFolder = string.Empty;
+        Assert.False(editor.HasAutoDetectStatusText);
+        Assert.Equal(string.Empty, editor.AutoDetectStatusText);
+
+        // Empty detection shows localized fallback guidance.
+        int noneCount = editor.AutoDetectLocalLyricsFolders(static () => []);
+        Assert.Equal(0, noneCount);
+        Assert.True(editor.HasAutoDetectStatusText);
+        Assert.Equal("未检测到默认目录", editor.AutoDetectStatusText);
     }
 
 }

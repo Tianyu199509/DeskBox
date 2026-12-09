@@ -18,8 +18,10 @@ public sealed partial class WidgetManager
 {
     private const int GroupDragVirtualKeyAlt = 0x12;
     private const int GroupDragVirtualKeyEscape = 0x1B;
+    private const int ReleaseJitterToleranceLogical = 16;
     private static readonly TimeSpan GroupDragMonitorInterval = TimeSpan.FromMilliseconds(33);
     private static readonly TimeSpan GroupDragFrameCoalesceWindow = TimeSpan.FromMilliseconds(22);
+    private static readonly TimeSpan ReleaseJitterGrace = TimeSpan.FromMilliseconds(100);
 
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _groupDragMonitorTimer;
     private string? _groupDragSourceId;
@@ -36,6 +38,10 @@ public sealed partial class WidgetManager
     private bool _groupDragBlockedShown;
     private bool _groupDragSourceShrunk;
     private string? _groupDragSuppressedTargetId;
+    private string? _groupDragLastReadyTargetId;
+    private RectInt32? _groupDragLastReadyBounds;
+    private double _groupDragLastReadyDpiScale = 1.0;
+    private long _groupDragLastReadyTimestamp;
     private long _groupMergeUndoGeneration;
 
     /// <summary>
@@ -63,16 +69,19 @@ public sealed partial class WidgetManager
     /// Returns true while a joinable target is engaged, in which case the
     /// caller must suspend edge snapping for this frame.
     /// </summary>
-    public bool UpdateWidgetGroupDragPreview(string sourceWidgetId)
+    public bool UpdateWidgetGroupDragPreview(
+        string sourceWidgetId,
+        PointInt32? pointerScreenPoint = null)
     {
         _groupDragSourceId = sourceWidgetId;
         _groupDragLastFrameTimestamp = Stopwatch.GetTimestamp();
-        return EvaluateWidgetGroupDragTarget();
+        return EvaluateWidgetGroupDragTarget(pointerScreenPoint);
     }
 
     /// <summary>
     /// Checks at pointer release whether the drag is armed to merge into a
-    /// target, honoring any last-moment Alt or Esc press.
+    /// target, honoring any last-moment Alt or Esc press and brief release-jitter
+    /// grace.
     /// </summary>
     public bool IsWidgetGroupDragMergeReady(string sourceWidgetId)
     {
@@ -83,7 +92,12 @@ public sealed partial class WidgetManager
         }
 
         _ = EvaluateWidgetGroupDragTarget();
-        return _groupDragDropReady && _groupDragTargetId is not null;
+        if (_groupDragDropReady && _groupDragTargetId is not null)
+        {
+            return true;
+        }
+
+        return TryResolveReleaseJitterReadyTarget(out _);
     }
 
     public async Task<bool> CompleteWidgetGroupDragAsync(
@@ -103,15 +117,27 @@ public sealed partial class WidgetManager
             _ = EvaluateWidgetGroupDragTarget();
         }
 
-        string? targetId = string.Equals(
-                _groupDragSourceId,
-                sourceWidgetId,
-                StringComparison.Ordinal) &&
-            _groupDragDropReady
-            ? _groupDragTargetId
-            : null;
+        string? targetId = null;
+        if (string.Equals(_groupDragSourceId, sourceWidgetId, StringComparison.Ordinal))
+        {
+            if (_groupDragDropReady && _groupDragTargetId is not null)
+            {
+                targetId = _groupDragTargetId;
+            }
+            else if (TryResolveReleaseJitterReadyTarget(out string? graceTargetId))
+            {
+                targetId = graceTargetId;
+            }
+        }
         if (targetId is null)
         {
+            if (_groupDragTargetId is { } missedTarget)
+            {
+                App.LogVerbose(
+                    $"[WidgetGroup] Drag released without merge source={sourceWidgetId} " +
+                    $"target={missedTarget} canJoin={_groupDragTargetCanJoin} " +
+                    $"ready={_groupDragDropReady} zone={_groupDragZone}");
+            }
             ClearGroupDragPreview();
             onNotMergedFallback?.Invoke();
             return false;
@@ -194,11 +220,21 @@ public sealed partial class WidgetManager
             dpiScale,
             fallbackPhysicalSize);
 
-    private bool EvaluateWidgetGroupDragTarget()
+    private bool EvaluateWidgetGroupDragTarget(PointInt32? explicitCursor = null)
     {
+        Win32Helper.POINT cursor;
         if (_groupDragSourceId is not { } sourceId ||
-            !IsWidgetGroupingEnabled ||
-            !Win32Helper.GetCursorPos(out Win32Helper.POINT cursor))
+            !IsWidgetGroupingEnabled)
+        {
+            ClearGroupDragTargetPreview();
+            return false;
+        }
+
+        if (explicitCursor is { } pt)
+        {
+            cursor = new Win32Helper.POINT { X = pt.X, Y = pt.Y };
+        }
+        else if (!Win32Helper.GetCursorPos(out cursor))
         {
             ClearGroupDragTargetPreview();
             return false;
@@ -207,6 +243,7 @@ public sealed partial class WidgetManager
         // Alt: "this drag only moves" — no candidate, snapping stays on.
         if (Win32Helper.IsKeyDown(GroupDragVirtualKeyAlt))
         {
+            _groupDragLastReadyTargetId = null;
             ClearGroupDragTargetPreview();
             return false;
         }
@@ -214,7 +251,9 @@ public sealed partial class WidgetManager
         WidgetGroupDragHit? hit = FindWidgetGroupDragCandidateAtPoint(
             sourceId,
             cursor.X,
-            cursor.Y);
+            cursor.Y,
+            _groupDragTargetId,
+            _groupDragDropReady);
         string? targetId = hit?.Candidate.Window.Config.Id;
 
         // An Esc-cancelled target stays muted until the pointer leaves it.
@@ -235,6 +274,7 @@ public sealed partial class WidgetManager
             Win32Helper.IsKeyDown(GroupDragVirtualKeyEscape))
         {
             _groupDragSuppressedTargetId = targetId;
+            _groupDragLastReadyTargetId = null;
             ClearGroupDragTargetPreview();
             return false;
         }
@@ -245,6 +285,7 @@ public sealed partial class WidgetManager
         if (!string.Equals(targetId, _groupDragTargetId, StringComparison.Ordinal))
         {
             ClearGroupDragTargetPreview();
+            _groupDragLastReadyTargetId = null;
             _groupDragTargetId = targetId;
             _groupDragZone = resolved.Zone;
             _groupDragTargetCanJoin = resolved.Candidate.Rule.CanJoin;
@@ -256,18 +297,17 @@ public sealed partial class WidgetManager
         }
         else if (resolved.Zone != _groupDragZone)
         {
+            // Keep accumulated dwell on the same target so crossing between
+            // Title and Center never resets the user's progress.
             _groupDragZone = resolved.Zone;
-            if (!_groupDragDropReady)
-            {
-                _groupDragDwellStartedTimestamp = now;
-            }
-
             changed = true;
         }
 
+        TimeSpan requiredDwell = WidgetGroupDropHitTestPolicy.GetDwell(
+            _groupDragZone,
+            _groupDragTargetCanJoin);
         bool dwellElapsed =
-            Stopwatch.GetElapsedTime(_groupDragDwellStartedTimestamp, now) >=
-            WidgetGroupDropHitTestPolicy.GetDwell(_groupDragZone);
+            Stopwatch.GetElapsedTime(_groupDragDwellStartedTimestamp, now) >= requiredDwell;
         if (dwellElapsed)
         {
             if (_groupDragTargetCanJoin && !_groupDragDropReady)
@@ -280,6 +320,14 @@ public sealed partial class WidgetManager
                 _groupDragBlockedShown = true;
                 changed = true;
             }
+        }
+
+        if (_groupDragDropReady && _groupDragTargetCanJoin)
+        {
+            _groupDragLastReadyTargetId = _groupDragTargetId;
+            _groupDragLastReadyBounds = resolved.SurfaceBounds;
+            _groupDragLastReadyDpiScale = resolved.DpiScale;
+            _groupDragLastReadyTimestamp = now;
         }
 
         double pointerOffsetY = resolved.SurfaceBounds is { } surfaceBounds
@@ -299,6 +347,36 @@ public sealed partial class WidgetManager
 
         SetGroupDragSourceShrunk(_groupDragTargetCanJoin);
         return _groupDragTargetCanJoin;
+    }
+
+    private bool TryResolveReleaseJitterReadyTarget(out string? targetId)
+    {
+        targetId = null;
+        if (_groupDragLastReadyTargetId is not { } candidateId ||
+            _groupDragLastReadyBounds is not { Width: > 0, Height: > 0 } bounds ||
+            Win32Helper.IsKeyDown(GroupDragVirtualKeyAlt) ||
+            Win32Helper.IsKeyDown(GroupDragVirtualKeyEscape) ||
+            string.Equals(candidateId, _groupDragSuppressedTargetId, StringComparison.Ordinal) ||
+            Stopwatch.GetElapsedTime(_groupDragLastReadyTimestamp) > ReleaseJitterGrace ||
+            !Win32Helper.GetCursorPos(out Win32Helper.POINT cursor))
+        {
+            return false;
+        }
+
+        double scale = _groupDragLastReadyDpiScale > 0 ? _groupDragLastReadyDpiScale : 1.0;
+        int margin = (int)Math.Round(ReleaseJitterToleranceLogical * scale);
+        var graceBounds = new RectInt32(
+            bounds.X - margin,
+            bounds.Y - margin,
+            bounds.Width + (2 * margin),
+            bounds.Height + (2 * margin));
+        if (!WidgetGroupDropHitTestPolicy.Contains(graceBounds, cursor.X, cursor.Y))
+        {
+            return false;
+        }
+
+        targetId = candidateId;
+        return true;
     }
 
     private void PushGroupDragTargetPreview(double pointerOffsetY)
@@ -336,7 +414,7 @@ public sealed partial class WidgetManager
                 zone,
                 _groupDragDropReady
                     ? TimeSpan.Zero
-                    : WidgetGroupDropHitTestPolicy.GetDwell(_groupDragZone),
+                    : WidgetGroupDropHitTestPolicy.GetDwell(_groupDragZone, canJoin: true),
                 _localizationService.T(
                     _groupDragDropReady ? "Widget.Group.DropReady" : "Widget.Group.DropWaiting"),
                 pointerOffsetY);
@@ -405,6 +483,9 @@ public sealed partial class WidgetManager
         ClearGroupDragTargetPreview(preserveCommittingSource);
         _groupDragSourceId = null;
         _groupDragSuppressedTargetId = null;
+        _groupDragLastReadyTargetId = null;
+        _groupDragLastReadyBounds = null;
+        _groupDragLastReadyTimestamp = 0;
         _groupDragLastFrameTimestamp = 0;
         ClearWidgetGroupDragCandidateCache();
     }

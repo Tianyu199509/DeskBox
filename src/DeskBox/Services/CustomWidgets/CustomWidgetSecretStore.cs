@@ -316,11 +316,36 @@ public sealed class CustomWidgetSecretStore
         }
         catch
         {
-            // Corrupted file falls back cleanly to empty vault.
+            // Corrupted file falls back cleanly to empty vault. The next SetSecret/Remove
+            // then overwrites the file from that empty cache, so keep a copy of the damaged
+            // file: every other widget's ciphertext would otherwise be lost for good.
+            TryPreserveCorruptedVaultFileNoLock();
         }
 
         _cache = nextCache;
         _cipherCache = nextCipherCache;
+    }
+
+    private void TryPreserveCorruptedVaultFileNoLock()
+    {
+        try
+        {
+            var info = new FileInfo(_filePath);
+            if (!info.Exists || info.Length == 0)
+            {
+                return;
+            }
+
+            string backupPath = _filePath + ".corrupt.bak";
+            if (!File.Exists(backupPath) || new FileInfo(backupPath).Length != info.Length)
+            {
+                CustomWidgetStorageFileOps.CopyFileOverwrite(_filePath, backupPath);
+            }
+        }
+        catch
+        {
+            // Best effort only: preserving the damaged file must never block the fallback.
+        }
     }
 
     private void SaveNoLock()

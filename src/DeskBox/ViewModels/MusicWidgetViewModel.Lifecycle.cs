@@ -32,6 +32,7 @@ public sealed partial class MusicWidgetViewModel
         if (_isWindowRevealCompleted)
         {
             _consecutiveEmptyIdleProbes = 0;
+            _unchangedPausedProbeCount = 0;
             UpdateProgressTimerState();
             UpdateLyricActiveLineAndScheduleTimer();
             _ = RefreshAsync();
@@ -40,6 +41,28 @@ public sealed partial class MusicWidgetViewModel
 
     public void OnDeactivated()
     {
+    }
+
+    public void OnWindowLongHidden()
+    {
+        if (_isDisposed || _isWindowVisible)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _hiddenMediaStateDirty, 1);
+        _musicSessionService.SuspendForHiddenHost();
+    }
+
+    public void OnHostHibernating()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _hiddenMediaStateDirty, 1);
+        _musicSessionService.SuspendForHiddenHost();
     }
 
     /// <summary>
@@ -57,6 +80,7 @@ public sealed partial class MusicWidgetViewModel
         if (visible)
         {
             _consecutiveEmptyIdleProbes = 0;
+            _unchangedPausedProbeCount = 0;
         }
 
         bool visibilityChanged = _isWindowVisible != visible;

@@ -20,7 +20,8 @@ namespace DeskBox.Features.ManagedStorage;
     nameof(PinQuickAccessButtonText),
     nameof(PinQuickAccessToolTipText),
     nameof(QuickAccessStatusText),
-    nameof(RootPath)
+    nameof(RootPath),
+    nameof(SyncMappedWidgetShortcuts)
 ], [])]
 public sealed partial class ManagedStorageSettingsViewModel
 {

@@ -276,4 +276,33 @@ public sealed class WidgetElasticLayoutTests
         // Y only compresses open space (no widget shrink): floor stays preferred.
         Assert.Equal(50, plan.AdaptiveMinimumHeight, 6);
     }
+
+    [Fact]
+    public void CappedSegmentGrow_1080pTo1440p_PreservesAdjacentGapAndInvertsCleanly()
+    {
+        // A size-locked widget [24, 384] adjacent (16 DIP gap) to an unlocked widget [400, 800]
+        // plus large open space [800, 1920] scaled from 1920 -> 2560 must redistribute extra width
+        // without opening a dead band inside the locked widget's slot.
+        (double Start, double End, double MaxGrow)[] items =
+        [
+            (24, 384, 1.0),
+            (400, 800, double.PositiveInfinity),
+        ];
+
+        ElasticAxisPlan plan = WidgetElasticLayout.PlanAxis(1920, 2560, items);
+        (double Start, double End) lockedMapped = plan.MapItem(24, 384, anchorFar: false, maxGrowScale: 1.0);
+        (double Start, double End) unlockedMapped = plan.MapItem(400, 800, anchorFar: false, maxGrowScale: double.PositiveInfinity);
+
+        Assert.Equal(24, lockedMapped.Start, Precision);
+        Assert.Equal(360, lockedMapped.End - lockedMapped.Start, Precision);
+        Assert.Equal(16, unlockedMapped.Start - lockedMapped.End, Precision);
+        Assert.Equal((24, 384), plan.UnmapItem(lockedMapped.Start, lockedMapped.End, anchorFar: false, maxGrowScale: 1.0));
+        (double restoredStart, double restoredEnd) = plan.UnmapItem(
+            unlockedMapped.Start,
+            unlockedMapped.End,
+            anchorFar: false,
+            maxGrowScale: double.PositiveInfinity);
+        Assert.Equal(400, restoredStart, Precision);
+        Assert.Equal(800, restoredEnd, Precision);
+    }
 }

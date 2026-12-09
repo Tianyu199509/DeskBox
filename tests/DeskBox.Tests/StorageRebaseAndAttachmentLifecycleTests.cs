@@ -294,7 +294,21 @@ public sealed class StorageRebaseAndAttachmentLifecycleTests : IDisposable
 
         var storageItems = await view.GetStorageItemsAsync();
         Assert.Single(storageItems);
-        Assert.Equal(Path.GetFullPath(pngPath), storageItems[0].Path, ignoreCase: true);
+        string exported = storageItems[0].Path;
+        if (AppDistributionService.Current.IsPackaged || AppDistributionService.Current.IsMicrosoftStore)
+        {
+            string stageRoot = Win32Helper.ResolveUnvirtualizedPhysicalPath(
+                Path.Combine(DropStagingFileOps.GetStagingRootDirectory(), "QuickCaptureExports"));
+            var relative = Path.GetRelativePath(stageRoot, exported).Split(Path.DirectorySeparatorChar);
+            Assert.Equal(2, relative.Length);
+            Assert.True(Guid.TryParseExact(relative[0], "N", out _));
+            Assert.Equal(Path.GetFileName(pngPath), relative[1]);
+        }
+        else
+        {
+            Assert.Equal(Path.GetFullPath(pngPath), exported, ignoreCase: true);
+        }
+        Assert.Equal(validPng, await File.ReadAllBytesAsync(exported));
 
         var bitmapRef = await view.GetBitmapAsync();
         Assert.NotNull(bitmapRef);
@@ -385,7 +399,7 @@ public sealed class StorageRebaseAndAttachmentLifecycleTests : IDisposable
         await File.WriteAllTextAsync(liveLogFile, "line-while-open", Encoding.UTF8);
 
         string junctionLink = Path.Combine(projectDir, "loop-back");
-        CreateDirectoryJunctionIfSupported(junctionLink, projectDir);
+        Assert.True(TestJunction.TryCreate(junctionLink, projectDir));
 
         string zipPath;
         using (var writerLock = new FileStream(
@@ -423,17 +437,4 @@ public sealed class StorageRebaseAndAttachmentLifecycleTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_tempRoot, "oversized")));
     }
 
-    private static void CreateDirectoryJunctionIfSupported(string junctionPath, string targetPath)
-    {
-        using var proc = Process.Start(new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            Arguments = $"/c mklink /J \"{junctionPath}\" \"{targetPath}\"",
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        });
-        proc?.WaitForExit(5000);
-    }
 }

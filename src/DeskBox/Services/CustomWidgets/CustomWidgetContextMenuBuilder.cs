@@ -101,6 +101,24 @@ public static class CustomWidgetContextMenuBuilder
             addedHeaderItems = true;
         }
 
+        if (vm.Manifest.AutoSize.IsHeightAuto)
+        {
+            var fitHeightItem = new MenuFlyoutItem
+            {
+                Text = ResolveFitHeightToContentMenuText(localization.CurrentCultureName, vm.IsAutoSizeHeightPaused),
+                Icon = new FontIcon { Glyph = "\uE740" }
+            };
+            fitHeightItem.Click += (_, _) =>
+            {
+                flyout.Hide();
+                vm.RequestWindowResize(new CustomWidgetWindowResizeRequest(
+                    FitHeightToContent: true,
+                    ClearAutoSizePause: true));
+            };
+            flyout.Items.Add(fitHeightItem);
+            addedHeaderItems = true;
+        }
+
         CustomWidgetSettingDefinition? moduleSetting = vm.Manifest
             .ResolveLocalizedSettings(localization.CurrentCultureName)
             .FirstOrDefault(
@@ -183,5 +201,34 @@ public static class CustomWidgetContextMenuBuilder
         }
 
         return combined;
+    }
+
+    internal static string ResolveFitHeightToContentMenuText(string? cultureName, bool isPaused)
+    {
+        string normalized = LocalizationService.NormalizeCultureCode(cultureName ?? string.Empty);
+        if (normalized.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        {
+            bool isTrad = normalized.Contains("TW", StringComparison.OrdinalIgnoreCase) ||
+                          normalized.Contains("HK", StringComparison.OrdinalIgnoreCase) ||
+                          normalized.Contains("Hant", StringComparison.OrdinalIgnoreCase);
+            if (isTrad)
+            {
+                return isPaused ? "恢復內容自適應高度" : "按內容自適應高度";
+            }
+
+            return isPaused ? "恢复内容自适应高度" : "按内容自适应高度";
+        }
+
+        if (normalized.StartsWith("ja", StringComparison.OrdinalIgnoreCase))
+        {
+            return isPaused ? "コンテンツに合わせて高さを自動調整を再開" : "コンテンツに合わせて高さを調整";
+        }
+
+        if (normalized.StartsWith("ko", StringComparison.OrdinalIgnoreCase))
+        {
+            return isPaused ? "콘텐츠 맞춤 높이 자동 조절 재개" : "콘텐츠에 맞춰 높이 조절";
+        }
+
+        return isPaused ? "Resume Auto-Fit Height" : "Fit Height to Content";
     }
 }

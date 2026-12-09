@@ -26,7 +26,7 @@ public static class JumpListService
     public static void RegisterAppUserModelId()
     {
         if (AppDistributionService.Current.IsMicrosoftStore ||
-            AppDistributionService.Current.IsPackaged)
+            AppDistributionService.Current.IsStorePackageIdentity)
         {
             // Packaged (MSIX / Microsoft Store) processes already carry their
             // native PackageFamilyName!App identity; overriding it splits
@@ -66,7 +66,7 @@ public static class JumpListService
     public static void RegisterProcessAppUserModelIdOnly()
     {
         if (AppDistributionService.Current.IsMicrosoftStore ||
-            AppDistributionService.Current.IsPackaged)
+            AppDistributionService.Current.IsStorePackageIdentity)
         {
             return;
         }
@@ -95,7 +95,7 @@ public static class JumpListService
     /// </summary>
     public static async Task ConfigureAsync(LocalizationService localization)
     {
-        if (!AppDistributionService.Current.IsPackaged)
+        if (!AppDistributionService.Current.IsStorePackageIdentity)
         {
             // Windows.UI.StartScreen.JumpList requires MSIX package identity;
             // skip on Direct unpackaged installs instead of hitting guaranteed
@@ -335,7 +335,7 @@ public static class JumpListService
     {
         if (activatorClsid == Guid.Empty ||
             DeskBoxDataPathService.Current.IsDevelopmentRoot ||
-            AppDistributionService.Current.IsPackaged)
+            AppDistributionService.Current.IsStorePackageIdentity)
         {
             return;
         }

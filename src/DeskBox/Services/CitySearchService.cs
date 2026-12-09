@@ -690,7 +690,8 @@ public sealed class CitySearchService : IDisposable
             UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(character);
             if (category != UnicodeCategory.NonSpacingMark && char.IsLetterOrDigit(character))
             {
-                builder.Append(char.ToLowerInvariant(character));
+                char lowered = character == '\u0131' ? 'i' : char.ToLowerInvariant(character);
+                builder.Append(lowered);
             }
         }
 

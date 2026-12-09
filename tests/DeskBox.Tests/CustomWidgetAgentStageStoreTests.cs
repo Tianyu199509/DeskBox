@@ -330,6 +330,154 @@ public sealed class CustomWidgetAgentStageStoreTests : IDisposable
     /// 回归：MCP 工具定义里写了 stageId / commit，但适配器曾经把两者丢掉，
     /// 导致外部 Agent 按文档「确认后再提交」时永远无法闭环。
     /// </summary>
+    [Theory]
+    [InlineData("这个按钮是做什么的？")]
+    [InlineData("先给我两个方案")]
+    public void WorkshopDiscussionPrompt_KeepsQuestionsAndOptionsReadOnly(string question)
+    {
+        string prompt = CustomWidgetAgentConnectorService.BuildStudioAgentMcpPrompt(question, "zh-CN",
+            targetWidgetId: "sample", currentManifestJson: "private draft", briefMarkdown: "keep tabs");
+        Assert.Contains(question, prompt);
+        Assert.Contains("只读", prompt);
+        Assert.Contains("keep tabs", prompt);
+        Assert.DoesNotContain("deskbox_upsert_widget", prompt);
+        Assert.DoesNotContain("private draft", prompt);
+    }
+
+    private static async Task<(bool Error, string Text)> CallMcpAsync(
+        DeskBoxAgentBridgeServer bridge, string name, object arguments)
+    {
+        string rpc = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name, arguments } });
+        string? reply = await DeskBoxAgentCliEntry.HandleMcpRpcMessageAsync(rpc, "unused", CancellationToken.None,
+            directBridgeSender: async (write, _) =>
+            {
+                using var buffer = new MemoryStream();
+                using (var w = new Utf8JsonWriter(buffer))
+                {
+                    w.WriteStartObject();
+                    write(w);
+                    w.WriteEndObject();
+                }
+                return await bridge.DispatchRequestJsonAsync(Encoding.UTF8.GetString(buffer.ToArray()));
+            });
+        using var doc = JsonDocument.Parse(reply!);
+        var result = doc.RootElement.GetProperty("result");
+        return (result.GetProperty("isError").GetBoolean(), result.GetProperty("content")[0].GetProperty("text").GetString()!);
+    }
+
+    [Fact]
+    public async Task McpRestage_PreservesPriorEditsAndSidecars_RejectsStaleBase()
+    {
+        const string manifest = """{"schemaVersion":1,"id":"custom.rounds","name":"Rounds","root":"title","elements":{"title":{"type":"Text","text":"first"}}}""";
+        const string script = "export function onInit(ctx) {}";
+        const string locales = """{"en-US":{"label":"Hello"}}""";
+        string first = Stage(null, manifest, script, locales);
+        var settings = new SettingsService(Path.Combine(_root, "settings"));
+        await settings.LoadAsync();
+        var files = new FileService();
+        var manager = new WidgetManager(settings, files, TestOrganizerServices.Create(settings, files),
+            new ThemeService(settings), new QuickCaptureService(new QuickCaptureStore(Path.Combine(_root, "notes"))),
+            () => Path.Combine(_root, "desktop"), recycleManagedFolderDeletes: false);
+        string context = DeskBoxAgentBridgeServer.BuildHeadlessStudioContextResponseJson();
+        await using var bridge = new DeskBoxAgentBridgeServer("restage-" + Guid.NewGuid().ToString("N"), () => manager,
+            studioContextProvider: _ => Task.FromResult(context));
+
+        var closed = await CallMcpAsync(bridge, "deskbox_get_studio_context", new { stageId = first, includeManifest = false });
+        using var state = JsonDocument.Parse(closed.Text);
+        Assert.Equal("workshopClosed", state.RootElement.GetProperty("previewReview").GetProperty("status").GetString());
+        Assert.False(state.RootElement.TryGetProperty("manifestJson", out _));
+
+        var edit = new { baseStageId = first, upsertElements = new { title = new { type = "Text", text = "second" } } };
+        var second = await CallMcpAsync(bridge, "deskbox_upsert_widget", edit);
+        Assert.False(second.Error, second.Text);
+        using var staged = JsonDocument.Parse(second.Text);
+        string secondId = staged.RootElement.GetProperty("stageId").GetString()!;
+        Assert.False(staged.RootElement.GetProperty("committed").GetBoolean());
+        Assert.True(CustomWidgetAgentStageStore.TryReadBundle(secondId, out var bundle, out string error), error);
+        Assert.Equal(script, bundle!.LogicJs);
+        Assert.Equal(locales, bundle.LocalesJson);
+        Assert.Contains("second", bundle.ManifestJson);
+        var replay = await CallMcpAsync(bridge, "deskbox_upsert_widget", edit);
+        Assert.True(replay.Error);
+        Assert.Contains(secondId, replay.Text);
+
+        string manual = bundle.ManifestJson.Replace("second", "manual");
+        context = JsonSerializer.Serialize(new { ok = true, result = new { isOpen = true, pendingPreviewStageId = secondId,
+            stageRevision = "original", revision = "manual-revision", manifestJson = manual, logicJs = script } });
+        var conflict = await CallMcpAsync(bridge, "deskbox_upsert_widget", new { baseStageId = secondId, patchRoot = new { name = "Third" } });
+        Assert.True(conflict.Error);
+        Assert.Contains("manual-revision", conflict.Text);
+        var refreshed = await CallMcpAsync(bridge, "deskbox_get_studio_context", new { stageId = secondId });
+        using var current = JsonDocument.Parse(refreshed.Text);
+        Assert.Equal("previewChanged", current.RootElement.GetProperty("previewReview").GetProperty("status").GetString());
+        Assert.Equal(manual, current.RootElement.GetProperty("manifestJson").GetString());
+
+        var third = await CallMcpAsync(bridge, "deskbox_upsert_widget", new { baseStageId = secondId,
+            baseRevision = "manual-revision", patchRoot = new { name = "Third" } });
+        Assert.False(third.Error, third.Text);
+        var pending = Assert.Single(CustomWidgetAgentStageStore.ListPending());
+        Assert.True(CustomWidgetAgentStageStore.TryReadBundle(pending.StageId, out var final, out error), error);
+        using var saved = JsonDocument.Parse(final!.ManifestJson);
+        Assert.Equal("Third", saved.RootElement.GetProperty("name").GetString());
+        Assert.Equal("manual", saved.RootElement.GetProperty("elements").GetProperty("title").GetProperty("text").GetString());
+        Assert.Empty(settings.Settings.WidgetLayout.Widgets.Where(w => w.WidgetKind == DeskBox.Models.WidgetKind.Custom));
+    }
+
+    [Fact]
+    public async Task Restage_OnlyOneConcurrentSuccessorCanReplaceTheSameParent()
+    {
+        string initial = Stage(null, "{}");
+        async Task<string?> TryReplaceAsync(string manifest)
+        {
+            try
+            {
+                return await Task.Run(() => CustomWidgetAgentStageStore.Stage(
+                    new AgentStageRequest(null, manifest, null, false, null, false, false), initial));
+            }
+            catch (InvalidOperationException) { return null; }
+        }
+        var results = await Task.WhenAll(TryReplaceAsync("""{"name":"A"}"""), TryReplaceAsync("""{"name":"B"}"""));
+        string? winner = Assert.Single(results.Where(s => s is not null));
+        Assert.Equal(winner, Assert.Single(CustomWidgetAgentStageStore.ListPending()).StageId);
+        Assert.False(CustomWidgetAgentStageStore.TryReadBundle(initial, out _, out string conflict));
+        Assert.Contains(winner!, conflict);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("9.0.0")]
+    public async Task CompactSpec_ReportsLocalAndHostVersionsSeparately(string? hostVersion)
+    {
+        const string request = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"deskbox_get_widget_spec","arguments":{}}}""";
+        var response = await DeskBoxAgentCliEntry.HandleMcpRpcMessageAsync(request, "unused", CancellationToken.None,
+            (_, _) => Task.FromResult(hostVersion is null ? null : JsonSerializer.Serialize(
+                new { ok = true, result = new { appVersion = hostVersion, mcpContractVersion = 1 } })));
+        using var rpc = JsonDocument.Parse(response!);
+        string spec = rpc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        Assert.Contains($"local MCP {CustomWidgetAgentConnectorService.GetAppVersionString()}", spec);
+        Assert.Contains($"Desktop host: {hostVersion ?? "unavailable"}", spec);
+        if (hostVersion is not null) Assert.Contains("Version mismatch", spec);
+    }
+
+    [Fact]
+    public async Task McpStageContext_ReportsOnlyTheRequestedStagesMeasurement()
+    {
+        string stage = Stage(null, "{}");
+        string other = Stage(null, "{}");
+        string context = JsonSerializer.Serialize(new { ok = true, result = new { isOpen = true, pendingPreviewStageId = stage,
+            revision = "v", stageRevision = "v", previewReview = new { status = "measured", verticalOverflowPx = 33, width = 280, height = 400 } } });
+        await using var bridge = new DeskBoxAgentBridgeServer("receipt-" + Guid.NewGuid().ToString("N"), () => null,
+            studioContextProvider: _ => Task.FromResult(context));
+        var hit = await CallMcpAsync(bridge, "deskbox_get_studio_context", new { stageId = stage, includeManifest = false });
+        using var measured = JsonDocument.Parse(hit.Text);
+        Assert.Equal(33, measured.RootElement.GetProperty("previewReview").GetProperty("verticalOverflowPx").GetInt32());
+        var miss = await CallMcpAsync(bridge, "deskbox_get_studio_context", new { stageId = other, includeManifest = false });
+        using var unmeasured = JsonDocument.Parse(miss.Text);
+        var review = unmeasured.RootElement.GetProperty("previewReview");
+        Assert.Equal("notInPreview", review.GetProperty("status").GetString());
+        Assert.False(review.TryGetProperty("verticalOverflowPx", out _));
+    }
+
     [Fact]
     public async Task McpUpsert_ForwardsStageIdAndCommit_ToBridgePayload()
     {

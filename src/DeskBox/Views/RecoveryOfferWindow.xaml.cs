@@ -25,6 +25,7 @@ public sealed partial class RecoveryOfferWindow : Window
 
     private readonly AppWindow _appWindow;
     private readonly IntPtr _hWnd;
+    private readonly WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     private readonly TaskCompletionSource<RecoveryOfferDecision> _completion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _decisionRecorded;
@@ -39,6 +40,7 @@ public sealed partial class RecoveryOfferWindow : Window
         InitializeComponent();
 
         _hWnd = WindowNative.GetWindowHandle(this);
+        _wheelAndFocusGuard = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => Content as FrameworkElement);
         if (themeService is not null)
         {
             themeService.TrackWindow(this);
@@ -97,6 +99,7 @@ public sealed partial class RecoveryOfferWindow : Window
 
         Closed += (_, _) =>
         {
+            _wheelAndFocusGuard?.Dispose();
             SystemBackdrop = null;
             _completion.TrySetResult(RecoveryOfferDecision.Dismissed);
         };

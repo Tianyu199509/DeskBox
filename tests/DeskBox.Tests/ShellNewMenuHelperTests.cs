@@ -272,4 +272,29 @@ public sealed class ShellNewMenuHelperTests : IDisposable
         Assert.NotNull(created);
         Assert.EndsWith("new text (2).txt", created, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void BuildEntries_KeepsTextDocumentEvenWhenOverCapAndNamelessPrecedes()
+    {
+        var inputs = new List<ShellNewMenuHelper.ShellNewKeyData>();
+        // 35 extensions that all sort alphabetically before ".txt" (".a00"..".a34").
+        for (int i = 0; i < 35; i++)
+        {
+            inputs.Add(new ShellNewMenuHelper.ShellNewKeyData(
+                $".a{i:D2}", null, $"Type {i}", null, "", null, null, null));
+        }
+
+        // Nameless registration must not block a subsequent valid ".txt" entry.
+        inputs.Add(new ShellNewMenuHelper.ShellNewKeyData(
+            ".txt", null, null, null, "", null, null, null));
+        inputs.Add(new ShellNewMenuHelper.ShellNewKeyData(
+            ".txt", null, "文本文档", null, "", null, null, null));
+
+        IReadOnlyList<ShellNewEntry> entries = ShellNewMenuHelper.BuildEntries(inputs);
+
+        Assert.Equal(32, entries.Count);
+        Assert.Contains(entries, e =>
+            string.Equals(e.Extension, ".txt", StringComparison.OrdinalIgnoreCase) &&
+            e.DisplayName == "文本文档");
+    }
 }

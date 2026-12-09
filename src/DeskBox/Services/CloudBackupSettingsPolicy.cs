@@ -119,10 +119,25 @@ internal static class CloudBackupSettingsPolicy
             Scope: scope,
             RetentionCount: Math.Clamp(slice.CloudBackupRetentionCount, 1, 50),
             IntervalMinutes: Math.Clamp(slice.CloudBackupIntervalMinutes, 5, 30 * 24 * 60),
-            LastSuccessUtc: slice.CloudBackupLastSuccessUtcTicks > 0
-                ? new DateTimeOffset(slice.CloudBackupLastSuccessUtcTicks, TimeSpan.Zero)
-                : DateTimeOffset.MinValue);
+            LastSuccessUtc: ToSuccessTimestamp(slice.CloudBackupLastSuccessUtcTicks));
     }
+
+    /// <summary>
+    /// The persisted stamp is only ever written here as
+    /// <see cref="DateTimeOffset.UtcTicks"/>, but settings.json is a file and
+    /// the slice is also replaced wholesale by an external settings-host
+    /// snapshot (<see cref="CloudBackupSettingsSlice.CopyFrom"/>). A value
+    /// outside the DateTimeOffset range is corrupt state: constructing the
+    /// offset from it throws, and every caller that resolves options — the
+    /// settings page, the scheduled runtime's refresh, the restore endpoint
+    /// capture — would throw on each attempt. Read it as "never succeeded"
+    /// instead, which merely makes the next scheduled run due. Negatives
+    /// already took that path.
+    /// </summary>
+    private static DateTimeOffset ToSuccessTimestamp(long utcTicks) =>
+        utcTicks > 0 && utcTicks <= DateTimeOffset.MaxValue.Ticks
+            ? new DateTimeOffset(utcTicks, TimeSpan.Zero)
+            : DateTimeOffset.MinValue;
 
     /// <summary>
     /// Vault key for the provider secret. Scoped by provider + endpoint

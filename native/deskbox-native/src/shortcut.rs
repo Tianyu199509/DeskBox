@@ -1,14 +1,15 @@
 use std::slice;
+use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
 
 use windows::{
     Win32::{
         Foundation::{HWND, RPC_E_CHANGED_MODE},
-        Storage::FileSystem::{GetShortPathNameW, WIN32_FIND_DATAW},
+        Storage::FileSystem::{GetLongPathNameW, GetShortPathNameW, WIN32_FIND_DATAW},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
+            CoTaskMemFree, CoUninitialize, IPersistFile, IPersistStream, STGC_DEFAULT, STGM_READ,
         },
-        UI::Shell::{Common::ITEMIDLIST, ILFree, IShellLinkW, SHParseDisplayName, ShellLink},
+        UI::Shell::{Common::ITEMIDLIST, GPFIDL_DEFAULT, ILFree, IShellLinkDataList, IShellLinkW, SHCreateStreamOnFileEx, SHGetPathFromIDListEx, SHParseDisplayName, ShellLink},
     },
     core::{GUID, Interface, PCWSTR, PWSTR},
 };
@@ -273,16 +274,10 @@ unsafe fn try_read_long_target_parsing_property(shell_link: &IShellLinkW) -> Opt
         }
     }
 
-    let out = if len >= SHELL_LINK_LONG_PATH_THRESHOLD && len < MAX_LONG_TARGET_CHARS {
-        let mut buf = Vec::with_capacity(len + 2);
-        // SAFETY: Validated `len` UTF-16 code units before the NUL terminator.
+    let out = if (SHELL_LINK_LONG_PATH_THRESHOLD..MAX_LONG_TARGET_CHARS).contains(&len) {
+        // SAFETY: Verified the length of the LPWSTR before borrowing it.
         let chars = unsafe { slice::from_raw_parts(pv.ptr, len) };
-        buf.extend_from_slice(chars);
-        // Append two NULs so `capture_field` observes `source_length < source.len() - 1`
-        // and knows the value was not truncated by a fixed source buffer.
-        buf.push(0);
-        buf.push(0);
-        Some(buf)
+        Some(normalize_shell_path(chars))
     } else {
         None
     };
@@ -290,6 +285,161 @@ unsafe fn try_read_long_target_parsing_property(shell_link: &IShellLinkW) -> Opt
     // SAFETY: Free the CoTaskMemAlloc-backed LPWSTR returned in PROPVARIANT.
     unsafe { CoTaskMemFree(Some(pv.ptr.cast())) };
     out
+}
+
+// Omit the verbatim prefix only when DOS parsing denotes exactly the same name.
+fn ordinary_component(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with([' ', '.'])
+        || name.chars().any(|c| c < ' ' || r#"<>:"/|?*"#.contains(c))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
+    ) && !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+fn normalize_shell_path(path: &[u16]) -> Vec<u16> {
+    let body = path.strip_suffix(&[0]).unwrap_or(path);
+    let original = || body.iter().copied().chain([0]).collect();
+    if !body.starts_with(&[92, 92, 63, 92]) {
+        return original();
+    }
+    let Ok(tail) = String::from_utf16(&body[4..]) else {
+        return original();
+    };
+    let (components, unc) = if tail
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("UNC\\"))
+    {
+        (&tail[4..], true)
+    } else if tail.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && tail.get(1..3) == Some(":\\")
+    {
+        (&tail[3..], false)
+    } else {
+        return original();
+    };
+    let parts = components.strip_suffix('\\').unwrap_or(components);
+    if (unc && parts.split('\\').count() < 2)
+        || (!components.is_empty() && !parts.split('\\').all(ordinary_component))
+    {
+        return original();
+    }
+    if unc {
+        format!("\\\\{components}")
+    } else {
+        tail
+    }
+    .encode_utf16()
+    .chain([0])
+    .collect()
+}
+
+unsafe fn read_filesystem_pidl(shell_link: &IShellLinkW) -> Option<Vec<u16>> {
+    let id = ItemIdListGuard(unsafe { shell_link.GetIDList() }.ok()?);
+    if id.0.is_null() {
+        return None;
+    }
+    let mut path = vec![0; 32768];
+    if !unsafe { SHGetPathFromIDListEx(id.0, &mut path, GPFIDL_DEFAULT) }.as_bool() {
+        return None;
+    }
+    let end = path.iter().position(|&c| c == 0)?;
+    if end == 0 {
+        return None;
+    }
+    path.truncate(end + 1);
+    if path.contains(&(b'~' as u16)) {
+        let mut expanded = vec![0; 32768];
+        let len = unsafe { GetLongPathNameW(PCWSTR(path.as_ptr()), Some(&mut expanded)) } as usize;
+        if len > 0 && len < expanded.len() {
+            expanded.truncate(len + 1);
+            path = expanded;
+        }
+    }
+    Some(normalize_shell_path(&path))
+}
+
+unsafe fn has_namespace_target(shell_link: &IShellLinkW) -> bool {
+    // Both calls inspect the stored ID list without invoking IShellLink::Resolve.
+    let Ok(id) = (unsafe { shell_link.GetIDList() }) else {
+        return false;
+    };
+    let id = ItemIdListGuard(id);
+    if id.0.is_null() {
+        return false;
+    }
+    let Ok(name) = (unsafe { SHGetNameFromIDList(id.0, SIGDN_DESKTOPABSOLUTEPARSING) }) else {
+        return false;
+    };
+    // SAFETY: Shell returns a NUL-terminated, task-allocated parsing name.
+    let namespace_prefix = [b':' as u16, b':' as u16, b'{' as u16];
+    let namespace = !name.is_null() && unsafe { name.as_wide() }.starts_with(&namespace_prefix);
+    unsafe { CoTaskMemFree(Some(name.0.cast())) };
+    namespace
+}
+
+unsafe fn recover_target(shell_link: &IShellLinkW, raw: &[u16]) -> Option<Vec<u16>> {
+    let property = unsafe { try_read_long_target_parsing_property(shell_link) };
+    let len = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+    let short_raw = (1..SHELL_LINK_LONG_PATH_THRESHOLD).contains(&len);
+    if property.is_none() && short_raw && !raw[..len].contains(&(b'~' as u16)) {
+        return None;
+    }
+    if let Ok(data) = shell_link.cast::<IShellLinkDataList>()
+        && unsafe { data.GetFlags() }.is_ok_and(|flags| flags & 0x1000 != 0)
+    {
+        return None;
+    }
+    let pidl = unsafe { read_filesystem_pidl(shell_link) };
+    let mut recovered = match (property, pidl) {
+        (Some(property), Some(pidl)) => {
+            let is_truncated_property = matches!(property.len() - 1, 258 | 259)
+                && pidl.len() > property.len()
+                && equal_utf16_path(&property[..property.len() - 1], &pidl[..property.len() - 1]);
+            if is_truncated_property {
+                pidl
+            } else if !equal_utf16_path(&property, &pidl) {
+                // Inconsistent independent evidence: leave resolution to the Shell.
+                vec![0]
+            } else {
+                property
+            }
+        }
+        (Some(property), None) => property,
+        (None, Some(pidl)) if short_raw && pidl.len() <= SHELL_LINK_LONG_PATH_THRESHOLD => {
+            return None;
+        }
+        (None, Some(pidl)) => pidl,
+        (None, None) if len >= SHELL_LINK_LONG_PATH_THRESHOLD => vec![0],
+        (None, None) => return None,
+    };
+    // A spare code unit distinguishes complete results from a saturated GetPath buffer.
+    recovered.push(0);
+    Some(recovered)
+}
+
+fn equal_utf16_path(left: &[u16], right: &[u16]) -> bool {
+    use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+    // SAFETY: Both slices are valid for the duration of this ordinal comparison.
+    unsafe { CompareStringOrdinal(left, right, true) == CSTR_EQUAL }
 }
 
 unsafe fn try_get_short_path(path: &[u16]) -> Option<Vec<u16>> {
@@ -301,9 +451,8 @@ unsafe fn try_get_short_path(path: &[u16]) -> Option<Vec<u16>> {
     // SAFETY: Both input and output buffers are NUL-terminated / sized accurately.
     let written = unsafe { GetShortPathNameW(PCWSTR(query_ptr), Some(&mut short_buf)) };
     if written > 0 && (written as usize) < short_buf.len() {
-        let mut out = short_buf[..written as usize].to_vec();
-        out.push(0);
-        return Some(out);
+        let out = normalize_shell_path(&short_buf[..written as usize]);
+        return (out.len() <= STORED_FIELD_CAPACITY).then_some(out);
     }
 
     None
@@ -539,6 +688,11 @@ pub(crate) unsafe fn write_shortcut(
             return finish_write(result, DESKBOX_NATIVE_STATUS_INVALID_ARGUMENT, hresult);
         }
     };
+    let working_directory = if working_directory.len() > STORED_FIELD_CAPACITY {
+        normalize_shell_path(&working_directory)
+    } else {
+        working_directory
+    };
     // SAFETY: The exported ABI validated every input pointer and length.
     let icon_path = match unsafe { nul_terminated_input(&request.icon_path) } {
         Ok(value) => value,
@@ -594,6 +748,9 @@ pub(crate) unsafe fn write_shortcut(
 
     let shell_namespace_target =
         request.flags & DESKBOX_SHORTCUT_WRITE_FLAG_SHELL_NAMESPACE_TARGET != 0;
+    let target_path = if !shell_namespace_target && target_path.starts_with(&[92, 92, 63, 92]) {
+        normalize_shell_path(&target_path)
+    } else { target_path };
     let is_long_target =
         !shell_namespace_target && target_path.len().saturating_sub(1) >= SHELL_LINK_LONG_PATH_THRESHOLD;
     let target_hresult = if shell_namespace_target {
@@ -697,6 +854,16 @@ pub(crate) unsafe fn write_shortcut(
             )
         }
     };
+    // A successful setter alone is insufficient for a long filesystem target:
+    // some Shell versions silently normalize or truncate it.
+    let target_hresult = if is_long_target && hresult_succeeded(target_hresult.0) {
+        let verified = unsafe { recover_target(&shell_link, &[0]) };
+        if verified.as_deref().is_some_and(|v| equal_utf16_path(&v[..v.len() - 1], &target_path)) {
+            target_hresult
+        } else {
+            windows::core::HRESULT(DESKBOX_NATIVE_E_INVALIDARG)
+        }
+    } else { target_hresult };
     if let Err(hresult) = record_write_field(result, ShortcutField::Target, target_hresult.0) {
         return finish_write(result, DESKBOX_NATIVE_STATUS_OPERATION_FAILED, hresult);
     }
@@ -730,10 +897,10 @@ pub(crate) unsafe fn write_shortcut(
 
         // SAFETY: Each UTF-16 value is NUL-terminated and alive for the call.
         let working_directory_hresult = if working_directory.len().saturating_sub(1)
-            >= SHELL_LINK_LONG_PATH_THRESHOLD
+            >= STORED_FIELD_CAPACITY
         {
             let short_dir = unsafe { try_get_short_path(&working_directory) };
-            let candidate = short_dir.as_ref().unwrap_or(&working_directory);
+            let candidate = short_dir.as_deref().unwrap_or(&[0]);
             let hr = unsafe {
                 (Interface::vtable(&shell_link).SetWorkingDirectory)(
                     Interface::as_raw(&shell_link),
@@ -788,26 +955,18 @@ pub(crate) unsafe fn write_shortcut(
 
     result.attempted_phases |= DESKBOX_SHORTCUT_PHASE_SAVE;
     // SAFETY: The save path is NUL-terminated and alive for the call.
-    let mut save_hresult = unsafe {
-        (Interface::vtable(&persist_file).Save)(
-            Interface::as_raw(&persist_file),
-            PCWSTR(shortcut_path.as_ptr()),
-            true.into(),
-        )
-    };
-    if save_hresult.0 != DESKBOX_NATIVE_S_OK
-        && shortcut_path.len().saturating_sub(1) >= WIN32_PATH_THRESHOLD
-        && let Some(extended_shortcut) = to_extended_dos_path(&shortcut_path)
-    {
-        // SAFETY: Extended save path is NUL-terminated and alive for the call.
-        save_hresult = unsafe {
+    let save_hresult = if shortcut_path.len() > STORED_FIELD_CAPACITY {
+        match unsafe { save_long_link(&shell_link, &shortcut_path) } {
+            Ok(()) => windows::core::HRESULT(DESKBOX_NATIVE_S_OK),
+            Err(error) => error.code(),
+        }
+    } else {
+        unsafe {
             (Interface::vtable(&persist_file).Save)(
-                Interface::as_raw(&persist_file),
-                PCWSTR(extended_shortcut.as_ptr()),
-                true.into(),
+                Interface::as_raw(&persist_file), PCWSTR(shortcut_path.as_ptr()), true.into(),
             )
-        };
-    }
+        }
+    };
     result.save_hresult = save_hresult.0;
     if save_hresult.0 != DESKBOX_NATIVE_S_OK {
         return finish_write(
@@ -818,6 +977,41 @@ pub(crate) unsafe fn write_shortcut(
     }
 
     finish_write(result, DESKBOX_NATIVE_STATUS_OK, DESKBOX_NATIVE_S_OK)
+}
+
+// IPersistFile.Save can succeed at a truncated destination. Open the exact stream
+// ourselves and publish the completed link only after releasing the writer.
+unsafe fn save_long_link(link: &IShellLinkW, path: &[u16]) -> windows::core::Result<()> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::PathBuf;
+    use windows::Win32::System::Com::CoCreateGuid;
+
+    let destination = PathBuf::from(OsString::from_wide(&path[..path.len() - 1]));
+    let staged =
+        destination.with_file_name(format!(".{:?}.deskbox-tmp", unsafe { CoCreateGuid() }?));
+    let staged_wide: Vec<_> = staged.as_os_str().encode_wide().chain([0]).collect();
+    let exact = to_extended_dos_path(&staged_wide).unwrap_or(staged_wide);
+    let persist: IPersistStream = link.cast()?;
+    // STGM_WRITE | STGM_SHARE_EXCLUSIVE. Without STGM_CREATE an existing file is never overwritten.
+    let stream = unsafe { SHCreateStreamOnFileEx(PCWSTR(exact.as_ptr()), 0x11, 0x80, true, None) }?;
+    let saved = unsafe {
+        persist
+            .Save(&stream, false)
+            .and_then(|()| stream.Commit(STGC_DEFAULT))
+    };
+    drop(stream);
+    let result = saved.and_then(|()| {
+        std::fs::rename(&staged, &destination).map_err(|err| {
+            windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(
+                err.raw_os_error().unwrap_or(31) as u32,
+            ))
+        })
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(staged);
+    }
+    result
 }
 
 unsafe fn nul_terminated_input(value: &DeskBoxNativeUtf16StringV1) -> Result<Vec<u16>, i32> {
@@ -1014,10 +1208,8 @@ unsafe fn read_stored_raw(
             SLGP_RAWPATH,
         )
     };
-    // SAFETY: Queries optional PKEY_Link_TargetParsingPath from the loaded shell link;
-    // returns Some(...) only when a stamped >260-char target property exists, preventing
-    // Windows 8.3 short-path PIDLs from masking full long target paths.
-    let long_target_fallback = unsafe { try_read_long_target_parsing_property(shell_link) };
+    // SAFETY: The loaded Shell link remains alive through both evidence reads.
+    let long_target_fallback = unsafe { recover_target(shell_link, &target) };
     if let Some(long_target) = long_target_fallback.as_deref() {
         // SAFETY: The caller-owned output buffer passed ABI validation.
         unsafe {
@@ -1054,6 +1246,15 @@ unsafe fn read_stored_raw(
             description.len() as i32,
         )
     };
+    // Built-in PIDL links (e.g. Control Panel and Run) can return S_FALSE
+    // for GetPath and E_FAIL for their optional localized description.
+    // Preserve the field HRESULT but let callers use the remaining metadata.
+    let missing_namespace_description = description_hresult == windows::Win32::Foundation::E_FAIL
+        && result.present_fields & DESKBOX_SHORTCUT_FIELD_TARGET_PATH == 0
+        && unsafe { has_namespace_target(shell_link) };
+    if missing_namespace_description {
+        description[0] = 0;
+    }
     // SAFETY: The caller-owned output buffer passed ABI validation.
     unsafe {
         capture_field(
@@ -1061,10 +1262,14 @@ unsafe fn read_stored_raw(
             request,
             result,
             &description,
-            description_hresult.0,
+            if missing_namespace_description { DESKBOX_NATIVE_S_FALSE } else { description_hresult.0 },
             false,
         )
     }?;
+    if missing_namespace_description {
+        result.description_hresult = description_hresult.0;
+        result.succeeded_fields &= !ShortcutField::Description.mask();
+    }
 
     let mut arguments = [0_u16; ARGUMENT_FIELD_CAPACITY];
     attempt_field(result, ShortcutField::Arguments);
@@ -1088,7 +1293,7 @@ unsafe fn read_stored_raw(
         )
     }?;
 
-    let mut working_directory = [0_u16; STORED_FIELD_CAPACITY];
+    let mut working_directory = [0_u16; STORED_FIELD_CAPACITY + 1];
     attempt_field(result, ShortcutField::WorkingDirectory);
     // SAFETY: The generated vtable signature matches IShellLinkW::GetWorkingDirectory.
     let working_directory_hresult = unsafe {
@@ -1156,10 +1361,8 @@ unsafe fn read_effective_diagnostic(
             0,
         )
     };
-    // SAFETY: Queries optional PKEY_Link_TargetParsingPath from the loaded shell link;
-    // returns Some(...) only when a stamped >260-char target property exists, preventing
-    // Windows 8.3 short-path PIDLs from masking full long target paths.
-    let long_target_fallback = unsafe { try_read_long_target_parsing_property(shell_link) };
+    // SAFETY: The loaded Shell link remains alive through both evidence reads.
+    let long_target_fallback = unsafe { recover_target(shell_link, &target) };
     if let Some(long_target) = long_target_fallback.as_deref() {
         // SAFETY: The caller-owned output buffer passed ABI validation.
         unsafe {
@@ -1240,7 +1443,7 @@ unsafe fn capture_field(
 
     let mut start = 0;
     let mut end = source_length;
-    if trim_whitespace {
+    if trim_whitespace && !(matches!(field, ShortcutField::Target) && source.starts_with(&[92, 92, 63, 92])) {
         while start < end && is_dotnet_whitespace(source[start]) {
             start += 1;
         }
@@ -1296,4 +1499,30 @@ const fn is_dotnet_whitespace(value: u16) -> bool {
             | 0x205F
             | 0x3000
     )
+}
+
+#[cfg(test)]
+mod shortcut_path_tests {
+    use super::*;
+
+    #[test]
+    fn strips_only_ordinary_extended_dos_names() {
+        for (source, expected) in [
+            (r"\\?\D:\ordinary\file.txt", r"D:\ordinary\file.txt"),
+            (r"\\?\unc\host\share\file", r"\\host\share\file"),
+            (r"\\?\D:\literal. ", r"\\?\D:\literal. "),
+            (r"\\?\D:\COM².txt", r"\\?\D:\COM².txt"),
+            (r"\\?\D:\dir\..\file", r"\\?\D:\dir\..\file"),
+            (r"\\?\D:\file:stream", r"\\?\D:\file:stream"),
+            (r"\\?\Volume{x}\file", r"\\?\Volume{x}\file"),
+        ] {
+            let input: Vec<_> = source.encode_utf16().chain([0]).collect();
+            assert_eq!(
+                normalize_shell_path(&input),
+                expected.encode_utf16().chain([0]).collect::<Vec<_>>()
+            );
+        }
+        let unpaired = [92, 92, 63, 92, 68, 58, 92, 0xd800, 0];
+        assert_eq!(normalize_shell_path(&unpaired), unpaired);
+    }
 }

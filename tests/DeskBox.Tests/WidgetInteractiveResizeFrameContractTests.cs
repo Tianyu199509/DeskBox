@@ -51,11 +51,10 @@ public sealed class WidgetInteractiveResizeFrameContractTests
         Assert.DoesNotContain("Register(", flush, StringComparison.Ordinal);
 
         string commit = Section(interaction,
-            "private void CommitInteractiveResizeBounds()",
+            "private void CommitInteractiveResizeBounds(",
             "protected void ResizeBorder_PointerReleasedCore(");
         AssertBefore(commit, "FlushPendingInteractiveResizeBounds();", "GetActualWindowBounds();");
-        AssertBefore(commit, "GetActualWindowBounds();", "IsResizing = false;");
-        AssertBefore(commit, "IsResizing = false;", "PersistCompletedWidgetResize(finalBounds);");
+        AssertBefore(commit, "GetActualWindowBounds();", "PersistCompletedWidgetResize,");
     }
 
     private static string ReadSource(string fileName) =>

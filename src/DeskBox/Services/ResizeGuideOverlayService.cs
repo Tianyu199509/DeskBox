@@ -35,6 +35,9 @@ public sealed class ResizeGuideOverlayService
     // ── Active highlight elements (keyed by widget HWND + edge) ─────────
 
     private readonly Dictionary<(IntPtr Hwnd, SnapEdge Edge), Border> _activeHighlights = new();
+    private readonly Dictionary<(IntPtr Hwnd, SnapEdge Edge), Border> _sessionPooledHighlights = new();
+    private readonly HashSet<(IntPtr Hwnd, SnapEdge Edge)> _desiredHighlightsScratch = new();
+    private readonly List<(IntPtr Hwnd, SnapEdge Edge)> _staleHighlightsScratch = new();
 
     // ── Resize session state ─────────────────────────────────────────────
 
@@ -47,6 +50,7 @@ public sealed class ResizeGuideOverlayService
     private int _sessionSnapSpacingPhysical;
     private int _sessionSnapEngageThresholdPhysical;
     private int _sessionSnapReleaseThresholdPhysical;
+    private double _sessionSnapScale;
     private WidgetSnapMatch? _currentDragHorizontalMatch;
     private WidgetSnapMatch? _currentDragVerticalMatch;
 
@@ -76,6 +80,7 @@ public sealed class ResizeGuideOverlayService
     /// </summary>
     public void BeginResize(IntPtr resizingWidgetHwnd, FrameworkElement resizingWidgetRoot)
     {
+        ReleaseSessionPooledHighlights();
         _resizingWidgetHwnd = resizingWidgetHwnd;
         _resizingWidgetRoot = resizingWidgetRoot;
         _highlightColor = GetHighlightColor();
@@ -205,11 +210,11 @@ public sealed class ResizeGuideOverlayService
 
         // ── Update highlights ────────────────────────────────────────────
 
-        var desired = new HashSet<(IntPtr Hwnd, SnapEdge Edge)>();
+        _desiredHighlightsScratch.Clear();
         // A corner resize can snap on both axes — highlight both.
-        AddMatchHighlights(desired, _resizingWidgetHwnd, horizontalMatch);
-        AddMatchHighlights(desired, _resizingWidgetHwnd, verticalMatch);
-        SyncHighlights(desired);
+        AddMatchHighlights(_desiredHighlightsScratch, _resizingWidgetHwnd, horizontalMatch);
+        AddMatchHighlights(_desiredHighlightsScratch, _resizingWidgetHwnd, verticalMatch);
+        SyncHighlights(_desiredHighlightsScratch);
 
         return snapped;
     }
@@ -225,6 +230,7 @@ public sealed class ResizeGuideOverlayService
         }
 
         ClearAllHighlights();
+        ReleaseSessionPooledHighlights();
         IsActive = false;
         _resizingWidgetHwnd = IntPtr.Zero;
         _resizingWidgetRoot = null;
@@ -299,6 +305,7 @@ public sealed class ResizeGuideOverlayService
     private void ConfigureSessionSnapMetrics(IntPtr hwnd, FrameworkElement root)
     {
         double scale = Win32Helper.GetDpiScaleForWindow(hwnd, root.XamlRoot);
+        _sessionSnapScale = scale;
         _sessionSnapSpacingPhysical = Math.Max(0, (int)Math.Round(
             SettingsService.NormalizeWidgetSnapSpacing(SnapSpacingDips) * scale));
         _sessionSnapEngageThresholdPhysical = Math.Max(1, (int)Math.Round(
@@ -320,18 +327,19 @@ public sealed class ResizeGuideOverlayService
     /// </summary>
     private void SyncHighlights(HashSet<(IntPtr Hwnd, SnapEdge Edge)> desired)
     {
-        var stale = new List<(IntPtr Hwnd, SnapEdge Edge)>();
+        _staleHighlightsScratch.Clear();
         foreach (var kvp in _activeHighlights)
         {
             if (!desired.Contains(kvp.Key))
             {
-                stale.Add(kvp.Key);
+                _staleHighlightsScratch.Add(kvp.Key);
             }
         }
 
-        foreach (var key in stale)
+        for (int i = 0; i < _staleHighlightsScratch.Count; i++)
         {
-            FadeOutHighlight(_activeHighlights[key]);
+            var key = _staleHighlightsScratch[i];
+            FadeOutHighlight(_activeHighlights[key], keepPooledForSession: true);
             _activeHighlights.Remove(key);
         }
 
@@ -375,6 +383,41 @@ public sealed class ResizeGuideOverlayService
 
         var key = (hwnd, edge);
         bool isVertical = edge is SnapEdge.Left or SnapEdge.Right;
+
+        if (_sessionPooledHighlights.TryGetValue(key, out Border? pooledHost) &&
+            ReferenceEquals(pooledHost.Parent, grid))
+        {
+            StopHighlightAnimation(pooledHost);
+            if (pooledHost.RenderTransform is TranslateTransform pooledSlide)
+            {
+                switch (edge)
+                {
+                    case SnapEdge.Left: pooledSlide.X = HighlightSlideDips; pooledSlide.Y = 0; break;
+                    case SnapEdge.Right: pooledSlide.X = -HighlightSlideDips; pooledSlide.Y = 0; break;
+                    case SnapEdge.Top: pooledSlide.X = 0; pooledSlide.Y = HighlightSlideDips; break;
+                    default: pooledSlide.X = 0; pooledSlide.Y = -HighlightSlideDips; break;
+                }
+            }
+
+            _activeHighlights[key] = pooledHost;
+            if (pooledHost.Resources.TryGetValue("EnterStoryboard", out object? enterObj) &&
+                enterObj is Storyboard enterSb)
+            {
+                enterSb.Begin();
+            }
+            else
+            {
+                pooledHost.Opacity = 1;
+            }
+
+            return;
+        }
+
+        if (pooledHost is not null)
+        {
+            RemoveHighlightElement(pooledHost);
+            _sessionPooledHighlights.Remove(key);
+        }
 
         var host = new Border
         {
@@ -467,6 +510,7 @@ public sealed class ResizeGuideOverlayService
         host.Resources["EnterStoryboard"] = sb;
 
         grid.Children.Add(host);
+        _sessionPooledHighlights[key] = host;
         _activeHighlights[key] = host;
         sb.Begin();
     }
@@ -572,13 +616,20 @@ public sealed class ResizeGuideOverlayService
         {
             sb.Stop();
         }
+
+        if (border.Resources.TryGetValue("ExitStoryboard", out var exitVal) &&
+            exitVal is Storyboard exitSb)
+        {
+            exitSb.Stop();
+        }
     }
 
     /// <summary>
-    /// Quickly fades a highlight band out, then removes it from its parent
-    /// grid and disposes its composition resources.
+    /// Quickly fades a highlight band out, then either keeps it pooled for the
+    /// active session at Opacity=0 or removes it from its parent grid and
+    /// disposes its composition resources.
     /// </summary>
-    private static void FadeOutHighlight(Border border)
+    private static void FadeOutHighlight(Border border, bool keepPooledForSession = false)
     {
         double startOpacity = border.Opacity;
         var slide = border.RenderTransform as TranslateTransform;
@@ -594,6 +645,39 @@ public sealed class ResizeGuideOverlayService
             slide.Y = startY;
         }
 
+        if (keepPooledForSession)
+        {
+            if (!border.Resources.TryGetValue("ExitStoryboard", out var cachedExit) ||
+                cachedExit is not Storyboard pooledExitSb ||
+                pooledExitSb.Children.Count == 0 ||
+                pooledExitSb.Children[0] is not DoubleAnimation pooledFadeOut)
+            {
+                pooledFadeOut = new DoubleAnimation
+                {
+                    To = 0,
+                    Duration = new Duration(HighlightFadeOutDuration),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+                };
+                Storyboard.SetTarget(pooledFadeOut, border);
+                Storyboard.SetTargetProperty(pooledFadeOut, "Opacity");
+                pooledExitSb = new Storyboard();
+                pooledExitSb.Children.Add(pooledFadeOut);
+                border.Resources["ExitStoryboard"] = pooledExitSb;
+            }
+
+            pooledFadeOut.From = startOpacity;
+            try
+            {
+                pooledExitSb.Begin();
+            }
+            catch
+            {
+                border.Opacity = 0;
+            }
+
+            return;
+        }
+
         var fadeOut = new DoubleAnimation
         {
             From = startOpacity,
@@ -607,10 +691,6 @@ public sealed class ResizeGuideOverlayService
         var sb = new Storyboard();
         sb.Children.Add(fadeOut);
         sb.Completed += (_, _) => RemoveHighlightElement(border);
-        // Fallback: if the host leaves the tree before the storyboard
-        // finishes (widget window closed mid-fade, grid rebuilt), Completed
-        // may never fire — Unloaded guarantees the composition objects are
-        // still released.  Removal is idempotent.
         border.Unloaded += (_, _) => RemoveHighlightElement(border);
         try
         {
@@ -620,6 +700,19 @@ public sealed class ResizeGuideOverlayService
         {
             RemoveHighlightElement(border);
         }
+    }
+
+    private void ReleaseSessionPooledHighlights()
+    {
+        foreach (Border border in _sessionPooledHighlights.Values)
+        {
+            StopHighlightAnimation(border);
+            RemoveHighlightElement(border);
+        }
+
+        _sessionPooledHighlights.Clear();
+        _desiredHighlightsScratch.Clear();
+        _staleHighlightsScratch.Clear();
     }
 
     /// <summary>
@@ -664,9 +757,17 @@ public sealed class ResizeGuideOverlayService
     /// accent. Resizing/drag-snap feedback is deliberately the one drag-time
     /// visual that keeps the theme color (Simon, 2026-09-13).
     /// </summary>
-    private static Windows.UI.Color GetHighlightColor() =>
-        App.Current?.ThemeService?.GetEffectiveAccentColor()
-        ?? AccentColorHelper.DefaultAccentColor;
+    private static Windows.UI.Color GetHighlightColor()
+    {
+        if (WindowsCompatibilityService.IsHighContrast &&
+            WindowsCompatibilityService.TryGetUiColor(Windows.UI.ViewManagement.UIColorType.Foreground) is { } hcForeground)
+        {
+            return hcForeground;
+        }
+
+        return App.Current?.ThemeService?.GetEffectiveAccentColor()
+               ?? AccentColorHelper.DefaultAccentColor;
+    }
 
     // ── Drag session state ──────────────────────────────────────────────
 
@@ -687,6 +788,7 @@ public sealed class ResizeGuideOverlayService
     /// </summary>
     public void BeginDrag(IntPtr draggingWidgetHwnd, FrameworkElement draggingWidgetRoot)
     {
+        ReleaseSessionPooledHighlights();
         _draggingWidgetHwnd = draggingWidgetHwnd;
         _draggingWidgetRoot = draggingWidgetRoot;
         _highlightColor = GetHighlightColor();
@@ -736,6 +838,35 @@ public sealed class ResizeGuideOverlayService
         _resizingWidgetRoot = _draggingWidgetRoot;
         IsActive = true;
 
+        if (_draggingWidgetHwnd != IntPtr.Zero && _draggingWidgetRoot is not null)
+        {
+            double liveScale = Win32Helper.GetDpiScaleForPoint(
+                proposedBounds.X + (proposedBounds.Width / 2),
+                proposedBounds.Y + (proposedBounds.Height / 2));
+            if (Math.Abs(liveScale - _sessionSnapScale) > 0.01)
+            {
+                _sessionSnapScale = liveScale;
+                _sessionSnapSpacingPhysical = Math.Max(0, (int)Math.Round(
+                    SettingsService.NormalizeWidgetSnapSpacing(SnapSpacingDips) * liveScale));
+                _sessionSnapEngageThresholdPhysical = Math.Max(1, (int)Math.Round(
+                    SnapEngageThresholdDips * liveScale));
+                _sessionSnapReleaseThresholdPhysical = Math.Max(
+                    _sessionSnapEngageThresholdPhysical,
+                    (int)Math.Round(SnapReleaseThresholdDips * liveScale));
+                _resizeWorkAreaBounds = Win32Helper.TryGetMonitorWorkArea(
+                    proposedBounds.X + (proposedBounds.Width / 2),
+                    proposedBounds.Y + (proposedBounds.Height / 2),
+                    out _,
+                    out var workArea)
+                    ? new RectInt32(
+                        workArea.Left,
+                        workArea.Top,
+                        workArea.Right - workArea.Left,
+                        workArea.Bottom - workArea.Top)
+                    : _resizeWorkAreaBounds;
+            }
+        }
+
         WidgetMoveSnapResult result = WidgetSnapCalculator.ResolveMove(
             proposedBounds,
             _dragSnapTargets,
@@ -750,10 +881,10 @@ public sealed class ResizeGuideOverlayService
 
         // ── Update highlights for the active snap matches ────────────────
 
-        var desired = new HashSet<(IntPtr Hwnd, SnapEdge Edge)>();
-        AddMatchHighlights(desired, _draggingWidgetHwnd, result.VerticalMatch);
-        AddMatchHighlights(desired, _draggingWidgetHwnd, result.HorizontalMatch);
-        SyncHighlights(desired);
+        _desiredHighlightsScratch.Clear();
+        AddMatchHighlights(_desiredHighlightsScratch, _draggingWidgetHwnd, result.VerticalMatch);
+        AddMatchHighlights(_desiredHighlightsScratch, _draggingWidgetHwnd, result.HorizontalMatch);
+        SyncHighlights(_desiredHighlightsScratch);
 
         return result.Bounds;
     }
@@ -769,6 +900,7 @@ public sealed class ResizeGuideOverlayService
         }
 
         ClearAllHighlights();
+        ReleaseSessionPooledHighlights();
         IsDragActive = false;
         IsActive = false;
         _draggingWidgetHwnd = IntPtr.Zero;

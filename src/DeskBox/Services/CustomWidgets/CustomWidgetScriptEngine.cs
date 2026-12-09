@@ -114,6 +114,8 @@ public sealed class CustomWidgetScriptExecutionInput
     public double? IdleSecondsOverride { get; init; }
     public string? CultureName { get; init; }
     public string? WidgetId { get; init; }
+    public int? WindowWidth { get; init; }
+    public int? WindowHeight { get; init; }
     public IReadOnlyList<string>? ClockZones { get; init; }
     public CustomWidgetSystemMetricsSnapshot? SystemMetrics { get; init; }
     public CustomWidgetDeviceStateSnapshot? DeviceState { get; init; }
@@ -426,7 +428,25 @@ public static partial class CustomWidgetScriptEngine
 
         ArrayBufferWriter<byte> buffer = t_payloadBuffer ??= new ArrayBufferWriter<byte>(4096);
         buffer.Clear();
-        WritePayloadJson(buffer, input, compiled.ReferencedEnvFlags);
+        try
+        {
+            WritePayloadJson(buffer, input, compiled.ReferencedEnvFlags);
+        }
+        catch (Exception ex)
+        {
+            // The payload is built from host snapshots and script-produced values. A non-finite
+            // number or a concurrently mutated collection must fail this one invocation as a
+            // script error; it must not escape into the caller's thread (UI thread, timer tick).
+            ResetPooledPayloadBuffer(buffer);
+            return new CustomWidgetScriptExecutionResult
+            {
+                IsSuccess = false,
+                Invoked = false,
+                Status = CustomWidgetScriptStatus.Error,
+                Computed = CloneComputedSafely(input.Computed),
+                ErrorMessage = $"Script error in '{functionName}'. {ex.Message}"
+            };
+        }
 
         DeskBoxQjsNativeInvokeOutcome outcome = CustomWidgetQuickJsInterop.InvokeBytecodePooled(
             compiled.Bytecode,
@@ -437,14 +457,7 @@ public static partial class CustomWidgetScriptEngine
             input.MemoryLimitBytes > 0 ? input.MemoryLimitBytes : DefaultMemoryLimitBytes,
             out int resultByteLength);
 
-        if (buffer.Capacity > MaxPooledPayloadBufferCapacity)
-        {
-            t_payloadBuffer = new ArrayBufferWriter<byte>(4096);
-        }
-        else
-        {
-            buffer.Clear();
-        }
+        ResetPooledPayloadBuffer(buffer);
 
         try
         {
@@ -1097,6 +1110,14 @@ public static partial class CustomWidgetScriptEngine
         writer.WriteString("locale", locale);
         writer.WriteBoolean("isPreview", input.IsPreview);
         writer.WriteBoolean("ambientPlaying", input.IsAmbientPlaying);
+        if (input.WindowWidth is int winW && winW > 0)
+        {
+            writer.WriteNumber("windowWidth", winW);
+        }
+        if (input.WindowHeight is int winH && winH > 0)
+        {
+            writer.WriteNumber("windowHeight", winH);
+        }
 
         if ((envFlags & CustomWidgetScriptEnvFlags.IdleSeconds) != 0)
         {
@@ -1341,6 +1362,18 @@ public static partial class CustomWidgetScriptEngine
             writer.WriteString("networkConnected", netConnected);
             writer.WriteString("networkType", dev.ResolveToken("wifiStatus", locale));
             writer.WriteString("keepAwake", dev.ResolveToken("keepAwake", locale));
+            writer.WriteString("mediaPlaying", dev.ResolveToken("mediaPlaying", locale));
+            writer.WriteString("mediaStatus", dev.ResolveToken("mediaStatus", locale));
+            writer.WriteString("mediaToggleIcon", dev.ResolveToken("mediaToggleIcon", locale));
+            writer.WriteString("mediaTitle", dev.ResolveToken("mediaTitle", locale));
+            writer.WriteString("mediaArtist", dev.ResolveToken("mediaArtist", locale));
+            writer.WriteString("mediaSummary", dev.ResolveToken("mediaSummary", locale));
+            writer.WriteString("mediaCover", dev.ResolveToken("mediaCover", locale));
+            writer.WriteString("mediaCoverPath", dev.ResolveToken("mediaCoverPath", locale));
+            writer.WriteString("darkTheme", dev.ResolveToken("darkTheme", locale));
+            writer.WriteString("themeStatus", dev.ResolveToken("themeStatus", locale));
+            writer.WriteString("recycleBinCount", dev.ResolveToken("recycleBinCount", locale));
+            writer.WriteString("recycleBinStatus", dev.ResolveToken("recycleBinStatus", locale));
             writer.WriteString("batteryPercent", sys.ResolveToken("battery.percent", input.Settings, locale));
             writer.WriteString("isCharging", sys.BatteryOnAc ? "true" : "false");
             writer.WriteEndObject();
@@ -1800,6 +1833,33 @@ public static partial class CustomWidgetScriptEngine
             }
         }
         return copy;
+    }
+
+    private static void ResetPooledPayloadBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        if (buffer.Capacity > MaxPooledPayloadBufferCapacity)
+        {
+            t_payloadBuffer = new ArrayBufferWriter<byte>(4096);
+        }
+        else
+        {
+            buffer.Clear();
+        }
+    }
+
+    private static Dictionary<string, JsonElement> CloneComputedSafely(
+        IReadOnlyDictionary<string, JsonElement> source)
+    {
+        try
+        {
+            return CloneComputedDictionary(source);
+        }
+        catch (InvalidOperationException)
+        {
+            // The same concurrent mutation that broke payload construction can still be in
+            // progress; the error result must still be deliverable.
+            return new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        }
     }
 
     private static string ReadStringProp(JsonElement obj, string name, string fallback = "") =>

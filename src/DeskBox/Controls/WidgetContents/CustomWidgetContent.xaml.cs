@@ -26,7 +26,8 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
     private bool _forceFullRebuildPending;
     private bool _coalescedRebuildScheduled;
     private bool _coalescedRebuildDirty;
-    private bool _imeGraceRebuildScheduled;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _imeGraceRebuildTimer;
+    private bool _awaitingImeEnd;
 
     private CustomWidgetManifest? _lastRenderedManifest;
     private ElementTheme _lastRenderedTheme;
@@ -146,6 +147,8 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
     public CustomWidgetViewModel ViewModel => _viewModel;
 
     public CustomWidgetNativeRenderer Renderer => _renderer;
+    internal bool HasCurrentPreviewLayout => IsLoaded && _hasCapturedAppearance && !_rebuildPending &&
+        !_coalescedRebuildDirty && ReferenceEquals(_lastRenderedManifest, _viewModel.Manifest);
 
     public bool IsNodeSelectionEnabled
     {
@@ -212,14 +215,21 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         remove => _renderer.StudioPopoverPreviewRequested -= value;
     }
 
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _autoSizeDebounceTimer;
+    private FrameworkElement? _observedAutoSizeInnerElement;
+
     public (double MeasuredWidth, double MeasuredHeight) MeasureNaturalContentSize(double constrainedWidth)
     {
         try
         {
             if (RootPresenter?.Content is UIElement content)
             {
-                content.Measure(new Windows.Foundation.Size(Math.Max(160, constrainedWidth), double.PositiveInfinity));
-                return (content.DesiredSize.Width, content.DesiredSize.Height);
+                double effectiveWidth = Math.Max(DeskBox.Services.SettingsService.MinWidgetWidth, constrainedWidth);
+                content.Measure(new Windows.Foundation.Size(effectiveWidth, double.PositiveInfinity));
+                double measuredW = content.DesiredSize.Width;
+                double measuredH = content.DesiredSize.Height;
+                RootPresenter.InvalidateMeasure();
+                return (measuredW, measuredH);
             }
         }
         catch
@@ -227,6 +237,100 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         }
 
         return (0, 0);
+    }
+
+    private void AttachAutoSizeInnerSizeObserver(UIElement? rootElement)
+    {
+        if (_observedAutoSizeInnerElement is not null)
+        {
+            _observedAutoSizeInnerElement.SizeChanged -= OnAutoSizeInnerElementSizeChanged;
+            _observedAutoSizeInnerElement = null;
+        }
+
+        if (rootElement is not FrameworkElement rootFe)
+        {
+            return;
+        }
+
+        FrameworkElement target = rootFe;
+        if (rootFe is Panel rootPanel)
+        {
+            foreach (UIElement child in rootPanel.Children)
+            {
+                if (child is ScrollViewer sv && sv.Content is FrameworkElement svInner)
+                {
+                    target = svInner;
+                    break;
+                }
+                if (child is Grid bodyGrid)
+                {
+                    foreach (UIElement sub in bodyGrid.Children)
+                    {
+                        if (sub is ScrollViewer subSv && subSv.Content is FrameworkElement subInner)
+                        {
+                            target = subInner;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        else if (rootFe is ScrollViewer directSv && directSv.Content is FrameworkElement directInner)
+        {
+            target = directInner;
+        }
+
+        _observedAutoSizeInnerElement = target;
+        _observedAutoSizeInnerElement.SizeChanged += OnAutoSizeInnerElementSizeChanged;
+    }
+
+    private void OnAutoSizeInnerElementSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Height - e.PreviousSize.Height) >= 1.0)
+        {
+            ScheduleDeclarativeAutoSizeIfNeeded();
+        }
+    }
+
+    internal void ScheduleDeclarativeAutoSizeIfNeeded()
+    {
+        if (_isDisposed ||
+            !IsLoaded ||
+            _isCompactCollapsed ||
+            !_isWindowVisible ||
+            !_viewModel.Manifest.AutoSize.IsHeightAuto ||
+            _viewModel.IsAutoSizeHeightPaused ||
+            DispatcherQueue is not { } dq)
+        {
+            return;
+        }
+
+        if (_autoSizeDebounceTimer is null)
+        {
+            _autoSizeDebounceTimer = dq.CreateTimer();
+            _autoSizeDebounceTimer.IsRepeating = false;
+            _autoSizeDebounceTimer.Interval = TimeSpan.FromMilliseconds(45);
+            _autoSizeDebounceTimer.Tick += (_, _) =>
+            {
+                if (_isDisposed ||
+                    !IsLoaded ||
+                    _isCompactCollapsed ||
+                    !_isWindowVisible ||
+                    _renderer.HasOpenOverlayFlyout ||
+                    !_viewModel.Manifest.AutoSize.IsHeightAuto ||
+                    _viewModel.IsAutoSizeHeightPaused)
+                {
+                    return;
+                }
+
+                _viewModel.RequestWindowResize(new CustomWidgetWindowResizeRequest(
+                    FitHeightToContent: true,
+                    IsDeclarativeAutoSizePass: true));
+            };
+        }
+
+        _autoSizeDebounceTimer.Stop();
+        _autoSizeDebounceTimer.Start();
     }
 
     internal void RequestCoalescedRebuild(bool forceFullRebuild = false)
@@ -301,6 +405,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             return;
         }
 
+        UpdateAiCredentialSubscription(IsLoaded && _viewModel.Manifest.Capabilities.Contains("ai.run", StringComparer.OrdinalIgnoreCase));
         _coalescedRebuildDirty = false;
         if (forceFullRebuild)
         {
@@ -324,6 +429,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         {
             if (!mustForceFull && CanPatchExistingRootInPlace() && _renderer.TryPatchRetainedTree())
             {
+                ScheduleDeclarativeAutoSizeIfNeeded();
                 return;
             }
 
@@ -339,17 +445,20 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             bool hadExistingRoot = RootPresenter.Content is not null;
             UIElement nextRoot = _renderer.BuildRootElement();
             RootPresenter.Content = nextRoot;
+            AttachAutoSizeInnerSizeObserver(nextRoot);
             if (hadExistingRoot)
             {
                 FluentMotionHelper.PlaySubtleFadeIn(nextRoot, durationMs: 135);
             }
             CaptureStructuralSignature();
             UpdateMediaPlaybackSuspension();
+            ScheduleDeclarativeAutoSizeIfNeeded();
         }
         catch (Exception ex)
         {
             App.Log($"[CustomWidgetContent] RebuildNativeTree failed for widget '{_viewModel.Config.Id}': {ex}");
             _hasCapturedAppearance = false;
+            AttachAutoSizeInnerSizeObserver(null);
             RootPresenter.Content = new InfoBar
             {
                 IsOpen = true,
@@ -420,6 +529,23 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         }
     }
 
+    private WidgetAiRuntime? _visibleAiRuntime;
+
+    private void UpdateAiCredentialSubscription(bool observe)
+    {
+        if (observe && _visibleAiRuntime is null)
+        {
+            _visibleAiRuntime = _viewModel.AcquireAiRuntime();
+            _visibleAiRuntime.Service.CredentialStore.CredentialsChanged += OnAiCredentialsChanged;
+        }
+        else if (!observe && _visibleAiRuntime is not null)
+        {
+            _visibleAiRuntime.Service.CredentialStore.CredentialsChanged -= OnAiCredentialsChanged;
+            _visibleAiRuntime.Dispose();
+            _visibleAiRuntime = null;
+        }
+    }
+
     private void OnAiCredentialsChanged(object? sender, EventArgs e)
     {
         if (_isDisposed || !IsLoaded)
@@ -461,26 +587,67 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
 
     private void SchedulePostImeGraceRebuildIfNeeded()
     {
-        if (_imeGraceRebuildScheduled ||
-            !DeskBox.Helpers.ImeCompositionGuard.IsComposingOrWithinGrace() ||
-            DispatcherQueue is not { } dq)
+        if (_imeGraceRebuildTimer is not null || _awaitingImeEnd || !IsLoaded ||
+            !DeskBox.Helpers.ImeCompositionGuard.IsComposingOrWithinGrace())
         {
             return;
         }
 
-        _imeGraceRebuildScheduled = true;
-        _ = Task.Run(async () =>
+        if (DeskBox.Helpers.ImeCompositionGuard.IsActivelyComposing())
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(DeskBox.Helpers.ImeCompositionGuard.PostCompositionGraceMs + 25));
-            dq.TryEnqueue(() =>
-            {
-                _imeGraceRebuildScheduled = false;
-                if (!_isDisposed && !_isCompactCollapsed && _rebuildPending)
-                {
-                    RebuildNativeTree(forceFullRebuild: _forceFullRebuildPending);
-                }
-            });
-        });
+            _awaitingImeEnd = true;
+            DeskBox.Helpers.ImeCompositionGuard.CompositionEnded += OnCompositionEnded;
+            return;
+        }
+        StartImeGraceTimer();
+    }
+
+    private void OnCompositionEnded(DependencyObject sender)
+    {
+        if (DeskBox.Helpers.ImeCompositionGuard.IsActivelyComposing()) return;
+        CancelImeGraceRebuild();
+        if (IsLoaded && !_isDisposed && _rebuildPending) StartImeGraceTimer();
+    }
+
+    private void StartImeGraceTimer()
+    {
+        if (DispatcherQueue is not { } dq) return;
+        try
+        {
+            _imeGraceRebuildTimer = dq.CreateTimer();
+            _imeGraceRebuildTimer.IsRepeating = false;
+            _imeGraceRebuildTimer.Interval = TimeSpan.FromMilliseconds(DeskBox.Helpers.ImeCompositionGuard.PostCompositionGraceMs + 25);
+            _imeGraceRebuildTimer.Tick += OnImeGraceElapsed;
+            _imeGraceRebuildTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            CancelImeGraceRebuild();
+            App.LogVerbose($"[CustomWidgetContent] IME rebuild timer unavailable: {ex.Message}");
+        }
+    }
+
+    private void OnImeGraceElapsed(Microsoft.UI.Dispatching.DispatcherQueueTimer timer, object args)
+    {
+        if (!ReferenceEquals(timer, _imeGraceRebuildTimer)) return;
+        CancelImeGraceRebuild();
+        if (!_isDisposed && IsLoaded && !_isCompactCollapsed && _rebuildPending)
+        {
+            RebuildNativeTree(forceFullRebuild: _forceFullRebuildPending);
+        }
+    }
+
+    private void CancelImeGraceRebuild()
+    {
+        if (_awaitingImeEnd)
+        {
+            _awaitingImeEnd = false;
+            DeskBox.Helpers.ImeCompositionGuard.CompositionEnded -= OnCompositionEnded;
+        }
+        if (_imeGraceRebuildTimer is not { } timer) return;
+        _imeGraceRebuildTimer = null;
+        timer.Stop();
+        timer.Tick -= OnImeGraceElapsed;
     }
 
     private void CustomWidgetContent_Loaded(object sender, RoutedEventArgs e)
@@ -490,14 +657,15 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             themeService.AppearanceChanged -= OnThemeAppearanceChanged;
             themeService.AppearanceChanged += OnThemeAppearanceChanged;
         }
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnAiCredentialsChanged;
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged += OnAiCredentialsChanged;
 
         RebuildNativeTree(forceFullRebuild: RootPresenter.Content is null);
+        ScheduleDeclarativeAutoSizeIfNeeded();
     }
 
     private void CustomWidgetContent_Unloaded(object sender, RoutedEventArgs e)
     {
+        CancelImeGraceRebuild();
+        _autoSizeDebounceTimer?.Stop();
         _renderer.CloseOpenPopovers();
         IntPtr ownerHwnd = ResolveOwnerWindowHandle();
         if (ownerHwnd != IntPtr.Zero)
@@ -508,7 +676,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         {
             themeService.AppearanceChanged -= OnThemeAppearanceChanged;
         }
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnAiCredentialsChanged;
+        UpdateAiCredentialSubscription(false);
     }
 
     private void OnThemeAppearanceChanged()
@@ -547,6 +715,10 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         if (!_renderer.TryPatchRetainedTree())
         {
             RequestCoalescedRebuild();
+        }
+        else
+        {
+            ScheduleDeclarativeAutoSizeIfNeeded();
         }
     }
 
@@ -648,6 +820,103 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
                 hostHwnd,
                 _viewModel.ActiveCultureName);
         return outcome.RecycledCount;
+    }
+
+    internal async Task<bool> HandleNativeDroppedFilesAsync(
+        IReadOnlyList<string> paths,
+        bool forceCopyToPortableStore,
+        int? screenX,
+        int? screenY,
+        IntPtr hostHwnd)
+    {
+        if (_isDisposed || paths.Count == 0)
+        {
+            return false;
+        }
+
+        if (!_isCompactCollapsed &&
+            screenX is int sx &&
+            screenY is int sy &&
+            _renderer.TryResolveDropZoneAtScreenPoint(sx, sy, hostHwnd) is { } zoneHit)
+        {
+            return await _viewModel.HandleStructuredDropAsync(
+                new CustomWidgetStructuredDropPayload(
+                    Kind: "files",
+                    FilePaths: paths,
+                    ForceCopyFiles: forceCopyToPortableStore),
+                zoneHit.OnDropActions,
+                nodeDropMode: zoneHit.StorageMode,
+                nodeAcceptSpec: zoneHit.EffectiveAccept);
+        }
+
+        return await _viewModel.ImportDroppedFilesAsync(paths, forceCopyToPortableStore);
+    }
+
+    internal bool CanAcceptNativeDroppedText(
+        bool isUrl,
+        int? screenX,
+        int? screenY,
+        IntPtr hostHwnd)
+    {
+        if (_isDisposed || !_viewModel.AcceptsDrops)
+        {
+            return false;
+        }
+
+        if (!_isCompactCollapsed &&
+            screenX is int sx &&
+            screenY is int sy &&
+            _renderer.TryResolveDropZoneAtScreenPoint(sx, sy, hostHwnd) is { } zoneHit)
+        {
+            return CustomWidgetDropAcceptHelper.AllowsText(zoneHit.EffectiveAccept);
+        }
+
+        if (!_isCompactCollapsed)
+        {
+            return _viewModel.Manifest.OnDrop is not null &&
+                CustomWidgetDropAcceptHelper.AllowsText(_viewModel.EffectiveDropAccept);
+        }
+
+        return _viewModel.AllowsAnyTextDrop();
+    }
+
+    internal async Task<bool> HandleNativeDroppedTextAsync(
+        string text,
+        bool isUrl,
+        int? screenX,
+        int? screenY,
+        IntPtr hostHwnd)
+    {
+        if (_isDisposed || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        CustomWidgetStructuredDropPayload payload =
+            CustomWidgetStructuredDropPayload.CreateTextOrUrl(text, isUrl);
+        if (!_isCompactCollapsed &&
+            screenX is int sx &&
+            screenY is int sy &&
+            _renderer.TryResolveDropZoneAtScreenPoint(sx, sy, hostHwnd) is { } zoneHit)
+        {
+            return await _viewModel.HandleStructuredDropAsync(
+                payload,
+                zoneHit.OnDropActions,
+                nodeDropMode: zoneHit.StorageMode,
+                nodeAcceptSpec: zoneHit.EffectiveAccept);
+        }
+
+        if (!_isCompactCollapsed)
+        {
+            if (_viewModel.Manifest.OnDrop is null)
+            {
+                return false;
+            }
+
+            return await _viewModel.HandleStructuredDropAsync(payload);
+        }
+
+        return await _viewModel.ImportDefaultDroppedTextAsync(text, isUrl);
     }
 
     private void OnDragOver(object sender, DragEventArgs e)
@@ -1011,7 +1280,11 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         }
 
         _isDisposed = true;
+        CancelImeGraceRebuild();
         _coalescedRebuildDirty = false;
+        _autoSizeDebounceTimer?.Stop();
+        _autoSizeDebounceTimer = null;
+        AttachAutoSizeInnerSizeObserver(null);
         if (ReferenceEquals(_viewModel.ExternalActionDecisionPrompt, _decisionPromptDelegate))
         {
             _viewModel.ExternalActionDecisionPrompt = null;
@@ -1029,7 +1302,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         ActualThemeChanged -= CustomWidgetContent_ActualThemeChanged;
         Loaded -= CustomWidgetContent_Loaded;
         Unloaded -= CustomWidgetContent_Unloaded;
-        CustomWidgetAiCredentialStore.Shared.CredentialsChanged -= OnAiCredentialsChanged;
+        UpdateAiCredentialSubscription(false);
         if (App.Current?.ThemeService is { } themeService)
         {
             themeService.AppearanceChanged -= OnThemeAppearanceChanged;

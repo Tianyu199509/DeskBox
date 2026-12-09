@@ -49,40 +49,137 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
     private string? _lastSelfCopiedText;
     private FileSystemWatcher? _codeToolWatcher;
     private CancellationTokenSource? _codeToolDebounceCts;
+    private bool _codeToolWatcherIsLiveWorkspace;
+    private int _rootDragEpoch;
+    private bool? _cachedRootDragHasPackage;
+    private Task<bool>? _pendingRootPackageProbeTask;
 
     internal string? LastSelfCopiedText { get => _lastSelfCopiedText; set => _lastSelfCopiedText = value; }
 
-    internal void OnStudioRootDragOver(object sender, DragEventArgs e)
+    internal void OnStudioRootDragEnter(object sender, DragEventArgs e)
+    {
+        _rootDragEpoch++;
+        _cachedRootDragHasPackage = null;
+        _pendingRootPackageProbeTask = null;
+    }
+
+    internal void OnStudioRootDragLeave(object sender, DragEventArgs e)
+    {
+        _rootDragEpoch++;
+        _cachedRootDragHasPackage = null;
+        _pendingRootPackageProbeTask = null;
+    }
+
+    internal async void OnStudioRootDragOver(object sender, DragEventArgs e)
     {
         if (e.Handled || _shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning)
         {
             return;
         }
 
-        if (DeskBoxDragData.HasDroppedFiles(e.DataView))
+        if (!DeskBoxDragData.HasDroppedFiles(e.DataView))
         {
-            DataPackageOperation negotiated = DeskBoxDragData.GetFileAssociationOperation(
-                e.DataView,
-                e.AllowedOperations);
-            if (negotiated != DataPackageOperation.None)
+            return;
+        }
+
+        IReadOnlyList<DroppedFilePath> internalFiles = DeskBoxDragData.GetInternalDroppedFiles(e.DataView);
+        if (internalFiles.Count > 0)
+        {
+            if (!internalFiles.Any(static f => IsSupportedPackagePath(f.Path)))
             {
-                e.AcceptedOperation = negotiated;
-                if (e.DragUIOverride is not null)
-                {
-                    e.DragUIOverride.IsCaptionVisible = true;
-                    e.DragUIOverride.Caption = _loc.T("CustomWidget.Workshop.ImportPackageButton");
-                }
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
+
+            AcceptStudioPackageDragOver(e);
+            return;
+        }
+
+        if (_cachedRootDragHasPackage == true)
+        {
+            AcceptStudioPackageDragOver(e);
+            return;
+        }
+
+        if (_cachedRootDragHasPackage == false || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            return;
+        }
+
+        int capturedEpoch = _rootDragEpoch;
+        DragOperationDeferral deferral = e.GetDeferral();
+        try
+        {
+            Task<bool> probeTask = _pendingRootPackageProbeTask ??= ProbeHasSupportedPackageAsync(e.DataView);
+            bool hasPackage = await probeTask;
+            if (capturedEpoch != _rootDragEpoch || _shell.IsClosed || e.Handled)
+            {
+                return;
+            }
+
+            _cachedRootDragHasPackage = hasPackage;
+            if (hasPackage)
+            {
+                AcceptStudioPackageDragOver(e);
+            }
+        }
+        catch
+        {
+            if (capturedEpoch == _rootDragEpoch)
+            {
+                _cachedRootDragHasPackage = false;
+            }
+        }
+        finally
+        {
+            if (capturedEpoch == _rootDragEpoch)
+            {
+                _pendingRootPackageProbeTask = null;
+            }
+
+            deferral.Complete();
+        }
+    }
+
+    private void AcceptStudioPackageDragOver(DragEventArgs e)
+    {
+        DataPackageOperation negotiated = DeskBoxDragData.GetFileAssociationOperation(
+            e.DataView,
+            e.AllowedOperations);
+        if (negotiated != DataPackageOperation.None)
+        {
+            e.AcceptedOperation = negotiated;
+            if (e.DragUIOverride is not null)
+            {
+                e.DragUIOverride.IsCaptionVisible = true;
+                e.DragUIOverride.Caption = _loc.T("CustomWidget.Workshop.ImportPackageButton");
             }
         }
     }
 
+    private static bool IsSupportedPackagePath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        CustomWidgetPackageService.SupportedImportExtensions.Any(ext =>
+            string.Equals(ext, Path.GetExtension(path), StringComparison.OrdinalIgnoreCase));
+
+    private static async Task<bool> ProbeHasSupportedPackageAsync(DataPackageView dataView)
+    {
+        IReadOnlyList<Windows.Storage.IStorageItem> items = await dataView.GetStorageItemsAsync();
+        return items.Any(static item =>
+            IsSupportedPackagePath(item.Name) || IsSupportedPackagePath(item.Path));
+    }
+
     internal async void OnStudioRootDrop(object sender, DragEventArgs e)
     {
+        _rootDragEpoch++;
+        _cachedRootDragHasPackage = null;
+        _pendingRootPackageProbeTask = null;
         if (e.Handled || _shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning || !DeskBoxDragData.HasDroppedFiles(e.DataView))
         {
             return;
         }
 
+        e.Handled = true;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         DragOperationDeferral deferral = e.GetDeferral();
         try
@@ -96,23 +193,75 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                     if (CustomWidgetPackageService.SupportedImportExtensions.Any(s =>
                             string.Equals(s, ext, StringComparison.OrdinalIgnoreCase)))
                     {
-                        e.Handled = true;
-                        e.AcceptedOperation = DeskBoxDragData.GetFileAssociationOperation(
+                        e.AcceptedOperation = DeskBoxDragData.GetFileAssociationDropCompletionOperation(
                             e.DataView,
-                            allowedOperations);
+                            allowedOperations,
+                            "studio-package-import");
                         await ImportPackageFilePathInStudioAsync(file.Path);
                         return;
                     }
                 }
             }
+
+            e.AcceptedOperation = DataPackageOperation.None;
         }
         catch (Exception ex)
         {
+            e.AcceptedOperation = DataPackageOperation.None;
             _hostBridge.Log($"[CustomWidgetStudio] Drag-drop package import failed: {ex.Message}");
         }
         finally
         {
             deferral.Complete();
+        }
+    }
+
+    internal async Task HandleElevatedLegacyFileDropAsync(IReadOnlyList<string> rawPaths)
+    {
+        if (_shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning || rawPaths.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<string> stagedPaths =
+            DropStagingFileOps.StageExternalTempDropPathsWithOrigins(
+                rawPaths,
+                hasShellIdList: false,
+                out _,
+                out bool stagedAny,
+                out _);
+        try
+        {
+            string? packagePath = stagedPaths.FirstOrDefault(IsSupportedPackagePath);
+            if (!string.IsNullOrWhiteSpace(packagePath))
+            {
+                await ImportPackageFilePathInStudioAsync(packagePath);
+                return;
+            }
+
+            string[] imagePaths = stagedPaths
+                .Where(StudioImageAttachmentProcessor.IsSupportedImageFilePath)
+                .ToArray();
+            if (imagePaths.Length > 0)
+            {
+                bool isPreviewPage = _session.Page == StudioPage.Preview;
+                await StudioReferenceImageStripBuilder.IngestFilePathsToComposerAsync(
+                    _shell,
+                    isPreviewPage,
+                    imagePaths,
+                    () => _shell.ComposerBuilder.RefreshActiveComposerImagesChrome());
+            }
+        }
+        catch (Exception ex)
+        {
+            _hostBridge.Log($"[CustomWidgetStudio] Elevated WM_DROPFILES import failed: {ex.Message}");
+        }
+        finally
+        {
+            if (!stagedAny)
+            {
+                DropStagingFileOps.CleanupConsumedStagedPaths(stagedPaths);
+            }
         }
     }
 
@@ -257,7 +406,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
           "description": "External Agent draft workspace",
           "icon": "sparkles",
           "origin": "agent",
-          "minSize": { "width": 260, "height": 200 },
           "defaultSize": { "width": 320, "height": 260 },
           "state": {},
           "collections": {},
@@ -389,61 +537,81 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         // 若当前预览舞台正打开着这份待确认暂存，而用户在外部 Agent 对话中回复确认触发了 commit=true：
         // 此时无需再叠加一条重复修订，直接把当前修订标记为已提交并持久化共创会话。
-        if (!string.IsNullOrWhiteSpace(_session.PendingAgentStageId))
+        //
+        // 广播不带 stageId，先判断这次提交属不属于当前会话。不采纳的提交既不灌进会话，也不清暂存绑定；
+        // 绑定只有在会话内容被这次提交替换时才释放（见 DecideExternalAgentUpsert）。
+        bool hasPendingStage = !string.IsNullOrWhiteSpace(_session.PendingAgentStageId);
+        StudioExternalAgentUpsertDecision decision = DecideExternalAgentUpsert(
+            hasPendingStage: hasPendingStage,
+            targetWidgetId: _session.TargetWidgetId,
+            upsertedWidgetId: widgetId,
+            currentBundleSha: hasPendingStage
+                ? ComputeExternalUpsertBundleSha(_session.CurrentManifestJson, _session.CurrentLogicJs, _session.CurrentLocales)
+                : null,
+            pendingStageBundleSha: hasPendingStage
+                ? ComputeExternalUpsertBundleSha(_session.PendingAgentStageManifest, _session.CurrentLogicJs, _session.CurrentLocales)
+                : null,
+            committedBundleSha: hasPendingStage
+                ? ComputeExternalUpsertBundleSha(manifestJson, hasLogicJs ? logicJs : null, hasLocales ? locales : null)
+                : null,
+            isWaitingMcp: _session.IsInPlaceGenerating && _session.WaitingKind == WaitingKind.AgentMcp,
+            isAgentChannelCreateDraft: string.IsNullOrWhiteSpace(_session.TargetWidgetId) &&
+                string.Equals(_prefs.PreferredStudioChannel, CustomWidgetStudioPreferencesStore.ChannelAgentMcp, StringComparison.OrdinalIgnoreCase));
+        if (!decision.Adopt)
         {
-            _session.PendingAgentStageId = null;
-            _session.PendingAgentStageManifest = null;
-
-            if (_session.Revisions.Count > 0 &&
-                string.Equals(
-                    CustomWidgetAgentStageStore.ComputeManifestHash(_session.CurrentManifestJson ?? string.Empty),
-                    CustomWidgetAgentStageStore.ComputeManifestHash(manifestJson),
-                    StringComparison.Ordinal))
-            {
-                _shell.Generation.StopWaitingElapsedTimer();
-
-                bool wasCreate = string.IsNullOrWhiteSpace(_session.TargetWidgetId);
-                _session.TargetWidgetId = widgetId;
-                if (!string.IsNullOrWhiteSpace(widgetName))
-                {
-                    _session.TargetWidgetName = widgetName;
-                }
-
-                int lastIdx = _session.Revisions.Count - 1;
-                _session.Revisions[lastIdx] = _session.Revisions[lastIdx] with { IsCommitted = true };
-                if (wasCreate)
-                {
-                    _sessionStore.PromoteCreateSessionToWidget(
-                        widgetId,
-                        _session.BriefMarkdown,
-                        _session.Revisions,
-                        _session.ChatMessages);
-                }
-                else
-                {
-                    _sessionStore.SaveCommittedWidgetSession(
-                        widgetId,
-                        _session.BriefMarkdown,
-                        _session.Revisions,
-                        _session.ChatMessages);
-                }
-
-                _session.UncommittedEditCount = 0;
-                _session.Committed = true;
-                DisposeCodeToolWatcher();
-                _ = FinalizeExternalAgentCommitAndCloseAsync(widgetId, manifestJson, wasEdit: !wasCreate);
-                return;
-            }
+            return;
         }
 
-        bool isWaitingMcp = _session.IsInPlaceGenerating && _session.WaitingKind == WaitingKind.AgentMcp;
-        bool matchesCurrentTarget = !string.IsNullOrWhiteSpace(_session.TargetWidgetId) &&
-            string.Equals(_session.TargetWidgetId, widgetId, StringComparison.OrdinalIgnoreCase);
-        bool isAgentChannelCreateDraft = string.IsNullOrWhiteSpace(_session.TargetWidgetId) &&
-            string.Equals(_prefs.PreferredStudioChannel, CustomWidgetStudioPreferencesStore.ChannelAgentMcp, StringComparison.OrdinalIgnoreCase);
+        // 采纳过程会先动会话目标和暂存绑定。记下原值：内容没有真正落进会话（applied=false）时原样恢复，
+        // 否则会话里还是暂存 X 的内容而绑定已经没了，用户再点「放到桌面」就会走本地创作路径（F1）。
+        string? prevPendingStageId = _session.PendingAgentStageId;
+        string? prevPendingStageManifest = _session.PendingAgentStageManifest;
+        string? prevTargetWidgetId = _session.TargetWidgetId;
+        string? prevTargetWidgetName = _session.TargetWidgetName;
 
-        if (!isWaitingMcp && !matchesCurrentTarget && !isAgentChannelCreateDraft)
+        if (decision.ReleasePendingStage &&
+            _session.Revisions.Count > 0 &&
+            string.Equals(
+                CustomWidgetAgentStageStore.ComputeManifestHash(_session.CurrentManifestJson ?? string.Empty),
+                CustomWidgetAgentStageStore.ComputeManifestHash(manifestJson),
+                StringComparison.Ordinal))
         {
+            // 当前修订就是这次提交的内容：清绑定、标记已提交、落盘会话，三者一起成立。
+            _session.PendingAgentStageId = null;
+            _session.PendingAgentStageManifest = null;
+            _shell.Generation.StopWaitingElapsedTimer();
+
+            bool wasCreate = string.IsNullOrWhiteSpace(_session.TargetWidgetId);
+            _session.TargetWidgetId = widgetId;
+            if (!string.IsNullOrWhiteSpace(widgetName))
+            {
+                _session.TargetWidgetName = widgetName;
+            }
+
+            int lastIdx = _session.Revisions.Count - 1;
+            _session.Revisions[lastIdx] = _session.Revisions[lastIdx] with { IsCommitted = true };
+            if (wasCreate)
+            {
+                StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, widgetId);
+                _sessionStore.PromoteCreateSessionToWidget(
+                    widgetId,
+                    _session.BriefMarkdown,
+                    _session.Revisions,
+                    _session.ChatMessages);
+            }
+            else
+            {
+                _sessionStore.SaveCommittedWidgetSession(
+                    widgetId,
+                    _session.BriefMarkdown,
+                    _session.Revisions,
+                    _session.ChatMessages);
+            }
+
+            _session.UncommittedEditCount = 0;
+            _session.Committed = true;
+            DisposeCodeToolWatcher();
+            _ = FinalizeExternalAgentCommitAndCloseAsync(widgetId, manifestJson, wasEdit: !wasCreate);
             return;
         }
 
@@ -470,7 +638,17 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         if (!applied)
         {
+            _session.PendingAgentStageId = prevPendingStageId;
+            _session.PendingAgentStageManifest = prevPendingStageManifest;
+            _session.TargetWidgetId = prevTargetWidgetId;
+            _session.TargetWidgetName = prevTargetWidgetName;
             return;
+        }
+
+        if (decision.ReleasePendingStage)
+        {
+            _session.PendingAgentStageId = null;
+            _session.PendingAgentStageManifest = null;
         }
 
         if (_session.Revisions.Count > 0)
@@ -481,6 +659,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         if (wasCreateMode)
         {
+            StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, widgetId);
             _sessionStore.PromoteCreateSessionToWidget(
                 widgetId,
                 _session.BriefMarkdown,
@@ -500,6 +679,68 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         _session.Committed = true;
         DisposeCodeToolWatcher();
         _ = FinalizeExternalAgentCommitAndCloseAsync(widgetId, manifestJson, wasEdit: !wasCreateMode);
+    }
+
+    /// <summary>一次外部 Agent 提交广播对当前工坊会话的处置。</summary>
+    internal readonly record struct StudioExternalAgentUpsertDecision(bool ReleasePendingStage, bool Adopt);
+
+    /// <summary>
+    /// 外部提交事件不带 stageId，只能靠目标和内容识别「这次提交是不是当前会话的那一份」。
+    /// <list type="bullet">
+    /// <item>编辑模式（提示词明确是改造当前格子）：只采纳同一 widgetId 的提交，等不等 MCP 都一样。</item>
+    /// <item>创建模式：在等 MCP 或偏好 Agent MCP 频道时采纳新格子；否则只认内容对得上的提交
+    /// （暂存的内容被外部提交了；不采纳的话用户再点「放到桌面」会按本地创作重复建一个格子）。</item>
+    /// </list>
+    /// 不采纳的提交一律 <c>Adopt=false</c>：既不灌进会话，也不清暂存绑定。绑定只有在会话内容被
+    /// 这次提交替换时才释放，否则随后的「放到桌面」会走本地创作路径，绕过 stage_commit 的 Agent 来源降级。
+    /// </summary>
+    internal static StudioExternalAgentUpsertDecision DecideExternalAgentUpsert(
+        bool hasPendingStage,
+        string? targetWidgetId,
+        string? upsertedWidgetId,
+        string? currentBundleSha,
+        string? pendingStageBundleSha,
+        string? committedBundleSha,
+        bool isWaitingMcp,
+        bool isAgentChannelCreateDraft)
+    {
+        bool isEditMode = !string.IsNullOrWhiteSpace(targetWidgetId);
+        bool matchesTarget = isEditMode &&
+                             !string.IsNullOrWhiteSpace(upsertedWidgetId) &&
+                             string.Equals(targetWidgetId, upsertedWidgetId, StringComparison.OrdinalIgnoreCase);
+
+        if (isEditMode)
+        {
+            return new StudioExternalAgentUpsertDecision(ReleasePendingStage: hasPendingStage && matchesTarget, Adopt: matchesTarget);
+        }
+
+        bool committedMatchesSession =
+            hasPendingStage &&
+            !string.IsNullOrEmpty(committedBundleSha) &&
+            (string.Equals(committedBundleSha, currentBundleSha, StringComparison.Ordinal) ||
+             string.Equals(committedBundleSha, pendingStageBundleSha, StringComparison.Ordinal));
+        bool adopt = committedMatchesSession || isWaitingMcp || isAgentChannelCreateDraft;
+        return new StudioExternalAgentUpsertDecision(ReleasePendingStage: hasPendingStage && adopt, Adopt: adopt);
+    }
+
+    /// <summary>
+    /// 语义指纹：忽略 origin / updatedAtUtc 等宿主盖章字段（提交时的文本必然带新的时间戳），
+    /// 精确哈希在真实流程里永远对不上。
+    /// </summary>
+    internal static string? ComputeExternalUpsertBundleSha(
+        string? manifestJson,
+        string? logicJs,
+        CustomWidgetLocaleCatalog? locales)
+    {
+        try
+        {
+            string sha = CustomWidgetStudioSessionStore.ComputeSemanticBundleSha256(manifestJson, logicJs, locales);
+            return string.IsNullOrEmpty(sha) ? null : sha;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private async Task FinalizeExternalAgentCommitAndCloseAsync(string widgetId, string committedManifestJson, bool wasEdit)
@@ -606,7 +847,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 _loc.CurrentCultureName,
                 _session.ResolveEffectivePinnedCapabilitiesForPrompt(idea)));
             CustomWidgetAgentConnectorService.TryOpenWorkspaceInEditor(workspace, _prefs.PreferredCodeEditor);
-            StartCodeToolWatcher(workspace);
+            StartCodeToolWatcher(workspace, useLiveWidgetWorkspace);
             _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty, _loc.T("CustomWidget.Workshop.CodeTool.Hint"), null);
         }
         catch (Exception ex)
@@ -629,9 +870,10 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         await File.WriteAllTextAsync(briefPath, _session.BriefMarkdown.Trim() + Environment.NewLine, Encoding.UTF8);
     }
 
-    private void StartCodeToolWatcher(string workspace)
+    private void StartCodeToolWatcher(string workspace, bool isLiveWidgetWorkspace)
     {
         DisposeCodeToolWatcher();
+        _codeToolWatcherIsLiveWorkspace = isLiveWidgetWorkspace;
         try
         {
             var watcher = new FileSystemWatcher(workspace)
@@ -757,13 +999,19 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                                 StringComparison.Ordinal);
                         if (bundleChanged)
                         {
+                            // 真实格子目录：先判断是不是手改了官方未定制格子，是就把磁盘上的清单补上 isCustomized，
+                            // 会话用补盖后的文本，和磁盘保持一致。
+                            string sessionManifestJson = _codeToolWatcherIsLiveWorkspace
+                                ? MarkHandEditedOfficialWorkspaceCustomized(manifestPath, text, diskLogicJs, diskLocales)
+                                : text;
+
                             if (_session.Page != StudioPage.Waiting)
                             {
                                 _session.PageBeforeWaiting = _session.Page;
                             }
 
                             _shell.Generation.HandleManifestCandidate(
-                                text,
+                                sessionManifestJson,
                                 null,
                                 _loc.T("CustomWidget.Workshop.History.CodeTool"),
                                 source: "external",
@@ -780,8 +1028,150 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         }, token);
     }
 
+    /// <summary>
+    /// 为「被手工 / Agent 改过的官方未定制格子」生成补了 <c>isCustomized: true</c> 的清单文本。
+    /// 真实格子目录里的直接存盘是产品支持的本地编辑方式（AGENTS.md 明说会刷新桌面实例），
+    /// 但 <c>CustomWidgetDataStore.ReadOrCreateManifestJsonAsync</c> 只凭 <c>origin=official</c> 且
+    /// <c>isCustomized</c> 不为 true 就判定可以自动升级，下一次内置模板升级或官方 OTA 会无备份地
+    /// 替换 manifest / locales / logic.js。
+    /// 只认语义上的改动（清单内容、脚本、语言包任一变化）；纯格式化、只动盖章字段、或者内容正好是
+    /// <paramref name="knownOfficialReleases"/> 里的某个官方发布版本（那是宿主自己做的升级）都不触发。
+    /// </summary>
+    /// <returns>补盖后的清单文本；不需要（已标记、不是官方未定制、内容没变、是官方发布版本、清单无法解析）时返回 null。</returns>
+    internal static string? BuildCustomizedStampForHandEditedOfficialWorkspace(
+        string? diskManifestJson,
+        string? diskLogicJs,
+        CustomWidgetLocaleCatalog? diskLocales,
+        string? sessionManifestJson,
+        string? sessionLogicJs,
+        CustomWidgetLocaleCatalog? sessionLocales,
+        IReadOnlyList<CustomWidgetTemplateBundle>? knownOfficialReleases = null)
+    {
+        if (string.IsNullOrWhiteSpace(diskManifestJson) ||
+            !CustomWidgetManifestMetadataStamper.ShouldAllowAutomaticOfficialUpgrade(diskManifestJson))
+        {
+            return null;
+        }
+
+        string? diskSha = ComputeExternalUpsertBundleSha(diskManifestJson, diskLogicJs, diskLocales);
+        string? sessionSha = ComputeExternalUpsertBundleSha(sessionManifestJson, sessionLogicJs, sessionLocales);
+        if (string.IsNullOrEmpty(diskSha) || string.IsNullOrEmpty(sessionSha) ||
+            string.Equals(diskSha, sessionSha, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (knownOfficialReleases is { Count: > 0 })
+        {
+            foreach (CustomWidgetTemplateBundle release in knownOfficialReleases)
+            {
+                if (string.Equals(
+                        diskSha,
+                        ComputeExternalUpsertBundleSha(release.ManifestJson, release.LogicJs, release.Locales),
+                        StringComparison.Ordinal))
+                {
+                    return null;
+                }
+            }
+        }
+
+        return CustomWidgetManifestMetadataStamper.StampProvenance(
+            diskManifestJson,
+            origin: CustomWidgetOriginKinds.Official,
+            isCustomized: true);
+    }
+
+    /// <summary>
+    /// 宿主可能写进真实格子目录的官方发布版本，写法和 <c>ReadOrCreateManifestJsonAsync</c> 的升级器保持一致：
+    /// 当前内置模板，以及官方 OTA（套用当前文化的默认值）。识别出来是为了不把宿主自己的升级误判成手改。
+    /// </summary>
+    private static List<CustomWidgetTemplateBundle> ResolveKnownOfficialReleases(string diskManifestJson)
+    {
+        var releases = new List<CustomWidgetTemplateBundle>(2);
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(
+                diskManifestJson,
+                new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("id", out JsonElement idEl) &&
+                idEl.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(idEl.GetString()))
+            {
+                string rawId = idEl.GetString()!;
+                string? builtInId = CustomWidgetTemplates.TryNormalizeKnownTemplateId(rawId);
+                if (!string.IsNullOrWhiteSpace(builtInId))
+                {
+                    releases.Add(CustomWidgetTemplates.GetTemplateBundle(builtInId));
+                }
+
+                if (CustomWidgetRemoteCatalogService.Shared.TryGetRemoteTemplateBundle(rawId, out CustomWidgetTemplateBundle? remote) &&
+                    remote is not null &&
+                    !string.IsNullOrWhiteSpace(remote.ManifestJson))
+                {
+                    releases.Add(remote with
+                    {
+                        ManifestJson = CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(remote.Id, remote.ManifestJson)
+                    });
+                }
+            }
+        }
+        catch
+        {
+            // 识别不出来就按「没有已知官方版本」处理；最坏情况只是多盖一次 isCustomized。
+        }
+
+        return releases;
+    }
+
+    /// <summary>
+    /// 真实格子目录（不是创建草稿目录）里检测到外部改动后调用。返回应当灌进会话的清单文本
+    /// （补盖成功时是盖过的文本，否则就是读到的原文）。写回前后各打一次草稿写标记，
+    /// 让这次写回触发的文件监视事件被 450ms 抑制窗口吞掉，不会再排队一次重载。
+    /// </summary>
+    private string MarkHandEditedOfficialWorkspaceCustomized(
+        string manifestPath,
+        string diskManifestJson,
+        string? diskLogicJs,
+        CustomWidgetLocaleCatalog? diskLocales)
+    {
+        try
+        {
+            string? stamped = BuildCustomizedStampForHandEditedOfficialWorkspace(
+                diskManifestJson,
+                diskLogicJs,
+                diskLocales,
+                _session.CurrentManifestJson,
+                _session.CurrentLogicJs,
+                _session.CurrentLocales,
+                ResolveKnownOfficialReleases(diskManifestJson));
+            if (stamped is null)
+            {
+                return diskManifestJson;
+            }
+
+            // 读到写之间外部工具可能又存了一次：文件已经不是刚才读到的内容就不动它，
+            // 那次保存会再触发一次重载和补盖，绝不能用手里的旧内容盖掉用户更新的存盘。
+            if (!string.Equals(File.ReadAllText(manifestPath, Encoding.UTF8), diskManifestJson, StringComparison.Ordinal))
+            {
+                return diskManifestJson;
+            }
+
+            _session.TouchDraftWriteTick();
+            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(manifestPath, stamped);
+            _session.TouchDraftWriteTick();
+            return stamped;
+        }
+        catch (Exception ex)
+        {
+            _hostBridge.Log($"[CustomWidgetStudio] Mark hand-edited official workspace customized failed: {ex.Message}");
+            return diskManifestJson;
+        }
+    }
+
     internal void DisposeCodeToolWatcher()
     {
+        _codeToolWatcherIsLiveWorkspace = false;
         lock (_codeToolWatcherLock)
         {
             try
@@ -822,13 +1212,20 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
             return;
         }
 
+        // 提交门禁：当前版本存在阻塞级问题（重叠/溢出/不可达）时先确认，避免把明显坏掉的版本放到桌面。
+        if (!await _shell.ChatPanel.HealthRepair.ConfirmCommitDespiteBlockingIssuesAsync())
+        {
+            return;
+        }
+
         // P2：外部 Agent 的待确认暂存必须经 Bridge 的 stage_commit 落盘，
         // 这样校验、stageId 一次性消费与审计都留在同一条写入路径上。
         string? stagedId = _session.PendingAgentStageId;
         string? abandonedStageId = null;
         if (!string.IsNullOrWhiteSpace(stagedId))
         {
-            if (string.Equals(json, _session.PendingAgentStageManifest, StringComparison.Ordinal))
+            if (string.Equals(json, _session.PendingAgentStageManifest, StringComparison.Ordinal) &&
+                _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256 == _session.PendingStageRevision)
             {
                 await CommitPendingAgentStageAsync(commitButton, stagedId);
                 return;
@@ -1035,6 +1432,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 }
                 else
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, info.Id);
                     _sessionStore.PromoteCreateSessionToWidget(info.Id, _session.BriefMarkdown, committedRevisions, _session.ChatMessages);
                 }
 
@@ -1181,6 +1579,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 }
                 else
                 {
+                    StudioReferenceImageStripBuilder.MigrateAndRebaseDraftAttachmentsToWidget(_session, _sessionStore, resolvedWidgetId);
                     _sessionStore.PromoteCreateSessionToWidget(resolvedWidgetId, _session.BriefMarkdown, committedRevisions, _session.ChatMessages);
                 }
 

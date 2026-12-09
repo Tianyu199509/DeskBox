@@ -28,11 +28,18 @@ public sealed partial class WidgetManager
     private IReadOnlySet<IntPtr> _occludedMonitors = s_emptyMonitorSet;
     private readonly HashSet<IntPtr> _occludedSuspendedWindowHandles = [];
     private Action? _refreshMonitorOcclusionAction;
+    private Action<bool>? _setMonitorOcclusionPausedAction;
+    private Func<IntPtr, bool>? _isDeskBoxWindowPredicate;
     private bool _isRefreshingMonitorOcclusion;
 
-    internal void AttachMonitorOcclusionRefresh(Action? refreshAction)
+    internal void AttachMonitorOcclusionRefresh(
+        Action? refreshAction,
+        Action<bool>? setPausedAction = null,
+        Func<IntPtr, bool>? isDeskBoxWindow = null)
     {
         _refreshMonitorOcclusionAction = refreshAction;
+        _setMonitorOcclusionPausedAction = setPausedAction;
+        _isDeskBoxWindowPredicate = isDeskBoxWindow;
     }
 
     internal bool HasVisibleCollapsedWidgets
@@ -192,6 +199,85 @@ public sealed partial class WidgetManager
                 }
             }
         }
+
+        RefreshCompositorPressureSnapshot();
+    }
+
+    internal void RefreshCompositorPressureSnapshot()
+    {
+        if (App.IsShuttingDown)
+        {
+            return;
+        }
+
+        if (!HasUiThreadAccess())
+        {
+            UiDispatch.RunOrDefer(RefreshCompositorPressureSnapshot);
+            return;
+        }
+
+        var settings = _settingsService.Settings;
+        string performanceMode = PerformanceSettingsPolicy.Resolve(settings).Mode;
+        string? materialType = settings.WidgetShell.WidgetMaterialType;
+        string? backgroundMode = settings.WidgetShell.WidgetBackgroundMode;
+        bool supportsMica = WindowsCompatibilityService.SupportsMica;
+        bool globalAcrylic = CompositorPressurePolicy.IsRealTimeAcrylicActive(
+            materialType,
+            backgroundMode,
+            supportsMica);
+
+        int visibleCount = 0;
+        int visibleAcrylicCount = 0;
+        int maxRefreshHz = 60;
+
+        foreach (ContentWidgetWindow window in GetLoadedDesktopWindows().OfType<ContentWidgetWindow>())
+        {
+            if (!window.Visible || window.IsClosing || window.IsSuspendedForMonitorOcclusion)
+            {
+                continue;
+            }
+
+            visibleCount++;
+            bool hasPerWidgetBackgroundOverride =
+                WidgetBackgroundCustomization.GetImageFileNameOverride(window.Config) is not null ||
+                WidgetBackgroundCustomization.GetColorOverride(window.Config) is not null;
+            if (globalAcrylic && !hasPerWidgetBackgroundOverride)
+            {
+                visibleAcrylicCount++;
+            }
+
+            if (window.WindowHandle != IntPtr.Zero)
+            {
+                int windowHz = WidgetAnimationDisplayTiming.GetRefreshRateHz(window.WindowHandle);
+                if (windowHz > maxRefreshHz)
+                {
+                    maxRefreshHz = windowHz;
+                }
+            }
+        }
+
+        IntPtr fgHwnd = Win32Helper.GetForegroundWindow();
+        bool isDeskBoxForeground = false;
+        if (fgHwnd != IntPtr.Zero)
+        {
+            IntPtr fgRoot = Win32Helper.GetAncestor(fgHwnd, Win32Helper.GA_ROOT);
+            isDeskBoxForeground =
+                IsWidgetWindow(fgHwnd) ||
+                (fgRoot != IntPtr.Zero && IsWidgetWindow(fgRoot)) ||
+                (_isDeskBoxWindowPredicate?.Invoke(fgHwnd) == true) ||
+                (fgRoot != IntPtr.Zero && _isDeskBoxWindowPredicate?.Invoke(fgRoot) == true);
+        }
+
+        var evaluation = CompositorPressurePolicy.Evaluate(new CompositorPressureInput(
+            PerformanceMode: performanceMode,
+            MaterialType: materialType,
+            BackgroundMode: backgroundMode,
+            VisibleIndependentWindowCount: visibleCount,
+            VisibleAcrylicWindowCount: visibleAcrylicCount,
+            MaxDisplayRefreshRateHz: maxRefreshHz,
+            IsDeskBoxForeground: isDeskBoxForeground,
+            SupportsMica: supportsMica));
+        DeskBox.Services.Performance.CompositorPressureCoordinator.Update(evaluation);
     }
 
     internal Task WaitForTrayAnimationsIdleAsync() =>
@@ -317,11 +403,16 @@ public sealed partial class WidgetManager
                 (window.WindowHandle != IntPtr.Zero &&
                  Win32Helper.IsWindowVisible(window.WindowHandle)))
             {
-                if (!keepCapsuleWarm)
+                if (window.IsTargetCollapsed)
                 {
-                    cachedContentCount += window.IsTargetCollapsed
-                        ? window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: true)
-                        : window.HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
+                    if (!keepCapsuleWarm)
+                    {
+                        cachedContentCount += window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: false);
+                    }
+                }
+                else
+                {
+                    cachedContentCount += window.TrimDetachedInactiveGroupContentViewsForVisibleIdle();
                 }
                 continue;
             }
@@ -397,11 +488,16 @@ public sealed partial class WidgetManager
                     released += window.HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
                 }
             }
-            else if (!keepCapsuleWarm)
+            else if (window.IsTargetCollapsed)
             {
-                released += window.IsTargetCollapsed
-                    ? window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: true)
-                    : window.HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
+                if (!keepCapsuleWarm && !window.IsBoundsTransitionActive)
+                {
+                    released += window.HibernateCollapsedInactiveGroupContents(evictIdleAdapters: false);
+                }
+            }
+            else
+            {
+                released += window.TrimDetachedInactiveGroupContentViewsForVisibleIdle();
             }
         }
 

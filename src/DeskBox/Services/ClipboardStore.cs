@@ -467,6 +467,14 @@ public sealed class ClipboardStore
         }
 
         ClipboardStoreDocument doc = await store.LoadAsync().ConfigureAwait(false);
+        // Same gate as PurgeUnreferencedLocalArtifacts: for a newer-schema document
+        // (unreadable, or readable but with media references this build does not
+        // know), the reference set below is incomplete, so nothing is orphaned.
+        if (store._hasUnparseableFutureSchema || doc.Version > CurrentVersion)
+        {
+            return 0;
+        }
+
         int removed = doc.Items.RemoveAll(static x => !x.IsPinned);
         var referencedImages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var referencedThumbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1222,6 +1230,7 @@ public sealed class ClipboardStore
                 UrlTitle = item.UrlTitle,
                 CodeLanguage = item.CodeLanguage,
                 OcrText = ProtectTextForAtRest(item.OcrText),
+                OcrAttempted = item.OcrAttempted,
                 IsSensitive = item.IsSensitive,
                 IsPinned = item.IsPinned,
                 UseCount = item.UseCount,
@@ -1368,6 +1377,12 @@ public sealed class ClipboardStore
         doc.Items ??= [];
         doc.ObservedApps ??= [];
         doc.Items.RemoveAll(item => item is null || string.IsNullOrWhiteSpace(item.Id));
+        foreach (ClipboardHistoryItem item in doc.Items)
+        {
+            // A hand-edited or third-party "filePaths": null deserializes to null;
+            // later Count checks (saves, legacy hash migration) must not throw on it.
+            item.FilePaths ??= [];
+        }
         doc.ObservedApps.RemoveAll(app => app is null || string.IsNullOrWhiteSpace(app.AppPath));
         return doc;
     }

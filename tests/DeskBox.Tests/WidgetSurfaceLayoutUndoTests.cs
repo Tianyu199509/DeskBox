@@ -225,7 +225,7 @@ public sealed class WidgetSurfaceLayoutUndoTests : IDisposable
     {
         string stringsDir = TestPaths.FromRepository("src/DeskBox/Strings");
         string[] localeFiles = Directory.GetFiles(stringsDir, "*.json");
-        Assert.Equal(13, localeFiles.Length);
+        Assert.Equal(14, localeFiles.Length);
 
         string[] requiredKeys =
         [
@@ -333,6 +333,115 @@ public sealed class WidgetSurfaceLayoutUndoTests : IDisposable
                 entry => string.Equals(entry.Id, recorded.Id, StringComparison.Ordinal));
             Assert.Equal("origin-widget-42", persisted.SourceWidgetId);
         }
+    }
+
+    [Fact]
+    public async Task DragIntoManualStackWithInsertion_CommittedBatchSurvivesSubsequentReleasedSessionRevertAndSupportsSingleStepUndo()
+    {
+        (_, WidgetViewModel vm, _) = await CreateInitializedWidgetAsync(
+            ["1.txt", "2.txt", "3.txt", "4.txt"],
+            sortMode: WidgetSortMode.Manual,
+            fileStacksEnabled: true);
+
+        using (vm)
+        {
+            WidgetItem item1 = vm.VisibleItems.Single(item => item.Name == "1");
+            WidgetItem item2 = vm.VisibleItems.Single(item => item.Name == "2");
+            WidgetItem item3 = vm.VisibleItems.Single(item => item.Name == "3");
+
+            Assert.True(vm.CreateManualStack([item1, item2], anchorTargetItem: item1));
+            WidgetStackItem manualStack = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
+            string manualKey = manualStack.StackKey;
+            string item3Path = Path.GetFullPath(item3.Path);
+
+            // Simulate Issue #682 atomic drop commit: Begin -> AddItemsToStack -> MoveStackMembersForReorder -> Commit.
+            vm.BeginInteractiveLayoutUndoBatch();
+            Assert.True(vm.HasActiveInteractiveLayoutUndoBatch);
+            Assert.True(vm.AddItemsToStack(manualKey, [item3], out string resolvedKey));
+            Assert.True(vm.MoveStackMembersForReorder(resolvedKey, [item3], memberInsertionIndex: 0));
+            Assert.True(vm.CommitInteractiveLayoutUndoBatch());
+            Assert.False(vm.HasActiveInteractiveLayoutUndoBatch);
+
+            // Simulate the ~1s delayed CompleteReleasedDragSession probe calling RevertAndClearInteractiveLayoutUndoBatch().
+            vm.RevertAndClearInteractiveLayoutUndoBatch();
+
+            WidgetStackItem persistedStack = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
+            Assert.Equal(3, persistedStack.Members.Count);
+            Assert.Equal(["3", "1", "2"], persistedStack.Members.Select(member => member.Name));
+
+            Dictionary<string, List<string>> overrides =
+                WidgetFileStackSettings.GetStackMemberOverrides(vm.Config);
+            Assert.True(overrides.TryGetValue(persistedStack.StackKey, out List<string>? storedMembers));
+            Assert.Contains(storedMembers!, path => string.Equals(path, item3Path, StringComparison.OrdinalIgnoreCase));
+
+            List<string> stackOrder = WidgetFileStackSettings.GetStackOrder(vm.Config);
+            Assert.DoesNotContain(
+                "ITEM:" + item3Path.ToUpperInvariant(),
+                stackOrder,
+                StringComparer.Ordinal);
+
+            // Single Ctrl+Z cleanly undoes both membership addition and member insertion in one step.
+            Assert.True(vm.TryUndoLatestLayoutChange());
+            WidgetStackItem undoneStack = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
+            Assert.Equal(["1", "2"], undoneStack.Members.Select(member => member.Name));
+            Assert.Contains(vm.VisibleItems, item => item is not WidgetStackItem && item.Name == "3");
+        }
+    }
+
+    [Fact]
+    public void ReadOnlySurfaceDragOver_DoesNotLeakInteractiveUndoBatchAcrossNonReorderDrops()
+    {
+        string surfaceSource = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs"));
+        string handleDragOver = SliceBetween(
+            surfaceSource,
+            "private void HandleSurfaceRealTimeReorder(",
+            "private void HandleSurfaceFinalReorder(");
+        Assert.DoesNotContain("BeginInteractiveLayoutUndoBatch(", handleDragOver, StringComparison.Ordinal);
+
+        string commitReorder = SliceBetween(
+            surfaceSource,
+            "private void CommitSurfaceReorder(",
+            "private void ApplyDropVisual(");
+        Assert.Contains("BeginInteractiveLayoutUndoBatch(", commitReorder, StringComparison.Ordinal);
+        Assert.Contains("CommitInteractiveLayoutUndoBatch(", commitReorder, StringComparison.Ordinal);
+
+        string itemVisualsSource = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ItemVisuals.cs"));
+        string stackDrop = SliceBetween(
+            itemVisualsSource,
+            "private async void StackSurface_Drop(",
+            "private bool TryGetStackDropItems(");
+        Assert.Contains("CommitSameStackReorderTransaction(", stackDrop, StringComparison.Ordinal);
+        Assert.Contains("CommitStackMembershipDropTransaction(", stackDrop, StringComparison.Ordinal);
+        Assert.Contains("NotifyHostWidgetShellDropCompleted();", stackDrop, StringComparison.Ordinal);
+
+        string stackPopoverSource = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopover.cs"));
+        string popoverDrop = SliceBetween(
+            stackPopoverSource,
+            "private void StackPopoverItems_Drop(",
+            "private bool TryGetCurrentStackPopoverDrag(");
+        Assert.Contains("CommitSameStackReorderTransaction(", popoverDrop, StringComparison.Ordinal);
+        Assert.Contains("NotifyHostWidgetShellDropCompleted();", popoverDrop, StringComparison.Ordinal);
+
+        string shellSource = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Controls/WidgetShell.xaml.cs"));
+        string notifyDrop = SliceBetween(
+            shellSource,
+            "internal void NotifyHostedSurfaceDropCompleted()",
+            "private bool IsPointerInsideShell(");
+        Assert.Contains("EndShellDragSession(notifyCompact: false);", notifyDrop, StringComparison.Ordinal);
+        Assert.Contains("CompactDropCompleted?.Invoke(this, EventArgs.Empty);", notifyDrop, StringComparison.Ordinal);
+    }
+
+    private static string SliceBetween(string source, string startMarker, string endMarker)
+    {
+        int start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Start marker not found: {startMarker}");
+        int end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
+        Assert.True(end > start, $"End marker not found: {endMarker}");
+        return source[start..end];
     }
 
     private async Task<(SettingsService Settings, WidgetViewModel ViewModel, string FolderPath)> CreateInitializedWidgetAsync(

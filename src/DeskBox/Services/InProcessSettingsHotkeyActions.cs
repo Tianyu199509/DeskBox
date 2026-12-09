@@ -145,7 +145,8 @@ public sealed class InProcessSettingsHotkeyActions : ISettingsHotkeyActions
             hotkey.IsRegistered,
             hotkey.LastError,
             hotkey.CurrentGestureText,
-            hotkey.CurrentActivation);
+            hotkey.CurrentActivation,
+            IsUIAccessActive: UIAccessRelayService.IsRelayActive);
     }
 
     public bool TryApplyActivation(GlobalHotkeyActivation activation, out string? applyError)

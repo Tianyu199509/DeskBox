@@ -334,6 +334,12 @@ public sealed partial class GlanceWidgetSettingsSection : UserControl
         ];
         SetOptions(FontComboBox, fonts);
         SetOptions(
+            TextColorComboBox,
+            (Localization.T("Glance.TextColor.Adaptive"), GlanceTextColorMode.Adaptive),
+            (Localization.T("Glance.TextColor.Light"), GlanceTextColorMode.Light),
+            (Localization.T("Glance.TextColor.Dark"), GlanceTextColorMode.Dark),
+            (Localization.T("Glance.TextColor.FollowWidget"), GlanceTextColorMode.FollowWidget));
+        SetOptions(
             TimeFormatComboBox,
             (Localization.T("Glance.Typography.FollowSystem"), GlanceTimeFormatMode.FollowSystem),
             (Localization.T("Glance.Typography.Hour24"), GlanceTimeFormatMode.Hour24),
@@ -356,6 +362,7 @@ public sealed partial class GlanceWidgetSettingsSection : UserControl
             CalendarMaterialComboBox.Items.Count > 0 &&
             TraditionalCalendarComboBox.Items.Count > 0 &&
             FontComboBox.Items.Count > 0 &&
+            TextColorComboBox.Items.Count > 0 &&
             TimeFormatComboBox.Items.Count > 0;
         if (optionsArePopulated &&
             string.Equals(
@@ -522,6 +529,7 @@ public sealed partial class GlanceWidgetSettingsSection : UserControl
             SelectOption(CalendarMaterialComboBox, _settings.CalendarMaterialMode);
             SelectOption(TraditionalCalendarComboBox, _settings.TraditionalCalendarMode);
             SelectOption(FontComboBox, _settings.TimeFontFamily ?? string.Empty);
+            SelectOption(TextColorComboBox, _settings.TextColorMode);
             SelectOption(TimeFormatComboBox, _settings.TimeFormat);
             RandomOrderToggle.IsOn = _settings.RandomOrder;
             TimeScaleSlider.Value = _settings.TimeScale;
@@ -1035,6 +1043,14 @@ public sealed partial class GlanceWidgetSettingsSection : UserControl
         if (FontComboBox.SelectedItem is SelectionItem { Value: string font })
         {
             await SaveAsync(settings => settings.TimeFontFamily = string.IsNullOrWhiteSpace(font) ? null : font);
+        }
+    }
+
+    private async void TextColorComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TextColorComboBox.SelectedItem is SelectionItem { Value: GlanceTextColorMode textColorMode })
+        {
+            await SaveAsync(settings => settings.TextColorMode = textColorMode);
         }
     }
 

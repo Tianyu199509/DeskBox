@@ -111,7 +111,7 @@ public sealed class FileStackSettingsEditorTests : IDisposable
                 FileWidgetSettingsSlice fileWidget = settings.Settings.FileWidget;
                 fileWidget.FileStackGroupBy = "Nonsense";
                 fileWidget.FileStackThreshold = 7;
-                fileWidget.FileStackOrderBy = null;
+                fileWidget.FileStackOrderBy = null!;
                 fileWidget.FileStackOpenMode = "Sidecar";
                 fileWidget.FileStackPopoverLayout = "Grid4";
                 fileWidget.FileStackPopoverStyle = string.Empty;

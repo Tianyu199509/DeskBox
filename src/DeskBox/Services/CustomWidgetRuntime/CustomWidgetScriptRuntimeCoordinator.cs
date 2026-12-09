@@ -24,6 +24,12 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
     private IReadOnlyDictionary<string, string>? _cachedI18nDict;
     private CustomWidgetManifest? _cachedSecretKeysManifest;
     private HashSet<string>? _cachedSecretKeys;
+    private CustomWidgetManifest? _cachedEffectiveSettingsManifest;
+    private long _cachedEffectiveSettingsMutationVersion = -1;
+    private bool _cachedEffectiveSettingsLocalFileAllowed;
+    private bool _cachedEffectiveSettingsUsedFolderExpansion;
+    private long _cachedEffectiveSettingsExpiresAtTick64;
+    private IReadOnlyDictionary<string, string>? _cachedEffectiveSettings;
 
     internal CustomWidgetScriptRuntimeCoordinator(CustomWidgetViewModel vm) => _vm = vm;
 
@@ -252,6 +258,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
         }
 
         bool suppressPreviewSideEffects = _vm.IsUntrustedStagePreview || _vm.IsStudioGalleryThumbnailPreview;
+        IReadOnlyDictionary<string, string> effectiveSettings = BuildEffectiveScriptSettings();
 
         var input = new CustomWidgetScriptExecutionInput
         {
@@ -259,7 +266,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             StateJson = _vm.StateJsonInternal,
             Computed = _vm.ComputedInternal,
             Collections = _vm.CollectionsInternal,
-            Settings = BuildEffectiveScriptSettings(),
+            Settings = effectiveSettings,
             SecretKeysToExclude = _cachedSecretKeys,
             I18n = _cachedI18nDict,
             Args = args,
@@ -285,7 +292,9 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                 ArgsJson: argsJson),
             CultureName = activeCulture,
             WidgetId = _vm.Config.Id,
-            ClockZones = _vm.ManifestUsesClock() ? BuildClockScriptZones() : null,
+            WindowWidth = _vm.Config.Width > 0 ? (int)Math.Round(_vm.Config.Width) : currentManifest.DefaultSize.Width,
+            WindowHeight = _vm.Config.Height > 0 ? (int)Math.Round(_vm.Config.Height) : currentManifest.DefaultSize.Height,
+            ClockZones = _vm.ManifestUsesClock() ? BuildClockScriptZones(effectiveSettings) : null,
             SystemMetrics = _vm.CapabilityHost.SystemMetricsSnapshot,
             DeviceState = _vm.CapabilityHost.DeviceStateSnapshot,
             Weather = _vm.CapabilityHost.WeatherSnapshot,
@@ -544,7 +553,9 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
         return trimmed.StartsWith("state.", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("collection.", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("popover.", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("tip.", StringComparison.OrdinalIgnoreCase);
+               trimmed.StartsWith("tip.", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "window.resize", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "ui.resize", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static WidgetFeedbackSeverity ParseScriptToastSeverity(string? tone) =>
@@ -760,13 +771,27 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
 
     internal IReadOnlyDictionary<string, string> BuildEffectiveScriptSettings()
     {
-        if (_vm.ManifestInternal.Settings.Count == 0 || _vm.SettingsInternal.Count == 0)
+        CustomWidgetManifest manifest = _vm.ManifestInternal;
+        if (manifest.Settings.Count == 0 || _vm.SettingsInternal.Count == 0)
         {
             return _vm.SettingsInternal;
         }
 
+        long settingsVersion = _vm.SettingsMutationVersion;
+        bool localFileAllowed = _vm.IsPermissionAllowed(CustomWidgetPermissionKind.LocalFileAccess);
+        long nowTick = Environment.TickCount64;
+        if (_cachedEffectiveSettings is not null &&
+            ReferenceEquals(_cachedEffectiveSettingsManifest, manifest) &&
+            _cachedEffectiveSettingsMutationVersion == settingsVersion &&
+            _cachedEffectiveSettingsLocalFileAllowed == localFileAllowed &&
+            (!_cachedEffectiveSettingsUsedFolderExpansion || nowTick < _cachedEffectiveSettingsExpiresAtTick64))
+        {
+            return _cachedEffectiveSettings;
+        }
+
         Dictionary<string, string>? expandedDict = null;
-        foreach (CustomWidgetSettingDefinition def in _vm.ManifestInternal.Settings)
+        bool usedFolderExpansion = false;
+        foreach (CustomWidgetSettingDefinition def in manifest.Settings)
         {
             if (!_vm.SettingsInternal.TryGetValue(def.Key, out string? rawVal) ||
                 string.IsNullOrWhiteSpace(rawVal) ||
@@ -800,7 +825,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
 
                 candidate = CustomWidgetViewModel.TryUnwrapFileUriToLocalPath(candidate);
                 string expandedPath = CustomWidgetOnboardingHelper.ExpandUserProfilePlaceholder(candidate);
-                if (!_vm.IsPermissionAllowed(CustomWidgetPermissionKind.LocalFileAccess) ||
+                if (!localFileAllowed ||
                     !Path.IsPathRooted(expandedPath) ||
                     !CustomWidgetLocalFileEngine.TryResolveSafeLocalPath(expandedPath, forWrite: false, out string safeDir, out _) ||
                     !Directory.Exists(safeDir))
@@ -809,6 +834,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                     continue;
                 }
 
+                usedFolderExpansion = true;
                 if (rewrittenLines is null)
                 {
                     rewrittenLines = new List<string>(lines.Length + 16);
@@ -860,16 +886,25 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             }
         }
 
-        return expandedDict ?? _vm.SettingsInternal;
+        IReadOnlyDictionary<string, string> resolved = expandedDict ?? _vm.SettingsInternal;
+        _cachedEffectiveSettingsManifest = manifest;
+        _cachedEffectiveSettingsMutationVersion = settingsVersion;
+        _cachedEffectiveSettingsLocalFileAllowed = localFileAllowed;
+        _cachedEffectiveSettingsUsedFolderExpansion = usedFolderExpansion;
+        _cachedEffectiveSettingsExpiresAtTick64 = usedFolderExpansion ? nowTick + 10_000 : long.MaxValue;
+        _cachedEffectiveSettings = resolved;
+        return resolved;
     }
 
 
 
-    internal IReadOnlyList<string> BuildClockScriptZones()
+    internal IReadOnlyList<string> BuildClockScriptZones(
+        IReadOnlyDictionary<string, string>? precomputedSettings = null)
     {
         var zones = new List<string> { "local", "UTC" };
         var seen = new HashSet<string>(zones, StringComparer.Ordinal);
-        IReadOnlyDictionary<string, string> effectiveSettings = BuildEffectiveScriptSettings();
+        IReadOnlyDictionary<string, string> effectiveSettings =
+            precomputedSettings ?? BuildEffectiveScriptSettings();
         foreach (CustomWidgetSettingDefinition def in _vm.ManifestInternal.Settings)
         {
             if (def.Key.Contains("city", StringComparison.OrdinalIgnoreCase) ||

@@ -44,8 +44,26 @@ public partial class App
     private bool _useInProcessSettingsFallback;
     private (string? SectionTag, string? GlanceWidgetId, bool OneClickUpdate, string? InstallResult) _lastSettingsHostSpawnIntent;
 
-    internal bool IsSettingsHostRunning =>
-        _settingsHostProcess is { } host && !host.HasExited;
+    internal bool IsSettingsHostRunning
+    {
+        get
+        {
+            try
+            {
+                return _settingsHostProcess is { } host && !host.HasExited;
+            }
+            catch (InvalidOperationException)
+            {
+                // PR-4 review: the host's exit handler disposes its Process
+                // object right after clearing the field, so a reader that
+                // already loaded the reference can hit HasExited on a
+                // disposed object. That host is by definition not running;
+                // callers are not all on the UI thread (memory-cleanup
+                // gating), where an unhandled throw is fatal.
+                return false;
+            }
+        }
+    }
 
     internal bool HasInProcessFallbackSettingsWindow =>
         _inProcessFallbackSettingsWindow is not null;
@@ -121,12 +139,19 @@ public partial class App
         string? sectionTag,
         string? glanceWidgetId,
         bool oneClickUpdate = false,
-        string? installResult = null)
+        string? installResult = null,
+        [System.Runtime.CompilerServices.CallerMemberName] string? caller = null)
     {
         if (IsShuttingDown)
         {
             return;
         }
+
+        Log(
+            $"[SettingsHost] Show requested caller={caller ?? "unknown"} " +
+            $"section={sectionTag ?? "<default>"} glance={glanceWidgetId ?? "-"} " +
+            $"oneClickUpdate={oneClickUpdate} installResult={installResult ?? "-"} " +
+            $"hostRunning={IsSettingsHostRunning}");
 
         if (_useInProcessSettingsFallback || _settingsIpcServer is null)
         {
@@ -683,7 +708,11 @@ public partial class App
         if (!_inProcessFallbackPersistenceSubscribed)
         {
             _inProcessFallbackPersistenceSubscribed = true;
+            SettingsService.PersistenceSucceeded += () =>
+                UiDispatcherQueue?.TryEnqueue(() => _inProcessFallbackSettingsWindow?.DismissSaveFailedBanner());
             SettingsService.LocalPersistCompleted += _ =>
+                UiDispatcherQueue?.TryEnqueue(() => _inProcessFallbackSettingsWindow?.DismissSaveFailedBanner());
+            SettingsService.LayoutPersistCompleted += () =>
                 UiDispatcherQueue?.TryEnqueue(() => _inProcessFallbackSettingsWindow?.DismissSaveFailedBanner());
         }
 
@@ -728,7 +757,10 @@ public partial class App
             new InProcessSettingsDataActions(
                 QuickCaptureService ?? throw new InvalidOperationException("Quick Capture service is not initialized."),
                 LocalizationService,
-                clipboardServiceProvider: () => _clipboardHistoryService),
+                clipboardServiceProvider: () => _clipboardHistoryService,
+                settingsService: SettingsService,
+                backupService: DataBackupService,
+                quiesceBeforeDataRootCommitAsync: QuiesceForAppDataRootCommitAsync),
             AppUpdateService,
             action => UiDispatcherQueue.TryEnqueue(() => action()));
         _inProcessFallbackSettingsWindow = input.CreateWindow();
@@ -840,7 +872,7 @@ public partial class App
     internal static bool TryForwardSameChannelSecondaryLaunchBeforeXaml(out int exitCode)
     {
         exitCode = 0;
-        if (AppDistributionService.Current.IsPackaged)
+        if (AppDistributionService.Current.IsStorePackageIdentity)
         {
             return false;
         }
@@ -931,6 +963,29 @@ public partial class App
             return true;
         }
 
+        if (commandLineArgs.Length <= 1)
+        {
+            int? parentPid = TryGetParentProcessId(Environment.ProcessId, out uint rawParentPid) && rawParentPid != 0
+                ? (int)rawParentPid
+                : null;
+            long effectiveSessionUptimeMs = GetEffectiveCurrentSessionUptimeMilliseconds(
+                DateTimeOffset.UtcNow,
+                parentPid);
+            if (effectiveSessionUptimeMs <= StartupLaunchPolicy.MaxImplicitOsLogonUptimeMilliseconds &&
+                StartupLaunchPolicy.IsImplicitOsLogonBareLaunch(
+                    commandLineArgs,
+                    activationArguments: null,
+                    parentPid is > 0
+                        ? Platform.SingleInstanceAndActivationInterop.TryQueryProcessExecutablePath(parentPid.Value)
+                        : null,
+                    effectiveSessionUptimeMs))
+            {
+                Log("Another instance running; implicit OS logon bare launch exiting silently (pre-XAML)");
+                DrainLogQueue();
+                return true;
+            }
+        }
+
         string? jumpListArg = JumpListService.TryGetJumpListArgument(string.Join(' ', commandLineArgs));
         string activationKind = jumpListArg is not null
             ? $"jump-list:{jumpListArg}"
@@ -949,6 +1004,14 @@ public partial class App
         {
             DeskBoxProtocolActivationService.StorePendingProtocolUri(protocolUri);
             Log($"[Protocol] Forwarded deskbox:// URI to running instance uri={protocolUri}");
+        }
+        else if (commandLineArgs.Any(static a => string.Equals(
+                     a.Trim().Trim('"'),
+                     DeskBox.Services.ShellIntegration.ShellContextMenuConstants.ShellQueueArgument,
+                     StringComparison.OrdinalIgnoreCase)))
+        {
+            DeskBoxProtocolActivationService.StorePendingProtocolUriIfEmpty(
+                DeskBox.Services.ShellIntegration.ShellContextMenuConstants.ShellQueueProtocolUri);
         }
 
         string? pendingUpdateResult = TryGetUpdateInstallOutcome(commandLineArgs);

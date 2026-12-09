@@ -42,6 +42,7 @@ public static partial class CustomWidgetAiMonitorEngine
         ("BRL", "R$", 5.60),
         ("INR", "₹", 84.0),
         ("SAR", "﷼", 3.75),
+        ("TRY", "₺", 35.0),
         ("BDT", "৳", 119.0)
     ];
 
@@ -210,6 +211,7 @@ public static partial class CustomWidgetAiMonitorEngine
             "ru" => "RUB",
             "hi" => "INR",
             "ar" => "SAR",
+            "tr" => "TRY",
             "bn" => "BDT",
             "en" => "USD",
             _ => string.Empty
@@ -233,6 +235,7 @@ public static partial class CustomWidgetAiMonitorEngine
             "BR" => "BRL",
             "IN" => "INR",
             "SA" or "AE" => "SAR",
+            "TR" => "TRY",
             "BD" => "BDT",
             _ => string.Empty
         };

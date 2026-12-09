@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using DeskBox.Platform;
 using DeskBox.Services.Ipc;
 
@@ -151,6 +152,12 @@ public sealed class SettingsIpcServer : IAsyncDisposable
     {
         _pipeName = pipeName;
         _dispatcher = dispatcher;
+        _eventStopToken = _cts.Token;
+        _eventQueue = Channel.CreateBounded<SettingsIpcEnvelope>(new BoundedChannelOptions(4096)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.DropOldest
+        }, _ => RecordDroppedEvent());
     }
 
     /// <param name="dispatcher">
@@ -201,7 +208,23 @@ public sealed class SettingsIpcServer : IAsyncDisposable
             return true;
         }
 
-        (uint expected, DateTime? expectedStart) = provider() ?? (0, null);
+        // PR-4 review: the provider reads the coordinator's live Process
+        // objects on the accept thread, and AcceptLoopAsync calls this
+        // gate outside its try block — one escaping exception faulted the
+        // accept loop and no settings host could ever connect again for
+        // the rest of the session. A failing probe fails closed instead.
+        (uint Pid, DateTime? StartTime)? expectedIdentity;
+        try
+        {
+            expectedIdentity = provider();
+        }
+        catch (Exception providerEx)
+        {
+            App.Log($"[SettingsIpc] Client identity provider failed; dropping connection: {providerEx.Message}");
+            return false;
+        }
+
+        (uint expected, DateTime? expectedStart) = expectedIdentity ?? (0, null);
         if (expected == 0)
         {
             // Self-review (batch R12): "no host known" is the boot window
@@ -488,27 +511,36 @@ public sealed class SettingsIpcServer : IAsyncDisposable
         // frequency (download progress) must not grow the queue unboundedly;
         // progress-class events tolerate loss, ordering among survivors is
         // preserved.
-        _eventQueue.Enqueue(new SettingsIpcEnvelope(
+        if (!_eventQueue.Writer.TryWrite(new SettingsIpcEnvelope(
             Interlocked.Decrement(ref _nextEventId),
             SettingsIpcEnvelope.TypeEvent,
             method,
             Ok: true,
             payload,
-            Error: null));
-        bool droppedAny = false;
-        while (_eventQueue.Count > 4096 && _eventQueue.TryDequeue(out _))
+            Error: null)))
         {
-            Interlocked.Increment(ref _droppedEventCount);
-            droppedAny = true;
+            return Task.CompletedTask;
         }
-
-        if (droppedAny && Interlocked.CompareExchange(ref _droppedEventLogGate, 1, 0) == 0)
+        lock (_eventQueue)
         {
+            if (!_disposed)
+                _eventWriter ??= Task.Run(EventWriterLoopAsync);
+        }
+        return Task.CompletedTask;
+    }
+
+    private void RecordDroppedEvent()
+    {
+        Interlocked.Increment(ref BackgroundWorkDiagnostics.DroppedSettingsEvents);
+        Interlocked.Increment(ref _droppedEventCount);
+        if (Interlocked.CompareExchange(ref _droppedEventLogGate, 1, 0) == 0)
+        {
+            var token = _eventStopToken;
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(30), _cts.Token).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -524,45 +556,24 @@ public sealed class SettingsIpcServer : IAsyncDisposable
                 }
             });
         }
-
-        _eventQueueSignal.Release();
-        // Single-writer discipline (batch R11 self-review): two concurrent
-        // first-pushes could both see a null writer and race two drain
-        // loops onto the same queue — the write lock would still serialize
-        // the bytes, but cross-writer interleaving could flip two events'
-        // order. The guard keeps exactly one writer alive for FIFO.
-        lock (_eventQueue)
-        {
-            _eventWriter ??= Task.Run(EventWriterLoopAsync);
-        }
-
-        return Task.CompletedTask;
     }
 
-    private readonly System.Collections.Concurrent.ConcurrentQueue<SettingsIpcEnvelope> _eventQueue = new();
-    private readonly SemaphoreSlim _eventQueueSignal = new(0);
+    private readonly Channel<SettingsIpcEnvelope> _eventQueue;
+    private readonly CancellationToken _eventStopToken;
     private Task? _eventWriter;
     private long _droppedEventCount;
     private int _droppedEventLogGate;
 
     private async Task EventWriterLoopAsync()
     {
-        while (true)
+        try
         {
-            try
-            {
-                await _eventQueueSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            while (_eventQueue.TryDequeue(out SettingsIpcEnvelope? envelope))
+            await foreach (var envelope in _eventQueue.Reader.ReadAllAsync(_eventStopToken).ConfigureAwait(false))
             {
                 await WriteAsync(envelope).ConfigureAwait(false);
             }
         }
+        catch (OperationCanceledException) when (_eventStopToken.IsCancellationRequested) { }
     }
 
     private async Task WriteAsync(SettingsIpcEnvelope envelope, NamedPipeServerStream? origin = null)
@@ -679,6 +690,11 @@ public sealed class SettingsIpcServer : IAsyncDisposable
         {
         }
 
+        _eventQueue.Writer.TryComplete();
+        Task? writer;
+        lock (_eventQueue) { writer = _eventWriter; }
+        if (writer is not null)
+            await writer.ConfigureAwait(false);
         _cts.Dispose();
     }
 }

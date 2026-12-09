@@ -20,6 +20,7 @@ public static class PerformanceOptionKinds
     public const string HiddenCacheCleanupScopeWarm = "Warm";
     public const string HiddenCacheCleanupScopeAllRecreatable = "AllRecreatable";
 
+    public const int CleanupAfter10Seconds = 10;
     public const int CleanupAfter30Seconds = 30;
     public const int CleanupAfter1Minute = 60;
     public const int CleanupAfter2Minutes = 2 * 60;

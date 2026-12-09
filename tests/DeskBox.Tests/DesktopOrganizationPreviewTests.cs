@@ -134,6 +134,37 @@ public sealed class DesktopOrganizationPreviewTests
     }
 
     [Theory]
+    [InlineData(0, 1.0)]
+    [InlineData(1, 1.5)]
+    [InlineData(2, 2.25)]
+    public void OverallDensityAdjustsBothGridAxesWithoutShrinkingContent(int lines, double textScale)
+    {
+        var settings = new AppSettings { FileNameLineCount = lines, TextSize = 14 };
+        FileWidgetIconLayout At(double density)
+        {
+            settings.LayoutDensityScale = density;
+            return FileWidgetIconLayout.Calculate(settings, 48, textScale, rasterizationScale: 1.5);
+        }
+
+        var compact = At(SettingsService.MinLayoutDensityScale);
+        var standard = At(SettingsService.DefaultLayoutDensityScale);
+        var spacious = At(SettingsService.MaxLayoutDensityScale);
+        Assert.True(compact.CellWidth < standard.CellWidth && standard.CellWidth < spacious.CellWidth);
+        Assert.True(compact.CellHeight < standard.CellHeight && standard.CellHeight < spacious.CellHeight);
+        foreach (var layout in new[] { compact, standard, spacious })
+        {
+            Assert.Equal(48, layout.ImageSize);
+            Assert.Equal(standard.DecodePixelWidth, layout.DecodePixelWidth);
+            Assert.Equal(standard.LabelMaxWidth, layout.LabelMaxWidth);
+            Assert.Equal(14, layout.LabelFontSize);
+            double requiredHeight = layout.ImageSize + layout.TilePadding.Top + layout.TilePadding.Bottom;
+            if (layout.ShowLabel)
+                requiredHeight += layout.ContentSpacing + Math.Ceiling(14 * 1.4 * textScale) * lines;
+            Assert.True(layout.TileHeight >= requiredHeight);
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(1.5)]
     [InlineData(2.25)]

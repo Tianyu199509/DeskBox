@@ -449,4 +449,31 @@ public sealed class WidgetPresentationAndDetachContractTests
 
         return count;
     }
+
+    [Fact]
+    public void StackModeLongPressDetach_SupportsTouchAndPenPointersWithActivePointerTracking()
+    {
+        string interaction = Read("src/DeskBox/Controls/WidgetGroupTitleSwitcher.Interaction.cs");
+        string codeBehind = Read("src/DeskBox/Controls/WidgetGroupTitleSwitcher.xaml.cs");
+
+        Assert.Contains("IsPrimaryPointerPressed(e.GetCurrentPoint(SelectorButton))", interaction, StringComparison.Ordinal);
+        Assert.Contains("_detachLongPressPointerId", codeBehind, StringComparison.Ordinal);
+        Assert.Contains("IsPrimaryPointerPressed(point)", codeBehind, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (!point.Properties.IsLeftButtonPressed)", codeBehind, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TabsDetachMorphAndMaxGroupCaution_KeepContractInvariants()
+    {
+        string detachPreview = Read("src/DeskBox/Views/WidgetDetachPlacementPreviewWindow.cs");
+        Assert.Contains("public void UpdateMorph(", detachPreview, StringComparison.Ordinal);
+        Assert.Contains("appearance.IsDark ? (byte)0xC8 : (byte)0xD4", detachPreview, StringComparison.Ordinal);
+
+        string overlayCode = Read("src/DeskBox/Controls/WidgetGroupDropOverlay.xaml.cs");
+        Assert.Contains("SystemFillColorCautionBrush", overlayCode, StringComparison.Ordinal);
+        Assert.Contains("SystemFillColorCautionBackgroundBrush", overlayCode, StringComparison.Ordinal);
+
+        string groups = Read("src/DeskBox/Services/WidgetManager.Groups.cs");
+        Assert.Contains("\"Widget.Group.MaxMembersReached\"", groups, StringComparison.Ordinal);
+    }
 }

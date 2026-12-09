@@ -1,22 +1,27 @@
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Numerics;
+using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
 using Microsoft.UI;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Foundation;
 
 namespace DeskBox.Controls.WidgetContents;
 
-public sealed partial class GlanceWidgetContent : UserControl, IDisposable
+public sealed partial class GlanceWidgetContent : UserControl, IWidgetFullBleedCornerContent, IDisposable
 {
     private const int CalendarColumnCount = 7;
     private const int CalendarRowCount = 6;
@@ -40,7 +45,12 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     };
     private readonly GradientStop _calendarImageGradientStart = new() { Offset = 0 };
     private readonly GradientStop _calendarImageGradientEnd = new() { Offset = 1 };
-    private Storyboard? _transitionStoryboard;
+    private CompositionScopedBatch? _activeTransitionBatch;
+    private TypedEventHandler<object, CompositionBatchCompletedEventArgs>? _activeTransitionBatchCompletedHandler;
+    private int _transitionGeneration;
+    private bool _isTransitionAnimationActive;
+    private EventHandler<object>? _themeColorAnimHandler;
+    private EventHandler<object>? _calendarMaterialAnimHandler;
     private TextBlock[]? _calendarWeekdayLabels;
     private CalendarDayCellVisual[]? _calendarCellVisuals;
     private bool _isAActive;
@@ -54,19 +64,56 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     private readonly DispatcherTimer _backgroundReleaseTimer = new() { Interval = BackgroundSuspendGracePeriod };
     private DispatcherTimer? _backgroundRetryTimer;
     private GlanceBackgroundLoadTicket? _backgroundRetryTicket;
+    private readonly SolidColorBrush _photoPrimaryTextBrush;
+    private readonly SolidColorBrush _photoSecondaryTextBrush;
+    private readonly SolidColorBrush _readabilityScrimBrush = new(Colors.Black);
     private bool _shellCustomBackgroundActive;
     private bool _isWindowVisible = true;
     private bool _isCompactCollapsed;
     private bool _isDisposed;
-    private string? _calendarImagePalettePath;
-    private GlanceImagePalette? _calendarImagePalette;
+    private bool _hasAppliedImageAwareTheme;
+    private bool _hasAppliedCalendarImageGradient;
+    private string? _imageAnalysisPath;
+    private string? _inFlightAnalysisPath;
+    private GlanceImageAnalysis? _imageAnalysis;
+    private string? _displayedBackgroundPath;
+    private GlanceTextPolarity? _lastAdaptivePolarity;
+    private SolidColorBrush? _watchedHostForegroundBrush;
+    private long _hostForegroundColorToken;
     private CancellationTokenSource? _paletteCts;
+    private int _deferredOutgoingCleanupGeneration;
+    private Border? _deferredOutgoingCleanupTarget;
+    private EventHandler<object>? _deferredOutgoingCleanupHandler;
+    private int _deferredOutgoingCleanupRemainingFrames;
     private double _pendingAvailableWidth;
     private double _pendingAvailableHeight;
     private bool _hasPendingAvailableSize;
     private bool _pendingCalendarSurfaceRefresh;
     private bool _pendingStyleFacesRefresh;
     private bool _surfaceRefreshEnqueued;
+    private CornerRadius? _hostContentCornerRadius;
+
+    public event Action? OuterCornerFillOpacityChanged;
+
+    public bool HasOpaqueOuterCornerFill =>
+        !_shellCustomBackgroundActive &&
+        _viewModel.HasVisibleCurrentImage &&
+        _viewModel.BackgroundImageOpacity >= 0.98;
+
+    public void ApplyHostContentCornerRadius(CornerRadius contentCornerRadius)
+    {
+        _hostContentCornerRadius = contentCornerRadius;
+        ApplySurfaceCornerRadii();
+    }
+
+    private void ApplySurfaceCornerRadii()
+    {
+        CornerRadius effective = _hostContentCornerRadius ?? _viewModel.CalendarCornerRadius;
+        BackgroundImageLayer.CornerRadius = effective;
+        ReadabilityLayer.CornerRadius = effective;
+        CalendarReadabilityLayer.CornerRadius = effective;
+        NonCalendarBottomScrim.CornerRadius = new CornerRadius(0, 0, effective.BottomRight, effective.BottomLeft);
+    }
 
     private sealed class CalendarDayCellVisual
     {
@@ -87,8 +134,15 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     {
         _viewModel = viewModel;
         InitializeComponent();
+        _photoPrimaryTextBrush = (SolidColorBrush)Resources["GlancePhotoPrimaryTextBrush"];
+        _photoSecondaryTextBrush = (SolidColorBrush)Resources["GlancePhotoSecondaryTextBrush"];
+        ReadabilityLayer.Background = _readabilityScrimBrush;
         _calendarImageGradientBrush.GradientStops.Add(_calendarImageGradientStart);
         _calendarImageGradientBrush.GradientStops.Add(_calendarImageGradientEnd);
+        ElementCompositionPreview.SetIsTranslationEnabled(BackgroundA, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(BackgroundB, true);
+        ResetBackgroundVisual(BackgroundA, opacity: 0f);
+        ResetBackgroundVisual(BackgroundB, opacity: 0f);
         DataContext = viewModel;
         _loadingDelayTimer.Tick += LoadingDelayTimer_Tick;
         _imageResizeDelayTimer.Tick += ImageResizeDelayTimer_Tick;
@@ -198,7 +252,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
 
         if (_isLoaded && !_shellCustomBackgroundActive)
         {
-            QueueCalendarImagePaletteUpdate(_viewModel.CurrentImagePath);
+            QueueImageAnalysisUpdate(_viewModel.CurrentImagePath);
             SyncBackgroundImage(allowTransition: false);
         }
     }
@@ -763,9 +817,11 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     {
         _isLoaded = true;
         _hasPendingAvailableSize = false;
+        EnsureHostForegroundWatch();
         _viewModel.UpdateAvailableSize(ActualWidth, ActualHeight);
         ApplyBackgroundBrushOptions();
         ApplyBackgroundImageOpacity();
+        ApplySurfaceCornerRadii();
         ApplyImageAwareTheme();
         ReconcileCalendarSurfaceRealization();
         ApplyCalendarMaterial();
@@ -790,19 +846,31 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         {
             if (active)
             {
+                CancelPaletteUpdate();
                 ClearBackgroundImage();
             }
             else
             {
+                QueueImageAnalysisUpdate(_viewModel.CurrentImagePath);
                 SyncBackgroundImage(allowTransition: false);
             }
+
+            ApplyImageAwareTheme();
         }
+
+        OuterCornerFillOpacityChanged?.Invoke();
     }
 
     private void UserControl_Unloaded(object sender, RoutedEventArgs e)
     {
         _isLoaded = false;
+        _hasAppliedImageAwareTheme = false;
+        _hasAppliedCalendarImageGradient = false;
         CancelPaletteUpdate();
+        StopAndClearThemeColorAnimation();
+        StopAndClearCalendarMaterialAnimation();
+        CancelDeferredOutgoingCleanup(clearTarget: true);
+        UnwatchHostForeground();
         _loadingDelayTimer.Stop();
         _imageResizeDelayTimer.Stop();
         _layoutResizeTimer.Stop();
@@ -852,13 +920,17 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         _isCalendarWheelGestureActive = false;
         _isCalendarPointerInside = false;
         CancelPaletteUpdate();
+        StopAndClearThemeColorAnimation();
+        StopAndClearCalendarMaterialAnimation();
+        CancelDeferredOutgoingCleanup(clearTarget: true);
+        UnwatchHostForeground();
         ClearBackgroundImage();
         _agendaColorBrushes.Clear();
         _calendarWeekdayLabels = null;
         _calendarCellVisuals = null;
         _weekCells = null;
         Bindings?.StopTracking();
-        StopAndClearTransitionStoryboard();
+        StopAndClearTransitionAnimation();
         DataContext = null;
         Content = null;
     }
@@ -871,6 +943,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         // Debounce responsive layout sizing during drag resize and settle once.
         _layoutResizeTimer.Stop();
         _layoutResizeTimer.Start();
+
 
         QueueImageQualityRefresh();
     }
@@ -885,6 +958,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
 
         _hasPendingAvailableSize = false;
         _viewModel.UpdateAvailableSize(_pendingAvailableWidth, _pendingAvailableHeight);
+        ApplyImageAwareTheme();
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -906,21 +980,47 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
 
         if (e.PropertyName == nameof(GlanceWidgetViewModel.CurrentImagePath))
         {
+            QueueImageAnalysisUpdate(_viewModel.CurrentImagePath);
             SyncBackgroundImage();
-            QueueCalendarImagePaletteUpdate(_viewModel.CurrentImagePath);
             ApplyImageAwareTheme();
         }
         else if (e.PropertyName is nameof(GlanceWidgetViewModel.ImageFit) or nameof(GlanceWidgetViewModel.ImageFocus))
         {
             ApplyBackgroundBrushOptions();
+            ApplyImageAwareTheme();
         }
         else if (e.PropertyName == nameof(GlanceWidgetViewModel.BackgroundImageOpacity))
         {
             ApplyBackgroundImageOpacity();
-        }
-        else if (e.PropertyName == nameof(GlanceWidgetViewModel.HasVisibleCurrentImage))
-        {
             ApplyImageAwareTheme();
+            OuterCornerFillOpacityChanged?.Invoke();
+        }
+        else if (e.PropertyName == nameof(GlanceWidgetViewModel.CalendarCornerRadius))
+        {
+            ApplySurfaceCornerRadii();
+        }
+        else if (e.PropertyName is
+            nameof(GlanceWidgetViewModel.HasVisibleCurrentImage) or
+            nameof(GlanceWidgetViewModel.TextColorMode) or
+            nameof(GlanceWidgetViewModel.EffectiveStyle) or
+            nameof(GlanceWidgetViewModel.PhotoClockAlignment) or
+            nameof(GlanceWidgetViewModel.IsCompactCalendarPresentation) or
+            nameof(GlanceWidgetViewModel.AppearanceRevision))
+        {
+            if (e.PropertyName is nameof(GlanceWidgetViewModel.TextColorMode) or
+                nameof(GlanceWidgetViewModel.HasVisibleCurrentImage) or
+                nameof(GlanceWidgetViewModel.AppearanceRevision))
+            {
+                QueueImageAnalysisUpdate(_viewModel.CurrentImagePath);
+            }
+
+            ApplySurfaceCornerRadii();
+            ApplyImageAwareTheme();
+            if (e.PropertyName is nameof(GlanceWidgetViewModel.HasVisibleCurrentImage) or
+                nameof(GlanceWidgetViewModel.AppearanceRevision))
+            {
+                OuterCornerFillOpacityChanged?.Invoke();
+            }
         }
         else if (e.PropertyName == nameof(GlanceWidgetViewModel.IsLoading))
         {
@@ -950,6 +1050,11 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
             nameof(GlanceWidgetViewModel.ShowSeconds) or
             nameof(GlanceWidgetViewModel.Settings))
         {
+            if (e.PropertyName == nameof(GlanceWidgetViewModel.Settings))
+            {
+                ApplyImageAwareTheme();
+            }
+
             QueueSurfaceRefresh(includeCalendar: false, includeStyleFaces: true);
         }
         else if (e.PropertyName == nameof(GlanceWidgetViewModel.TraditionalCalendarTitle))
@@ -966,7 +1071,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
             ApplyCalendarMaterial();
             if (e.PropertyName == nameof(GlanceWidgetViewModel.CalendarMaterialMode))
             {
-                QueueCalendarImagePaletteUpdate(_viewModel.CurrentImagePath);
+                QueueImageAnalysisUpdate(_viewModel.CurrentImagePath);
             }
         }
     }
@@ -975,6 +1080,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     {
         if (_isLoaded)
         {
+            EnsureHostForegroundWatch();
             ApplyImageAwareTheme();
             ApplyCalendarMaterial();
             RefreshCalendarSurface();
@@ -982,13 +1088,278 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         }
     }
 
-    private void ApplyImageAwareTheme()
+    private void ApplyImageAwareTheme(bool animate = false)
     {
-        ImageForegroundThemeScope.RequestedTheme = _viewModel.HasVisibleCurrentImage
-            ? ElementTheme.Dark
-            : ElementTheme.Default;
+        ImageForegroundThemeScope.RequestedTheme = ElementTheme.Default;
         CalendarGlassSurface.RequestedTheme = RootGrid.ActualTheme;
         WeekStripSurface.RequestedTheme = RootGrid.ActualTheme;
+
+        bool isHostDarkTheme = RootGrid.ActualTheme == ElementTheme.Dark;
+        bool hasVisibleImage = _viewModel.HasVisibleCurrentImage &&
+            !_shellCustomBackgroundActive &&
+            !string.IsNullOrWhiteSpace(_viewModel.CurrentImagePath) &&
+            _background.HasFrame;
+
+        GlanceImageAnalysis? analysis = hasVisibleImage
+            ? ResolveDisplayedImageAnalysis()
+            : null;
+
+        double viewportWidth = ActualWidth > 0 ? ActualWidth : 360;
+        double viewportHeight = ActualHeight > 0 ? ActualHeight : 260;
+        GlanceResolvedTextAppearance resolved = GlanceAdaptiveTextColorPolicy.ResolveAppearance(
+            _viewModel.TextColorMode,
+            WindowsCompatibilityService.IsHighContrast,
+            hasVisibleImage,
+            _shellCustomBackgroundActive,
+            isHostDarkTheme,
+            analysis,
+            _viewModel.EffectiveStyle,
+            _viewModel.PhotoClockAlignment,
+            _viewModel.IsCompactCalendarPresentation,
+            viewportWidth,
+            viewportHeight,
+            _viewModel.ImageFit,
+            _viewModel.ImageFocus,
+            _viewModel.BackgroundImageOpacity,
+            _lastAdaptivePolarity,
+            hasExplicitWidgetForeground: _viewModel.HasExplicitWidgetForeground);
+
+        Windows.UI.Color targetPrimary;
+        Windows.UI.Color targetSecondary;
+        bool effectiveUseLightScrim = resolved.UseLightScrim;
+        if (resolved.UseOverride)
+        {
+            _lastAdaptivePolarity = _viewModel.TextColorMode == GlanceTextColorMode.Adaptive
+                ? resolved.Polarity
+                : null;
+            targetPrimary = resolved.PrimaryColor;
+            targetSecondary = resolved.SecondaryColor;
+        }
+        else
+        {
+            _lastAdaptivePolarity = null;
+            Windows.UI.Color hostPrimary = (HostForegroundProbe.Background as SolidColorBrush)?.Color
+                ?? resolved.PrimaryColor;
+            Windows.UI.Color hostSecondary = (HostForegroundProbe.BorderBrush as SolidColorBrush)?.Color
+                ?? resolved.SecondaryColor;
+            targetPrimary = hostPrimary;
+            targetSecondary = hostSecondary;
+            double hostLum =
+                (0.2126 * (hostPrimary.R / 255.0)) +
+                (0.7152 * (hostPrimary.G / 255.0)) +
+                (0.0722 * (hostPrimary.B / 255.0));
+            effectiveUseLightScrim = hostLum < 0.45;
+        }
+
+        ApplyResolvedTextAndScrimColors(
+            targetPrimary,
+            targetSecondary,
+            effectiveUseLightScrim,
+            animate);
+        _hasAppliedImageAwareTheme = true;
+    }
+
+    private GlanceImageAnalysis? ResolveDisplayedImageAnalysis()
+    {
+        string? analysisPath = !string.IsNullOrWhiteSpace(_displayedBackgroundPath)
+            ? _displayedBackgroundPath
+            : _viewModel.CurrentImagePath;
+        if (string.IsNullOrWhiteSpace(analysisPath))
+        {
+            return null;
+        }
+
+        if (string.Equals(_imageAnalysisPath, analysisPath, StringComparison.OrdinalIgnoreCase) &&
+            _imageAnalysis is not null)
+        {
+            return _imageAnalysis;
+        }
+
+        return _paletteService.TryGetCachedAnalysis(analysisPath, out GlanceImageAnalysis? cached)
+            ? cached
+            : null;
+    }
+
+    private void ApplyResolvedTextAndScrimColors(
+        Windows.UI.Color primaryColor,
+        Windows.UI.Color secondaryColor,
+        bool useLightScrim,
+        bool animate)
+    {
+        if (!ReferenceEquals(CalendarReadabilityLayer.Background, _readabilityScrimBrush))
+        {
+            CalendarReadabilityLayer.Background = _readabilityScrimBrush;
+        }
+
+        Windows.UI.Color scrimColor = useLightScrim ? Colors.White : Colors.Black;
+        Windows.UI.Color bottomStop0 = useLightScrim
+            ? Windows.UI.Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF)
+            : Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00);
+        Windows.UI.Color bottomStop1 = useLightScrim
+            ? Windows.UI.Color.FromArgb(0x5C, 0xFF, 0xFF, 0xFF)
+            : Windows.UI.Color.FromArgb(0x78, 0x00, 0x00, 0x00);
+        Windows.UI.Color topStop0 = useLightScrim
+            ? Windows.UI.Color.FromArgb(0x54, 0xFF, 0xFF, 0xFF)
+            : Windows.UI.Color.FromArgb(0x70, 0x00, 0x00, 0x00);
+        Windows.UI.Color topStop1 = useLightScrim
+            ? Windows.UI.Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF)
+            : Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00);
+
+        // Read current effective (possibly mid-animation) values before touching
+        // any running storyboard so rapid polarity flips interpolate smoothly.
+        Windows.UI.Color fromPrimary = _photoPrimaryTextBrush.Color;
+        Windows.UI.Color fromSecondary = _photoSecondaryTextBrush.Color;
+        Windows.UI.Color fromScrim = _readabilityScrimBrush.Color;
+        Windows.UI.Color fromBottom0 = NonCalendarBottomScrimStop0.Color;
+        Windows.UI.Color fromBottom1 = NonCalendarBottomScrimStop1.Color;
+        Windows.UI.Color fromTop0 = ExpandedCalendarTopScrimStop0.Color;
+        Windows.UI.Color fromTop1 = ExpandedCalendarTopScrimStop1.Color;
+
+        bool changed =
+            fromPrimary != primaryColor ||
+            fromSecondary != secondaryColor ||
+            fromScrim != scrimColor ||
+            fromBottom0 != bottomStop0 ||
+            fromBottom1 != bottomStop1 ||
+            fromTop0 != topStop0 ||
+            fromTop1 != topStop1;
+
+        bool shouldAnimate = animate &&
+            _hasAppliedImageAwareTheme &&
+            changed &&
+            WindowsCompatibilityService.ShouldAnimate &&
+            _viewModel.Transition != GlanceTransitionMode.None;
+        if (!shouldAnimate)
+        {
+            if (changed || _themeColorAnimHandler is not null)
+            {
+                StopAndClearThemeColorAnimation();
+                _photoPrimaryTextBrush.Color = primaryColor;
+                _photoSecondaryTextBrush.Color = secondaryColor;
+                _readabilityScrimBrush.Color = scrimColor;
+                NonCalendarBottomScrimStop0.Color = bottomStop0;
+                NonCalendarBottomScrimStop1.Color = bottomStop1;
+                ExpandedCalendarTopScrimStop0.Color = topStop0;
+                ExpandedCalendarTopScrimStop1.Color = topStop1;
+            }
+
+            return;
+        }
+
+        StopAndClearThemeColorAnimation();
+        double durationMs = Math.Max(1.0, GlanceBackgroundTransitionPolicy.ResolveDuration(_viewModel.TransitionSpeed).TotalMilliseconds);
+        long startTimestamp = Stopwatch.GetTimestamp();
+        EventHandler<object>? handler = null;
+        handler = (_, _) =>
+        {
+            if (!ReferenceEquals(_themeColorAnimHandler, handler))
+            {
+                if (handler is not null)
+                {
+                    CompositionTarget.Rendering -= handler;
+                }
+
+                return;
+            }
+
+            double elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            double progress = Math.Clamp(elapsedMs / durationMs, 0.0, 1.0);
+            double eased = 1.0 - Math.Pow(1.0 - progress, 3.0);
+            _photoPrimaryTextBrush.Color = LerpColor(fromPrimary, primaryColor, eased);
+            _photoSecondaryTextBrush.Color = LerpColor(fromSecondary, secondaryColor, eased);
+            _readabilityScrimBrush.Color = LerpColor(fromScrim, scrimColor, eased);
+            NonCalendarBottomScrimStop0.Color = LerpColor(fromBottom0, bottomStop0, eased);
+            NonCalendarBottomScrimStop1.Color = LerpColor(fromBottom1, bottomStop1, eased);
+            ExpandedCalendarTopScrimStop0.Color = LerpColor(fromTop0, topStop0, eased);
+            ExpandedCalendarTopScrimStop1.Color = LerpColor(fromTop1, topStop1, eased);
+
+            if (progress >= 1.0)
+            {
+                StopAndClearThemeColorAnimation();
+            }
+        };
+        _themeColorAnimHandler = handler;
+        CompositionTarget.Rendering += handler;
+    }
+
+    private void StopAndClearThemeColorAnimation()
+    {
+        if (_themeColorAnimHandler is not { } handler)
+        {
+            return;
+        }
+
+        _themeColorAnimHandler = null;
+        CompositionTarget.Rendering -= handler;
+    }
+
+    private void StopAndClearCalendarMaterialAnimation()
+    {
+        if (_calendarMaterialAnimHandler is not { } handler)
+        {
+            return;
+        }
+
+        _calendarMaterialAnimHandler = null;
+        CompositionTarget.Rendering -= handler;
+    }
+
+    private static Windows.UI.Color LerpColor(Windows.UI.Color from, Windows.UI.Color to, double t)
+    {
+        if (from == to || t >= 1.0)
+        {
+            return to;
+        }
+
+        if (t <= 0.0)
+        {
+            return from;
+        }
+
+        return Windows.UI.Color.FromArgb(
+            (byte)Math.Clamp(Math.Round(from.A + ((to.A - from.A) * t)), 0, 255),
+            (byte)Math.Clamp(Math.Round(from.R + ((to.R - from.R) * t)), 0, 255),
+            (byte)Math.Clamp(Math.Round(from.G + ((to.G - from.G) * t)), 0, 255),
+            (byte)Math.Clamp(Math.Round(from.B + ((to.B - from.B) * t)), 0, 255));
+    }
+
+    private void EnsureHostForegroundWatch()
+    {
+        if (HostForegroundProbe.Background is not SolidColorBrush brush)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(brush, _watchedHostForegroundBrush))
+        {
+            return;
+        }
+
+        UnwatchHostForeground();
+        _watchedHostForegroundBrush = brush;
+        _hostForegroundColorToken = brush.RegisterPropertyChangedCallback(
+            SolidColorBrush.ColorProperty,
+            HostForegroundBrush_ColorChanged);
+    }
+
+    private void UnwatchHostForeground()
+    {
+        if (_watchedHostForegroundBrush is not null)
+        {
+            _watchedHostForegroundBrush.UnregisterPropertyChangedCallback(
+                SolidColorBrush.ColorProperty,
+                _hostForegroundColorToken);
+            _watchedHostForegroundBrush = null;
+            _hostForegroundColorToken = 0;
+        }
+    }
+
+    private void HostForegroundBrush_ColorChanged(DependencyObject sender, DependencyProperty dp)
+    {
+        if (_isLoaded && !_isDisposed)
+        {
+            ApplyImageAwareTheme();
+        }
     }
 
     private void ApplyBackgroundImageOpacity()
@@ -996,15 +1367,15 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         BackgroundImageLayer.Opacity = _viewModel.BackgroundImageOpacity;
     }
 
-    private void ApplyCalendarMaterial()
+    private void ApplyCalendarMaterial(bool animate = false)
     {
-        ApplyCalendarMaterialCore();
+        ApplyCalendarMaterialCore(animate);
         // The week strip sits on the same material as the month panel.
         WeekStripMaterialSurface.Background = CalendarMaterialSurface.Background;
         WeekStripMaterialSurface.Opacity = CalendarMaterialSurface.Opacity;
     }
 
-    private void ApplyCalendarMaterialCore()
+    private void ApplyCalendarMaterialCore(bool animate)
     {
         bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
         var accentColor = App.Current.ThemeService?.GetEffectiveAccentColor()
@@ -1014,19 +1385,21 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         if (_viewModel.CalendarMaterialMode == GlanceCalendarMaterialMode.FollowImage)
         {
             var fallbackTint = WidgetMaterialVisualCalculator.BuildContentTintColor(isDark, accentColor);
-            GlanceImagePalette palette = _calendarImagePalette ?? new GlanceImagePalette(
+            GlanceImageAnalysis? displayedAnalysis = ResolveDisplayedImageAnalysis();
+            GlanceImagePalette palette = displayedAnalysis?.Palette ?? new GlanceImagePalette(
                 accentColor,
                 fallbackTint);
             WidgetMaterialGradientProfile gradient =
                 WidgetMaterialVisualCalculator.BuildImagePaletteGradient(isDark, palette);
-            _calendarImageGradientStart.Color = gradient.StartColor;
-            _calendarImageGradientEnd.Color = gradient.EndColor;
+            ApplyCalendarImageGradientColors(gradient.StartColor, gradient.EndColor, animate);
+            _hasAppliedCalendarImageGradient = true;
             CalendarMaterialSurface.Background = _calendarImageGradientBrush;
             CalendarMaterialSurface.Opacity = 1.0 -
                 _viewModel.CalendarImageMaterialTransparency;
             return;
         }
 
+        StopAndClearCalendarMaterialAnimation();
         CalendarMaterialSurface.Opacity = 1;
 
         if (SettingsService.IsMicaMaterial(materialType))
@@ -1079,6 +1452,62 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         CalendarMaterialSurface.Background = _calendarSolidMaterialBrush;
     }
 
+    private void ApplyCalendarImageGradientColors(
+        Windows.UI.Color startColor,
+        Windows.UI.Color endColor,
+        bool animate)
+    {
+        Windows.UI.Color fromStart = _calendarImageGradientStart.Color;
+        Windows.UI.Color fromEnd = _calendarImageGradientEnd.Color;
+        bool changed = fromStart != startColor || fromEnd != endColor;
+        bool shouldAnimate = animate &&
+            _hasAppliedCalendarImageGradient &&
+            changed &&
+            WindowsCompatibilityService.ShouldAnimate &&
+            _viewModel.Transition != GlanceTransitionMode.None;
+        if (!shouldAnimate)
+        {
+            if (changed || _calendarMaterialAnimHandler is not null)
+            {
+                StopAndClearCalendarMaterialAnimation();
+                _calendarImageGradientStart.Color = startColor;
+                _calendarImageGradientEnd.Color = endColor;
+            }
+
+            return;
+        }
+
+        StopAndClearCalendarMaterialAnimation();
+        double durationMs = Math.Max(1.0, GlanceBackgroundTransitionPolicy.ResolveDuration(_viewModel.TransitionSpeed).TotalMilliseconds);
+        long startTimestamp = Stopwatch.GetTimestamp();
+        EventHandler<object>? handler = null;
+        handler = (_, _) =>
+        {
+            if (!ReferenceEquals(_calendarMaterialAnimHandler, handler))
+            {
+                if (handler is not null)
+                {
+                    CompositionTarget.Rendering -= handler;
+                }
+
+                return;
+            }
+
+            double elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            double progress = Math.Clamp(elapsedMs / durationMs, 0.0, 1.0);
+            double eased = 1.0 - Math.Pow(1.0 - progress, 3.0);
+            _calendarImageGradientStart.Color = LerpColor(fromStart, startColor, eased);
+            _calendarImageGradientEnd.Color = LerpColor(fromEnd, endColor, eased);
+
+            if (progress >= 1.0)
+            {
+                StopAndClearCalendarMaterialAnimation();
+            }
+        };
+        _calendarMaterialAnimHandler = handler;
+        CompositionTarget.Rendering += handler;
+    }
+
     private void UpdateTraditionalCalendarTitleVisibility()
     {
         TraditionalCalendarTitlePresenter.Visibility =
@@ -1090,15 +1519,31 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
                 : Visibility.Collapsed;
     }
 
-    private void QueueCalendarImagePaletteUpdate(string? path)
+    private bool NeedsImageAnalysis =>
+        _viewModel.CalendarMaterialMode == GlanceCalendarMaterialMode.FollowImage ||
+        (_viewModel.TextColorMode == GlanceTextColorMode.Adaptive &&
+         !_viewModel.HasExplicitWidgetForeground &&
+         _viewModel.HasVisibleCurrentImage);
+
+    private void QueueImageAnalysisUpdate(string? path)
     {
-        if (!_isLoaded || !_isWindowVisible || _isCompactCollapsed || _viewModel.CalendarMaterialMode != GlanceCalendarMaterialMode.FollowImage)
+        if (!_isLoaded || !_isWindowVisible || _isCompactCollapsed || _shellCustomBackgroundActive || !NeedsImageAnalysis)
         {
             return;
         }
 
-        if (_calendarImagePalette is not null &&
-            string.Equals(_calendarImagePalettePath, path, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(path) &&
+            string.Equals(_imageAnalysisPath, path, StringComparison.OrdinalIgnoreCase) &&
+            _imageAnalysis is not null &&
+            _paletteService.TryGetCachedAnalysis(path, out GlanceImageAnalysis? currentCached) &&
+            ReferenceEquals(_imageAnalysis, currentCached))
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(path) &&
+            _paletteCts is not null &&
+            string.Equals(_inFlightAnalysisPath, path, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -1106,37 +1551,66 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         CancelPaletteUpdate();
         if (string.IsNullOrWhiteSpace(path))
         {
-            _calendarImagePalettePath = null;
-            _calendarImagePalette = null;
+            _imageAnalysisPath = null;
+            _imageAnalysis = null;
             ApplyCalendarMaterial();
+            ApplyImageAwareTheme();
+            return;
+        }
+
+        if (_paletteService.TryGetCachedAnalysis(path, out GlanceImageAnalysis? cached) && cached is not null)
+        {
+            _imageAnalysisPath = path;
+            _imageAnalysis = cached;
+            if (string.IsNullOrWhiteSpace(_displayedBackgroundPath) ||
+                string.Equals(_displayedBackgroundPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_viewModel.CalendarMaterialMode == GlanceCalendarMaterialMode.FollowImage)
+                {
+                    ApplyCalendarMaterial();
+                }
+
+                ApplyImageAwareTheme();
+            }
+
             return;
         }
 
         var paletteCts = new CancellationTokenSource();
         _paletteCts = paletteCts;
-        _ = UpdateCalendarImagePaletteAsync(path, paletteCts);
+        _inFlightAnalysisPath = path;
+        _ = UpdateImageAnalysisAsync(path, paletteCts);
     }
 
-    private async Task UpdateCalendarImagePaletteAsync(
+    private async Task UpdateImageAnalysisAsync(
         string path,
         CancellationTokenSource paletteCts)
     {
         try
         {
-            GlanceImagePalette? palette = await _paletteService.GetPaletteAsync(
+            GlanceImageAnalysis? analysis = await _paletteService.GetAnalysisAsync(
                 path,
                 paletteCts.Token);
             if (paletteCts.IsCancellationRequested ||
                 !_isLoaded ||
-                _viewModel.CalendarMaterialMode != GlanceCalendarMaterialMode.FollowImage ||
+                !NeedsImageAnalysis ||
                 !string.Equals(_viewModel.CurrentImagePath, path, StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
 
-            _calendarImagePalettePath = path;
-            _calendarImagePalette = palette;
-            ApplyCalendarMaterial();
+            _imageAnalysisPath = path;
+            _imageAnalysis = analysis;
+            if (string.IsNullOrWhiteSpace(_displayedBackgroundPath) ||
+                string.Equals(_displayedBackgroundPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_viewModel.CalendarMaterialMode == GlanceCalendarMaterialMode.FollowImage)
+                {
+                    ApplyCalendarMaterial(animate: true);
+                }
+
+                ApplyImageAwareTheme(animate: true);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -1146,6 +1620,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
             if (ReferenceEquals(_paletteCts, paletteCts))
             {
                 _paletteCts = null;
+                _inFlightAnalysisPath = null;
             }
 
             paletteCts.Dispose();
@@ -1156,6 +1631,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     {
         CancellationTokenSource? paletteCts = _paletteCts;
         _paletteCts = null;
+        _inFlightAnalysisPath = null;
         if (paletteCts is null)
         {
             return;
@@ -1227,12 +1703,14 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
     private void StartBackgroundLoad(GlanceBackgroundLoadTicket ticket)
     {
         StopBackgroundRetry();
+        CancelDeferredOutgoingCleanup(clearTarget: true);
         SettleInterruptedTransition();
 
         string path = ticket.Path;
         int token = ticket.Token;
-        // The inactive layer receives the new frame; it stays transparent
-        // until the decode is accepted, so the current frame keeps showing.
+        // The inactive layer receives the new frame; it stays transparent and
+        // behind the active layer until the decode is accepted, so the current
+        // frame keeps showing untouched.
         Border incoming = _background.HasFrame && _isAActive ? BackgroundB : BackgroundA;
         if (!_background.HasFrame)
         {
@@ -1246,16 +1724,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         };
         bitmap.ImageOpened += (_, _) =>
         {
-            if (!_isLoaded || !_background.TryAcceptOpened(token))
-            {
-                return;
-            }
-
-            App.LogVerbose(
-                $"[GlanceWidgetContent] Image opened '{path}', " +
-                $"requestedWidth={ticket.DecodePixelWidth}, decoded={bitmap.PixelWidth}x{bitmap.PixelHeight}, " +
-                $"attempt={ticket.Attempt}");
-            RunTransition(incoming, ticket.AllowTransition);
+            _ = OnBackgroundImageOpenedAsync(incoming, bitmap, ticket);
         };
         bitmap.ImageFailed += (_, args) =>
         {
@@ -1268,8 +1737,8 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
             }
         };
 
-        ResetTransform(incoming);
-        incoming.Opacity = 0;
+        PhotoSlot(incoming).Opacity = 0;
+        ResetBackgroundVisual(incoming, opacity: 0f);
         incoming.Background = CreateImageBrush(bitmap);
         // Rotation pins every decoded frame of the set when it goes through
         // the URI-keyed framework cache, which has no eviction API — and
@@ -1278,6 +1747,78 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         // footprint at ~2 bitmaps; the crossfade runs only after
         // ImageOpened, so the re-decode on each rotation is invisible.
         _ = GlanceImageStreamLoader.LoadAsync(bitmap, path);
+    }
+
+    private async Task OnBackgroundImageOpenedAsync(
+        Border incoming,
+        BitmapImage bitmap,
+        GlanceBackgroundLoadTicket ticket)
+    {
+        string path = ticket.Path;
+        int token = ticket.Token;
+        if (!_isLoaded || !_background.IsCurrent(token))
+        {
+            return;
+        }
+
+        if (_background.HasFrame && ShouldAwaitAnalysisBeforeTransition(path))
+        {
+            await TryWarmImageAnalysisWithinBudgetAsync(path);
+            if (!_isLoaded || !_background.IsCurrent(token))
+            {
+                return;
+            }
+        }
+
+        if (!_isLoaded || !_background.TryAcceptOpened(token))
+        {
+            return;
+        }
+
+        App.LogVerbose(
+            $"[GlanceWidgetContent] Image opened '{path}', " +
+            $"requestedWidth={ticket.DecodePixelWidth}, decoded={bitmap.PixelWidth}x{bitmap.PixelHeight}, " +
+            $"attempt={ticket.Attempt}");
+        _displayedBackgroundPath = path;
+        GlanceImageAnalysis? displayedAnalysis = ResolveDisplayedImageAnalysis();
+        if (displayedAnalysis is not null)
+        {
+            _imageAnalysisPath = path;
+            _imageAnalysis = displayedAnalysis;
+        }
+
+        RunTransition(incoming, ticket.AllowTransition, displayedAnalysis);
+        ApplyImageAwareTheme(animate: ticket.AllowTransition);
+        if (_viewModel.CalendarMaterialMode == GlanceCalendarMaterialMode.FollowImage)
+        {
+            ApplyCalendarMaterial(animate: ticket.AllowTransition);
+        }
+    }
+
+    private bool ShouldAwaitAnalysisBeforeTransition(string path) =>
+        NeedsImageAnalysis &&
+        !string.IsNullOrWhiteSpace(path) &&
+        !_paletteService.TryGetCachedAnalysis(path, out _);
+
+    private async Task TryWarmImageAnalysisWithinBudgetAsync(string path)
+    {
+        using var budgetCts = new CancellationTokenSource(GlanceBackgroundTransitionPolicy.AnalysisSyncBudget);
+        try
+        {
+            GlanceImageAnalysis? analysis = await _paletteService.GetAnalysisAsync(path, budgetCts.Token);
+            if (analysis is not null &&
+                string.Equals(_viewModel.CurrentImagePath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _imageAnalysisPath = path;
+                _imageAnalysis = analysis;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private void ScheduleBackgroundRetry(GlanceBackgroundLoadTicket retry)
@@ -1354,7 +1895,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         _background.Suspend();
         StopBackgroundRetry();
         SettleInterruptedTransition();
-        DiscardInactiveBackgroundLayer();
+        DiscardInactiveBackgroundLayer(forceDeferredCleanup: true);
 
         if (!_background.HasFrame || _isDisposed)
         {
@@ -1378,19 +1919,81 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         }
     }
 
-    private void DiscardInactiveBackgroundLayer()
+    private void DiscardInactiveBackgroundLayer(bool forceDeferredCleanup = false)
     {
         // Without an accepted frame nothing is visible and ClearBackgroundImage
         // owns both layers; mid-crossfade the inactive layer is still fading.
-        if (_transitionStoryboard is not null || !_background.HasFrame)
+        if (_isTransitionAnimationActive || !_background.HasFrame)
         {
             return;
         }
 
+        if (!forceDeferredCleanup && _deferredOutgoingCleanupTarget is not null)
+        {
+            return;
+        }
+
+        CancelDeferredOutgoingCleanup(clearTarget: false);
         Border inactive = _isAActive ? BackgroundB : BackgroundA;
+        PhotoSlot(inactive).Opacity = 0;
+        ResetBackgroundVisual(inactive, opacity: 0f);
         inactive.Background = null;
-        inactive.Opacity = 0;
-        ResetTransform(inactive);
+    }
+
+    private void ScheduleDeferredOutgoingCleanup(Border outgoing, int renderFrames)
+    {
+        CancelDeferredOutgoingCleanup(clearTarget: false);
+        int generation = ++_deferredOutgoingCleanupGeneration;
+        _deferredOutgoingCleanupTarget = outgoing;
+        _deferredOutgoingCleanupRemainingFrames = Math.Max(1, renderFrames);
+        EventHandler<object>? handler = null;
+        handler = (_, _) =>
+        {
+            if (generation != _deferredOutgoingCleanupGeneration ||
+                !ReferenceEquals(_deferredOutgoingCleanupTarget, outgoing))
+            {
+                if (handler is not null)
+                {
+                    CompositionTarget.Rendering -= handler;
+                }
+
+                return;
+            }
+
+            if (--_deferredOutgoingCleanupRemainingFrames > 0)
+            {
+                return;
+            }
+
+            CancelDeferredOutgoingCleanup(clearTarget: true);
+        };
+        _deferredOutgoingCleanupHandler = handler;
+        CompositionTarget.Rendering += handler;
+    }
+
+    private void CancelDeferredOutgoingCleanup(bool clearTarget)
+    {
+        _deferredOutgoingCleanupGeneration++;
+        EventHandler<object>? handler = _deferredOutgoingCleanupHandler;
+        Border? target = _deferredOutgoingCleanupTarget;
+        _deferredOutgoingCleanupHandler = null;
+        _deferredOutgoingCleanupTarget = null;
+        _deferredOutgoingCleanupRemainingFrames = 0;
+        if (handler is not null)
+        {
+            CompositionTarget.Rendering -= handler;
+        }
+
+        if (clearTarget && target is not null)
+        {
+            Border active = _isAActive ? BackgroundA : BackgroundB;
+            if (!ReferenceEquals(target, active) || !_background.HasFrame)
+            {
+                PhotoSlot(target).Opacity = 0;
+                ResetBackgroundVisual(target, opacity: 0f);
+                target.Background = null;
+            }
+        }
     }
 
     private void QueueImageQualityRefresh()
@@ -1430,141 +2033,231 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
             resourceSaver: App.Current?.IsResourceSaverPerformanceMode == true);
     }
 
-    private void StopAndClearTransitionStoryboard()
+    private Grid PhotoSlot(Border frame) => ReferenceEquals(frame, BackgroundA) ? PhotoSlotA : PhotoSlotB;
+
+    private void StopAndClearTransitionAnimation()
     {
-        _transitionStoryboard?.Stop();
-        _transitionStoryboard?.Children.Clear();
-        _transitionStoryboard = null;
+        _transitionGeneration++;
+        _isTransitionAnimationActive = false;
+        CompositionScopedBatch? batch = _activeTransitionBatch;
+        TypedEventHandler<object, CompositionBatchCompletedEventArgs>? completedHandler =
+            _activeTransitionBatchCompletedHandler;
+        _activeTransitionBatch = null;
+        _activeTransitionBatchCompletedHandler = null;
+        if (batch is not null)
+        {
+            if (completedHandler is not null)
+            {
+                try
+                {
+                    batch.Completed -= completedHandler;
+                }
+                catch
+                {
+                }
+            }
+
+            try
+            {
+                batch.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+    }
+
+    private static void ResetBackgroundVisual(Border border, float opacity)
+    {
+        Visual visual = ElementCompositionPreview.GetElementVisual(border);
+        visual.StopAnimation("Opacity");
+        visual.StopAnimation("Translation");
+        visual.StopAnimation("Scale");
+        visual.Opacity = opacity;
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        visual.Scale = Vector3.One;
     }
 
     /// <summary>
-    /// Completes an interrupted crossfade instantly: the incoming (already
+    /// Completes an interrupted transition instantly: the incoming (already
     /// accepted) layer becomes the sole visible layer.
     /// </summary>
     private void SettleInterruptedTransition()
     {
-        if (_transitionStoryboard is null)
+        if (!_isTransitionAnimationActive && _activeTransitionBatch is null)
         {
             return;
         }
 
-        StopAndClearTransitionStoryboard();
+        StopAndClearTransitionAnimation();
         Border active = _isAActive ? BackgroundA : BackgroundB;
         Border inactive = _isAActive ? BackgroundB : BackgroundA;
-        active.Opacity = 1;
-        ResetTransform(active);
+        PhotoSlot(inactive).Opacity = 0;
+        PhotoSlot(active).Opacity = 1;
+        ResetBackgroundVisual(active, opacity: 1f);
+        ResetBackgroundVisual(inactive, opacity: 0f);
         inactive.Background = null;
-        inactive.Opacity = 0;
-        ResetTransform(inactive);
     }
 
     private void ClearBackgroundImage()
     {
-        StopAndClearTransitionStoryboard();
+        CancelDeferredOutgoingCleanup(clearTarget: false);
+        StopAndClearTransitionAnimation();
+        StopAndClearThemeColorAnimation();
+        StopAndClearCalendarMaterialAnimation();
         StopBackgroundRetry();
         _backgroundReleaseTimer.Stop();
         _background.ReleaseFrame();
+        _displayedBackgroundPath = null;
 
         foreach (Border background in new[] { BackgroundA, BackgroundB })
         {
+            PhotoSlot(background).Opacity = 0;
+            ResetBackgroundVisual(background, opacity: 0f);
             background.Background = null;
-            background.Opacity = 0;
-            ResetTransform(background);
         }
 
         _isAActive = false;
+        if (_isLoaded && !_isDisposed)
+        {
+            ApplyImageAwareTheme();
+        }
     }
 
-    private void RunTransition(Border incoming, bool allowTransition)
+    private void RunTransition(
+        Border incoming,
+        bool allowTransition,
+        GlanceImageAnalysis? incomingAnalysis = null)
     {
         Border outgoing = ReferenceEquals(incoming, BackgroundA) ? BackgroundB : BackgroundA;
-        StopAndClearTransitionStoryboard();
-        ResetTransform(incoming);
-        ResetTransform(outgoing);
-
+        CancelDeferredOutgoingCleanup(clearTarget: false);
+        StopAndClearTransitionAnimation();
+        // Keep B above A for the entire lifetime of the view. Reordering XAML
+        // siblings while their image brushes upload can expose an empty frame.
+        bool incomingOnTop = ReferenceEquals(incoming, BackgroundB);
+        _isAActive = !incomingOnTop;
+        ResetBackgroundVisual(incoming, opacity: 1f);
+        ResetBackgroundVisual(outgoing, opacity: outgoing.Background is null ? 0f : 1f);
         bool animate = allowTransition &&
             WindowsCompatibilityService.ShouldAnimate &&
             _viewModel.Transition != GlanceTransitionMode.None &&
             outgoing.Background is not null;
         if (!animate)
         {
-            incoming.Opacity = 1;
-            outgoing.Opacity = 0;
-            outgoing.Background = null;
-            _isAActive = ReferenceEquals(incoming, BackgroundA);
+            PhotoSlot(incoming).Opacity = 1;
+            if (outgoing.Background is not null)
+            {
+                ScheduleDeferredOutgoingCleanup(
+                    outgoing,
+                    GlanceBackgroundTransitionPolicy.GetDeferredCleanupRenderFrames(_viewModel.ImageFit));
+            }
             return;
         }
 
-        _isAActive = ReferenceEquals(incoming, BackgroundA);
-        TimeSpan duration = TimeSpan.FromMilliseconds(_viewModel.TransitionSpeed switch
-        {
-            GlanceTransitionSpeed.Fast => 170,
-            GlanceTransitionSpeed.Relaxed => 520,
-            _ => 300
-        });
-        incoming.Opacity = 0;
-        outgoing.Opacity = 1;
+        GlanceBackgroundTransitionPlan plan = GlanceBackgroundTransitionPolicy.BuildPlan(
+            _viewModel.TransitionSpeed,
+            _viewModel.ImageFit,
+            _displayedBackgroundPath,
+            incomingAnalysis, incomingOnTop);
+        TimeSpan duration = plan.Duration;
+        Visual incomingVisual = ElementCompositionPreview.GetElementVisual(incoming);
+        Visual outgoingVisual = ElementCompositionPreview.GetElementVisual(outgoing);
+        Compositor compositor = incomingVisual.Compositor;
 
-        var storyboard = new Storyboard();
-        AddAnimation(storyboard, incoming, "Opacity", 0, 1, duration);
-        AddAnimation(storyboard, outgoing, "Opacity", 1, 0, duration);
+        int generation = ++_transitionGeneration;
+        _isTransitionAnimationActive = true;
 
-        if (_viewModel.Transition == GlanceTransitionMode.SlideFade && incoming.RenderTransform is CompositeTransform slide)
+        // Exact Bernstein Bézier equivalents of CubicEase(EaseOut) and QuadraticEase(EaseIn).
+        // Driving Visual.Opacity / Translation / Scale directly on DirectComposition avoids
+        // XAML Storyboard.Stop() HoldEnd teardown flashes at transition completion.
+        using CubicBezierEasingFunction easeOut = compositor.CreateCubicBezierEasingFunction(
+            new Vector2(1f / 3f, 1f),
+            new Vector2(2f / 3f, 1f));
+        CompositionScopedBatch batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        _activeTransitionBatch = batch;
+
+        if (plan.AnimateIncomingFadeIn)
         {
-            slide.TranslateY = 16;
-            AddAnimation(storyboard, slide, "TranslateY", 16, 0, duration);
+            using ScalarKeyFrameAnimation incomingOpacity = compositor.CreateScalarKeyFrameAnimation();
+            incomingOpacity.InsertKeyFrame(0f, 0f);
+            incomingOpacity.InsertKeyFrame(1f, 1f, easeOut);
+            incomingOpacity.Duration = duration;
+            incomingVisual.StartAnimation("Opacity", incomingOpacity);
         }
-        else if (_viewModel.Transition == GlanceTransitionMode.ZoomFade && incoming.RenderTransform is CompositeTransform zoom)
+
+        if (plan.AnimateOutgoingFadeOut)
         {
-            zoom.ScaleX = 1.035;
-            zoom.ScaleY = 1.035;
-            AddAnimation(storyboard, zoom, "ScaleX", 1.035, 1, duration);
-            AddAnimation(storyboard, zoom, "ScaleY", 1.035, 1, duration);
+            using CubicBezierEasingFunction easeIn = compositor.CreateCubicBezierEasingFunction(
+                new Vector2(1f / 3f, 0f),
+                new Vector2(2f / 3f, 1f / 3f));
+            using ScalarKeyFrameAnimation outgoingOpacity = compositor.CreateScalarKeyFrameAnimation();
+            outgoingOpacity.InsertKeyFrame(0f, 1f);
+            outgoingOpacity.InsertKeyFrame(1f, 0f, plan.AnimateIncomingFadeIn ? easeIn : easeOut);
+            outgoingOpacity.Duration = duration;
+            outgoingVisual.StartAnimation("Opacity", outgoingOpacity);
         }
 
-        EventHandler<object>? completedHandler = null;
+        // Move only the front image. The backing photo continues to cover the
+        // viewport even at the exposed edge of a slide.
+        Visual front = incomingOnTop ? incomingVisual : outgoingVisual;
+        if (_viewModel.Transition == GlanceTransitionMode.SlideFade)
+        {
+            float travel = (float)Math.Clamp(BackgroundImageLayer.ActualHeight * 0.04, 2, 12);
+            using Vector3KeyFrameAnimation motion = compositor.CreateVector3KeyFrameAnimation();
+            motion.InsertKeyFrame(0f, incomingOnTop ? new Vector3(0, travel, 0) : Vector3.Zero);
+            motion.InsertKeyFrame(1f, incomingOnTop ? Vector3.Zero : new Vector3(0, -travel, 0), easeOut);
+            motion.Duration = duration;
+            front.StartAnimation("Translation", motion);
+        }
+        else if (_viewModel.Transition == GlanceTransitionMode.ZoomFade)
+        {
+            var zoom = new Vector3(1.035f, 1.035f, 1f);
+            front.CenterPoint = new Vector3((float)BackgroundImageLayer.ActualWidth * 0.5f,
+                (float)BackgroundImageLayer.ActualHeight * 0.5f, 0f);
+            using Vector3KeyFrameAnimation motion = compositor.CreateVector3KeyFrameAnimation();
+            motion.InsertKeyFrame(0f, incomingOnTop ? zoom : Vector3.One);
+            motion.InsertKeyFrame(1f, incomingOnTop ? Vector3.One : zoom, easeOut);
+            motion.Duration = duration;
+            front.StartAnimation("Scale", motion);
+        }
+
+        PhotoSlot(incoming).Opacity = 1;
+        TypedEventHandler<object, CompositionBatchCompletedEventArgs>? completedHandler = null;
         completedHandler = (_, _) =>
         {
-            storyboard.Completed -= completedHandler;
-            if (!ReferenceEquals(_transitionStoryboard, storyboard))
+            if (ReferenceEquals(_activeTransitionBatch, batch))
+            {
+                _activeTransitionBatch = null;
+                _activeTransitionBatchCompletedHandler = null;
+                try
+                {
+                    batch.Completed -= completedHandler;
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    batch.Dispose();
+                }
+                catch
+                {
+                }
+            }
+
+            if (generation != _transitionGeneration || _isDisposed)
             {
                 return;
             }
 
-            _transitionStoryboard = null;
-            // WinUI keeps HoldEnd storyboards in an active clock state during
-            // Completed; Stop() must precede Children.Clear() to avoid 0x800F1000.
-            storyboard.Stop();
-            storyboard.Children.Clear();
-            incoming.Opacity = 1;
-            outgoing.Background = null;
-            outgoing.Opacity = 0;
-            ResetTransform(incoming);
-            _isAActive = ReferenceEquals(incoming, BackgroundA);
+            _isTransitionAnimationActive = false;
+            ScheduleDeferredOutgoingCleanup(outgoing, renderFrames: 1);
         };
-        storyboard.Completed += completedHandler;
-        _transitionStoryboard = storyboard;
-        storyboard.Begin();
-    }
-
-    private static void AddAnimation(
-        Storyboard storyboard,
-        DependencyObject target,
-        string property,
-        double from,
-        double to,
-        TimeSpan duration)
-    {
-        var animation = new DoubleAnimation
-        {
-            From = from,
-            To = to,
-            Duration = duration,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        Storyboard.SetTarget(animation, target);
-        Storyboard.SetTargetProperty(animation, property);
-        storyboard.Children.Add(animation);
+        _activeTransitionBatchCompletedHandler = completedHandler;
+        batch.Completed += completedHandler;
+        batch.End();
     }
 
     private void ApplyBackgroundBrushOptions()
@@ -1602,16 +2295,7 @@ public sealed partial class GlanceWidgetContent : UserControl, IDisposable
         };
     }
 
-    private static void ResetTransform(Border border)
-    {
-        if (border.RenderTransform is CompositeTransform transform)
-        {
-            transform.TranslateX = 0;
-            transform.TranslateY = 0;
-            transform.ScaleX = 1;
-            transform.ScaleY = 1;
-        }
-    }
+
 
     private void UpdateLoadingIndicator()
     {

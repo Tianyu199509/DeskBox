@@ -10,6 +10,116 @@ namespace DeskBox.Tests;
 
 public sealed class FileDragSafetyTests
 {
+    [Fact]
+    public async Task PartialClipboardSelectionPublishesNoFileOrTextFormat()
+    {
+        string root = CreateTestDirectory();
+        try
+        {
+            var folder = await StorageFolder.GetFolderFromPathAsync(root);
+            var package = new DataPackage();
+            Assert.False(FileItemDragPackage.TrySetCompleteStorageItems(package, [folder], 2));
+            Assert.False(FileItemDragPackage.TrySetCompleteStorageItems(package, [], 2));
+            Assert.Empty(package.GetView().AvailableFormats);
+            package = new DataPackage();
+            Assert.True(FileItemDragPackage.TrySetCompleteStorageItems(package, [folder], 1));
+            Assert.Equal(root, (await package.GetView().GetStorageItemsAsync()).Single().Path);
+            Assert.False(ShellClipboardHelper.TrySetFileDropList([root, Path.Combine(root, "missing")], cut: false));
+        }
+        finally
+        {
+            Directory.Delete(root);
+        }
+    }
+
+    [Fact]
+    public async Task SourceUnderAJunctionRequiresTheBoundedAvailabilityCheck()
+    {
+        string root = CreateTestDirectory();
+        string target = Directory.CreateDirectory(Path.Combine(root, "target")).FullName;
+        string junction = Path.Combine(root, "link");
+        try
+        {
+            Assert.True(TestJunction.TryCreate(junction, target));
+            string actual = Path.Combine(target, "present.txt");
+            await File.WriteAllTextAsync(actual, "sample");
+            string viaLink = Path.Combine(junction, "present.txt");
+            Assert.True(DesktopOutboundDropCoordinator.IsConfirmedLocalSource(actual));
+            Assert.False(DesktopOutboundDropCoordinator.IsConfirmedLocalSource(viaLink));
+            Assert.True(await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync([viaLink]));
+            Assert.False(await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(
+                [actual, Path.Combine(junction, "missing.txt")]));
+        }
+        finally
+        {
+            if (Directory.Exists(junction)) Directory.Delete(junction);
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task SearchDragCompletionRequiresMissingFileUnderExistingLocalParent()
+    {
+        string root = CreateTestDirectory();
+        try
+        {
+            string existing = Path.Combine(root, "file.txt");
+            await File.WriteAllTextAsync(existing, "sample");
+            Assert.False(await DesktopOutboundDropCoordinator.HasLocalSourceDisappearedAsync([existing]));
+            Assert.False(await DesktopOutboundDropCoordinator.HasLocalSourceDisappearedAsync(
+                [Path.Combine(root, "unavailable-parent", "file.txt")]));
+            Assert.True(await DesktopOutboundDropCoordinator.HasLocalSourceDisappearedAsync(
+                [existing, Path.Combine(root, "moved.txt")]));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task TimedOutSourceProbeSharesPendingWorkAndRechecksAfterCompletion()
+    {
+        int calls = 0;
+        using var release = new ManualResetEventSlim();
+        var probe = new OutboundSourceAvailabilityProbe(path =>
+        {
+            Interlocked.Increment(ref calls);
+            return release.Wait(TimeSpan.FromSeconds(10)) && path != "missing";
+        });
+
+        Assert.False(await probe.CheckAsync(["present", "missing"], timeoutMs: 0));
+        Task<bool> retry = probe.CheckAsync(["present", "missing"]);
+        release.Set();
+        Assert.False(await retry);
+        Assert.Equal(2, calls);
+        Assert.False(await probe.CheckAsync(["present", "missing"]));
+        Assert.Equal(4, calls);
+        Assert.True(await probe.CheckAsync(["present"]));
+        Assert.False(await probe.CheckAsync([]));
+    }
+
+    [Fact]
+    public async Task LocalSelectionBypassesEightHungNetworkSelectionsButMixedSelectionDoesNot()
+    {
+        using var release = new ManualResetEventSlim();
+        using var started = new CountdownEvent(8);
+        var probe = new OutboundSourceAvailabilityProbe(path =>
+        {
+            started.Signal();
+            release.Wait(TimeSpan.FromSeconds(10));
+            return false;
+        }, path => path == "local");
+        var blocked = Enumerable.Range(0, 8).Select(i => probe.CheckAsync([$@"\\server\share\file{i}"])).ToArray();
+        try
+        {
+            Assert.True(started.Wait(TimeSpan.FromSeconds(8)));
+            Assert.True(await probe.CheckAsync(["local"]));
+            Assert.False(await probe.CheckAsync(["local", @"\\server\share\missing"]));
+        }
+        finally { release.Set(); await Task.WhenAll(blocked); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -55,6 +165,12 @@ public sealed class FileDragSafetyTests
                 [new WidgetItem { Path = first }, new WidgetItem { Path = second }],
                 "test-source", _ => items, _ => "2 files", out var result, allowNativeShellDataObject: false));
             Assert.False(result.UsesNativeShellDataObject);
+            bool protectedSource = FileItemDragPackage.IsProtectedCopyOnlySource(result);
+            Assert.Equal(DataPackageOperation.Copy, FileItemDragPackage.ResolveDragOutPreferredOperation(
+                SettingsService.ManagedDragOutActionMove, isProtectedCopyOnly: protectedSource));
+            Assert.False(FileItemDragPackage.ResolveDragOutAllowedOperations(
+                SettingsService.ManagedDragOutActionMove, isWindows11OrLater: true,
+                isProtectedCopyOnly: protectedSource).HasFlag(DataPackageOperation.Move));
             Assert.Equal(DataPackageOperation.None, package.GetView().RequestedOperation);
             package.GetView().ReportOperationCompleted(DataPackageOperation.Move);
             await Task.Delay(150);

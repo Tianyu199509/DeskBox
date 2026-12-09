@@ -21,7 +21,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
     private StudioSessionController _session => _shell.Session;
 
     private DropDownButton? _activeChannelSelectorButton;
-    private FrameworkElement? _activeAgentEntryTarget;
+    private Action? _detachTourLayoutHandler;
     private Button? _activeQuickSetupButton;
     private readonly List<Action> _channelSelectorRefreshers = [];
     private TeachingTip? _activeTourTeachingTip;
@@ -38,22 +38,17 @@ internal sealed class StudioChannelOnboardingController : IDisposable
     }
 
     internal DropDownButton? ActiveChannelSelectorButton { get => _activeChannelSelectorButton; set => _activeChannelSelectorButton = value; }
-    internal FrameworkElement? ActiveAgentEntryTarget { get => _activeAgentEntryTarget; set => _activeAgentEntryTarget = value; }
     internal Button? ActiveQuickSetupButton { get => _activeQuickSetupButton; set => _activeQuickSetupButton = value; }
 
     internal void ResetUiDelegates()
     {
         _channelSelectorRefreshers.Clear();
         _activeChannelSelectorButton = null;
-        _activeAgentEntryTarget = null;
         _activeQuickSetupButton = null;
     }
 
     internal bool IsOnboardingActive => _activeOnboardingOverlayKind != OnboardingOverlayKind.None;
-    internal int OnboardingTourRunId { get => _onboardingTourRunId; set => _onboardingTourRunId = value; }
     internal OnboardingOverlayKind ActiveOnboardingOverlayKind { get => _activeOnboardingOverlayKind; set => _activeOnboardingOverlayKind = value; }
-    internal StudioAiChannelKind ActiveStepTourChannel { get => _activeStepTourChannel; set => _activeStepTourChannel = value; }
-    internal int ActiveStepTourStep { get => _activeStepTourStep; set => _activeStepTourStep = value; }
     internal Action? DismissActiveOnboardingOverlay { get => _dismissActiveOnboardingOverlay; set => _dismissActiveOnboardingOverlay = value; }
 
     internal void NotifyChannelSelectorsRefresh()
@@ -113,7 +108,15 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 }
                 else if (_session.Page == StudioPage.Preview)
                 {
-                    _shell.StageViewport.ShowPreviewPage(justLoaded: false);
+                    if (_shell.StageViewport.CanMountOrUpdatePreviewInPlace)
+                    {
+                        _shell.ComposerBuilder.RefreshActiveComposerCapabilityChrome();
+                        _shell.ChatPanel.RefreshInPlaceGenerationChrome(refreshStream: false);
+                    }
+                    else
+                    {
+                        _shell.StageViewport.ShowPreviewPage(justLoaded: false);
+                    }
                 }
             }
         }
@@ -169,8 +172,33 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                     AiThinkingMode.Disabled => "CustomWidget.AiConfig.ThinkingDisabledShort",
                     _ => "CustomWidget.AiConfig.ThinkingAutoShort"
                 });
+                bool supportsVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(resolved.Preset.Id, resolved.Model).SupportsVision;
                 string fullTip = $"{resolved.Preset.DisplayName} · {resolved.Model} · {_loc.T("CustomWidget.AiConfig.ThinkingHeader")}: {thinkingTipShort}";
-                button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
+                if (supportsVision)
+                {
+                    fullTip = $"{fullTip} · {_loc.T("CustomWidget.AiConfig.VisionBadgeTooltip")}";
+                    var contentRow = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 5,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    contentRow.Children.Add(StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel));
+                    var visionBadge = new FontIcon
+                    {
+                        Glyph = "\uE8B9",
+                        FontSize = 11,
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    ToolTipService.SetToolTip(visionBadge, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
+                    contentRow.Children.Add(visionBadge);
+                    button.Content = contentRow;
+                }
+                else
+                {
+                    button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
+                }
                 ToolTipService.SetToolTip(button, fullTip);
                 AutomationProperties.SetName(button, fullTip);
             }
@@ -260,12 +288,17 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         CustomWidgetAiProviderPreset captured = provider;
                         bool isActive = string.Equals(captured.Id, activeDirectId, StringComparison.OrdinalIgnoreCase);
                         ResolvedAiInvocation provResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(captured.Id);
+                        bool provVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(captured.Id, provResolved.Model).SupportsVision;
                         var item = new ToggleMenuFlyoutItem
                         {
                             Text = $"{captured.DisplayName} ({provResolved.Model})",
                             IsChecked = isActive,
-                            Icon = new FontIcon { Glyph = "\uE945" }
+                            Icon = new FontIcon { Glyph = provVision ? "\uE8B9" : "\uE945" }
                         };
+                        if (provVision)
+                        {
+                            ToolTipService.SetToolTip(item, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
+                        }
                         item.Click += (_, _) =>
                         {
                             _prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
@@ -290,7 +323,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         {
                             if (seenModels.Add(m))
                             {
-                                AddModelChoiceItem(modelSub, activePreset, m, activeResolved.Model, NotifyChannelSelectorsRefresh);
+                                AddModelChoiceItem(modelSub, activePreset, m, activeResolved.Model, _loc, NotifyChannelSelectorsRefresh);
                             }
                         }
                         modelSub.Items.Add(new MenuFlyoutSeparator());
@@ -394,6 +427,49 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                             thinkingSub.Items.Add(thinkingRadio);
                         }
                         flyout.Items.Add(thinkingSub);
+
+                        AiVisionSupportMode currentVisionMode = CustomWidgetAiGeneratorService.ParseVisionSupportMode(thinkingCred?.VisionSupportMode);
+                        string currentVisionLabel = _loc.T(currentVisionMode switch
+                        {
+                            AiVisionSupportMode.Supported => "CustomWidget.AiConfig.VisionSupported",
+                            AiVisionSupportMode.Unsupported => "CustomWidget.AiConfig.VisionUnsupported",
+                            _ => "CustomWidget.AiConfig.VisionAuto"
+                        });
+                        var visionSub = new MenuFlyoutSubItem
+                        {
+                            Text = _loc.Format("CustomWidget.Workshop.Composer.VisionMenu", currentVisionLabel),
+                            Icon = new FontIcon { Glyph = "\uE8B9" }
+                        };
+                        ToolTipService.SetToolTip(visionSub, _loc.T("CustomWidget.AiConfig.VisionSupportDesc"));
+                        (AiVisionSupportMode Mode, string LabelKey)[] visionChoices =
+                        [
+                            (AiVisionSupportMode.Auto, "CustomWidget.AiConfig.VisionAuto"),
+                            (AiVisionSupportMode.Supported, "CustomWidget.AiConfig.VisionSupported"),
+                            (AiVisionSupportMode.Unsupported, "CustomWidget.AiConfig.VisionUnsupported")
+                        ];
+                        foreach ((AiVisionSupportMode vMode, string vLabelKey) in visionChoices)
+                        {
+                            AiVisionSupportMode capturedVisionMode = vMode;
+                            var visionRadio = new RadioMenuFlyoutItem
+                            {
+                                GroupName = "StudioVisionModeGroup",
+                                Text = _loc.T(vLabelKey),
+                                IsChecked = currentVisionMode == capturedVisionMode
+                            };
+                            visionRadio.Click += (_, _) =>
+                            {
+                                AiProviderCredentialEntry? latest = CustomWidgetAiCredentialStore.Shared.Get(activePreset.Id);
+                                AiProviderCredentialEntry updated = StudioReferenceImageStripBuilder.BuildVisionModeUpdatedEntry(
+                                    activePreset.Id,
+                                    latest,
+                                    capturedVisionMode,
+                                    _loc.CurrentCultureName);
+                                CustomWidgetAiCredentialStore.Shared.Upsert(updated);
+                                NotifyChannelSelectorsRefresh();
+                            };
+                            visionSub.Items.Add(visionRadio);
+                        }
+                        flyout.Items.Add(visionSub);
                     }
                 }
                 else
@@ -546,13 +622,20 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         CustomWidgetAiProviderPreset preset,
         string modelId,
         string activeModelId,
+        LocalizationService loc,
         Action refreshLabel)
     {
+        bool supportsVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(preset.Id, modelId).SupportsVision;
         var item = new ToggleMenuFlyoutItem
         {
             Text = modelId,
             IsChecked = string.Equals(modelId, activeModelId, StringComparison.OrdinalIgnoreCase)
         };
+        if (supportsVision)
+        {
+            item.Icon = new FontIcon { Glyph = "\uE8B9" };
+            ToolTipService.SetToolTip(item, loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
+        }
         item.Click += (_, _) =>
         {
             CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(preset.Id, customModel: modelId);
@@ -564,11 +647,13 @@ internal sealed class StudioChannelOnboardingController : IDisposable
 
     internal void StopOnboardingAnimationTimer()
     {
-        if (_activeTourTeachingTip is not null)
+        _detachTourLayoutHandler?.Invoke();
+        _detachTourLayoutHandler = null;
+        if (_activeTourTeachingTip is { } tip)
         {
-            _activeTourTeachingTip.IsOpen = false;
-            _shell.ShellRootGrid.Children.Remove(_activeTourTeachingTip);
             _activeTourTeachingTip = null;
+            tip.IsOpen = false;
+            _shell.ShellRootGrid.Children.Remove(tip);
         }
     }
 
@@ -855,157 +940,101 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             return;
         }
 
-        int runId = ++_onboardingTourRunId;
-        _ = RunChannelStepTourAsync(runId, channel, initialStep: 1);
-    }
-
-    internal Task RunChannelStepTourAsync(int runId, StudioAiChannelKind channel, int initialStep = 1)
-    {
-        if (_shell.IsClosed || runId != _onboardingTourRunId)
-        {
-            return Task.CompletedTask;
-        }
-
-        StopOnboardingAnimationTimer();
+        ++_onboardingTourRunId;
         _activeOnboardingOverlayKind = OnboardingOverlayKind.StepTour;
         _activeStepTourChannel = channel;
+        ShowTourStep(1);
+    }
 
+    internal void RefreshStepTour()
+    {
+        if (_activeOnboardingOverlayKind == OnboardingOverlayKind.StepTour)
+            ShowTourStep(_activeStepTourStep);
+    }
+
+    private void FinishTour()
+    {
+        _prefs.MarkAgentMcpGuideSeen();
+        CloseOnboardingOverlay();
+    }
+
+    private void ShowTourStep(int step)
+    {
+        StopOnboardingAnimationTimer();
+        _activeStepTourStep = step;
+        _dismissActiveOnboardingOverlay = FinishTour;
+
+        string key = _activeStepTourChannel == StudioAiChannelKind.AgentMcp
+            ? $"CustomWidget.Workshop.AgentMcp.Tour{step}"
+            : $"CustomWidget.Workshop.Onboarding.Direct{step}";
+        Grid root = _shell.ShellRootGrid;
         var tip = new TeachingTip
         {
             RequestedTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell),
             IsLightDismissEnabled = true,
             ShouldConstrainToRootBounds = true,
-            PreferredPlacement = TeachingTipPlacementMode.Top
+            Title = _loc.T(key + "Title"),
+            Subtitle = _loc.T(key + "Subtitle"),
+            ActionButtonContent = _loc.T(step == 3 ? "CustomWidget.Workshop.Onboarding.TourFinish"
+                : $"CustomWidget.Workshop.AgentMcp.TourNext{step}"),
+            CloseButtonContent = _loc.T(step == 1 ? "CustomWidget.Workshop.AgentMcp.TourSkip"
+                : "CustomWidget.Workshop.Onboarding.TourPrevStep")
         };
-        _activeTourTeachingTip = tip;
-        _shell.ShellRootGrid.Children.Add(tip);
 
-        bool isTransitioningStep = false;
-
-        TeachingTipPlacementMode ResolveOptimalPlacement(FrameworkElement? anchor)
-        {
-            if (anchor is not { IsLoaded: true } || _shell.ShellRootGrid.ActualHeight <= 0)
-            {
-                return TeachingTipPlacementMode.Top;
-            }
-
-            try
-            {
-                Windows.Foundation.Point topLeft = anchor.TransformToVisual(_shell.ShellRootGrid)
-                    .TransformPoint(new Windows.Foundation.Point(0, 0));
-                double rootH = _shell.ShellRootGrid.ActualHeight;
-                double spaceAbove = topLeft.Y;
-                double spaceBelow = rootH - (topLeft.Y + anchor.ActualHeight);
-                // Prefer Top whenever the anchor is in the lower portion of the window or lacks room below.
-                if (spaceBelow < 240 || spaceAbove >= spaceBelow)
-                {
-                    return TeachingTipPlacementMode.Top;
-                }
-
-                return TeachingTipPlacementMode.Bottom;
-            }
-            catch
-            {
-                return TeachingTipPlacementMode.Top;
-            }
-        }
-
-        void FinishTour()
-        {
-            _prefs.MarkAgentMcpGuideSeen();
-            CloseOnboardingOverlay();
-        }
-
-        _dismissActiveOnboardingOverlay = FinishTour;
-
-        void ApplyStepContent(int step)
-        {
-            _activeStepTourStep = Math.Clamp(step, 1, 3);
-            bool isAgent = channel == StudioAiChannelKind.AgentMcp;
-            (string titleKey, string subKey, FrameworkElement? anchor) = _activeStepTourStep switch
-            {
-                1 => (isAgent ? "CustomWidget.Workshop.AgentMcp.Tour1Title" : "CustomWidget.Workshop.Onboarding.Direct1Title",
-                      isAgent ? "CustomWidget.Workshop.AgentMcp.Tour1Subtitle" : "CustomWidget.Workshop.Onboarding.Direct1Subtitle",
-                      (FrameworkElement?)_activeQuickSetupButton ?? _activeChannelSelectorButton),
-                2 => (isAgent ? "CustomWidget.Workshop.AgentMcp.Tour2Title" : "CustomWidget.Workshop.Onboarding.Direct2Title",
-                      isAgent ? "CustomWidget.Workshop.AgentMcp.Tour2Subtitle" : "CustomWidget.Workshop.Onboarding.Direct2Subtitle",
-                      (FrameworkElement?)_shell.ComposerBuilder.StartIdeaTextBox ?? _shell.ChatPanel.RefineTextBox),
-                _ => (isAgent ? "CustomWidget.Workshop.AgentMcp.Tour3Title" : "CustomWidget.Workshop.Onboarding.Direct3Title",
-                      isAgent ? "CustomWidget.Workshop.AgentMcp.Tour3Subtitle" : "CustomWidget.Workshop.Onboarding.Direct3Subtitle",
-                      _activeAgentEntryTarget ?? _activeChannelSelectorButton)
-            };
-
-            FrameworkElement? resolvedAnchor = anchor is { IsLoaded: true } ? anchor : null;
-            tip.Title = _loc.T(titleKey);
-            tip.Subtitle = _loc.T(subKey);
-            tip.PreferredPlacement = ResolveOptimalPlacement(resolvedAnchor);
-            tip.Target = resolvedAnchor;
-            tip.ActionButtonContent = _loc.T(_activeStepTourStep < 3
-                ? (_activeStepTourStep == 1 ? "CustomWidget.Workshop.AgentMcp.TourNext1" : "CustomWidget.Workshop.AgentMcp.TourNext2")
-                : "CustomWidget.Workshop.Onboarding.TourFinish");
-            tip.CloseButtonContent = _loc.T(_activeStepTourStep > 1
-                ? "CustomWidget.Workshop.Onboarding.TourPrevStep"
-                : "CustomWidget.Workshop.AgentMcp.TourSkip");
-        }
-
-        void RenderStep(int step)
-        {
-            if (tip.IsOpen)
-            {
-                // Close and reopen on the next UI tick so WinUI 3 recalculates tail direction
-                // and root-bound clamping cleanly when switching to a target near the window bottom.
-                isTransitioningStep = true;
-                tip.IsOpen = false;
-                ApplyStepContent(step);
-                _shell.DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_shell.IsClosed || runId != _onboardingTourRunId || !ReferenceEquals(_activeTourTeachingTip, tip))
-                    {
-                        return;
-                    }
-
-                    tip.IsOpen = true;
-                    isTransitioningStep = false;
-                });
-                return;
-            }
-
-            ApplyStepContent(step);
-        }
-
+        // Each step owns its popup. A closing animation from the previous step cannot move or dismiss this one.
         tip.ActionButtonClick += (_, _) =>
         {
-            if (_activeStepTourStep < 3)
-            {
-                RenderStep(_activeStepTourStep + 1);
-            }
-            else
-            {
-                FinishTour();
-            }
+            if (!ReferenceEquals(_activeTourTeachingTip, tip)) return;
+            if (step == 3) FinishTour();
+            else ShowTourStep(step + 1);
         };
         tip.CloseButtonClick += (_, _) =>
         {
-            if (_activeStepTourStep > 1)
-            {
-                RenderStep(_activeStepTourStep - 1);
-            }
-            else
-            {
-                FinishTour();
-            }
+            if (!ReferenceEquals(_activeTourTeachingTip, tip)) return;
+            if (step == 1) FinishTour();
+            else ShowTourStep(step - 1);
         };
         tip.Closed += (_, args) =>
         {
-            if (!isTransitioningStep && args.Reason == TeachingTipCloseReason.LightDismiss)
-            {
+            if (ReferenceEquals(_activeTourTeachingTip, tip) && args.Reason == TeachingTipCloseReason.LightDismiss)
                 FinishTour();
-            }
         };
 
-        ApplyStepContent(initialStep);
-        tip.IsOpen = true;
-        return Task.CompletedTask;
+        void OpenWhenArranged(object? sender, object? args)
+        {
+            if (!ReferenceEquals(_activeTourTeachingTip, tip) || _shell.IsClosed || !tip.IsLoaded) return;
+            FrameworkElement? target = step switch
+            {
+                1 => _activeQuickSetupButton is { Visibility: Visibility.Visible } setup ? setup : _activeChannelSelectorButton,
+                2 => _session.Page == StudioPage.Preview ? _shell.ChatPanel.RefineTextBox : _shell.ComposerBuilder.StartIdeaTextBox,
+                _ => _shell.ComposerBuilder.ActiveComposerSubmitButton
+            };
+            if (target is not { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 } ||
+                target.XamlRoot != root.XamlRoot) return;
+            _detachTourLayoutHandler?.Invoke();
+            _detachTourLayoutHandler = null;
+            var position = target.TransformToVisual(root).TransformPoint(default);
+            bool above = position.Y > root.ActualHeight - position.Y - target.ActualHeight;
+            bool expandRight = position.X + target.ActualWidth / 2 < root.ActualWidth / 2;
+            tip.PreferredPlacement = (step, above, expandRight) switch
+            {
+                (2, true, _) => TeachingTipPlacementMode.Top,
+                (2, false, _) => TeachingTipPlacementMode.Bottom,
+                (_, true, true) => TeachingTipPlacementMode.TopRight,
+                (_, true, false) => TeachingTipPlacementMode.TopLeft,
+                (_, false, true) => TeachingTipPlacementMode.BottomRight,
+                _ => TeachingTipPlacementMode.BottomLeft
+            };
+            tip.Target = target;
+            tip.IsOpen = true;
+        }
+
+        _activeTourTeachingTip = tip;
+        _detachTourLayoutHandler = () => root.LayoutUpdated -= OpenWhenArranged;
+        root.LayoutUpdated += OpenWhenArranged;
+        Grid.SetRowSpan(tip, root.RowDefinitions.Count);
+        root.Children.Add(tip);
+        OpenWhenArranged(null, null);
     }
 
     internal async Task ShowAgentMcpQuickConnectDialogAsync(Action? onAfterChange = null)

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$SummaryPath,
 
@@ -6761,7 +6761,7 @@ try {
 
     $expectedLocales = @(
         "zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "pt-BR",
-        "hi-IN", "es-ES", "fr-FR", "ar-SA", "bn-BD", "ru-RU", "ko-KR")
+        "hi-IN", "es-ES", "fr-FR", "ar-SA", "bn-BD", "ru-RU", "ko-KR", "tr-TR")
     $locales = @($smokeResult.locales)
     if ($locales.Count -ne $expectedLocales.Count) {
         throw "Managed UI smoke locale count mismatch."
@@ -6789,7 +6789,7 @@ try {
 
     if ($scenario -ceq "BasicReadOnly") {
         $expectedSettingsSections = @(
-            "General", "Appearance", "FeatureWidgets", "Interaction", "Maintenance", "About")
+            "General", "Appearance", "Interaction", "AppearanceDetail", "FeatureWidgets", "SearchSettings", "Maintenance", "About")
         $settingsSections = @($smokeResult.settingsSections)
         if ($settingsSections.Count -ne $expectedSettingsSections.Count) {
             throw "Managed UI settings section count mismatch."

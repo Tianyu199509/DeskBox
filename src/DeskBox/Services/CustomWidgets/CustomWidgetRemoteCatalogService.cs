@@ -386,6 +386,7 @@ public sealed class CustomWidgetRemoteCatalogService
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly object _snapshotLock = new();
     private List<CustomWidgetRemoteCatalogItemDto>? _cachedRemoteItems;
+    private (long LastWriteUtcTicks, long Length) _cachedCatalogFileStamp = (-1L, -1L);
     private (IReadOnlyList<CustomWidgetRemoteCatalogItemDto> SourceItems, IReadOnlyList<CustomWidgetCatalogEntry> Entries)? _cachedMergedTemplates;
     private long _lastRefreshAttemptUtcTicks;
 
@@ -1267,9 +1268,12 @@ public sealed class CustomWidgetRemoteCatalogService
             LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
         });
 
+        (long LastWriteUtcTicks, long Length) writtenStamp = ReadCatalogFileStamp();
         lock (_snapshotLock)
         {
             _cachedRemoteItems = acceptedWidgets;
+            _cachedCatalogFileStamp = writtenStamp;
+            _cachedMergedTemplates = null;
         }
 
         Dictionary<string, string> afterFingerprints = BuildMergedTemplateFingerprints();
@@ -1346,11 +1350,27 @@ public sealed class CustomWidgetRemoteCatalogService
         return diffs;
     }
 
+    private (long LastWriteUtcTicks, long Length) ReadCatalogFileStamp()
+    {
+        try
+        {
+            var info = new FileInfo(_catalogCachePath);
+            return info.Exists
+                ? (info.LastWriteTimeUtc.Ticks, info.Length)
+                : (0L, 0L);
+        }
+        catch
+        {
+            return (0L, 0L);
+        }
+    }
+
     private IReadOnlyList<CustomWidgetRemoteCatalogItemDto> EnsureSnapshotLoaded()
     {
+        (long LastWriteUtcTicks, long Length) diskStamp = ReadCatalogFileStamp();
         lock (_snapshotLock)
         {
-            if (_cachedRemoteItems is not null)
+            if (_cachedRemoteItems is not null && _cachedCatalogFileStamp == diskStamp)
             {
                 return _cachedRemoteItems;
             }
@@ -1359,7 +1379,7 @@ public sealed class CustomWidgetRemoteCatalogService
         List<CustomWidgetRemoteCatalogItemDto> loaded = [];
         try
         {
-            if (File.Exists(_catalogCachePath))
+            if (diskStamp.Length > 0 && File.Exists(_catalogCachePath))
             {
                 string json = File.ReadAllText(_catalogCachePath, Encoding.UTF8);
                 CustomWidgetRemoteCatalogDocument? doc = JsonSerializer.Deserialize(
@@ -1391,7 +1411,13 @@ public sealed class CustomWidgetRemoteCatalogService
 
         lock (_snapshotLock)
         {
-            _cachedRemoteItems ??= loaded;
+            if (_cachedRemoteItems is null || _cachedCatalogFileStamp != diskStamp)
+            {
+                _cachedRemoteItems = loaded;
+                _cachedCatalogFileStamp = diskStamp;
+                _cachedMergedTemplates = null;
+            }
+
             return _cachedRemoteItems;
         }
     }

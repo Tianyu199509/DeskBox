@@ -303,6 +303,20 @@ public sealed class ClipboardSettingsSlice
 
     public int ClipboardRetentionDays { get; set; } = 30;
 
+    /// <summary>
+    /// Master switch for the clipboard capture listener. Off on new profiles; the
+    /// quick-paste hotkey alone never records. Enabling the Clipboard widget (or
+    /// its onboarding card) turns it on together with the widget.
+    /// </summary>
+    public bool ClipboardRecordingEnabled { get; set; }
+
+    /// <summary>
+    /// True once the user set <see cref="ClipboardRecordingEnabled"/> by hand
+    /// (the settings switch, the quick-paste popup or the widget's pause
+    /// button); closing the Clipboard widget then leaves recording on.
+    /// </summary>
+    public bool ClipboardRecordingPinnedByUser { get; set; }
+
     public bool ClipboardHotkeyEnabled { get; set; } = true;
 
     public HotkeyActivationKind ClipboardHotkeyActivationKind { get; set; } = HotkeyActivationKind.Chord;

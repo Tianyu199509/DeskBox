@@ -75,12 +75,17 @@ public static class CustomWidgetManifestCompatibility
                         continue;
                     }
 
+                    if (newDefaultSize is not null && string.Equals(prop.Name, "minSize", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
                     if (newDefaultSize is not null && string.Equals(prop.Name, "defaultSize", StringComparison.Ordinal))
                     {
                         writer.WritePropertyName("defaultSize");
                         writer.WriteStartObject();
-                        writer.WriteNumber("width", Math.Clamp(newDefaultSize.Width, 180, 1200));
-                        writer.WriteNumber("height", Math.Clamp(newDefaultSize.Height, 120, 1200));
+                        writer.WriteNumber("width", Math.Clamp(newDefaultSize.Width, (int)DeskBox.Services.SettingsService.MinWidgetWidth, 1200));
+                        writer.WriteNumber("height", Math.Clamp(newDefaultSize.Height, (int)DeskBox.Services.SettingsService.MinWidgetHeight, 1200));
                         writer.WriteEndObject();
                         wroteSize = true;
                         continue;
@@ -103,8 +108,8 @@ public static class CustomWidgetManifestCompatibility
                 {
                     writer.WritePropertyName("defaultSize");
                     writer.WriteStartObject();
-                    writer.WriteNumber("width", Math.Clamp(newDefaultSize.Width, 180, 1200));
-                    writer.WriteNumber("height", Math.Clamp(newDefaultSize.Height, 120, 1200));
+                    writer.WriteNumber("width", Math.Clamp(newDefaultSize.Width, (int)DeskBox.Services.SettingsService.MinWidgetWidth, 1200));
+                    writer.WriteNumber("height", Math.Clamp(newDefaultSize.Height, (int)DeskBox.Services.SettingsService.MinWidgetHeight, 1200));
                     writer.WriteEndObject();
                 }
 

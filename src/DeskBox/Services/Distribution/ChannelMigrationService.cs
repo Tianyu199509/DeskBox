@@ -15,6 +15,7 @@ internal enum ChannelMigrationOutcomeKind
     ImportedFromStoreToDirect = 4,
     DeclinedByUser = 5,
     SkippedNewerSchema = 6,
+    MigratedFromLegacyStoreAppData = 7,
 }
 
 internal sealed record ChannelMigrationOutcome(
@@ -57,15 +58,27 @@ internal static class ChannelMigrationService
             return ChannelMigrationOutcome.None;
         }
 
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string storeDurableRoot = currentChannel == AppDistributionChannel.MicrosoftStore
             ? dataPaths.RootPath
-            : ChannelCoexistenceService.GetStoreDurableDataRoot(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            : ChannelCoexistenceService.GetSiblingDataRoot(
+                isCurrentMicrosoftStore: false,
+                localAppData,
+                userProfile);
+        string directEffectiveRoot = currentChannel == AppDistributionChannel.MicrosoftStore
+            ? ChannelCoexistenceService.GetSiblingDataRoot(
+                isCurrentMicrosoftStore: true,
+                dataPaths.LegacyLocalAppDataRoot.EndsWith("DeskBox", StringComparison.OrdinalIgnoreCase)
+                    ? (Path.GetDirectoryName(dataPaths.LegacyLocalAppDataRoot) ?? localAppData)
+                    : localAppData,
+                userProfile)
+            : dataPaths.RootPath;
         string primarySettingsPath = currentChannel == AppDistributionChannel.MicrosoftStore
             ? Path.Combine(dataPaths.RootPath, "data", "settings.json")
             : Path.Combine(storeDurableRoot, "data", "settings.json");
         string fallbackSettingsPath = currentChannel == AppDistributionChannel.MicrosoftStore
-            ? Path.Combine(dataPaths.LegacyLocalAppDataRoot, "data", "settings.json")
+            ? Path.Combine(directEffectiveRoot, "data", "settings.json")
             : Path.Combine(dataPaths.RootPath, "data", "settings.json");
 
         string? lazyEffectiveCulture = string.IsNullOrWhiteSpace(cultureName) ? null : cultureName;
@@ -87,7 +100,7 @@ internal static class ChannelMigrationService
 
         return currentChannel == AppDistributionChannel.MicrosoftStore
             ? RunStoreStartupMigration(
-                dataPaths.LegacyLocalAppDataRoot,
+                directEffectiveRoot,
                 dataPaths.RootPath,
                 dataPaths.LegacyRecoveryRoot,
                 dataPaths.RecoveryDirectory,
@@ -98,7 +111,9 @@ internal static class ChannelMigrationService
                 resolveFinalPath,
                 log,
                 notice,
-                maxSupportedSchemaVersion)
+                maxSupportedSchemaVersion,
+                dataPaths.LegacyStoreAppDataRoot,
+                dataPaths.LegacyStoreRecoveryRoot)
             : RunDirectStartupImportFromStore(
                 dataPaths.RootPath,
                 storeDurableRoot,
@@ -123,8 +138,24 @@ internal static class ChannelMigrationService
         Func<string, string?> resolveFinalPath,
         Action<string>? log = null,
         Action<string, string>? infoNotice = null,
-        int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion)
+        int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion,
+        string? legacyStoreAppDataRoot = null,
+        string? legacyStoreRecoveryRoot = null)
     {
+        bool migratedFromLegacyStoreSubfolder = false;
+        if (!string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
+        {
+            migratedFromLegacyStoreSubfolder = StoreUserAssetMigrationFileOps.TryMigrateLegacyStoreSubfolderRoot(
+                legacyStoreAppDataRoot,
+                legacyStoreRecoveryRoot,
+                storeDurableRoot,
+                storeRecoveryRoot);
+            if (migratedFromLegacyStoreSubfolder)
+            {
+                log?.Invoke("[ChannelMigration] Migrated v1.6.0 Store DeskBox\\.appdata profile into standalone .deskbox root.");
+            }
+        }
+
         string legacyDataDir = Path.Combine(directOrLegacyRoot, "data");
         string storeDataDir = Path.Combine(storeDurableRoot, "data");
         string legacySettingsPath = Path.Combine(legacyDataDir, "settings.json");
@@ -196,6 +227,10 @@ internal static class ChannelMigrationService
         // Durable Store profile already exists: check if an unvirtualized Direct
         // profile was modified more recently than both the Store profile and our
         // last import/dismiss watermark.
+        ChannelMigrationOutcome defaultOutcome = migratedFromLegacyStoreSubfolder
+            ? new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreAppData)
+            : ChannelMigrationOutcome.None;
+
         if (!legacySettingsExists || sourceIsLegacyLocalCache)
         {
             if (sourceIsLegacyLocalCache)
@@ -205,14 +240,14 @@ internal static class ChannelMigrationService
                     storeSettingsPath);
             }
 
-            return ChannelMigrationOutcome.None;
+            return defaultOutcome;
         }
 
         DateTime? latestDirectUtc = TryGetProfileLastWriteUtc(legacyDataDir);
         DateTime? latestStoreUtc = TryGetProfileLastWriteUtc(storeDataDir);
         if (latestDirectUtc is null || latestStoreUtc is null)
         {
-            return ChannelMigrationOutcome.None;
+            return defaultOutcome;
         }
 
         DateTime? watermarkUtc = ReadDirectWatermarkUtc(storeDurableRoot);
@@ -222,7 +257,7 @@ internal static class ChannelMigrationService
 
         if (latestDirectUtc.Value <= baselineUtc + NewerSourceSkewTolerance)
         {
-            return ChannelMigrationOutcome.None;
+            return defaultOutcome;
         }
 
         if (TryReadSettingsSchemaVersion(legacySettingsPath) is int newerDirectSchema &&

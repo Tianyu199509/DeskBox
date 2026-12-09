@@ -277,7 +277,7 @@ public sealed partial class CustomWidgetNativeRenderer
             QueryIcon = new SymbolIcon(Symbol.Find),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             CornerRadius = CornerSmall,
-            FontSize = spec.FontSize is > 0 ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value) : BodyFontSize
+            FontSize = TryResolveExplicitFontSize(spec, ctx, out double explicitSuggestFs) ? explicitSuggestFs : BodyFontSize
         };
 
         List<string> ResolveCandidates(CustomWidgetEvaluationContext evalCtx)
@@ -799,7 +799,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 Content = CustomWidgetExpressionEvaluator.Interpolate(opt.Label, ctx),
                 Tag = opt.Value,
                 MinWidth = 0,
-                FontSize = spec.FontSize is > 0 ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value) : BodyFontSize
+                FontSize = TryResolveExplicitFontSize(spec, ctx, out double explicitRadioFs) ? explicitRadioFs : BodyFontSize
             };
             if (string.Equals(opt.Value, currentVal, StringComparison.Ordinal))
             {
@@ -1254,12 +1254,21 @@ public sealed partial class CustomWidgetNativeRenderer
             }
 
             targetActualIndex = bestIdx;
+            bool insertBelow = targetActualIndex > actualIndex;
             foreach (DraggableListItemSlot slot in slotRecords)
             {
-                slot.DropIndicator.Visibility =
-                    slot.ActualRecordIndex == targetActualIndex && targetActualIndex != actualIndex
-                        ? Visibility.Visible
-                        : Visibility.Collapsed;
+                bool showHere = slot.ActualRecordIndex == targetActualIndex && targetActualIndex != actualIndex;
+                if (showHere)
+                {
+                    slot.DropIndicator.VerticalAlignment = insertBelow
+                        ? VerticalAlignment.Bottom
+                        : VerticalAlignment.Top;
+                    slot.DropIndicator.Margin = insertBelow
+                        ? new Thickness(4, 0, 4, -2)
+                        : new Thickness(4, -2, 4, 0);
+                }
+
+                slot.DropIndicator.Visibility = showHere ? Visibility.Visible : Visibility.Collapsed;
             }
             e.Handled = true;
         };

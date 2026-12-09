@@ -610,4 +610,18 @@ public sealed class EverythingIntegrationTests
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint MockSendMessage(nint hWnd, uint msg, nuint wParam, nint lParam);
+
+    [Theory]
+    [InlineData("EVERYTHING_TASKBAR_NOTIFICATION", true)]
+    [InlineData("EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)", true)]
+    [InlineData("EVERYTHING_TASKBAR_NOTIFICATION_work", true)]
+    [InlineData("EVERYTHING_TASKBAR_NOTIFICATIONX", false)]
+    [InlineData("Notepad", false)]
+    [InlineData(null, false)]
+    public void IsEverythingIpcWindowClass_RecognizesDefaultAndNamedInstances(
+        string? windowClass,
+        bool expected)
+    {
+        Assert.Equal(expected, EverythingNativeMethods.IsEverythingIpcWindowClass(windowClass));
+    }
 }

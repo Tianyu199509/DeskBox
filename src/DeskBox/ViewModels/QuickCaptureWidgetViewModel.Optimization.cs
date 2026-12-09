@@ -272,6 +272,11 @@ public sealed partial class QuickCaptureWidgetViewModel
         return new DroppedFilePath(tempPath, fileName, ForceManagedCopy: true);
     }
 
+    public bool CanReorderVisibleItems =>
+        (SelectedView is QuickCaptureViewMode.Records or QuickCaptureViewMode.Pinned) &&
+        !HasSearchText &&
+        !ShowArchived;
+
     internal static bool ItemMatchesTagFilter(QuickCaptureItem item, string? tagFilter)
     {
         if (string.IsNullOrWhiteSpace(tagFilter))

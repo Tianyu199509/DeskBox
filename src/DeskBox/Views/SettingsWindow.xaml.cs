@@ -262,6 +262,9 @@ public sealed partial class SettingsWindow : Window
         {
             item.DataContext = _performanceSettingsViewModel;
         }
+        // The expander's capsule keep-warm row only shows while capsule mode
+        // is active (later changes arrive via CapsuleSettingsViewModel_PropertyChanged).
+        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
         Bindings.Initialize();
         SettingsRoot.AddHandler(
             UIElement.PointerPressedEvent,
@@ -281,6 +284,7 @@ public sealed partial class SettingsWindow : Window
 
         _windowSubclassProc = CallbackDepth.WrapSubclassProc(WindowSubclassProc);
         _hWnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => SettingsRoot);
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         AppBranding.ApplyWindowIcon(_appWindow);
@@ -339,6 +343,8 @@ public sealed partial class SettingsWindow : Window
         // this window only needs the cheap clamp.
         App.Current.DisplayTopologyChanged += SettingsWindow_DisplayTopologyChanged;
         WindowsCompatibilityService.HighContrastChanged += SettingsWindow_HighContrastChanged;
+        MaterialCapabilityAdvisor.SystemEffectsChanged += OnSystemMaterialEffectsChanged;
+        MaterialCapabilityAdvisor.StartWatchingSystemEffects();
         Closed += SettingsWindow_Closed;
         constructionStopwatch.Stop();
         LogConstructionCheckpoint("complete");
@@ -685,6 +691,7 @@ public sealed partial class SettingsWindow : Window
         SettingsRoot.KeyDown -= SettingsRoot_KeyDown;
         SettingsRoot.ActualThemeChanged -= SettingsRoot_ActualThemeChanged;
         WindowsCompatibilityService.HighContrastChanged -= SettingsWindow_HighContrastChanged;
+        MaterialCapabilityAdvisor.SystemEffectsChanged -= OnSystemMaterialEffectsChanged;
         SettingsRoot.RemoveHandler(UIElement.PointerPressedEvent, _settingsRootPointerPressedHandler);
         SettingsRoot.RemoveHandler(UIElement.PointerReleasedEvent, _settingsRootPointerReleasedHandler);
         if (_cloudBackupCollectionChanged is not null)
@@ -703,7 +710,6 @@ public sealed partial class SettingsWindow : Window
         if (CapsuleModeSection is not null)
         {
             CapsuleModeSection.ViewModel = null;
-            CapsuleModeSection.Performance = null;
             CapsuleModeSection.DataContext = null;
         }
         if (AppearanceDetailSection is not null)
@@ -956,7 +962,6 @@ public sealed partial class SettingsWindow : Window
             AboutMeButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
             AboutWebsiteButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
             AboutPrivacyPolicyButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            StoreSupportButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
             UpdateActionsPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
             UpdateActionsPanel.Orientation = isNarrow ? Orientation.Vertical : Orientation.Horizontal;
             UpdateCheckActionsPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;

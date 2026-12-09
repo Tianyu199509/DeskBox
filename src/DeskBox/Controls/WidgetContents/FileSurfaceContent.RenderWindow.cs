@@ -21,8 +21,6 @@ public sealed partial class FileSurfaceContent
     {
         ItemsGrid.Loaded += ItemsView_LoadedForRenderWindow;
         ItemsList.Loaded += ItemsView_LoadedForRenderWindow;
-        ItemsGrid.LayoutUpdated += ItemsView_LayoutUpdatedForRenderWindow;
-        ItemsList.LayoutUpdated += ItemsView_LayoutUpdatedForRenderWindow;
         ItemsGrid.SizeChanged += ItemsView_SizeChangedForRenderWindow;
         ItemsList.SizeChanged += ItemsView_SizeChangedForRenderWindow;
         ViewModel.PropertyChanged += ViewModel_PropertyChangedForRenderWindow;
@@ -31,6 +29,35 @@ public sealed partial class FileSurfaceContent
         // view re-checks viewport coverage — crossing the activation
         // threshold must not strand unrendered items with no scrollbar.
         ViewModel.RenderWindowSourceChanged += ViewModel_RenderWindowSourceChanged;
+        SyncRenderWindowLayoutTracking();
+    }
+
+    private void SyncRenderWindowLayoutTracking()
+    {
+        ItemsGrid.LayoutUpdated -= ItemsView_LayoutUpdatedForRenderWindow;
+        ItemsList.LayoutUpdated -= ItemsView_LayoutUpdatedForRenderWindow;
+        if (_isDisposed || !ViewModel.CanGrowRenderWindow)
+        {
+            return;
+        }
+
+        ListViewBase activeView = GetMainItemsView();
+        ScrollViewer? scrollViewer = GetRenderWindowScrollViewer(activeView);
+        if (scrollViewer is not null &&
+            scrollViewer.ViewportHeight > 0 &&
+            scrollViewer.ExtentHeight > scrollViewer.ViewportHeight)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(activeView, ItemsGrid))
+        {
+            ItemsGrid.LayoutUpdated += ItemsView_LayoutUpdatedForRenderWindow;
+        }
+        else
+        {
+            ItemsList.LayoutUpdated += ItemsView_LayoutUpdatedForRenderWindow;
+        }
     }
 
     /// <summary>
@@ -123,6 +150,7 @@ public sealed partial class FileSurfaceContent
             : itemsView.ActualHeight;
         if (viewportWidth <= 0 || viewportHeight <= 0)
         {
+            SyncRenderWindowLayoutTracking();
             return;
         }
 
@@ -150,6 +178,8 @@ public sealed partial class FileSurfaceContent
                     rowHeight,
                     bufferRows: 2));
         }
+
+        SyncRenderWindowLayoutTracking();
     }
 
     private double EstimateListRowHeight(ListViewBase itemsView)
@@ -194,6 +224,7 @@ public sealed partial class FileSurfaceContent
             scrollViewer.ViewChanged += ItemsView_ViewChangedForRenderWindow;
             EnsureRenderWindowCoversViewport(itemsView);
             TryGrowRenderWindowToFillViewport(scrollViewer);
+            SyncRenderWindowLayoutTracking();
             return;
         }
 
@@ -246,6 +277,7 @@ public sealed partial class FileSurfaceContent
             scrollViewer.ExtentHeight)
         {
             ViewModel.GrowRenderWindow();
+            SyncRenderWindowLayoutTracking();
         }
     }
 
@@ -263,6 +295,12 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        if (!ViewModel.CanGrowRenderWindow)
+        {
+            SyncRenderWindowLayoutTracking();
+            return;
+        }
+
         ListViewBase itemsView = sender as ListViewBase ?? GetMainItemsView();
         if (itemsView.ItemsSource is null)
         {
@@ -277,14 +315,11 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        int countBefore = ViewModel.RenderedItems.Count;
         double extentBefore = scrollViewer.ExtentHeight;
         TryGrowRenderWindowToFillViewport(scrollViewer);
-        if (ViewModel.RenderedItems.Count != countBefore)
-        {
-            _lastLayoutGrowRenderedCount = ViewModel.RenderedItems.Count;
-            _lastLayoutGrowExtentHeight = extentBefore;
-        }
+        _lastLayoutGrowRenderedCount = ViewModel.RenderedItems.Count;
+        _lastLayoutGrowExtentHeight = extentBefore;
+        SyncRenderWindowLayoutTracking();
     }
 
     private void TryGrowRenderWindowToFillViewport(ScrollViewer? scrollViewer)

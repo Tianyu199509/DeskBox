@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DeskBox.Models;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -24,6 +25,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
     private readonly string _githubLatestReleaseApiUrl;
     private readonly string _updateRootPath;
     private readonly string _blockedVersionsPath;
+    private readonly Func<string, AuthenticodeVerificationResult> _installerSignatureVerifier;
     private readonly object _blockedVersionsGate = new();
     private HashSet<string>? _cachedBlockedVersions;
 
@@ -31,6 +33,26 @@ public sealed partial class AppUpdateService : IAppUpdateService
     // surfaces like the release-notes window), so they share one client
     // instead of allocating per call.
     private static readonly HttpClient s_contentHttpClient = CreateContentHttpClient();
+    private static readonly Lazy<HttpClient> s_defaultHttpClient = new(CreateDefaultHttpClient);
+
+    private static HttpClient CreateDefaultHttpClient() => CreateUpdateHttpClient(isMirror: false);
+
+    private static HttpClient CreateUpdateHttpClient(bool isMirror)
+    {
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+            AllowAutoRedirect = !isMirror,
+            UseCookies = !isMirror,
+            AutomaticDecompression = isMirror ? System.Net.DecompressionMethods.None : System.Net.DecompressionMethods.All
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeskBox", GetCurrentAppVersion()));
+        return client;
+    }
 
     private static HttpClient CreateContentHttpClient()
     {
@@ -52,19 +74,21 @@ public sealed partial class AppUpdateService : IAppUpdateService
         string? manifestUrl = null,
         string? updateRootPath = null,
         string? githubLatestReleaseApiUrl = null)
+        : this(httpClient, manifestUrl, updateRootPath, githubLatestReleaseApiUrl, null)
+    {
+    }
+
+    internal AppUpdateService(
+        HttpClient? httpClient,
+        string? manifestUrl,
+        string? updateRootPath,
+        string? githubLatestReleaseApiUrl,
+        Func<string, AuthenticodeVerificationResult>? installerSignatureVerifier,
+        Func<bool>? isChinaRegion = null)
     {
         if (httpClient is null)
         {
-            _httpClient = new HttpClient(new SocketsHttpHandler
-            {
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            })
-            {
-                Timeout = TimeSpan.FromSeconds(20)
-            };
-            _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeskBox", GetCurrentAppVersion()));
+            _httpClient = s_defaultHttpClient.Value;
         }
         else
         {
@@ -81,6 +105,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
             }
         }
 
+        _mirrorHttpClient = httpClient;
+        _isChinaRegion = isChinaRegion ?? UpdateDownloadRoutes.IsChinaRegion;
         _manifestUrl = string.IsNullOrWhiteSpace(manifestUrl)
             ? DefaultManifestUrl
             : manifestUrl;
@@ -91,6 +117,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
             ? DeskBoxDataPathService.Current.UpdatesDirectory
             : updateRootPath;
         _blockedVersionsPath = Path.Combine(_updateRootPath, BlockedVersionsFileName);
+        _installerSignatureVerifier = installerSignatureVerifier ?? AuthenticodeTrustVerifier.VerifyFile;
     }
 
     public AppUpdateCheckResult? LastCheckResult { get; private set; }
@@ -105,7 +132,21 @@ public sealed partial class AppUpdateService : IAppUpdateService
     private int _downloadInProgress;
     private volatile bool _installerHelperArmed;
 
-    public string? LastDownloadedInstallerPath => _lastDownloadedInstallerPath;
+    public string? LastDownloadedInstallerPath
+    {
+        get
+        {
+            string? path = _lastDownloadedInstallerPath;
+            if (!string.IsNullOrWhiteSpace(path) && !File.Exists(path))
+            {
+                _lastDownloadedInstallerPath = null;
+                _lastDownloadedSha256 = null;
+                return null;
+            }
+
+            return path;
+        }
+    }
     public bool IsDownloadInProgress => Volatile.Read(ref _downloadInProgress) != 0;
 
     public void ClearLastDownloadedInstaller()
@@ -433,19 +474,18 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 DownloadProgressChanged?.Invoke(p);
             });
             result = await DownloadUpdateCoreAsync(manifest, reportingProgress, cancellationToken);
+            if (result.Success && !string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                _lastDownloadedInstallerPath = result.FilePath;
+                _lastDownloadedVersion = manifest.Version;
+                _lastDownloadedSha256 = string.IsNullOrWhiteSpace(manifest.Sha256)
+                    ? null
+                    : NormalizeSha256(manifest.Sha256);
+            }
         }
         finally
         {
             Volatile.Write(ref _downloadInProgress, 0);
-        }
-
-        if (result.Success && !string.IsNullOrWhiteSpace(result.FilePath))
-        {
-            _lastDownloadedInstallerPath = result.FilePath;
-            _lastDownloadedVersion = manifest.Version;
-            _lastDownloadedSha256 = string.IsNullOrWhiteSpace(manifest.Sha256)
-                ? null
-                : NormalizeSha256(manifest.Sha256);
         }
 
         DownloadCompleted?.Invoke(result);
@@ -493,7 +533,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         try
         {
             Directory.CreateDirectory(targetDirectory);
-            if (await TryReuseVerifiedInstallerAsync(targetPath, expectedSha256, progress, cancellationToken))
+            if (await TryReuseVerifiedInstallerAsync(targetPath, expectedSha256, progress, cancellationToken).ConfigureAwait(false))
             {
                 return AppUpdateDownloadResult.Completed(targetPath);
             }
@@ -503,66 +543,32 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 File.Delete(tempPath);
             }
 
-            using var response = await _httpClient.GetAsync(
-                downloadUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
-            response.EnsureSuccessStatusCode();
-
-            long? totalBytes = response.Content.Headers.ContentLength;
-            if (totalBytes is null && manifest.Size > 0)
-            {
-                totalBytes = manifest.Size;
-            }
-
-            long bytesReceived = 0;
-            string actualSha256;
-            await using (var remoteStream = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var fileStream = new FileStream(
-                tempPath,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 1024 * 128,
-                useAsync: true))
-            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            {
-                byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(1024 * 64);
-                try
-                {
-                    while (true)
-                    {
-                        using var chunkTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                        chunkTimeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-                        int bytesRead = await remoteStream.ReadAsync(buffer.AsMemory(), chunkTimeoutCts.Token);
-                        if (bytesRead <= 0)
-                        {
-                            break;
-                        }
-
-                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
-                        hash.AppendData(buffer, 0, bytesRead);
-                        bytesReceived += bytesRead;
-                        progress?.Report(new AppUpdateDownloadProgress(bytesReceived, totalBytes));
-                    }
-                }
-                finally
-                {
-                    System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
-                }
-
-                await fileStream.FlushAsync(cancellationToken);
-                actualSha256 = Convert.ToHexString(hash.GetHashAndReset());
-            }
-
-            if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            var transfer = await DownloadInstallerBytesAsync(manifest, downloadUri, tempPath, expectedSha256,
+                progress, cancellationToken).ConfigureAwait(false);
+            if (!transfer.Success)
             {
                 TryDelete(tempPath);
-                return AppUpdateDownloadResult.Failed(AppUpdateDownloadFailureKind.HashMismatch);
+                return transfer;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            AuthenticodeVerificationResult sigResult = _installerSignatureVerifier(tempPath);
+            if (!sigResult.IsTrustedOfficialRelease)
+            {
+                App.Log(
+                    $"[Update] Downloaded installer failed Authenticode publisher verification: " +
+                    $"status=0x{sigResult.WinTrustStatus:X8} hasValidSig={sigResult.HasAnyValidAuthenticodeSignature} " +
+                    $"cn='{sigResult.SignerCommonName ?? "none"}' root='{sigResult.RootThumbprint ?? "none"}' " +
+                    $"reason={sigResult.FailureReason}");
+                TryDelete(tempPath);
+                return AppUpdateDownloadResult.Failed(
+                    AppUpdateDownloadFailureKind.SignatureInvalid,
+                    sigResult.FailureReason);
             }
 
             File.Move(tempPath, targetPath, overwrite: true);
-            progress?.Report(new AppUpdateDownloadProgress(bytesReceived, totalBytes ?? bytesReceived));
+            long verifiedSize = new FileInfo(targetPath).Length;
+            progress?.Report(new AppUpdateDownloadProgress(verifiedSize, verifiedSize));
             return AppUpdateDownloadResult.Completed(targetPath);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -582,7 +588,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         }
     }
 
-    private static async Task<bool> TryReuseVerifiedInstallerAsync(
+    private async Task<bool> TryReuseVerifiedInstallerAsync(
         string targetPath,
         string expectedSha256,
         IProgress<AppUpdateDownloadProgress>? progress,
@@ -595,21 +601,39 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
         try
         {
-            await using var existingStream = new FileStream(
+            long length;
+            string actualSha256;
+            await using (var existingStream = new FileStream(
                 targetPath,
                 FileMode.Open,
                 FileAccess.Read,
                 FileShare.Read,
                 bufferSize: 1024 * 128,
-                useAsync: true);
-            long length = existingStream.Length;
-            byte[] hashBytes = await SHA256.HashDataAsync(existingStream, cancellationToken);
-            string actualSha256 = Convert.ToHexString(hashBytes);
-            if (string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                useAsync: true))
             {
-                progress?.Report(new AppUpdateDownloadProgress(length, length));
-                return true;
+                length = existingStream.Length;
+                byte[] hashBytes = await SHA256.HashDataAsync(existingStream, cancellationToken).ConfigureAwait(false);
+                actualSha256 = Convert.ToHexString(hashBytes);
             }
+
+            if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                TryDelete(targetPath);
+                return false;
+            }
+
+            AuthenticodeVerificationResult sigResult = _installerSignatureVerifier(targetPath);
+            if (!sigResult.IsTrustedOfficialRelease)
+            {
+                App.Log(
+                    $"[Update] Cached installer failed Authenticode verification; discarding cached installer: " +
+                    $"status=0x{sigResult.WinTrustStatus:X8} reason={sigResult.FailureReason}");
+                TryDelete(targetPath);
+                return false;
+            }
+
+            progress?.Report(new AppUpdateDownloadProgress(length, length));
+            return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -654,6 +678,31 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 "The installer path is not inside DeskBox's managed update directory.");
         }
 
+        string? expectedSha256 =
+            !string.IsNullOrWhiteSpace(_lastDownloadedSha256) &&
+            !string.IsNullOrWhiteSpace(_lastDownloadedInstallerPath) &&
+            string.Equals(resolvedInstaller, Path.GetFullPath(_lastDownloadedInstallerPath), StringComparison.OrdinalIgnoreCase)
+                ? _lastDownloadedSha256
+                : null;
+        if (string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            App.Log($"[Update] StartInstallerHelper refused: missing verified SHA-256 metadata for '{resolvedInstaller}'.");
+            return AppUpdateInstallResult.Failed(
+                "The downloaded installer is missing verified SHA-256 metadata. Please download the update again.");
+        }
+
+        AuthenticodeVerificationResult sigResult = _installerSignatureVerifier(resolvedInstaller);
+        if (!sigResult.IsTrustedOfficialRelease)
+        {
+            App.Log(
+                $"[Update] StartInstallerHelper refused: installer failed Authenticode publisher verification " +
+                $"(status=0x{sigResult.WinTrustStatus:X8}, reason={sigResult.FailureReason}).");
+            TryDelete(resolvedInstaller);
+            ClearLastDownloadedInstaller();
+            return AppUpdateInstallResult.Failed(
+                "The downloaded installer failed publisher signature verification. Please download the update again.");
+        }
+
         string? appPath = AppExecutablePath.ResolveMainExecutablePath();
         if (string.IsNullOrWhiteSpace(appPath) || !File.Exists(appPath))
         {
@@ -687,13 +736,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
             startInfo.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
             startInfo.ArgumentList.Add("--installer");
             startInfo.ArgumentList.Add(resolvedInstaller);
-            if (!string.IsNullOrWhiteSpace(_lastDownloadedSha256) &&
-                !string.IsNullOrWhiteSpace(_lastDownloadedInstallerPath) &&
-                string.Equals(resolvedInstaller, Path.GetFullPath(_lastDownloadedInstallerPath), StringComparison.OrdinalIgnoreCase))
-            {
-                startInfo.ArgumentList.Add("--sha256");
-                startInfo.ArgumentList.Add(_lastDownloadedSha256);
-            }
+            startInfo.ArgumentList.Add("--sha256");
+            startInfo.ArgumentList.Add(expectedSha256);
             startInfo.ArgumentList.Add("--app");
             startInfo.ArgumentList.Add(appPath);
             startInfo.ArgumentList.Add("--install-dir");
@@ -788,6 +832,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
             LocalizationService.LanguageBengali => "bengali",
             LocalizationService.LanguageRussian => "russian",
             LocalizationService.LanguageKorean => "korean",
+            LocalizationService.LanguageTurkish => "turkish",
             _ => null,
         };
     }
@@ -1115,11 +1160,13 @@ public sealed partial class AppUpdateService : IAppUpdateService
     /// reachable or when the published manifest already moved on to a newer
     /// version than the one that needs showing.
     /// </summary>
-    public static AppUpdateManifest CreateReleaseNotesOnlyManifest(string version)
+    public static AppUpdateManifest CreateReleaseNotesOnlyManifest(string version) =>
+        CreateReleaseNotesOnlyManifest(version, AppDistributionService.Current);
+
+    internal static AppUpdateManifest CreateReleaseNotesOnlyManifest(string version, AppDistributionService distribution)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
-        bool isStore = AppDistributionService.Current.IsMicrosoftStore ||
-                       AppDistributionService.Current.IsPackaged;
+        bool isStore = distribution.IsMicrosoftStore || distribution.IsStorePackageIdentity;
         return new AppUpdateManifest
         {
             Channel = isStore ? "store" : "direct",
@@ -1208,7 +1255,10 @@ public sealed partial class AppUpdateService : IAppUpdateService
             return null;
         }
 
-        var installerAsset = release.Assets.FirstOrDefault(IsInstallerAsset);
+        // A release object from a proxy or mirror may carry "assets": null;
+        // treat it like a release without assets instead of throwing.
+        GitHubReleaseAsset[] assets = release.Assets ?? [];
+        var installerAsset = assets.FirstOrDefault(IsInstallerAsset);
         if (installerAsset is null || string.IsNullOrWhiteSpace(installerAsset.BrowserDownloadUrl))
         {
             return null;
@@ -1217,7 +1267,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         string sha256 = ExtractSha256FromDigest(installerAsset.Digest);
         if (string.IsNullOrWhiteSpace(sha256))
         {
-            var shaAsset = release.Assets.FirstOrDefault(asset =>
+            var shaAsset = assets.FirstOrDefault(asset =>
                 string.Equals(asset.Name, installerAsset.Name + ".sha256", StringComparison.OrdinalIgnoreCase));
             sha256 = await DownloadSha256FromAssetAsync(shaAsset, cancellationToken);
         }
@@ -1251,12 +1301,15 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
     private async Task<string> DownloadSha256FromAssetAsync(GitHubReleaseAsset? shaAsset, CancellationToken cancellationToken)
     {
-        if (shaAsset is null || string.IsNullOrWhiteSpace(shaAsset.BrowserDownloadUrl))
+        if (shaAsset is null ||
+            string.IsNullOrWhiteSpace(shaAsset.BrowserDownloadUrl) ||
+            !Uri.TryCreate(shaAsset.BrowserDownloadUrl, UriKind.Absolute, out Uri? shaUri) ||
+            !IsTrustedInstallerDownloadUri(shaUri))
         {
             return string.Empty;
         }
 
-        using var response = await _httpClient.GetAsync(shaAsset.BrowserDownloadUrl, cancellationToken);
+        using var response = await _httpClient.GetAsync(shaUri, cancellationToken);
         response.EnsureSuccessStatusCode();
         string content = await response.Content.ReadAsStringAsync(cancellationToken);
         return ExtractSha256FromText(content);
@@ -1450,6 +1503,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
     internal static bool IsInstallerAssetName(string assetName, string architectureSuffix)
     {
         return !string.IsNullOrWhiteSpace(architectureSuffix) &&
+            !string.IsNullOrWhiteSpace(assetName) &&
             assetName.StartsWith("DeskBox_Setup_", StringComparison.OrdinalIgnoreCase) &&
             assetName.EndsWith($"_{architectureSuffix}.exe", StringComparison.OrdinalIgnoreCase);
     }

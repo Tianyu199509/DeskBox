@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using DeskBox.Helpers;
 using DeskBox.Platform;
+using DeskBox.Services.Display;
 using Microsoft.UI.Dispatching;
 using static DeskBox.Platform.MonitorAndBackdropInterop;
 
@@ -18,7 +19,7 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
     private const uint EventSystemMinimizeStart = 0x0016;
     private const uint EventSystemMinimizeEnd = 0x0017;
     private const uint EventObjectDestroy = 0x8001;
-    private const uint EventObjectHide = 0x8003;
+    private const uint EventObjectReorder = 0x8004;
     private const uint EventObjectLocationChange = 0x800B;
     private const uint EventObjectCloaked = 0x8017;
     private const uint EventObjectUncloaked = 0x8018;
@@ -43,8 +44,11 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
     public static readonly TimeSpan DefaultDebounceInterval = TimeSpan.FromMilliseconds(150);
     public const double WorkAreaCoverageThreshold = 0.98;
 
+    private const int HookStopTimeoutMs = 350;
+
     private static MonitorOcclusionTracker? s_activeInstance;
 
+    private readonly object _hookSync = new();
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly Func<IntPtr, bool> _isDeskBoxWindow;
     private readonly TimeSpan _debounceInterval;
@@ -52,17 +56,23 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
     private readonly List<WindowOcclusionCandidate> _candidatesScratch = new(32);
     private readonly EnumContext _enumContext;
     private DispatcherQueueTimer? _debounceTimer;
-    private IntPtr _foregroundHook;
-    private IntPtr _minimizeHook;
-    private IntPtr _objectVisibilityHook;
-    private IntPtr _locationHook;
-    private IntPtr _cloakHook;
+    private DispatcherQueueTimer? _safetyNetTimer;
+    private int _safetyNetUnchangedChecks;
+    private bool _confirmationPending;
+    private Thread? _hookThread;
+    private uint _hookThreadId;
+    private long _hookGeneration;
     private HashSet<IntPtr> _occludedMonitors = [];
     private int _debouncePending;
+    private int _foregroundSyncPending;
+    private int _desktopLayerSignalPending;
     private bool _started;
+    private volatile bool _paused;
     private volatile bool _disposed;
 
     public event Action<IReadOnlySet<IntPtr>>? OccludedMonitorsChanged;
+    public event Action? ForegroundWindowChanged;
+    internal event Action? DesktopLayerEventsSettled;
 
     public MonitorOcclusionTracker(
         DispatcherQueue dispatcherQueue,
@@ -76,6 +86,19 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
     }
 
     public IReadOnlySet<IntPtr> OccludedMonitors => _occludedMonitors;
+
+    public bool IsPaused => _paused;
+
+    public bool IsHookThreadRunning
+    {
+        get
+        {
+            lock (_hookSync)
+            {
+                return _hookThread?.IsAlive == true;
+            }
+        }
+    }
 
     public bool IsMonitorOccluded(IntPtr hMonitor) =>
         hMonitor != IntPtr.Zero && _occludedMonitors.Contains(hMonitor);
@@ -104,53 +127,237 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
         _debounceTimer.Interval = _debounceInterval;
         _debounceTimer.Tick += OnDebounceTimerTick;
 
-        uint flags = WinEventOutOfContext | WinEventSkipOwnProcess;
-        delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int, int, uint, uint, void> callback = &OnWinEventCallback;
+        _safetyNetTimer = _dispatcherQueue.CreateTimer();
+        _safetyNetTimer.IsRepeating = false;
+        _safetyNetTimer.Tick += OnSafetyNetTimerTick;
 
-        // Observe own-process foreground transitions too so raising or clicking a DeskBox
-        // widget while a foreign window was maximized immediately clears monitor occlusion.
-        _foregroundHook = SetWinEventHook(
-            EventSystemForeground,
-            EventSystemForeground,
-            IntPtr.Zero,
-            callback,
-            0,
-            0,
-            WinEventOutOfContext);
-        _minimizeHook = SetWinEventHook(
-            EventSystemMinimizeStart,
-            EventSystemMinimizeEnd,
-            IntPtr.Zero,
-            callback,
-            0,
-            0,
-            flags);
-        _objectVisibilityHook = SetWinEventHook(
-            EventObjectDestroy,
-            EventObjectHide,
-            IntPtr.Zero,
-            callback,
-            0,
-            0,
-            flags);
-        _locationHook = SetWinEventHook(
-            EventObjectLocationChange,
-            EventObjectLocationChange,
-            IntPtr.Zero,
-            callback,
-            0,
-            0,
-            flags);
-        _cloakHook = SetWinEventHook(
-            EventObjectCloaked,
-            EventObjectUncloaked,
-            IntPtr.Zero,
-            callback,
-            0,
-            0,
-            flags);
+        if (!_paused)
+        {
+            EnsureHookThreadStarted();
+            RefreshNow();
+        }
+    }
 
-        RefreshNow();
+    public void SetPaused(bool paused)
+    {
+        if (_disposed || _paused == paused)
+        {
+            return;
+        }
+
+        _paused = paused;
+        if (paused)
+        {
+            Interlocked.Exchange(ref _debouncePending, 0);
+            Interlocked.Exchange(ref _foregroundSyncPending, 0);
+            Interlocked.Exchange(ref _desktopLayerSignalPending, 0);
+            StopHookThread();
+            if (_dispatcherQueue.HasThreadAccess)
+            {
+                _debounceTimer?.Stop();
+                StopSafetyNetOnUiThread();
+                if (_occludedMonitors.Count > 0)
+                {
+                    _occludedMonitors = [];
+                    OccludedMonitorsChanged?.Invoke(_occludedMonitors);
+                }
+            }
+            else
+            {
+                _dispatcherQueue.TryEnqueue(() =>
+                {
+                    _debounceTimer?.Stop();
+                    if (_paused)
+                    {
+                        StopSafetyNetOnUiThread();
+                    }
+
+                    if (_paused && _occludedMonitors.Count > 0)
+                    {
+                        _occludedMonitors = [];
+                        OccludedMonitorsChanged?.Invoke(_occludedMonitors);
+                    }
+                });
+            }
+
+            return;
+        }
+
+        if (_started)
+        {
+            EnsureHookThreadStarted();
+            RefreshNow();
+        }
+    }
+
+    private void EnsureHookThreadStarted()
+    {
+        lock (_hookSync)
+        {
+            if (_disposed || _paused || _hookThread is { IsAlive: true })
+            {
+                return;
+            }
+
+            long generation = ++_hookGeneration;
+            var thread = new Thread(() => HookThreadMain(generation))
+            {
+                IsBackground = true,
+                Name = "DeskBox.MonitorOcclusionHook",
+                Priority = ThreadPriority.Normal
+            };
+            _hookThread = thread;
+            thread.Start();
+        }
+    }
+
+    private void StopHookThread()
+    {
+        Thread? thread;
+        uint threadId;
+        lock (_hookSync)
+        {
+            _hookGeneration++;
+            thread = _hookThread;
+            threadId = _hookThreadId;
+        }
+
+        if (thread is null)
+        {
+            return;
+        }
+
+        if (threadId != 0)
+        {
+            _ = Win32Helper.PostThreadMessage(
+                threadId,
+                Win32Helper.WM_QUIT,
+                UIntPtr.Zero,
+                IntPtr.Zero);
+        }
+
+        if (thread != Thread.CurrentThread)
+        {
+            _ = thread.Join(HookStopTimeoutMs);
+        }
+
+        lock (_hookSync)
+        {
+            if (ReferenceEquals(_hookThread, thread) && !thread.IsAlive)
+            {
+                _hookThread = null;
+                _hookThreadId = 0;
+            }
+        }
+    }
+
+    private void HookThreadMain(long generation)
+    {
+        IntPtr foregroundHook = IntPtr.Zero;
+        IntPtr minimizeHook = IntPtr.Zero;
+        IntPtr objectVisibilityHook = IntPtr.Zero;
+        IntPtr locationHook = IntPtr.Zero;
+        IntPtr cloakHook = IntPtr.Zero;
+
+        try
+        {
+            uint threadId = Win32Helper.GetCurrentThreadId();
+            _ = Win32Helper.PeekMessage(
+                out _,
+                IntPtr.Zero,
+                0,
+                0,
+                Win32Helper.PM_NOREMOVE);
+
+            lock (_hookSync)
+            {
+                if (_disposed || _paused || generation != _hookGeneration)
+                {
+                    return;
+                }
+
+                _hookThreadId = threadId;
+            }
+
+            uint flags = WinEventOutOfContext | WinEventSkipOwnProcess;
+            delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int, int, uint, uint, void> callback = &OnWinEventCallback;
+
+            // Observe own-process foreground transitions too so raising or clicking a DeskBox
+            // widget while a foreign window was maximized immediately clears monitor occlusion.
+            foregroundHook = SetWinEventHook(
+                EventSystemForeground,
+                EventSystemForeground,
+                IntPtr.Zero,
+                callback,
+                0,
+                0,
+                WinEventOutOfContext);
+            minimizeHook = SetWinEventHook(
+                EventSystemMinimizeStart,
+                EventSystemMinimizeEnd,
+                IntPtr.Zero,
+                callback,
+                0,
+                0,
+                flags);
+            objectVisibilityHook = SetWinEventHook(
+                EventObjectDestroy,
+                EventObjectReorder,
+                IntPtr.Zero,
+                callback,
+                0,
+                0,
+                flags);
+            locationHook = SetWinEventHook(
+                EventObjectLocationChange,
+                EventObjectLocationChange,
+                IntPtr.Zero,
+                callback,
+                0,
+                0,
+                flags);
+            cloakHook = SetWinEventHook(
+                EventObjectCloaked,
+                EventObjectUncloaked,
+                IntPtr.Zero,
+                callback,
+                0,
+                0,
+                flags);
+
+            while (Win32Helper.GetMessage(out Win32Helper.MSG message, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (_disposed || _paused || Volatile.Read(ref _hookGeneration) != generation)
+                {
+                    break;
+                }
+
+                _ = Win32Helper.TranslateMessage(in message);
+                _ = Win32Helper.DispatchMessage(in message);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.LogVerbose($"[Occlusion] Hook thread exited: {ex.Message}");
+        }
+        finally
+        {
+            UnhookCapturedHandles(
+                foregroundHook,
+                minimizeHook,
+                objectVisibilityHook,
+                locationHook,
+                cloakHook);
+
+            lock (_hookSync)
+            {
+                if (ReferenceEquals(_hookThread, Thread.CurrentThread))
+                {
+                    _hookThread = null;
+                    _hookThreadId = 0;
+                }
+            }
+        }
     }
 
     public void RefreshNow()
@@ -169,6 +376,101 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
         Interlocked.Exchange(ref _debouncePending, 0);
         _debounceTimer?.Stop();
         EvaluateAndPublish();
+        PublishDesktopLayerSignal();
+    }
+
+    /// <summary>
+    /// Self-heal entry point (#685): discards trust in the accumulated event
+    /// stream and re-derives the occluded set from a full live snapshot, then
+    /// schedules one short confirmation pass. Also restarts a dead hook thread.
+    /// Call after lifecycle edges where WinEvents may have been dropped
+    /// (session unlock, display power-on, display topology change).
+    /// </summary>
+    public void ReconcileNow(string reason)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!_dispatcherQueue.HasThreadAccess)
+        {
+            _dispatcherQueue.TryEnqueue(() => ReconcileNow(reason));
+            return;
+        }
+
+        if (!_started || _paused)
+        {
+            return;
+        }
+
+        App.LogVerbose($"[Occlusion] Reconcile requested reason={reason}");
+        _safetyNetUnchangedChecks = 0;
+        _confirmationPending = true;
+        RestartHookThreadIfNeeded(reason);
+        RefreshNow();
+    }
+
+    private void RestartHookThreadIfNeeded(string reason)
+    {
+        if (!MonitorOcclusionSelfHealPolicy.ShouldRestartHookThread(
+                IsHookThreadRunning,
+                _started,
+                _paused,
+                _disposed))
+        {
+            return;
+        }
+
+        App.Log($"[Occlusion] Hook thread not running; restarting (self-heal reason={reason})");
+        EnsureHookThreadStarted();
+    }
+
+    private void OnSafetyNetTimerTick(DispatcherQueueTimer sender, object args)
+    {
+        sender.Stop();
+        if (_disposed || _paused)
+        {
+            return;
+        }
+
+        RestartHookThreadIfNeeded("safety-net");
+        Interlocked.Exchange(ref _debouncePending, 0);
+        _debounceTimer?.Stop();
+        EvaluateAndPublish(fromSafetyNet: true);
+    }
+
+    private void ArmSafetyNetOnUiThread()
+    {
+        if (_safetyNetTimer is null)
+        {
+            return;
+        }
+
+        bool confirmation = _confirmationPending;
+        _confirmationPending = false;
+        if (!MonitorOcclusionSelfHealPolicy.ShouldArmSafetyNet(
+                _occludedMonitors.Count,
+                confirmation,
+                _paused,
+                _disposed))
+        {
+            _safetyNetTimer.Stop();
+            return;
+        }
+
+        _safetyNetTimer.Stop();
+        _safetyNetTimer.Interval = confirmation
+            ? MonitorOcclusionSelfHealPolicy.ConfirmationDelay
+            : MonitorOcclusionSelfHealPolicy.ResolveSafetyNetDelay(_safetyNetUnchangedChecks);
+        _safetyNetTimer.Start();
+    }
+
+    private void StopSafetyNetOnUiThread()
+    {
+        _safetyNetTimer?.Stop();
+        _safetyNetUnchangedChecks = 0;
+        _confirmationPending = false;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
@@ -187,7 +489,13 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
             _ = dwEventThread;
             _ = dwmsEventTime;
 
-            if (eventType >= EventObjectDestroy && (idObject != ObjIdWindow || idChild != 0))
+            // Top-level reorder notifications identify the desktop container,
+            // not necessarily the particular widget that moved behind Explorer.
+            if (eventType == EventObjectReorder)
+            {
+                if (hwnd != Win32Helper.GetDesktopWindow() || idChild != 0) return;
+            }
+            else if (eventType >= EventObjectDestroy && (idObject != ObjIdWindow || idChild != 0))
             {
                 return;
             }
@@ -206,16 +514,57 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
             }
 
             MonitorOcclusionTracker? instance = Volatile.Read(ref s_activeInstance);
-            instance?.ScheduleDebouncedEvaluation();
+            if (instance is null || instance._paused || instance._disposed)
+            {
+                return;
+            }
+
+            if (eventType is EventSystemForeground or EventSystemMinimizeStart or
+                EventSystemMinimizeEnd or EventObjectReorder)
+            {
+                Interlocked.Exchange(ref instance._desktopLayerSignalPending, 1);
+            }
+
+            if (eventType == EventSystemForeground)
+            {
+                instance.ScheduleForegroundChangedNotification();
+            }
+
+            instance.ScheduleDebouncedEvaluation();
         }
         catch
         {
         }
     }
 
+    private void ScheduleForegroundChangedNotification()
+    {
+        if (_disposed || _paused || ForegroundWindowChanged is null)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _foregroundSyncPending, 1, 0) != 0)
+        {
+            return;
+        }
+
+        if (!_dispatcherQueue.TryEnqueue(() =>
+            {
+                Interlocked.Exchange(ref _foregroundSyncPending, 0);
+                if (!_disposed && !_paused)
+                {
+                    ForegroundWindowChanged?.Invoke();
+                }
+            }))
+        {
+            Interlocked.Exchange(ref _foregroundSyncPending, 0);
+        }
+    }
+
     private void ScheduleDebouncedEvaluation()
     {
-        if (_disposed)
+        if (_disposed || _paused)
         {
             return;
         }
@@ -239,7 +588,7 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
 
     private void ArmDebounceTimerOnUiThread()
     {
-        if (_disposed || _debounceTimer is null)
+        if (_disposed || _paused || _debounceTimer is null)
         {
             Interlocked.Exchange(ref _debouncePending, 0);
             return;
@@ -254,23 +603,48 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
     {
         sender.Stop();
         Interlocked.Exchange(ref _debouncePending, 0);
-        if (_disposed)
+        if (_disposed || _paused)
         {
             return;
         }
 
         EvaluateAndPublish();
+        PublishDesktopLayerSignal();
     }
 
-    private void EvaluateAndPublish()
+    private void PublishDesktopLayerSignal()
+    {
+        if (Interlocked.Exchange(ref _desktopLayerSignalPending, 0) != 0)
+        {
+            DesktopLayerEventsSettled?.Invoke();
+        }
+    }
+
+    private void EvaluateAndPublish(bool fromSafetyNet = false)
     {
         HashSet<IntPtr> nextOccluded = CaptureCurrentOccludedMonitors();
         if (_occludedMonitors.SetEquals(nextOccluded))
         {
+            if (fromSafetyNet)
+            {
+                _safetyNetUnchangedChecks++;
+            }
+
+            ArmSafetyNetOnUiThread();
             return;
         }
 
+        if (fromSafetyNet)
+        {
+            // The event stream missed a transition; the snapshot is authoritative.
+            App.Log(
+                $"[Occlusion] Self-heal corrected stale occlusion state " +
+                $"previous={_occludedMonitors.Count} current={nextOccluded.Count}");
+        }
+
         _occludedMonitors = nextOccluded;
+        _safetyNetUnchangedChecks = 0;
+        ArmSafetyNetOnUiThread();
         OccludedMonitorsChanged?.Invoke(nextOccluded);
     }
 
@@ -713,34 +1087,43 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
         }
 
         _disposed = true;
+        _paused = true;
         Interlocked.CompareExchange(ref s_activeInstance, null, this);
         Interlocked.Exchange(ref _debouncePending, 0);
+        Interlocked.Exchange(ref _foregroundSyncPending, 0);
 
-        IntPtr foregroundHook = Interlocked.Exchange(ref _foregroundHook, IntPtr.Zero);
-        IntPtr minimizeHook = Interlocked.Exchange(ref _minimizeHook, IntPtr.Zero);
-        IntPtr objectVisibilityHook = Interlocked.Exchange(ref _objectVisibilityHook, IntPtr.Zero);
-        IntPtr locationHook = Interlocked.Exchange(ref _locationHook, IntPtr.Zero);
-        IntPtr cloakHook = Interlocked.Exchange(ref _cloakHook, IntPtr.Zero);
+        StopHookThread();
         DispatcherQueueTimer? timer = Interlocked.Exchange(ref _debounceTimer, null);
+        DispatcherQueueTimer? safetyNetTimer = Interlocked.Exchange(ref _safetyNetTimer, null);
 
         if (_dispatcherQueue.HasThreadAccess)
         {
-            UnhookCapturedHandles(foregroundHook, minimizeHook, objectVisibilityHook, locationHook, cloakHook);
             if (timer is not null)
             {
                 timer.Stop();
                 timer.Tick -= OnDebounceTimerTick;
+            }
+
+            if (safetyNetTimer is not null)
+            {
+                safetyNetTimer.Stop();
+                safetyNetTimer.Tick -= OnSafetyNetTimerTick;
             }
         }
         else
         {
             _dispatcherQueue.TryEnqueue(() =>
             {
-                UnhookCapturedHandles(foregroundHook, minimizeHook, objectVisibilityHook, locationHook, cloakHook);
                 if (timer is not null)
                 {
                     timer.Stop();
                     timer.Tick -= OnDebounceTimerTick;
+                }
+
+                if (safetyNetTimer is not null)
+                {
+                    safetyNetTimer.Stop();
+                    safetyNetTimer.Tick -= OnSafetyNetTimerTick;
                 }
             });
         }

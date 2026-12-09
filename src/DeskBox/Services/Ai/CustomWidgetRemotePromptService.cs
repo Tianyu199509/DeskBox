@@ -244,6 +244,7 @@ public sealed class CustomWidgetRemotePromptService
             "ar-SA" => "Arabic (العربية)",
             "hi-IN" => "Hindi (हिन्दी)",
             "bn-BD" => "Bengali (বাংলা)",
+            "tr-TR" => "Turkish (Türkçe)",
             _ => "English"
         };
     }

@@ -1891,6 +1891,12 @@ public sealed partial class SettingsWindow
         }
 
         if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.IsCapsuleActive))
+        {
+            SyncCapsuleKeepWarmGate();
+        }
+
+        if (string.IsNullOrEmpty(e.PropertyName) ||
             e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.AvailableCollapseBehaviorOptions))
         {
             if (!DispatcherQueue.HasThreadAccess)
@@ -1911,6 +1917,19 @@ public sealed partial class SettingsWindow
             }
             SyncCapsuleModeEntryCard();
         }
+    }
+
+    // The General section's performance expander hosts the capsule keep-warm
+    // switch; the row only shows while capsule mode is active.
+    private void SyncCapsuleKeepWarmGate()
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => SyncCapsuleKeepWarmGate());
+            return;
+        }
+
+        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
     }
 
     private void SyncCapsuleModeEntryCard(bool reloadOptions = false)
@@ -2033,7 +2052,8 @@ public sealed partial class SettingsWindow
             e.PropertyName is
                 nameof(DeskBox.Features.Backup.BackupSettingsViewModel.LocalBackupEnabled) or
                 nameof(DeskBox.Features.Backup.BackupSettingsViewModel.CloudBackupEnabled) or
-                nameof(DeskBox.Features.Backup.BackupSettingsViewModel.StatusText))
+                nameof(DeskBox.Features.Backup.BackupSettingsViewModel.StatusText) or
+                nameof(DeskBox.Features.Backup.BackupSettingsViewModel.LocalDirectoryDisplayText))
         {
             if (!DispatcherQueue.HasThreadAccess)
             {
@@ -2065,6 +2085,8 @@ public sealed partial class SettingsWindow
                 cloudToggle.IsOn = _backupSettingsViewModel.CloudBackupEnabled;
                 ClearToggleSwitchContent(cloudToggle);
             }
+
+            RefreshStorageOverviewBackupResetState();
         }
         finally
         {
@@ -2459,14 +2481,93 @@ public sealed partial class SettingsWindow
         object sender,
         RoutedEventArgs e)
     {
-        if (sender is ListView listView &&
-            DragDropPermissionService.IsCurrentProcessElevatedCached())
+        if (sender is not ListView listView)
+        {
+            return;
+        }
+
+        if (_fileStackSettingsViewModel.IsReorderingRules && !DeskBox.Platform.Win32Helper.IsAnyMouseButtonDown())
+        {
+            _fileStackSettingsViewModel.CommitRuleOrderIfPending();
+        }
+
+        listView.Unloaded -= FileStackRulesListView_Unloaded;
+        listView.Unloaded += FileStackRulesListView_Unloaded;
+        listView.ContainerContentChanging -= FileStackRulesListView_ContainerContentChanging;
+        listView.DragItemsStarting -= FileStackRulesListView_DragItemsStarting;
+        if (DragDropPermissionService.IsCurrentProcessElevatedCached())
         {
             // WinUI's ListView drag/reorder throws inside an elevated process;
             // Up/Down rule buttons remain available.
+            listView.AllowDrop = false;
             listView.CanDragItems = false;
             listView.CanReorderItems = false;
+            listView.ReorderMode = ListViewReorderMode.Disabled;
+            listView.ContainerContentChanging += FileStackRulesListView_ContainerContentChanging;
+            HideElevatedRuleDragGrips(listView);
+            return;
         }
+
+        listView.DragItemsStarting += FileStackRulesListView_DragItemsStarting;
+    }
+
+    private void FileStackRulesListView_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (!_fileStackSettingsViewModel.IsReorderingRules)
+        {
+            return;
+        }
+
+        if (!DeskBox.Platform.Win32Helper.IsAnyMouseButtonDown())
+        {
+            _fileStackSettingsViewModel.CommitRuleOrderIfPending();
+            return;
+        }
+
+        _ = Controls.DetachedOutboundDragWatchdog.Start(
+            DispatcherQueue,
+            () => _fileStackSettingsViewModel.IsReorderingRules,
+            () => _fileStackSettingsViewModel.CommitRuleOrderIfPending());
+    }
+
+    private static void FileStackRulesListView_ContainerContentChanging(
+        ListViewBase sender,
+        ContainerContentChangingEventArgs args)
+    {
+        if (!args.InRecycleQueue &&
+            args.ItemContainer is ListViewItem { ContentTemplateRoot: Grid rowGrid })
+        {
+            HideElevatedRuleDragGripInRow(rowGrid);
+        }
+    }
+
+    private static void HideElevatedRuleDragGrips(ListView listView)
+    {
+        for (int i = 0; i < listView.Items.Count; i++)
+        {
+            if (listView.ContainerFromIndex(i) is ListViewItem { ContentTemplateRoot: Grid rowGrid })
+            {
+                HideElevatedRuleDragGripInRow(rowGrid);
+            }
+        }
+    }
+
+    private static void HideElevatedRuleDragGripInRow(Grid rowGrid)
+    {
+        foreach (UIElement child in rowGrid.Children)
+        {
+            if (child is FontIcon icon && Grid.GetColumn(icon) == 0)
+            {
+                icon.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void FileStackRulesListView_DragItemsStarting(
+        object sender,
+        DragItemsStartingEventArgs e)
+    {
+        _fileStackSettingsViewModel.BeginRuleOrder();
     }
 
     private void FileStackRulesListView_DragItemsCompleted(
@@ -2712,7 +2813,6 @@ public sealed partial class SettingsWindow
         // its section has been created.
         PinInformationalSeverityBrushes(Windows10CompatibilityInfoBar);
         PinInformationalSeverityBrushes(Win10DragBehaviorInfoBar);
-        PinInformationalSeverityBrushes(AboutStoreNoticeInfoBar);
         PinInformationalSeverityBrushes(ChannelCoexistenceInfoBar);
         PinInformationalSeverityBrushes(StoreUninstallDataNoticeInfoBar);
         PinInformationalSeverityBrushes(CloudBackupSyncNoticeInfoBar);
@@ -2721,7 +2821,6 @@ public sealed partial class SettingsWindow
         ApplyNoticeMessageTypography(CustomDirectoryRecoveryNoteInfoBar);
         ApplyNoticeMessageTypography(Windows10CompatibilityInfoBar);
         ApplyNoticeMessageTypography(Win10DragBehaviorInfoBar);
-        ApplyNoticeMessageTypography(AboutStoreNoticeInfoBar);
         ApplyNoticeMessageTypography(StoreUninstallDataNoticeInfoBar);
     }
 

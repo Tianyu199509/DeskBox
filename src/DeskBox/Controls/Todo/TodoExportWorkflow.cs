@@ -33,49 +33,56 @@ internal static class TodoExportWorkflow
             now,
             isSelectionSubset);
 
-        var picker = new FileSavePicker(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(ownerHwnd))
-        {
-            SuggestedStartLocation = PickerLocationId.Desktop,
-            SuggestedFileName = suggestedFileName
-        };
-
         string excelLabel = localizationService.T("Todo.Export.FileType.Excel");
         string csvLabel = localizationService.T("Todo.Export.FileType.Csv");
 
+        string defaultExtension;
+        (string Label, IReadOnlyList<string> Extensions)[] choices;
         if (options.Format == TodoExportFormat.Csv)
         {
-            picker.DefaultFileExtension = ".csv";
-            picker.FileTypeChoices.Add(csvLabel, [".csv"]);
-            picker.FileTypeChoices.Add(excelLabel, [".xlsx"]);
+            defaultExtension = ".csv";
+            choices =
+            [
+                (csvLabel, [".csv"]),
+                (excelLabel, [".xlsx"])
+            ];
         }
         else
         {
-            picker.DefaultFileExtension = ".xlsx";
-            picker.FileTypeChoices.Add(excelLabel, [".xlsx"]);
-            picker.FileTypeChoices.Add(csvLabel, [".csv"]);
+            defaultExtension = ".xlsx";
+            choices =
+            [
+                (excelLabel, [".xlsx"]),
+                (csvLabel, [".csv"])
+            ];
         }
 
-        PickFileResult? destination = await picker.PickSaveFileAsync();
-        if (string.IsNullOrWhiteSpace(destination?.Path))
+        string? destinationPath = await FileOpenPickerService.PickSaveFileAsync(
+            ownerHwnd,
+            PickerLocationId.Desktop,
+            suggestedFileName,
+            defaultExtension,
+            choices);
+        if (string.IsNullOrWhiteSpace(destinationPath))
         {
             return null;
         }
 
-        if (Services.DragDrop.StoreVirtualizedPathPolicy.IsWriteBlockedDestination(destination.Path))
+        if (Services.DragDrop.StoreVirtualizedPathPolicy.IsWriteBlockedDestination(destinationPath))
         {
             throw new InvalidOperationException(
                 localizationService.T("Widget.DropBlocked.StoreVirtualizedAppData"));
         }
 
         await TodoExportService.ExportToFileAsync(
-            destination.Path,
+            destinationPath,
             items,
             options,
             localizationService,
             now,
             cancellationToken);
 
-        return destination.Path;
+        return destinationPath;
     }
 
     public static void OpenExportedFile(string filePath)

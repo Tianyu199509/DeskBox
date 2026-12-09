@@ -76,7 +76,7 @@ public sealed class WidgetShellContentHostAppearanceTests
 
         Assert.Same(first, host.CurrentContent);
         Assert.Equal(2, first.AppearanceCalls);
-        Assert.Equal(1, second.DisposeCalls);
+        Assert.Equal(0, second.DisposeCalls);
     }
 
     [Fact]

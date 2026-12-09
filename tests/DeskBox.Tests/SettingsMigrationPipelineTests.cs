@@ -319,6 +319,33 @@ public sealed class SettingsMigrationPipelineTests
         Assert.Equal(expectedAutoStacking, settings.FileStackAutoStacking);
     }
 
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, true, true, false)]
+    public void VersionTwentyTwo_KeepsLegacyClipboardRecording(
+        bool widgetOn,
+        bool hotkeyOn,
+        bool expectedRecording,
+        bool expectedHandSet)
+    {
+        // Before schema 22 the clipboard listener ran whenever the widget or the
+        // quick-paste hotkey was on, so existing profiles keep recording. History
+        // without the widget is a deliberate setup in the new model (a new profile
+        // has the hotkey on but recording off), so it counts as hand-set.
+        var settings = new AppSettings { SchemaVersion = 21 };
+        settings.Clipboard.ClipboardHotkeyEnabled = hotkeyOn;
+        FeatureWidgetSettings.SetEnabled(settings, WidgetKind.Clipboard, widgetOn);
+
+        var (migrated, migrationsApplied) = new SettingsMigrationPipeline().RunMigrationsOnCopy(settings);
+
+        Assert.True(migrationsApplied);
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, migrated.SchemaVersion);
+        Assert.Equal(expectedRecording, migrated.Clipboard.ClipboardRecordingEnabled);
+        Assert.Equal(expectedHandSet, migrated.Clipboard.ClipboardRecordingPinnedByUser);
+    }
+
     private sealed class TrackedMigration(int fromVersion) : ISettingsMigration
     {
         public int FromVersion => fromVersion;

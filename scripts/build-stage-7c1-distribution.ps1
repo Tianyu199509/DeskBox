@@ -11,9 +11,10 @@ param(
     [string]$SignThumbprint = "",
 
     [string[]]$TimestampUrls = @(
+        "http://timestamp.sectigo.com",
+        "http://timestamp.acs.microsoft.com",
         "http://time.certum.pl",
-        "http://timestamp.digicert.com",
-        "http://timestamp.sectigo.com"
+        "http://timestamp.digicert.com"
     )
 )
 
@@ -188,7 +189,10 @@ $directRequiredFiles = @(
     "DeskBox.exe",
     "DeskBox.Updater.exe",
     "DeskBox.ThumbnailProxy.exe",
+    "DeskBox.UIAccess.exe",
+    "DeskBox.Shell.msix",
     "deskbox_native.dll",
+    "deskbox_shell_ext.dll",
     "deskbox_qjs.dll",
     "Microsoft.UI.Input.dll",
     "Microsoft.UI.Xaml.Phone.dll",
@@ -208,6 +212,7 @@ $directRequiredFiles = @(
     "Strings/ko-KR.json",
     "Strings/pt-BR.json",
     "Strings/ru-RU.json",
+    "Strings/tr-TR.json",
     "Strings/zh-CN.json",
     "Strings/zh-TW.json"
 )
@@ -253,11 +258,14 @@ $deskBoxMachine = Get-PeMachine -Path (Join-Path $directPublishDirectory "DeskBo
 $updaterMachine = Get-PeMachine -Path (Join-Path $directPublishDirectory "DeskBox.Updater.exe")
 $thumbnailProxyMachine = Get-PeMachine -Path (
     Join-Path $directPublishDirectory "DeskBox.ThumbnailProxy.exe")
+$uiAccessMachine = Get-PeMachine -Path (
+    Join-Path $directPublishDirectory "DeskBox.UIAccess.exe")
 $windowsAppRuntimeInsightsMachine = Get-PeMachine -Path (
     Join-Path $directPublishDirectory "Microsoft.WindowsAppRuntime.Insights.Resource.dll")
 if ($deskBoxMachine -ne $expectedMachine -or
     $updaterMachine -ne $expectedMachine -or
     $thumbnailProxyMachine -ne $expectedMachine -or
+    $uiAccessMachine -ne $expectedMachine -or
     $windowsAppRuntimeInsightsMachine -ne $expectedMachine) {
     throw "The Direct AOT executable architecture does not match $Platform."
 }
@@ -273,7 +281,8 @@ $nativeExports = @(
     "deskbox_music_volume_v1",
     "deskbox_explorer_shell_launch_v1",
     "deskbox_quick_access_v1",
-    "deskbox_recycle_bin_v1"
+    "deskbox_recycle_bin_v1",
+    "deskbox_input_hook_v1"
 )
 $nativeContract = Get-DeskBoxNativePeContract `
     -Path (Join-Path $directPublishDirectory "deskbox_native.dll") `
@@ -305,6 +314,19 @@ $qjsVcImports = @(
 )
 if ($qjsVcImports.Count -gt 0) {
     throw "Static QuickJS module unexpectedly imports dynamic VC++/UCRT runtime DLLs: $($qjsVcImports -join ', ')."
+}
+
+$shellExtContract = Get-DeskBoxNativePeContract `
+    -Path (Join-Path $directPublishDirectory "deskbox_shell_ext.dll") `
+    -ExpectedPlatform $Platform `
+    -RequiredExports @("DllCanUnloadNow", "DllGetClassObject")
+$shellExtVcImports = @(
+    @($shellExtContract.ImportedModules) |
+        Where-Object { $_ -match '^(?:VCRUNTIME|MSVCP|VCCORLIB|CONCRT|ucrtbase)' } |
+        Sort-Object -Unique
+)
+if ($shellExtVcImports.Count -gt 0) {
+    throw "Static Rust shell extension unexpectedly imports dynamic VC++/UCRT runtime DLLs: $($shellExtVcImports -join ', ')."
 }
 
 $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
@@ -353,14 +375,29 @@ $innoArguments = @(
     "/O$installerOutputDirectory"
 )
 if ($signingEnabled) {
+    Write-Host "Running reverse Authenticode scan gate across '$directPublishDirectory'..." -ForegroundColor Cyan
+    & (Join-Path $PSScriptRoot "Get-DeskBoxSignableFiles.ps1") `
+        -PublishDirectory $directPublishDirectory `
+        -VerifySigned | Out-Null
+
     $powershellHost = (Get-Process -Id $PID).Path
     $signHelperPath = Join-Path $PSScriptRoot "Sign-DeskBoxFiles.ps1"
+    $timestampArg = if ($TimestampUrls -and $TimestampUrls.Count -gt 0) {
+        " -TimestampUrls `$q" + ($TimestampUrls -join ",") + "`$q"
+    } else {
+        ""
+    }
     # Use Inno Setup's $q quote macro so ISCC's argv parser never splits paths containing spaces (e.g. "C:\Program Files\...").
-    $innoSignCmd = "`$q$powershellHost`$q -NoProfile -ExecutionPolicy Bypass -File `$q$signHelperPath`$q -Thumbprint $($resolvedSigningCertificate.Thumbprint) -FilePath `$f"
+    $innoSignCmd = "`$q$powershellHost`$q -NoProfile -ExecutionPolicy Bypass -File `$q$signHelperPath`$q -Thumbprint $($resolvedSigningCertificate.Thumbprint)$timestampArg -FilePath `$q`$f`$q"
     $innoArguments += @(
         "/DDeskBoxUseSignTool=1",
         "/Sdeskboxsign=$innoSignCmd"
     )
+}
+else {
+    # No -SignThumbprint: the CI audit build. The installer scripts refuse to compile an
+    # unsigned retail installer unless the build states that this is intentional.
+    $innoArguments += "/DDeskBoxAllowUnsignedOutput=1"
 }
 $innoArguments += $installerScript
 Write-Host "Compiling the Direct Full Native AOT installer with '$innoCompiler'..." -ForegroundColor Cyan
@@ -378,8 +415,8 @@ if ($null -eq $installer -or $installer.Name -ne "$installerOutputBaseName.exe")
 
 # Per-installer .sha256 sidecar (bare 64-hex form, the 1.5.6+ convention the
 # updater's ExtractSha256FromText and docs/code-signing.md both consume).
-# Generated from the produced file so it can never drift from a manual step;
-# when signing goes live it MUST be regenerated from the signed file.
+# Computed after ISCC finishes (including outer SignTool=deskboxsign when
+# -SignThumbprint is supplied) so the sidecar always matches the final signed .exe.
 $installerSidecarPath = "$($installer.FullName).sha256"
 $installerSha256 = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
 [IO.File]::WriteAllText($installerSidecarPath, $installerSha256)

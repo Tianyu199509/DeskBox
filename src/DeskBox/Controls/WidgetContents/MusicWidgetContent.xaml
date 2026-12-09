@@ -356,52 +356,60 @@
                     <GradientStop Offset="1" Color="{Binding ArtworkBackdropEndColor}" />
                 </LinearGradientBrush>
             </Border.Background>
-            <Border
-                Height="48"
-                VerticalAlignment="Top"
-                CornerRadius="{x:Bind ViewModel.ArtworkBackdropCornerRadius, Mode=OneWay}">
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Offset="0" Color="#14FFFFFF" />
-                        <GradientStop Offset="1" Color="#00FFFFFF" />
-                    </LinearGradientBrush>
-                </Border.Background>
-            </Border>
+        </Border>
+        <Border
+            x:Name="ArtworkBackdropGloss"
+            Height="48"
+            VerticalAlignment="Top"
+            IsHitTestVisible="False"
+            Visibility="{Binding ArtworkBackdropVisibility}">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Offset="0" Color="#14FFFFFF" />
+                    <GradientStop Offset="1" Color="#00FFFFFF" />
+                </LinearGradientBrush>
+            </Border.Background>
         </Border>
 
         <Grid
             x:Name="MinimalLayout" x:Load="{x:Bind IsMinimalLayoutLoaded}" Loaded="PlayerSubtree_Loaded"
 
             >
-            <Border
-                x:Name="MinimalArtworkSurface"
+            <Grid
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch"
-                Background="{ThemeResource WidgetLayerFillSecondaryBrush}"
+                Background="Transparent"
                 Tapped="ArtworkLyricsTrigger_Tapped">
-                <Grid>
-                    <Rectangle
-                        x:Name="MinimalArtworkImage"
-                        HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch"
-                        Visibility="{Binding ThumbnailVisibility}">
-                        <Rectangle.Fill>
-                            <ImageBrush
-                                AlignmentX="Center"
-                                AlignmentY="Center"
-                                ImageSource="{Binding ThumbnailImage}"
-                                Stretch="UniformToFill" />
-                        </Rectangle.Fill>
-                    </Rectangle>
-                    <Grid Visibility="{Binding ThumbnailPlaceholderVisibility}">
-                        <Rectangle Fill="{ThemeResource CardBackgroundFillColorSecondaryBrush}" />
-                        <FontIcon
-                            FontSize="44"
-                            Glyph="&#xEC4F;"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </Grid>
+                <Border
+                    x:Name="MinimalArtworkSurface"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    Background="{ThemeResource WidgetLayerFillSecondaryBrush}"
+                    IsHitTestVisible="False" />
+                <Border
+                    x:Name="MinimalArtworkImage"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    IsHitTestVisible="False"
+                    Visibility="{Binding ThumbnailVisibility}">
+                    <Border.Background>
+                        <ImageBrush
+                            AlignmentX="Center"
+                            AlignmentY="Center"
+                            ImageSource="{Binding ThumbnailImage}"
+                            Stretch="UniformToFill" />
+                    </Border.Background>
+                </Border>
+                <Grid IsHitTestVisible="False" Visibility="{Binding ThumbnailPlaceholderVisibility}">
+                    <Border
+                        x:Name="MinimalPlaceholderBackground"
+                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" />
+                    <FontIcon
+                        FontSize="44"
+                        Glyph="&#xEC4F;"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
-            </Border>
+            </Grid>
 
             <!-- Photographic lower gradient scrim over the cover so floating lyrics stay crisp -->
             <Border
@@ -1088,28 +1096,36 @@
                     AccentBrush="{x:Bind ViewModel.MusicAccentBrush, Mode=OneWay}"
                     Visibility="Collapsed" />
 
-                <Border
+                <Grid
                     x:Name="AlbumArtSurface"
                     Grid.Column="1"
                     Width="58"
                     Height="58"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Center"
-                    Background="{ThemeResource WidgetLayerFillSecondaryBrush}"
-                    BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
-                    BorderThickness="1"
-                    CornerRadius="{StaticResource WidgetCornerRadiusLarge}"
+                    Background="Transparent"
                     PointerEntered="AlbumArtSurface_PointerEntered"
                     PointerExited="AlbumArtSurface_PointerExited"
                     PointerMoved="AlbumArtSurface_PointerMoved"
                     SizeChanged="AlbumArtSurface_SizeChanged"
                     Tapped="ArtworkLyricsTrigger_Tapped">
-                    <Grid x:Name="AlbumArtClipGrid">
-                        <Image
+                    <Border
+                        x:Name="AlbumArtBacking"
+                        Background="{ThemeResource WidgetLayerFillSecondaryBrush}"
+                        IsHitTestVisible="False" />
+                    <Grid x:Name="AlbumArtClipGrid" IsHitTestVisible="False">
+                        <Border
                             x:Name="AlbumArtworkImage"
-                            Source="{Binding ThumbnailImage}"
-                            Stretch="UniformToFill"
-                            Visibility="{Binding ThumbnailVisibility}" />
+                            Margin="1"
+                            Visibility="{Binding ThumbnailVisibility}">
+                            <Border.Background>
+                                <ImageBrush
+                                    AlignmentX="Center"
+                                    AlignmentY="Center"
+                                    ImageSource="{Binding ThumbnailImage}"
+                                    Stretch="UniformToFill" />
+                            </Border.Background>
+                        </Border>
                         <Grid Visibility="{Binding ThumbnailPlaceholderVisibility}">
                             <Border
                                 x:Name="AlbumArtPlaceholderBackground"
@@ -1120,7 +1136,13 @@
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Grid>
                     </Grid>
-                </Border>
+                    <Border
+                        x:Name="AlbumArtOutlineBorder"
+                        Background="{x:Null}"
+                        BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
+                        BorderThickness="1"
+                        IsHitTestVisible="False" />
+                </Grid>
             </Grid>
 
             <StackPanel
@@ -1138,7 +1160,9 @@
                     PointerExited="ProgressHost_PointerExited"
                     PointerMoved="ProgressHost_PointerMoved"
                     PointerPressed="ProgressHost_PointerPressed"
-                    PointerReleased="ProgressHost_PointerReleased">
+                    PointerReleased="ProgressHost_PointerReleased"
+                    PointerCanceled="ProgressHost_PointerCaptureLost"
+                    PointerCaptureLost="ProgressHost_PointerCaptureLost">
                     <Border
                         x:Name="ProgressTrack"
                         Height="2.5"
@@ -1711,7 +1735,9 @@
                     PointerExited="ProgressHost_PointerExited"
                     PointerMoved="ProgressHost_PointerMoved"
                     PointerPressed="ProgressHost_PointerPressed"
-                    PointerReleased="ProgressHost_PointerReleased">
+                    PointerReleased="ProgressHost_PointerReleased"
+                    PointerCanceled="ProgressHost_PointerCaptureLost"
+                    PointerCaptureLost="ProgressHost_PointerCaptureLost">
                     <Border
                         x:Name="RecordProgressTrack"
                         Height="4"
@@ -2153,7 +2179,9 @@
                         PointerExited="ProgressHost_PointerExited"
                         PointerMoved="ProgressHost_PointerMoved"
                         PointerPressed="ProgressHost_PointerPressed"
-                        PointerReleased="ProgressHost_PointerReleased">
+                        PointerReleased="ProgressHost_PointerReleased"
+                        PointerCanceled="ProgressHost_PointerCaptureLost"
+                        PointerCaptureLost="ProgressHost_PointerCaptureLost">
                         <Border
                             x:Name="RecordHorizontalProgressTrack"
                             Height="4"
@@ -2280,20 +2308,25 @@
             Background="Transparent"
             Tapped="LyricsOverlayPanel_Tapped">
             <Grid
-                x:Name="LyricsOverlayClipHost"
-                CornerRadius="{StaticResource WidgetCornerRadiusLarge}">
-                <Image
+                x:Name="LyricsOverlayClipHost">
+                <Border
                     x:Name="LyricsOverlayBackdropImage"
                     IsHitTestVisible="False"
                     Opacity="0.72"
-                    RenderTransformOrigin="0.5,0.5"
-                    Source="{x:Bind ViewModel.ThumbnailImage, Mode=OneWay}"
-                    Stretch="UniformToFill"
                     Visibility="{x:Bind ViewModel.ThumbnailVisibility, Mode=OneWay}">
-                    <Image.RenderTransform>
-                        <ScaleTransform ScaleX="1.08" ScaleY="1.08" />
-                    </Image.RenderTransform>
-                </Image>
+                    <Border.Background>
+                        <ImageBrush
+                            x:Name="LyricsOverlayBackdropBrush"
+                            AlignmentX="Center"
+                            AlignmentY="Center"
+                            ImageSource="{x:Bind ViewModel.ThumbnailImage, Mode=OneWay}"
+                            Stretch="UniformToFill">
+                            <ImageBrush.RelativeTransform>
+                                <ScaleTransform CenterX="0.5" CenterY="0.5" ScaleX="1.08" ScaleY="1.08" />
+                            </ImageBrush.RelativeTransform>
+                        </ImageBrush>
+                    </Border.Background>
+                </Border>
                 <Border
                     x:Name="LyricsOverlayAmbientWash"
                     Background="{x:Bind ViewModel.LyricsAmbientWashBrush, Mode=OneWay}"
@@ -2344,6 +2377,7 @@
                 </ListView>
 
                 <Border
+                    x:Name="LyricsOverlayEdgeFadeTop"
                     Height="26"
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Top"
@@ -2351,6 +2385,7 @@
                     IsHitTestVisible="False"
                     Visibility="{x:Bind ViewModel.LyricsListVisibility, Mode=OneWay}" />
                 <Border
+                    x:Name="LyricsOverlayEdgeFadeBottom"
                     Height="26"
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Bottom"

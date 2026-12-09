@@ -16,12 +16,17 @@ public sealed record StudioBriefUpdateSpec
     public IReadOnlyList<string> AddRejected { get; init; } = [];
     public IReadOnlyList<string> AddStylePreferences { get; init; } = [];
 
+    public IReadOnlyList<string> RemoveNotes { get; init; } = [];
+    public IReadOnlyList<string> AddNextSteps { get; init; } = [];
+    public IReadOnlyList<string> CompleteSteps { get; init; } = [];
+    public IReadOnlyList<string> AddOpenQuestions { get; init; } = [];
+
     public bool HasAnyChange =>
         Reset ||
         !string.IsNullOrWhiteSpace(Purpose) ||
         AddConfirmed.Count > 0 ||
         AddRejected.Count > 0 ||
-        AddStylePreferences.Count > 0;
+        AddStylePreferences.Count > 0 || RemoveNotes.Count > 0 || AddNextSteps.Count > 0 || CompleteSteps.Count > 0 || AddOpenQuestions.Count > 0;
 }
 
 public sealed record CustomWidgetDesignBrief
@@ -31,11 +36,16 @@ public sealed record CustomWidgetDesignBrief
     public IReadOnlyList<string> RejectedIdeas { get; init; } = [];
     public IReadOnlyList<string> StylePreferences { get; init; } = [];
 
+    public IReadOnlyList<string> PinnedConstraints { get; init; } = [];
+    public IReadOnlyList<string> NextSteps { get; init; } = [];
+    public IReadOnlyList<string> CompletedSteps { get; init; } = [];
+    public IReadOnlyList<string> OpenQuestions { get; init; } = [];
+
     public bool IsEmpty =>
         string.IsNullOrWhiteSpace(Purpose) &&
         ConfirmedRequirements.Count == 0 &&
         RejectedIdeas.Count == 0 &&
-        StylePreferences.Count == 0;
+        StylePreferences.Count == 0 && PinnedConstraints.Count == 0 && NextSteps.Count == 0 && CompletedSteps.Count == 0 && OpenQuestions.Count == 0;
 }
 
 public sealed record StudioPersistedRevision
@@ -80,10 +90,16 @@ public sealed record StudioChatMessage
     public required string Role { get; init; }
     public required string Kind { get; init; }
     public required string Text { get; init; }
+    public string? CandidateNote { get; init; }
+    public bool HasPreviewReceipt { get; init; }
     public string? LinkedRevisionId { get; init; }
     public bool IsSuperseded { get; init; }
     public string? TargetNodePath { get; init; }
     public string? TargetNodeLabel { get; init; }
+    public string? EarlierPageId { get; init; }
+    public string? BaseRevisionId { get; init; }
+    public IReadOnlyList<string> DecisionChanges { get; init; } = [];
+    public string? DecisionRevisionId { get; init; }
     public string? ExecutionSummary { get; init; }
     public string? ThinkingText { get; init; }
     public IReadOnlyList<StudioStreamStepItem> ExecutionSteps { get; init; } = [];
@@ -91,12 +107,15 @@ public sealed record StudioChatMessage
     public IReadOnlyList<string> Suggestions { get; init; } = [];
     public IReadOnlyList<StudioActionChip> ActionChips { get; init; } = [];
     public IReadOnlyList<StudioClarifyQuestionSpec> ClarifyQuestions { get; init; } = [];
+    public IReadOnlyList<string> PlanChecklist { get; init; } = [];
     public string? SubmittedSummary { get; init; }
     public string? LimitationNote { get; init; }
+    public IReadOnlyList<StudioReferenceImageAttachment> ReferenceImages { get; init; } = [];
 }
 
 public sealed record StudioDraftSnapshot
 {
+    internal string? BaseSnapshotId { get; init; }
     public long UpdatedAtUtcTicks { get; init; } = DateTimeOffset.UtcNow.UtcTicks;
     public string? TargetWidgetId { get; init; }
     public bool IsExternalImportSession { get; init; }
@@ -110,6 +129,8 @@ public sealed record StudioDraftSnapshot
     public IReadOnlyList<string> LoadedCapabilityPackIds { get; init; } = [];
     public IReadOnlyList<StudioPersistedRevision> Revisions { get; init; } = [];
     public IReadOnlyList<StudioChatMessage> ChatMessages { get; init; } = [];
+    public IReadOnlyList<StudioReferenceImageAttachment> StartDraftImages { get; init; } = [];
+    public IReadOnlyList<StudioReferenceImageAttachment> RefineDraftImages { get; init; } = [];
 }
 
 public sealed record StudioLoadedSession(
@@ -130,7 +151,7 @@ public sealed record StudioLoadedSession(
 /// </list>
 /// Uses <see cref="JsonDocument"/> and <see cref="Utf8JsonWriter"/> exclusively for NativeAOT safety.
 /// </summary>
-public sealed class CustomWidgetStudioSessionStore
+public sealed partial class CustomWidgetStudioSessionStore
 {
     public const string BriefFileName = "brief.md";
     public const string RevisionsFileName = "revisions.json";
@@ -141,8 +162,10 @@ public sealed class CustomWidgetStudioSessionStore
     public const int MaxRevisions = 20;
     public const int MaxPinnedCommittedRevisions = 8;
     public const int MaxChatMessages = 16;
-    public const int MaxBriefBytes = 4096;
+    public const int MaxBriefBytes = 4096; // Normal wire budget. Confirmed constraints take priority.
+    internal const int MaxStoredBriefBytes = 48 * 1024;
     public const int MaxBulletsPerBriefSection = 10;
+    internal const int MaxDurableDecisionsPerSection = 32;
 
     private static readonly JsonWriterOptions IndentedJsonOptions = new()
     {
@@ -184,8 +207,14 @@ public sealed class CustomWidgetStudioSessionStore
         return Path.Combine(WidgetsRootDirectory, SanitizeFolderName(widgetId));
     }
 
+    public string GetWidgetAttachmentsDirectory(string widgetId) =>
+        Path.Combine(GetWidgetDirectory(widgetId), StudioReferenceImageAttachment.SubdirectoryName);
+
     public string GetCreateDraftDirectory() =>
         Path.Combine(WidgetsRootDirectory, CreateDraftFolderName);
+
+    public string GetCreateDraftAttachmentsDirectory() =>
+        Path.Combine(GetCreateDraftDirectory(), StudioReferenceImageAttachment.SubdirectoryName);
 
     private static readonly System.Collections.Frozen.FrozenSet<string> VolatileRootManifestProperties =
         System.Collections.Frozen.FrozenSet.ToFrozenSet(
@@ -317,7 +346,11 @@ public sealed class CustomWidgetStudioSessionStore
         var rejected = new List<string>();
         var style = new List<string>();
 
-        int currentSection = 0; // 0 = purpose/root, 1 = confirmed, 2 = rejected, 3 = style
+        var pinned = new List<string>();
+        var next = new List<string>();
+        var completed = new List<string>();
+        var open = new List<string>();
+        int currentSection = 0;
         string[] lines = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         foreach (string rawLine in lines)
         {
@@ -330,7 +363,11 @@ public sealed class CustomWidgetStudioSessionStore
             if (line.StartsWith('#'))
             {
                 string heading = line.TrimStart('#').Trim();
-                if (ContainsAnyIgnoreCase(heading, "已确认", "Confirmed", "Requirements", "核心需求"))
+                if (heading is "固定约束" or "Pinned constraints") currentSection = 4;
+                else if (heading is "下一步" or "Next steps") currentSection = 5;
+                else if (heading is "已完成步骤" or "Completed steps") currentSection = 6;
+                else if (heading is "待决定或验证" or "Open questions") currentSection = 7;
+                else if (ContainsAnyIgnoreCase(heading, "已确认", "Confirmed", "Requirements", "核心需求"))
                 {
                     currentSection = 1;
                 }
@@ -357,11 +394,15 @@ public sealed class CustomWidgetStudioSessionStore
 
             switch (currentSection)
             {
+                case 4: AddUniqueLimited(pinned, item, MaxBulletsPerBriefSection); break;
+                case 5: AddUniqueLimited(next, item, MaxBulletsPerBriefSection); break;
+                case 6: AddUniqueLimited(completed, item, MaxBulletsPerBriefSection); break;
+                case 7: AddUniqueLimited(open, item, MaxBulletsPerBriefSection); break;
                 case 1:
-                    AddUniqueLimited(confirmed, item, MaxBulletsPerBriefSection);
+                    AddUniqueLimited(confirmed, item, MaxDurableDecisionsPerSection);
                     break;
                 case 2:
-                    AddUniqueLimited(rejected, item, MaxBulletsPerBriefSection);
+                    AddUniqueLimited(rejected, item, MaxDurableDecisionsPerSection);
                     break;
                 case 3:
                     AddUniqueLimited(style, item, MaxBulletsPerBriefSection);
@@ -383,7 +424,8 @@ public sealed class CustomWidgetStudioSessionStore
             Purpose = purpose,
             ConfirmedRequirements = confirmed,
             RejectedIdeas = rejected,
-            StylePreferences = style
+            StylePreferences = style,
+            PinnedConstraints = pinned, NextSteps = next, CompletedSteps = completed, OpenQuestions = open
         };
     }
 
@@ -405,6 +447,36 @@ public sealed class CustomWidgetStudioSessionStore
         var confirmed = new List<string>(baseline.ConfirmedRequirements);
         var rejected = new List<string>(baseline.RejectedIdeas);
         var style = new List<string>(baseline.StylePreferences);
+        var next = baseline.NextSteps.ToList();
+        var completed = baseline.CompletedSteps.ToList();
+        var open = baseline.OpenQuestions.ToList();
+        foreach (string raw in updates.RemoveNotes)
+        {
+            string old = TruncateLine(TrimBulletPrefix(raw), 120);
+            foreach (List<string> entries in new[] { confirmed, rejected, style, next, completed, open })
+                entries.RemoveAll(item => string.Equals(item, old, StringComparison.OrdinalIgnoreCase));
+        }
+
+        foreach (string raw in updates.AddNextSteps)
+        {
+            string step = TruncateLine(TrimBulletPrefix(raw), 120);
+            if (step.Length == 0) continue;
+            completed.RemoveAll(item => string.Equals(item, step, StringComparison.OrdinalIgnoreCase));
+            if (!next.Contains(step, StringComparer.OrdinalIgnoreCase))
+                AddUniqueLimited(next, step, MaxBulletsPerBriefSection);
+        }
+        foreach (string raw in updates.CompleteSteps)
+        {
+            string step = TruncateLine(TrimBulletPrefix(raw), 120);
+            if (step.Length == 0) continue;
+            next.RemoveAll(item => string.Equals(item, step, StringComparison.OrdinalIgnoreCase));
+            AddRecentUnique(completed, step, MaxBulletsPerBriefSection);
+        }
+        foreach (string question in updates.AddOpenQuestions)
+        {
+            if (!string.IsNullOrWhiteSpace(question))
+                AddUniqueLimited(open, question.Trim(), MaxBulletsPerBriefSection);
+        }
 
         foreach (string raw in updates.AddRejected)
         {
@@ -416,7 +488,7 @@ public sealed class CustomWidgetStudioSessionStore
 
             confirmed.RemoveAll(x => string.Equals(x, cleaned, StringComparison.OrdinalIgnoreCase));
             style.RemoveAll(x => string.Equals(x, cleaned, StringComparison.OrdinalIgnoreCase));
-            AddRecentUnique(rejected, cleaned, MaxBulletsPerBriefSection);
+            AddRecentUnique(rejected, cleaned, MaxDurableDecisionsPerSection);
         }
 
         foreach (string raw in updates.AddConfirmed)
@@ -428,7 +500,7 @@ public sealed class CustomWidgetStudioSessionStore
             }
 
             rejected.RemoveAll(x => string.Equals(x, cleaned, StringComparison.OrdinalIgnoreCase));
-            AddRecentUnique(confirmed, cleaned, MaxBulletsPerBriefSection);
+            AddRecentUnique(confirmed, cleaned, MaxDurableDecisionsPerSection);
         }
 
         foreach (string raw in updates.AddStylePreferences)
@@ -448,7 +520,8 @@ public sealed class CustomWidgetStudioSessionStore
             Purpose = purpose,
             ConfirmedRequirements = confirmed,
             RejectedIdeas = rejected,
-            StylePreferences = style
+            StylePreferences = style,
+            PinnedConstraints = baseline.PinnedConstraints, NextSteps = next, CompletedSteps = completed, OpenQuestions = open
         };
     }
 
@@ -461,6 +534,16 @@ public sealed class CustomWidgetStudioSessionStore
         }
 
         var sb = new StringBuilder();
+        void WriteSection(string heading, IReadOnlyList<string> items)
+        {
+            if (items.Count == 0) return;
+            sb.Append("## ").AppendLine(heading);
+            foreach (string item in items.Take(MaxBulletsPerBriefSection))
+                sb.Append("- ").AppendLine(TruncateLine(item, 120));
+            sb.AppendLine();
+        }
+
+        WriteSection(preferEnglish ? "Pinned constraints" : "固定约束", brief.PinnedConstraints);
         sb.AppendLine(preferEnglish ? "# Purpose" : "# 用途定位");
         if (!string.IsNullOrWhiteSpace(brief.Purpose))
         {
@@ -468,10 +551,12 @@ public sealed class CustomWidgetStudioSessionStore
         }
         sb.AppendLine();
 
+        WriteSection(preferEnglish ? "Next steps" : "下一步", brief.NextSteps);
+        WriteSection(preferEnglish ? "Open questions" : "待决定或验证", brief.OpenQuestions);
         if (brief.ConfirmedRequirements.Count > 0)
         {
             sb.AppendLine(preferEnglish ? "## Confirmed Requirements" : "## 已确认需求");
-            foreach (string item in brief.ConfirmedRequirements.Take(MaxBulletsPerBriefSection))
+            foreach (string item in brief.ConfirmedRequirements.Take(MaxDurableDecisionsPerSection))
             {
                 sb.Append("- ").AppendLine(TruncateLine(item, 120));
             }
@@ -481,7 +566,7 @@ public sealed class CustomWidgetStudioSessionStore
         if (brief.RejectedIdeas.Count > 0)
         {
             sb.AppendLine(preferEnglish ? "## Rejected Ideas" : "## 明确否决项");
-            foreach (string item in brief.RejectedIdeas.Take(MaxBulletsPerBriefSection))
+            foreach (string item in brief.RejectedIdeas.Take(MaxDurableDecisionsPerSection))
             {
                 sb.Append("- ").AppendLine(TruncateLine(item, 120));
             }
@@ -497,7 +582,26 @@ public sealed class CustomWidgetStudioSessionStore
             }
         }
 
-        return ClampUtf8Length(sb.ToString().Trim(), MaxBriefBytes);
+        sb.AppendLine();
+        WriteSection(preferEnglish ? "Completed steps" : "已完成步骤", brief.CompletedSteps);
+        return ClampUtf8Length(sb.ToString().Trim(), MaxStoredBriefBytes);
+    }
+
+    internal static string? CompactBriefForTurn(string? markdown, bool isChinese)
+    {
+        if (markdown is null || Encoding.UTF8.GetByteCount(markdown) <= MaxBriefBytes) return markdown;
+        var full = ParseBriefMarkdown(markdown);
+        if (full.ConfirmedRequirements.Count + full.RejectedIdeas.Count + full.PinnedConstraints.Count +
+            full.NextSteps.Count + full.OpenQuestions.Count + full.CompletedSteps.Count + full.StylePreferences.Count == 0)
+            return ClampUtf8Length(markdown, MaxStoredBriefBytes); // Free-form user-authored brief.
+        // Keep decisions and the next executable step whole. The full checklist and receipts stay on disk.
+        var active = full with
+        {
+            NextSteps = full.NextSteps.Take(1).ToArray(),
+            CompletedSteps = [],
+            StylePreferences = full.StylePreferences.TakeLast(2).ToArray()
+        };
+        return FormatBriefMarkdown(active, !isChinese);
     }
 
     public static IReadOnlyList<StudioPersistedRevision> TrimRevisions(
@@ -653,14 +757,15 @@ public sealed class CustomWidgetStudioSessionStore
         }
 
         string briefMarkdown = File.Exists(briefPath)
-            ? ClampUtf8Length(SafeReadAllText(briefPath), MaxBriefBytes)
+            ? ClampUtf8Length(SafeReadAllText(briefPath), MaxStoredBriefBytes)
             : string.Empty;
         CustomWidgetDesignBrief parsedBrief = ParseBriefMarkdown(briefMarkdown);
         List<StudioPersistedRevision> revisions = File.Exists(revisionsPath)
             ? ParseRevisionsJson(SafeReadAllText(revisionsPath))
             : [];
+        string widgetAttachmentsDir = GetWidgetAttachmentsDirectory(widgetId);
         List<StudioChatMessage> chatMessages = File.Exists(chatPath)
-            ? ParseChatMessagesJson(SafeReadAllText(chatPath))
+            ? ParseChatMessagesJson(SafeReadAllText(chatPath), widgetAttachmentsDir)
             : [];
         StudioDraftSnapshot? pendingDraft = TryLoadWidgetDraft(widgetId);
 
@@ -756,7 +861,7 @@ public sealed class CustomWidgetStudioSessionStore
         Directory.CreateDirectory(dir);
 
         string briefPath = Path.Combine(dir, BriefFileName);
-        string cleanedBrief = ClampUtf8Length(briefMarkdown?.Trim() ?? string.Empty, MaxBriefBytes);
+        string cleanedBrief = ClampUtf8Length(briefMarkdown?.Trim() ?? string.Empty, MaxStoredBriefBytes);
         if (cleanedBrief.Length > 0)
         {
             CustomWidgetStorageFileOps.ReplaceTextFileAtomically(briefPath, cleanedBrief);
@@ -771,6 +876,7 @@ public sealed class CustomWidgetStudioSessionStore
             Path.Combine(dir, RevisionsFileName),
             SerializeRevisionsJson(trimmedRevisions));
 
+        PromoteHistoryPages(dir, dir);
         IReadOnlyList<StudioChatMessage> trimmedChat = TrimChatMessages(chatMessages);
         if (trimmedChat.Count > 0)
         {
@@ -783,6 +889,8 @@ public sealed class CustomWidgetStudioSessionStore
             CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, ChatFileName));
         }
 
+        DeleteHistoryDirectory(Path.Combine(dir, HistoryDirectory, "draft"));
+        CustomWidgetStorageFileOps.DeleteFileIfExists(MetadataPath(dir));
         // Committed session supersedes any uncommitted recovery draft
         CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, DraftFileName));
     }
@@ -793,7 +901,39 @@ public sealed class CustomWidgetStudioSessionStore
         IReadOnlyList<StudioPersistedRevision> revisions,
         IReadOnlyList<StudioChatMessage> chatMessages)
     {
-        SaveCommittedWidgetSession(newWidgetId, briefMarkdown, revisions, chatMessages);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newWidgetId);
+        ArgumentNullException.ThrowIfNull(revisions);
+        ArgumentNullException.ThrowIfNull(chatMessages);
+
+        string sourceAttachmentsDir = GetCreateDraftAttachmentsDirectory();
+        string targetAttachmentsDir = GetWidgetAttachmentsDirectory(newWidgetId);
+
+        var migratedMessages = new List<StudioChatMessage>(chatMessages.Count);
+        IList<StudioChatMessage>? mutableChatList = chatMessages as IList<StudioChatMessage>;
+        bool canMutateInPlace = mutableChatList is { IsReadOnly: false };
+
+        for (int i = 0; i < chatMessages.Count; i++)
+        {
+            StudioChatMessage msg = chatMessages[i];
+            if (msg.ReferenceImages.Count > 0)
+            {
+                List<StudioReferenceImageAttachment> migratedImages =
+                    StudioImageAttachmentProcessor.MigrateStagingAttachments(
+                        sourceAttachmentsDir,
+                        targetAttachmentsDir,
+                        msg.ReferenceImages);
+                msg = msg with { ReferenceImages = migratedImages };
+                if (canMutateInPlace)
+                {
+                    mutableChatList![i] = msg;
+                }
+            }
+
+            migratedMessages.Add(msg);
+        }
+
+        PromoteHistoryPages(GetCreateDraftDirectory(), GetWidgetDirectory(newWidgetId));
+        SaveCommittedWidgetSession(newWidgetId, briefMarkdown, revisions, migratedMessages);
         DiscardCreateDraft();
     }
 
@@ -802,11 +942,7 @@ public sealed class CustomWidgetStudioSessionStore
         ArgumentException.ThrowIfNullOrWhiteSpace(widgetId);
         ArgumentNullException.ThrowIfNull(draft);
 
-        string dir = GetWidgetDirectory(widgetId);
-        Directory.CreateDirectory(dir);
-        CustomWidgetStorageFileOps.ReplaceTextFileAtomically(
-            Path.Combine(dir, DraftFileName),
-            SerializeDraftJson(draft with { TargetWidgetId = widgetId }));
+        SaveDraft(GetWidgetDirectory(widgetId), draft with { TargetWidgetId = widgetId });
     }
 
     public StudioDraftSnapshot? TryLoadWidgetDraft(string widgetId)
@@ -816,8 +952,7 @@ public sealed class CustomWidgetStudioSessionStore
             return null;
         }
 
-        string path = Path.Combine(GetWidgetDirectory(widgetId), DraftFileName);
-        return File.Exists(path) ? ParseDraftJson(SafeReadAllText(path)) : null;
+        return LoadDraft(GetWidgetDirectory(widgetId), GetWidgetAttachmentsDirectory(widgetId));
     }
 
     public void DiscardWidgetDraft(string widgetId)
@@ -827,23 +962,98 @@ public sealed class CustomWidgetStudioSessionStore
             return;
         }
 
-        CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(GetWidgetDirectory(widgetId), DraftFileName));
+        string dir = GetWidgetDirectory(widgetId);
+        CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, DraftFileName));
+
+        DeleteHistoryDirectory(Path.Combine(dir, HistoryDirectory, "draft"));
+        CustomWidgetStorageFileOps.DeleteFileIfExists(MetadataPath(dir));
+        string attachmentsDir = GetWidgetAttachmentsDirectory(widgetId);
+        if (Directory.Exists(attachmentsDir))
+        {
+            string chatPath = Path.Combine(dir, ChatFileName);
+            var keepFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // An empty keep-set means "delete every attachment", so it must only be
+            // used when the committed chat is known to reference nothing. A chat file
+            // that is locked, unreadable or corrupt still points at attachments the
+            // user has not discarded; sweeping them would break committed history.
+            bool committedChatIsReadable = true;
+            string? previousPage = null;
+            if (File.Exists(chatPath))
+            {
+                try
+                {
+                    string rawChat = File.ReadAllText(chatPath, Encoding.UTF8);
+                    List<StudioChatMessage> committedChat = ParseChatMessagesJson(rawChat, attachmentsDir);
+                    if (committedChat.Count == 0 && !string.IsNullOrWhiteSpace(rawChat))
+                    {
+                        committedChatIsReadable = false;
+                    }
+
+                    previousPage = committedChat.FirstOrDefault()?.EarlierPageId;
+                    foreach (StudioChatMessage msg in committedChat)
+                    {
+                        foreach (StudioReferenceImageAttachment att in msg.ReferenceImages)
+                        {
+                            if (!string.IsNullOrWhiteSpace(att.FileName))
+                            {
+                                keepFileNames.Add(Path.GetFileName(att.FileName));
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    committedChatIsReadable = false;
+                }
+            }
+
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            while (committedChatIsReadable && previousPage is not null)
+            {
+                if (!visited.Add(previousPage))
+                {
+                    committedChatIsReadable = false;
+                    break;
+                }
+
+                var page = ReadHistoryPage(widgetId, previousPage);
+                if (page.Count == 0)
+                {
+                    committedChatIsReadable = false;
+                    break;
+                }
+
+                foreach (var msg in page)
+                    foreach (var attachment in msg.ReferenceImages)
+                        keepFileNames.Add(Path.GetFileName(attachment.FileName));
+                previousPage = page[0].EarlierPageId;
+            }
+
+            if (committedChatIsReadable)
+            {
+                ClipboardStorageFileOps.DeleteOrphanedFiles(attachmentsDir, keepFileNames);
+            }
+
+            try
+            {
+                CustomWidgetStorageFileOps.DeleteEmptyDirectoryIfExists(attachmentsDir);
+            }
+            catch
+            {
+            }
+        }
     }
 
     public void SaveCreateDraft(StudioDraftSnapshot draft)
     {
         ArgumentNullException.ThrowIfNull(draft);
-        string dir = GetCreateDraftDirectory();
-        Directory.CreateDirectory(dir);
-        CustomWidgetStorageFileOps.ReplaceTextFileAtomically(
-            Path.Combine(dir, DraftFileName),
-            SerializeDraftJson(draft with { TargetWidgetId = null }));
+        SaveDraft(GetCreateDraftDirectory(), draft with { TargetWidgetId = null });
     }
 
     public StudioDraftSnapshot? TryLoadCreateDraft()
     {
-        string path = Path.Combine(GetCreateDraftDirectory(), DraftFileName);
-        return File.Exists(path) ? ParseDraftJson(SafeReadAllText(path)) : null;
+        return LoadDraft(GetCreateDraftDirectory(), GetCreateDraftAttachmentsDirectory());
     }
 
     public void DiscardCreateDraft()
@@ -861,10 +1071,16 @@ public sealed class CustomWidgetStudioSessionStore
         CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, "CLAUDE.md"));
         try
         {
+            DeleteHistoryDirectory(Path.Combine(dir, HistoryDirectory));
             string draftLocalesDir = Path.Combine(dir, CustomWidgetDataStore.LocalesDirectoryName);
             if (Directory.Exists(draftLocalesDir))
             {
                 CustomWidgetStorageFileOps.DeleteDirectoryRecursive(draftLocalesDir);
+            }
+            string draftAttachmentsDir = Path.Combine(dir, StudioReferenceImageAttachment.SubdirectoryName);
+            if (Directory.Exists(draftAttachmentsDir))
+            {
+                CustomWidgetStorageFileOps.DeleteDirectoryRecursive(draftAttachmentsDir);
             }
             CustomWidgetStorageFileOps.DeleteEmptyDirectoryIfExists(dir);
         }
@@ -885,6 +1101,18 @@ public sealed class CustomWidgetStudioSessionStore
         CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, RevisionsFileName));
         CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, ChatFileName));
         CustomWidgetStorageFileOps.DeleteFileIfExists(Path.Combine(dir, DraftFileName));
+        try
+        {
+            DeleteHistoryDirectory(Path.Combine(dir, HistoryDirectory));
+            string attachmentsDir = Path.Combine(dir, StudioReferenceImageAttachment.SubdirectoryName);
+            if (Directory.Exists(attachmentsDir))
+            {
+                CustomWidgetStorageFileOps.DeleteDirectoryRecursive(attachmentsDir);
+            }
+        }
+        catch
+        {
+        }
     }
 
     public static string SerializeRevisionsJson(IReadOnlyList<StudioPersistedRevision> revisions)
@@ -954,7 +1182,9 @@ public sealed class CustomWidgetStudioSessionStore
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    public static List<StudioChatMessage> ParseChatMessagesJson(string? rawJson)
+    public static List<StudioChatMessage> ParseChatMessagesJson(
+        string? rawJson,
+        string? attachmentsDirectory = null)
     {
         var result = new List<StudioChatMessage>();
         if (string.IsNullOrWhiteSpace(rawJson))
@@ -969,7 +1199,7 @@ public sealed class CustomWidgetStudioSessionStore
                 doc.RootElement.TryGetProperty("messages", out JsonElement arr) &&
                 arr.ValueKind == JsonValueKind.Array)
             {
-                ReadChatMessagesArray(arr, result);
+                ReadChatMessagesArray(arr, result, attachmentsDirectory);
             }
         }
         catch
@@ -990,6 +1220,7 @@ public sealed class CustomWidgetStudioSessionStore
         {
             writer.WriteStartObject();
             writer.WriteNumber("schemaVersion", 2);
+            if (draft.BaseSnapshotId is not null) writer.WriteString("baseSnapshotId", draft.BaseSnapshotId);
             writer.WriteNumber("updatedAtUtcTicks", draft.UpdatedAtUtcTicks);
             if (!string.IsNullOrWhiteSpace(draft.TargetWidgetId))
             {
@@ -1000,7 +1231,7 @@ public sealed class CustomWidgetStudioSessionStore
             writer.WriteString("startDraftIdea", draft.StartDraftIdea);
             writer.WriteString("refineDraftIdea", draft.RefineDraftIdea);
             writer.WriteNumber("selectedRevisionIndex", draft.SelectedRevisionIndex);
-            writer.WriteString("briefMarkdown", ClampUtf8Length(draft.BriefMarkdown, MaxBriefBytes));
+            writer.WriteString("briefMarkdown", ClampUtf8Length(draft.BriefMarkdown, MaxStoredBriefBytes));
             if (!string.IsNullOrWhiteSpace(draft.PreviewSampleDataJson))
             {
                 writer.WriteString("previewSampleDataJson", draft.PreviewSampleDataJson);
@@ -1031,6 +1262,8 @@ public sealed class CustomWidgetStudioSessionStore
                 }
                 writer.WriteEndArray();
             }
+            WriteReferenceImagesArray(writer, "startDraftImages", draft.StartDraftImages);
+            WriteReferenceImagesArray(writer, "refineDraftImages", draft.RefineDraftImages);
             if (blobs.Count > 0)
             {
                 WriteLocaleBlobsObject(writer, blobs);
@@ -1048,7 +1281,12 @@ public sealed class CustomWidgetStudioSessionStore
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    public static StudioDraftSnapshot? ParseDraftJson(string? rawJson)
+    public static StudioDraftSnapshot? ParseDraftJson(
+        string? rawJson,
+        string? attachmentsDirectory = null) =>
+        ParseDraft(rawJson, attachmentsDirectory, null);
+
+    private static StudioDraftSnapshot? ParseDraft(string? rawJson, string? attachmentsDirectory, StudioDraftSnapshot? baseline)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
         {
@@ -1064,21 +1302,36 @@ public sealed class CustomWidgetStudioSessionStore
                 return null;
             }
 
-            Dictionary<string, IReadOnlyDictionary<string, string>> blobs = ReadLocaleBlobsObject(root);
-            Dictionary<string, string> scriptBlobs = ReadScriptBlobsObject(root);
-            var revisions = new List<StudioPersistedRevision>();
-            if (root.TryGetProperty("revisions", out JsonElement revArr) && revArr.ValueKind == JsonValueKind.Array)
+            string? baseId = GetOptionalString(root, "baseSnapshotId");
+            if (baseline is not null && (baseId is null || baseId != baseline.BaseSnapshotId)) return null;
+            IReadOnlyList<StudioPersistedRevision> revisions;
+            if (baseline is not null)
             {
-                ReadRevisionsArray(revArr, blobs, scriptBlobs, revisions);
+                revisions = baseline.Revisions;
+            }
+            else
+            {
+                var loaded = new List<StudioPersistedRevision>();
+                if (root.TryGetProperty("revisions", out JsonElement revArr) && revArr.ValueKind == JsonValueKind.Array)
+                    ReadRevisionsArray(revArr, ReadLocaleBlobsObject(root), ReadScriptBlobsObject(root), loaded);
+                revisions = loaded;
             }
 
             var messages = new List<StudioChatMessage>();
             if (root.TryGetProperty("messages", out JsonElement msgArr) && msgArr.ValueKind == JsonValueKind.Array)
             {
-                ReadChatMessagesArray(msgArr, messages);
+                ReadChatMessagesArray(msgArr, messages, attachmentsDirectory);
             }
 
-            if (revisions.Count == 0 && messages.Count == 0 &&
+            List<StudioReferenceImageAttachment> startDraftImages =
+                ReadReferenceImagesArray(root, "startDraftImages", attachmentsDirectory);
+            List<StudioReferenceImageAttachment> refineDraftImages =
+                ReadReferenceImagesArray(root, "refineDraftImages", attachmentsDirectory);
+
+            if (revisions.Count == 0 &&
+                messages.Count == 0 &&
+                startDraftImages.Count == 0 &&
+                refineDraftImages.Count == 0 &&
                 string.IsNullOrWhiteSpace(GetStringOrDefault(root, "startDraftIdea")))
             {
                 return null;
@@ -1086,6 +1339,7 @@ public sealed class CustomWidgetStudioSessionStore
 
             return new StudioDraftSnapshot
             {
+                BaseSnapshotId = baseId,
                 UpdatedAtUtcTicks = GetInt64OrDefault(root, "updatedAtUtcTicks", DateTimeOffset.UtcNow.UtcTicks),
                 TargetWidgetId = GetOptionalString(root, "targetWidgetId"),
                 IsExternalImportSession = GetBoolOrDefault(root, "isExternalImportSession"),
@@ -1096,12 +1350,14 @@ public sealed class CustomWidgetStudioSessionStore
                     GetInt32OrDefault(root, "selectedRevisionIndex", Math.Max(0, revisions.Count - 1)),
                     0,
                     Math.Max(0, revisions.Count - 1)),
-                BriefMarkdown = ClampUtf8Length(GetStringOrDefault(root, "briefMarkdown"), MaxBriefBytes),
+                BriefMarkdown = ClampUtf8Length(GetStringOrDefault(root, "briefMarkdown"), MaxStoredBriefBytes),
                 PreviewSampleDataJson = GetOptionalString(root, "previewSampleDataJson"),
                 PinnedCapabilityIds = ReadStringArray(root, "pinnedCapabilityIds"),
                 LoadedCapabilityPackIds = ReadStringArray(root, "loadedCapabilityPackIds"),
                 Revisions = revisions,
-                ChatMessages = messages
+                ChatMessages = messages,
+                StartDraftImages = startDraftImages,
+                RefineDraftImages = refineDraftImages
             };
         }
         catch
@@ -1362,7 +1618,7 @@ public sealed class CustomWidgetStudioSessionStore
             }
             if (!string.IsNullOrWhiteSpace(rev.BriefMarkdown))
             {
-                writer.WriteString("briefMarkdown", ClampUtf8Length(rev.BriefMarkdown, MaxBriefBytes));
+                writer.WriteString("briefMarkdown", ClampUtf8Length(rev.BriefMarkdown, MaxStoredBriefBytes));
             }
             writer.WriteString("manifestJson", rev.ManifestJson);
             if (!string.IsNullOrWhiteSpace(rev.LogicJs))
@@ -1502,6 +1758,17 @@ public sealed class CustomWidgetStudioSessionStore
             writer.WriteString("role", msg.Role);
             writer.WriteString("kind", msg.Kind);
             writer.WriteString("text", msg.Text);
+            if (msg.HasPreviewReceipt) writer.WriteBoolean("hasPreviewReceipt", true);
+            if (msg.CandidateNote is not null) writer.WriteString("candidateNote", msg.CandidateNote);
+            if (msg.BaseRevisionId is not null) writer.WriteString("baseRevision", msg.BaseRevisionId);
+            if (msg.EarlierPageId is not null) writer.WriteString("earlierPage", msg.EarlierPageId);
+            if (msg.DecisionRevisionId is not null) writer.WriteString("decisionRevision", msg.DecisionRevisionId);
+            if (msg.DecisionChanges.Count > 0)
+            {
+                writer.WriteStartArray("decisionChanges");
+                foreach (string change in msg.DecisionChanges) writer.WriteStringValue(change);
+                writer.WriteEndArray();
+            }
             if (!string.IsNullOrWhiteSpace(msg.LinkedRevisionId))
             {
                 writer.WriteString("linkedRevisionId", msg.LinkedRevisionId);
@@ -1546,7 +1813,53 @@ public sealed class CustomWidgetStudioSessionStore
                     writer.WriteString("id", step.Id);
                     writer.WriteString("state", step.State.ToString());
                     writer.WriteString("label", step.Label);
+                    if (step.Phase is { } stepPhase)
+                    {
+                        writer.WriteString("phase", stepPhase.ToString());
+                    }
+                    if (step.Kind != StudioProcessStepKind.ToolCall)
+                    {
+                        writer.WriteString("kind", step.Kind.ToString());
+                    }
+                    if (!string.IsNullOrWhiteSpace(step.Detail))
+                    {
+                        string boundedDetail = step.Detail.Length > 1200
+                            ? "…\n" + step.Detail[^1200..]
+                            : step.Detail;
+                        writer.WriteString("detail", boundedDetail);
+                    }
+                    if (step.TargetNodes is { Count: > 0 })
+                    {
+                        writer.WritePropertyName("targets");
+                        writer.WriteStartArray();
+                        int tWritten = 0;
+                        foreach (string t in step.TargetNodes)
+                        {
+                            if (!string.IsNullOrWhiteSpace(t) && tWritten++ < 6)
+                            {
+                                writer.WriteStringValue(t);
+                            }
+                        }
+                        writer.WriteEndArray();
+                    }
+                    if (step.DurationMs > 0)
+                    {
+                        writer.WriteNumber("durationMs", step.DurationMs);
+                    }
                     writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+            if (msg.PlanChecklist.Count > 0)
+            {
+                writer.WritePropertyName("planChecklist");
+                writer.WriteStartArray();
+                foreach (string item in msg.PlanChecklist)
+                {
+                    if (!string.IsNullOrWhiteSpace(item))
+                    {
+                        writer.WriteStringValue(item);
+                    }
                 }
                 writer.WriteEndArray();
             }
@@ -1632,12 +1945,16 @@ public sealed class CustomWidgetStudioSessionStore
             {
                 writer.WriteString("limitationNote", msg.LimitationNote);
             }
+            WriteReferenceImagesArray(writer, "referenceImages", msg.ReferenceImages);
             writer.WriteEndObject();
         }
         writer.WriteEndArray();
     }
 
-    private static void ReadChatMessagesArray(JsonElement arr, List<StudioChatMessage> target)
+    private static void ReadChatMessagesArray(
+        JsonElement arr,
+        List<StudioChatMessage> target,
+        string? attachmentsDirectory = null)
     {
         foreach (JsonElement item in arr.EnumerateArray())
         {
@@ -1647,7 +1964,20 @@ public sealed class CustomWidgetStudioSessionStore
             }
 
             string text = GetStringOrDefault(item, "text");
-            if (string.IsNullOrWhiteSpace(text))
+            List<StudioReferenceImageAttachment> referenceImages =
+                ReadReferenceImagesArray(item, "referenceImages", attachmentsDirectory);
+            List<StudioStreamStepItem> executionSteps = ReadExecutionStepsArray(item);
+            List<StudioClarifyQuestionSpec> clarifyQuestions = ParseClarifyQuestionsFromObject(item, maxQuestions: 4);
+            List<string> planChecklist = ReadStringArray(item, "planChecklist");
+            string? limitationNote = GetOptionalString(item, "limitationNote");
+            string? executionSummary = GetOptionalString(item, "executionSummary");
+            if (string.IsNullOrWhiteSpace(text) &&
+                referenceImages.Count == 0 &&
+                executionSteps.Count == 0 &&
+                clarifyQuestions.Count == 0 &&
+                planChecklist.Count == 0 &&
+                string.IsNullOrWhiteSpace(limitationNote) &&
+                string.IsNullOrWhiteSpace(executionSummary))
             {
                 continue;
             }
@@ -1659,21 +1989,154 @@ public sealed class CustomWidgetStudioSessionStore
                 Role = GetOptionalString(item, "role") ?? "user",
                 Kind = GetOptionalString(item, "kind") ?? "prompt",
                 Text = text,
+                BaseRevisionId = GetOptionalString(item, "baseRevision"),
+                EarlierPageId = GetOptionalString(item, "earlierPage"),
+                DecisionRevisionId = GetOptionalString(item, "decisionRevision"),
+                DecisionChanges = ReadStringArray(item, "decisionChanges"),
+                HasPreviewReceipt = GetBoolOrDefault(item, "hasPreviewReceipt"),
+                CandidateNote = GetOptionalString(item, "candidateNote"),
                 LinkedRevisionId = GetOptionalString(item, "linkedRevisionId"),
                 IsSuperseded = GetBoolOrDefault(item, "isSuperseded"),
                 TargetNodePath = GetOptionalString(item, "targetNodePath"),
                 TargetNodeLabel = GetOptionalString(item, "targetNodeLabel"),
-                ExecutionSummary = GetOptionalString(item, "executionSummary"),
+                ExecutionSummary = executionSummary,
                 ThinkingText = GetOptionalString(item, "thinkingText"),
-                ExecutionSteps = ReadExecutionStepsArray(item),
+                ExecutionSteps = executionSteps,
                 DiffPills = ReadStringArray(item, "diffPills"),
                 Suggestions = ReadStringArray(item, "suggestions"),
                 ActionChips = ReadActionChipsArray(item),
-                ClarifyQuestions = ParseClarifyQuestionsFromObject(item, maxQuestions: 4),
+                ClarifyQuestions = clarifyQuestions,
+                PlanChecklist = planChecklist,
                 SubmittedSummary = GetOptionalString(item, "submittedSummary"),
-                LimitationNote = GetOptionalString(item, "limitationNote")
+                LimitationNote = limitationNote,
+                ReferenceImages = referenceImages
             });
         }
+    }
+
+    private static void WriteReferenceImagesArray(
+        Utf8JsonWriter writer,
+        string propertyName,
+        IReadOnlyList<StudioReferenceImageAttachment>? images)
+    {
+        if (images is not { Count: > 0 })
+        {
+            return;
+        }
+
+        int written = 0;
+        foreach (StudioReferenceImageAttachment img in images)
+        {
+            if (img is null || string.IsNullOrWhiteSpace(img.FileName))
+            {
+                continue;
+            }
+
+            string safeFile = Path.GetFileName(img.FileName.Trim());
+            if (string.IsNullOrWhiteSpace(safeFile))
+            {
+                continue;
+            }
+
+            if (written == 0)
+            {
+                writer.WritePropertyName(propertyName);
+                writer.WriteStartArray();
+            }
+
+            writer.WriteStartObject();
+            writer.WriteString("id", string.IsNullOrWhiteSpace(img.Id) ? Path.GetFileNameWithoutExtension(safeFile) : img.Id);
+            writer.WriteString("fileName", safeFile);
+            writer.WriteString("mimeType", string.IsNullOrWhiteSpace(img.MimeType) ? "image/jpeg" : img.MimeType);
+            writer.WriteNumber("width", Math.Max(0, img.Width));
+            writer.WriteNumber("height", Math.Max(0, img.Height));
+            writer.WriteNumber("byteLength", Math.Max(0, img.ByteLength));
+            if (!string.IsNullOrWhiteSpace(img.DisplayName))
+            {
+                writer.WriteString("displayName", TruncateLine(img.DisplayName, 80));
+            }
+            writer.WriteEndObject();
+
+            written++;
+            if (written >= StudioReferenceImageAttachment.MaxAttachmentsPerTurn)
+            {
+                break;
+            }
+        }
+
+        if (written > 0)
+        {
+            writer.WriteEndArray();
+        }
+    }
+
+    private static List<StudioReferenceImageAttachment> ReadReferenceImagesArray(
+        JsonElement parentObj,
+        string propertyName,
+        string? attachmentsDirectory)
+    {
+        var list = new List<StudioReferenceImageAttachment>();
+        if (!parentObj.TryGetProperty(propertyName, out JsonElement arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        foreach (JsonElement el in arr.EnumerateArray())
+        {
+            if (list.Count >= StudioReferenceImageAttachment.MaxAttachmentsPerTurn)
+            {
+                break;
+            }
+
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            string rawFileName = GetStringOrDefault(el, "fileName").Trim();
+            string safeFileName = Path.GetFileName(rawFileName);
+            if (string.IsNullOrWhiteSpace(safeFileName) ||
+                !string.Equals(safeFileName, rawFileName, StringComparison.Ordinal) ||
+                safeFileName is "." or "..")
+            {
+                continue;
+            }
+
+            string id = GetOptionalString(el, "id")?.Trim() is { Length: > 0 } parsedId
+                ? parsedId
+                : Path.GetFileNameWithoutExtension(safeFileName);
+            string mimeType = GetOptionalString(el, "mimeType")?.Trim() is { Length: > 0 } parsedMime
+                ? parsedMime
+                : (safeFileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg");
+            int width = Math.Max(0, GetInt32OrDefault(el, "width", 0));
+            int height = Math.Max(0, GetInt32OrDefault(el, "height", 0));
+            int byteLength = Math.Max(0, GetInt32OrDefault(el, "byteLength", 0));
+            string? displayName = GetOptionalString(el, "displayName");
+
+            string? fullFilePath = null;
+            if (!string.IsNullOrWhiteSpace(attachmentsDirectory))
+            {
+                try
+                {
+                    fullFilePath = Path.GetFullPath(Path.Combine(attachmentsDirectory, safeFileName));
+                }
+                catch
+                {
+                }
+            }
+
+            list.Add(new StudioReferenceImageAttachment(
+                Id: id,
+                FileName: safeFileName,
+                MimeType: mimeType,
+                Width: width,
+                Height: height,
+                ByteLength: byteLength,
+                DisplayName: displayName,
+                FullFilePath: fullFilePath));
+        }
+
+        return list;
     }
 
     public static List<StudioClarifyQuestionSpec> ParseClarifyQuestionsFromObject(JsonElement obj, int maxQuestions = 3)
@@ -1754,7 +2217,8 @@ public sealed class CustomWidgetStudioSessionStore
                         continue;
                     }
 
-                    string val = TruncateLine(GetOptionalString(optEl, "value") ?? label, 64);
+                    // A proposal option can carry a build brief beyond its short display label.
+                    string val = TruncateLine(GetOptionalString(optEl, "value") ?? label, 320);
                     bool rec = GetBoolOrDefault(optEl, "recommended") || GetBoolOrDefault(optEl, "default");
                     if (rec)
                     {
@@ -1851,10 +2315,27 @@ public sealed class CustomWidgetStudioSessionStore
                 }
 
                 string rawState = GetStringOrDefault(el, "state");
-                StudioStreamStepState state = Enum.TryParse(rawState, ignoreCase: true, out StudioStreamStepState parsedState)
+                StudioStreamStepState state = Enum.TryParse(rawState, ignoreCase: true, out StudioStreamStepState parsedState) && Enum.IsDefined(parsedState)
                     ? parsedState
                     : StudioStreamStepState.Completed;
-                list.Add(new StudioStreamStepItem(id, state, label));
+                StudioProcessPhase? phase = Enum.TryParse(GetOptionalString(el, "phase"), ignoreCase: true, out StudioProcessPhase parsedPhase) && Enum.IsDefined(parsedPhase)
+                    ? parsedPhase
+                    : null;
+                StudioProcessStepKind kind = Enum.TryParse(GetOptionalString(el, "kind"), ignoreCase: true, out StudioProcessStepKind parsedKind) && Enum.IsDefined(parsedKind)
+                    ? parsedKind
+                    : StudioProcessStepKind.ToolCall;
+                string? detail = GetOptionalString(el, "detail");
+                List<string> targets = ReadStringArray(el, "targets");
+                long durationMs = GetInt64OrDefault(el, "durationMs", 0);
+                list.Add(new StudioStreamStepItem(
+                    id,
+                    state,
+                    label,
+                    Phase: phase,
+                    Kind: kind,
+                    Detail: detail,
+                    TargetNodes: targets.Count > 0 ? targets : null,
+                    DurationMs: Math.Max(0, durationMs)));
             }
         }
         return list;

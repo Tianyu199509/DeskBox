@@ -627,7 +627,7 @@ public sealed class CustomWidgetI18nArchitectureTests
                 Assert.Equal(2, revDoc.RootElement.GetProperty("schemaVersion").GetInt32());
                 JsonElement blobs = revDoc.RootElement.GetProperty("localeBlobs");
                 int blobCount = blobs.EnumerateObject().Count();
-                Assert.Equal(13, blobCount); // 13 unique locale blobs total across all 5 revisions (not 65!)
+                Assert.Equal(14, blobCount); // 14 unique locale blobs total across all 5 revisions (not 70!)
             }
 
             StudioLoadedSession reloaded = sessionStore.LoadOrReconcileWidgetSession(
@@ -637,7 +637,7 @@ public sealed class CustomWidgetI18nArchitectureTests
                 currentDiskLogicJs: worldClock.LogicJs,
                 currentDiskLocales: worldClock.Locales);
             Assert.Equal(5, reloaded.Revisions.Count);
-            Assert.Equal(13, reloaded.Revisions[4].Locales!.Locales.Count);
+            Assert.Equal(14, reloaded.Revisions[4].Locales!.Locales.Count);
 
             // 3. ExportSharePackageAsync writes locales/<culture>.json + locales/_meta.json into .deskbox-widget ZIP
             string widgetId = "test-zip-locales-" + Guid.NewGuid().ToString("N");
@@ -659,7 +659,7 @@ public sealed class CustomWidgetI18nArchitectureTests
 
                 CustomWidgetImportedBundle imported = await CustomWidgetPackageService.ReadPackageBundleAsync(pkgPath);
                 Assert.NotNull(imported.Locales);
-                Assert.Equal(13, imported.Locales!.Locales.Count);
+                Assert.Equal(14, imported.Locales!.Locales.Count);
                 Assert.NotNull(imported.Locales.Meta);
             }
             finally

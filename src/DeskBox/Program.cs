@@ -1,4 +1,6 @@
+using DeskBox.Platform;
 using DeskBox.Services;
+using DeskBox.Services.ShellIntegration;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using WinRT;
@@ -7,9 +9,16 @@ namespace DeskBox;
 
 internal static class DeskBoxMainProgram
 {
+    private const string EscapedSparseIdentitySentinelArg = "--escaped-sparse-identity";
+
     [STAThread]
     private static int Main(string[] args)
     {
+        if (DirectShellSparsePackageRegistrar.TryHandleUninstallCli(args, out int sparseUninstallExitCode))
+        {
+            return sparseUninstallExitCode;
+        }
+
         if (DeskBoxAgentCliEntry.TryIntercept(args, out int cliExitCode))
         {
             return cliExitCode;
@@ -22,6 +31,31 @@ internal static class DeskBoxMainProgram
         }
 #endif
 
+        // A native startup failure can precede the App constructor and its log worker.
+        // Flush just these logon checkpoints so a WER process ID can be matched.
+        string? startupSource = null;
+        if (args.Contains("--startup", StringComparer.OrdinalIgnoreCase))
+        {
+            // Only log source values emitted by DeskBox, never arbitrary launch arguments.
+            string? sourceArgument = Array.Find(args, static arg => arg is
+                "--startup-source=scheduled-task" or "--startup-source=run" or "--startup-source=restart");
+            startupSource = sourceArgument?["--startup-source=".Length..] ?? "unspecified";
+        }
+
+        void LogStartupPhase(string phase)
+        {
+            if (startupSource is null)
+                return;
+            App.Log($"[Startup] pid={Environment.ProcessId} source={startupSource} phase={phase}");
+            App.DrainLogQueue();
+        }
+
+        LogStartupPhase("entry");
+        if (TryEscapeUnexpectedSparsePackageIdentityBeforeXaml(args))
+        {
+            return 0;
+        }
+
         if (App.TryForwardSameChannelSecondaryLaunchBeforeXaml(out int secondaryExitCode))
         {
             return secondaryExitCode;
@@ -30,6 +64,7 @@ internal static class DeskBoxMainProgram
         ComWrappersSupport.InitializeComWrappers();
         Application.Start(_params =>
         {
+            LogStartupPhase("xaml-dispatcher");
             var context = new DispatcherQueueSynchronizationContext(
                 DispatcherQueue.GetForCurrentThread());
             SynchronizationContext.SetSynchronizationContext(context);
@@ -37,5 +72,54 @@ internal static class DeskBoxMainProgram
         });
 
         return 0;
+    }
+
+    private static bool TryEscapeUnexpectedSparsePackageIdentityBeforeXaml(string[] args)
+    {
+        if (!AppDistributionService.Current.IsPackaged ||
+            AppDistributionService.Current.IsStorePackageIdentity ||
+            AppDistributionService.Current.IsMicrosoftStore)
+        {
+            return false;
+        }
+
+        foreach (string arg in args)
+        {
+            if (string.Equals(arg.Trim(), EscapedSparseIdentitySentinelArg, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            exePath = Path.Combine(AppContext.BaseDirectory, "DeskBox.exe");
+        }
+
+        if (!File.Exists(exePath))
+        {
+            return false;
+        }
+
+        var parts = new List<string>(args.Length + 1);
+        foreach (string arg in args)
+        {
+            if (string.IsNullOrWhiteSpace(arg))
+            {
+                continue;
+            }
+
+            parts.Add(arg.Contains(' ', StringComparison.Ordinal) && !arg.StartsWith('\"')
+                ? $"\"{arg}\""
+                : arg);
+        }
+
+        parts.Add(EscapedSparseIdentitySentinelArg);
+        string rebuiltArgs = string.Join(' ', parts);
+        return PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
+            exePath,
+            rebuiltArgs,
+            Path.GetDirectoryName(exePath));
     }
 }

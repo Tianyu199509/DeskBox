@@ -1455,7 +1455,10 @@ public sealed partial class CustomWidgetNetworkSourceEngine
 
     public static (Dictionary<string, JsonElement> StateUpdates, List<CustomWidgetRecord> Items) ExtractHttpJson(
         string json,
-        CustomWidgetSourceSpec spec)
+        CustomWidgetSourceSpec spec) => ExtractHttpJson(json, spec, requireCollectionArray: false);
+
+    internal static (Dictionary<string, JsonElement> StateUpdates, List<CustomWidgetRecord> Items) ExtractHttpJson(
+        string json, CustomWidgetSourceSpec spec, bool requireCollectionArray)
     {
         var stateUpdates = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var items = new List<CustomWidgetRecord>();
@@ -1496,7 +1499,10 @@ public sealed partial class CustomWidgetNetworkSourceEngine
                 ? TryResolveJsonPath(root, spec.ItemsPath, out arrayCandidate) && arrayCandidate.ValueKind == JsonValueKind.Array
                 : root.ValueKind == JsonValueKind.Array;
 
-            if (hasArray && arrayCandidate.ValueKind == JsonValueKind.Array)
+            if (!hasArray && requireCollectionArray)
+                throw new JsonException($"Expected an array at '{spec.ItemsPath ?? "$"}'.");
+
+            if (hasArray)
             {
                 int limit = Math.Clamp(spec.MaxItems, 1, 100);
                 long nowTicks = DateTimeOffset.UtcNow.UtcTicks;

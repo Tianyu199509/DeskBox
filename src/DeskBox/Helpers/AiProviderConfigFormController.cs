@@ -151,6 +151,64 @@ internal sealed class AiProviderConfigFormController
         };
     }
 
+    public string TranslateWithFallback(string key, string zhFallback, string enFallback)
+    {
+        string value = _translate(key);
+        if (!string.IsNullOrWhiteSpace(value) && !string.Equals(value, key, StringComparison.Ordinal))
+        {
+            return value;
+        }
+
+        return DeskBoxAiService.IsSimplifiedChineseRegion(_resolveCulture()) ? zhFallback : enFallback;
+    }
+
+    public string GetVisionSupportLabel() =>
+        TranslateWithFallback(
+            "CustomWidget.AiConfig.VisionSupportLabel",
+            "图片理解",
+            "Image Understanding");
+
+    public string GetVisionSupportDescription() =>
+        TranslateWithFallback(
+            "CustomWidget.AiConfig.VisionSupportDesc",
+            "保守白名单：仅内置视觉模型或接口声明支持看图的模型默认开启；自定义或新型号可在此手动开启。",
+            "Conservative whitelist: enabled by default only for built-in vision models or models advertising image input; manually enable here for custom or newer models.");
+
+    public void PopulateVisionSupportCombo(ComboBox visionCombo, AiVisionSupportMode mode)
+    {
+        visionCombo.Items.Clear();
+        visionCombo.Items.Add(new ComboBoxItem
+        {
+            Content = TranslateWithFallback(
+                "CustomWidget.AiConfig.VisionAuto",
+                "自动识别（白名单与接口探测）",
+                "Auto (Whitelist & API Detection)"),
+            Tag = "auto"
+        });
+        visionCombo.Items.Add(new ComboBoxItem
+        {
+            Content = TranslateWithFallback(
+                "CustomWidget.AiConfig.VisionSupported",
+                "支持图片理解（手动开启）",
+                "Supported (Force Enable)"),
+            Tag = "supported"
+        });
+        visionCombo.Items.Add(new ComboBoxItem
+        {
+            Content = TranslateWithFallback(
+                "CustomWidget.AiConfig.VisionUnsupported",
+                "不支持图片理解（手动关闭）",
+                "Unsupported (Force Disable)"),
+            Tag = "unsupported"
+        });
+        visionCombo.SelectedIndex = mode switch
+        {
+            AiVisionSupportMode.Supported => 1,
+            AiVisionSupportMode.Unsupported => 2,
+            _ => 0
+        };
+    }
+
     public string ResolveEndpointPlaceholder(CustomWidgetAiProviderPreset preset, AiProviderCredentialEntry? entry)
     {
         bool isGlobalDefault = string.Equals(entry?.Region, "global", StringComparison.OrdinalIgnoreCase) ||
@@ -186,6 +244,9 @@ internal sealed class AiProviderConfigFormController
     public static string ReadContextWindowWire(ComboBox contextCombo, string? fallbackWire = null) =>
         (contextCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? fallbackWire ?? "auto";
 
+    public static string ReadVisionSupportWire(ComboBox visionCombo, string? fallbackWire = null) =>
+        (visionCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? fallbackWire ?? "auto";
+
     public AiProviderCredentialEntry SaveProviderSnapshot(
         string providerId,
         string rawApiKey,
@@ -193,7 +254,10 @@ internal sealed class AiProviderConfigFormController
         string rawChosenModel,
         string rawThinkingWire,
         string rawContextWindowWire,
-        IReadOnlyList<string>? explicitFetchedModels = null)
+        IReadOnlyList<string>? explicitFetchedModels = null,
+        string? rawVisionSupportWire = null,
+        IReadOnlyList<string>? explicitDiscoveredVisionModels = null,
+        bool hasExplicitDiscoveredVisionModels = false)
     {
         CustomWidgetAiProviderPreset preset = DeskBoxAiService.FindProviderPreset(providerId);
         AiProviderCredentialEntry? prev = CustomWidgetAiCredentialStore.Shared.Get(preset.Id);
@@ -214,6 +278,9 @@ internal sealed class AiProviderConfigFormController
         IReadOnlyList<string>? effectiveFetched = explicitFetchedModels is { Count: > 0 }
             ? CustomWidgetAiCredentialStore.NormalizeModelCatalog(explicitFetchedModels)
             : (endpointChanged ? null : prev?.FetchedModels);
+        IReadOnlyList<string>? effectiveDiscoveredVision = hasExplicitDiscoveredVisionModels || explicitDiscoveredVisionModels is not null
+            ? CustomWidgetAiCredentialStore.NormalizeModelCatalog(explicitDiscoveredVisionModels)
+            : (endpointChanged ? null : prev?.DiscoveredVisionModels);
 
         string fallbackModel = effectiveFetched is { Count: > 0 }
             ? effectiveFetched[0]
@@ -247,7 +314,11 @@ internal sealed class AiProviderConfigFormController
             ThinkingMode: thinkingWire,
             FetchedModels: effectiveFetched,
             ContextWindowMode: DeskBoxAiService.ToContextWindowWireValue(
-                DeskBoxAiService.ParseContextWindowMode(rawContextWindowWire)));
+                DeskBoxAiService.ParseContextWindowMode(rawContextWindowWire)),
+            VisionSupportMode: DeskBoxAiService.ToVisionSupportWireValue(
+                DeskBoxAiService.ParseVisionSupportMode(rawVisionSupportWire ?? prev?.VisionSupportMode)),
+            DiscoveredVisionModels: effectiveDiscoveredVision,
+            UserEnabledVisionModels: prev?.UserEnabledVisionModels);
 
         CustomWidgetAiCredentialStore.Shared.Upsert(updated);
         if (enabledState)
@@ -272,7 +343,8 @@ internal sealed class AiProviderConfigFormController
             {
                 Enabled = false,
                 ApiKey = string.Empty,
-                FetchedModels = null
+                FetchedModels = null,
+                DiscoveredVisionModels = null
             });
         }
     }

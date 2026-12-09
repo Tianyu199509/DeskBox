@@ -145,6 +145,12 @@ public sealed class ClipboardHistoryItem
     /// </summary>
     public string? OcrText { get; set; }
 
+    /// <summary>
+    /// Marks that offline OCR has already inspected this image (including textless photos)
+    /// so on-demand search scanning never re-runs OCR in a loop.
+    /// </summary>
+    public bool OcrAttempted { get; set; }
+
     public bool IsSensitive { get; set; }
 
     public bool IsPinned { get; set; }

@@ -441,6 +441,9 @@ public sealed class GlanceWidgetStore
             : GlanceTraditionalCalendarMode.None;
         data.ImageFit = Enum.IsDefined(data.ImageFit) ? data.ImageFit : GlanceImageFitMode.Fill;
         data.ImageFocus = Enum.IsDefined(data.ImageFocus) ? data.ImageFocus : GlanceImageFocus.Center;
+        data.TextColorMode = Enum.IsDefined(data.TextColorMode)
+            ? data.TextColorMode
+            : GlanceTextColorMode.Adaptive;
         return data;
     }
 

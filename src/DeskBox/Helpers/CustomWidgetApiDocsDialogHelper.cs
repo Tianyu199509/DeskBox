@@ -16,7 +16,7 @@ namespace DeskBox.Helpers;
 /// </summary>
 public static class CustomWidgetApiDocsDialogHelper
 {
-    private enum ReferenceSectionTab
+    internal enum ReferenceSectionTab
     {
         Capabilities = 0,
         Components = 1,
@@ -25,7 +25,7 @@ public static class CustomWidgetApiDocsDialogHelper
         PublicEndpoints = 4
     }
 
-    private sealed record UnifiedReferenceEntry(
+    internal sealed record UnifiedReferenceEntry(
         string Id,
         string Glyph,
         string GroupLabel,
@@ -57,6 +57,9 @@ public static class CustomWidgetApiDocsDialogHelper
         }
 
         string T(string k) => AiProviderConfigFormController.Translate(loc, k);
+        double modalContentWidth = xamlRoot.Size.Width > 0
+            ? Math.Clamp(xamlRoot.Size.Width - 96, 520, 900)
+            : 900;
         ApiReferenceViewHandle handle = CreateReferenceView(
             loc,
             initialCapabilityId,
@@ -65,7 +68,8 @@ public static class CustomWidgetApiDocsDialogHelper
             onInsertIntoPrompt: null,
             onRequestClose: null,
             isSideDrawerMode: false,
-            requestedTheme: theme);
+            requestedTheme: theme,
+            modalContentWidth: modalContentWidth);
 
         var dialog = new ContentDialog
         {
@@ -74,7 +78,8 @@ public static class CustomWidgetApiDocsDialogHelper
             Title = T("CustomWidget.ApiDocs.DialogTitle"),
             Content = handle.RootElement,
             CloseButtonText = T("Common.Close"),
-            DefaultButton = ContentDialogButton.None
+            DefaultButton = ContentDialogButton.None,
+            MaxWidth = 1000d
         };
         if (Application.Current?.Resources is { } res &&
             res.TryGetValue("DefaultContentDialogStyle", out object? dStyle) &&
@@ -83,6 +88,7 @@ public static class CustomWidgetApiDocsDialogHelper
             dialog.Style = dialogStyle;
         }
         dialog.Resources["ContentDialogMaxWidth"] = 1000d;
+        dialog.MaxWidth = 1000d;
 
         await dialog.ShowAsync();
     }
@@ -95,7 +101,8 @@ public static class CustomWidgetApiDocsDialogHelper
         Action<string>? onInsertIntoPrompt = null,
         Action? onRequestClose = null,
         bool isSideDrawerMode = false,
-        ElementTheme requestedTheme = ElementTheme.Default)
+        ElementTheme requestedTheme = ElementTheme.Default,
+        double modalContentWidth = 900)
     {
         string culture = AiProviderConfigFormController.ResolveCultureName(loc);
         string T(string k) => AiProviderConfigFormController.Translate(loc, k);
@@ -105,9 +112,9 @@ public static class CustomWidgetApiDocsDialogHelper
         string searchQuery = string.Empty;
         bool suppressTabSelection = false;
         bool suppressNavSelection = false;
+        bool suppressSearchInput = false;
 
         CustomWidgetCapabilitySpec? initialMatchedCap = CustomWidgetCapabilityRegistry.GetById(initialCapabilityId);
-        bool isDetailOpenInDrawer = isSideDrawerMode && initialMatchedCap is not null;
         string selectedId = initialMatchedCap?.Id ?? CustomWidgetCapabilityRegistry.All[0].Id;
 
         var root = new Grid
@@ -118,71 +125,17 @@ public static class CustomWidgetApiDocsDialogHelper
         };
         if (!isSideDrawerMode)
         {
-            root.Width = 900;
+            root.Width = Math.Clamp(modalContentWidth, 520, 940);
             root.MaxWidth = 940;
         }
 
         Brush LookupBrush(string key) =>
             NeutralInteractionBrush.ResolveThemedResource(key, root) ?? new SolidColorBrush(Colors.Transparent);
 
-        string ResolveShortCategoryTag(CustomWidgetCapabilityCategory cat) => cat switch
-        {
-            CustomWidgetCapabilityCategory.DataSource => T("CustomWidget.ApiDocs.Category.Sources"),
-            CustomWidgetCapabilityCategory.Component => T("CustomWidget.ApiDocs.Category.Components"),
-            CustomWidgetCapabilityCategory.Action => T("CustomWidget.ApiDocs.Category.Actions"),
-            CustomWidgetCapabilityCategory.ConfigAndSecurity => T("CustomWidget.ApiDocs.Category.Security"),
-            _ => string.Empty
-        };
-
-        UnifiedReferenceEntry MapSpecToEntry(CustomWidgetCapabilitySpec spec) => new(
-            Id: spec.Id,
-            Glyph: spec.Glyph,
-            GroupLabel: ResolveShortCategoryTag(spec.Category),
-            Title: FormatConciseTitle(spec.GetTitle(culture)),
-            Summary: spec.GetSummary(culture),
-            CodeBadge: "@" + spec.Id,
-            RequiredCapabilityIds: spec.RequiredCapabilityIds,
-            Members: spec.Members,
-            SnippetJson: spec.GoldenSnippetJson,
-            LinkedCapabilityId: spec.Id);
-
         IReadOnlyList<UnifiedReferenceEntry> curatedEndpoints = BuildCuratedEndpointEntries(culture);
 
-        List<UnifiedReferenceEntry> ResolveEntriesForActiveTab()
-        {
-            IEnumerable<UnifiedReferenceEntry> source = activeTab switch
-            {
-                ReferenceSectionTab.Components => CustomWidgetCapabilityRegistry.All
-                    .Where(static s => s.Category == CustomWidgetCapabilityCategory.Component)
-                    .Select(MapSpecToEntry),
-                ReferenceSectionTab.Actions => CustomWidgetCapabilityRegistry.All
-                    .Where(static s => s.Category == CustomWidgetCapabilityCategory.Action)
-                    .Select(MapSpecToEntry),
-                ReferenceSectionTab.Expressions => CustomWidgetCapabilityRegistry.All
-                    .Where(static s => s.Category is CustomWidgetCapabilityCategory.DataSource or CustomWidgetCapabilityCategory.ConfigAndSecurity)
-                    .Select(MapSpecToEntry),
-                ReferenceSectionTab.PublicEndpoints => curatedEndpoints,
-                _ => (string.IsNullOrWhiteSpace(searchQuery)
-                        ? CustomWidgetCapabilityRegistry.All
-                        : CustomWidgetCapabilityRegistry.Search(searchQuery))
-                    .Select(MapSpecToEntry)
-            };
-
-            if (activeTab == ReferenceSectionTab.Capabilities || string.IsNullOrWhiteSpace(searchQuery))
-            {
-                return source.ToList();
-            }
-
-            string q = searchQuery.Trim();
-            return source.Where(e =>
-                e.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                e.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                e.Summary.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                e.Members.Any(m =>
-                    m.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    ResolveMemberDocText(e.LinkedCapabilityId, m, culture).Contains(q, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-        }
+        List<UnifiedReferenceEntry> ResolveEntriesForActiveTab() =>
+            BuildReferenceEntries(activeTab, searchQuery, culture, loc, curatedEndpoints);
 
         string copyMdLabel = T(isSideDrawerMode ? "CustomWidget.ApiDocs.CopyMarkdownShort" : "CustomWidget.ApiDocs.CopyMarkdown");
         var copyMdBtn = new Button
@@ -306,41 +259,57 @@ public static class CustomWidgetApiDocsDialogHelper
         Grid.SetRow(searchBox, nextRow++);
         root.Children.Add(searchBox);
 
-        // Unified Responsive Body Grid
+        // Unified Responsive Master-Detail Body Grid (left persistent list + right live detail in both modal & Studio drawer)
         root.RowDefinitions.Add(new RowDefinition
         {
             Height = isSideDrawerMode ? new GridLength(1, GridUnitType.Star) : new GridLength(500)
         });
-        var bodyGrid = new Grid { ColumnSpacing = isSideDrawerMode ? 0 : 14 };
-        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition
+        var bodyGrid = new Grid { ColumnSpacing = isSideDrawerMode ? 10 : 14 };
+        double initialNavWidth = ComputeNavColumnWidth(isSideDrawerMode ? 620 : modalContentWidth, isSideDrawerMode);
+        var navColumnDefinition = new ColumnDefinition
         {
-            Width = isSideDrawerMode ? new GridLength(1, GridUnitType.Star) : new GridLength(272)
-        });
+            Width = new GridLength(initialNavWidth)
+        };
+        bodyGrid.ColumnDefinitions.Add(navColumnDefinition);
         bodyGrid.ColumnDefinitions.Add(new ColumnDefinition
         {
             Width = new GridLength(1, GridUnitType.Star)
         });
+        if (isSideDrawerMode)
+        {
+            bodyGrid.SizeChanged += (_, e) =>
+            {
+                if (e.NewSize.Width > 0)
+                {
+                    double nextNavW = ComputeNavColumnWidth(e.NewSize.Width, isSideDrawerMode: true);
+                    if (Math.Abs(navColumnDefinition.Width.Value - nextNavW) >= 1)
+                    {
+                        navColumnDefinition.Width = new GridLength(nextNavW);
+                    }
+                }
+            };
+        }
         Grid.SetRow(bodyGrid, nextRow);
         root.Children.Add(bodyGrid);
 
         var navListView = new ListView
         {
-            SelectionMode = isSideDrawerMode ? ListViewSelectionMode.None : ListViewSelectionMode.Single,
-            IsItemClickEnabled = isSideDrawerMode,
+            SelectionMode = ListViewSelectionMode.Single,
+            IsItemClickEnabled = true,
             Padding = new Thickness(0, 0, 2, 0)
         };
         var navBorder = new Border
         {
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(isSideDrawerMode ? 0 : 1),
+            BorderThickness = new Thickness(1),
             BorderBrush = LookupBrush("DividerStrokeColorDefaultBrush"),
-            Background = isSideDrawerMode ? null : LookupBrush("CardBackgroundFillColorDefaultBrush"),
-            Padding = isSideDrawerMode ? new Thickness(0) : new Thickness(4),
+            Background = LookupBrush("CardBackgroundFillColorDefaultBrush"),
+            Padding = new Thickness(4),
             Child = navListView
         };
         bodyGrid.Children.Add(navBorder);
 
-        var detailStack = new StackPanel { Spacing = 12, Padding = new Thickness(isSideDrawerMode ? 2 : 14) };
+        var detailStack = new StackPanel { Spacing = 12, Padding = new Thickness(isSideDrawerMode ? 12 : 14) };
         var detailScroller = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -350,12 +319,12 @@ public static class CustomWidgetApiDocsDialogHelper
         var detailBorder = new Border
         {
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(isSideDrawerMode ? 0 : 1),
+            BorderThickness = new Thickness(1),
             BorderBrush = LookupBrush("DividerStrokeColorDefaultBrush"),
-            Background = isSideDrawerMode ? null : LookupBrush("CardBackgroundFillColorDefaultBrush"),
+            Background = LookupBrush("CardBackgroundFillColorDefaultBrush"),
             Child = detailScroller
         };
-        Grid.SetColumn(detailBorder, isSideDrawerMode ? 0 : 1);
+        Grid.SetColumn(detailBorder, 1);
         bodyGrid.Children.Add(detailBorder);
 
         Border CreateScopedCodeBadge(string text) => new()
@@ -403,31 +372,71 @@ public static class CustomWidgetApiDocsDialogHelper
             return chip;
         }
 
-        void RenderNavAndDetail()
+        // 导航列表与详情分开渲染：选中/返回只刷新详情，不重建列表（重建会把列表滚动位置重置到顶部）。
+        var navEntryIdsByItem = new Dictionary<object, string>(ReferenceEqualityComparer.Instance);
+        var navPinIcons = new Dictionary<string, FontIcon>(StringComparer.OrdinalIgnoreCase);
+        var navItemsById = new Dictionary<string, ListViewItem>(StringComparer.OrdinalIgnoreCase);
+        List<UnifiedReferenceEntry> currentEntries = [];
+        string? lastRenderedDetailId = null;
+
+        void RefreshNavPinIcons()
         {
-            List<UnifiedReferenceEntry> entries = ResolveEntriesForActiveTab();
-            if (entries.Count > 0 && !entries.Any(e => string.Equals(e.Id, selectedId, StringComparison.OrdinalIgnoreCase)))
+            foreach (UnifiedReferenceEntry entry in currentEntries)
             {
-                selectedId = entries[0].Id;
+                if (navPinIcons.TryGetValue(entry.Id, out FontIcon? pinIcon))
+                {
+                    bool pinned = !string.IsNullOrWhiteSpace(entry.LinkedCapabilityId) &&
+                                  (isCapabilityPinned?.Invoke(entry.LinkedCapabilityId!) ?? false);
+                    pinIcon.Visibility = pinned ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+        }
+
+        void SyncSelectedNavItem(bool scrollIntoView = false)
+        {
+            if (!navItemsById.TryGetValue(selectedId, out ListViewItem? targetItem))
+            {
+                return;
             }
 
-            if (isSideDrawerMode)
+            if (!ReferenceEquals(navListView.SelectedItem, targetItem))
             {
-                searchBox.Visibility = isDetailOpenInDrawer ? Visibility.Collapsed : Visibility.Visible;
-                navBorder.Visibility = isDetailOpenInDrawer ? Visibility.Collapsed : Visibility.Visible;
-                detailBorder.Visibility = isDetailOpenInDrawer ? Visibility.Visible : Visibility.Collapsed;
+                suppressNavSelection = true;
+                try
+                {
+                    navListView.SelectedItem = targetItem;
+                }
+                finally
+                {
+                    suppressNavSelection = false;
+                }
+            }
+
+            if (scrollIntoView)
+            {
+                navListView.ScrollIntoView(targetItem);
+            }
+        }
+
+        void RenderNav(bool scrollSelectedIntoView = false)
+        {
+            currentEntries = ResolveEntriesForActiveTab();
+            if (currentEntries.Count > 0 && !currentEntries.Any(e => string.Equals(e.Id, selectedId, StringComparison.OrdinalIgnoreCase)))
+            {
+                selectedId = currentEntries[0].Id;
             }
 
             suppressNavSelection = true;
             try
             {
                 navListView.Items.Clear();
+                navEntryIdsByItem.Clear();
+                navPinIcons.Clear();
+                navItemsById.Clear();
                 ListViewItem? matchedNavItem = null;
-                foreach (UnifiedReferenceEntry entry in entries)
+                foreach (UnifiedReferenceEntry entry in currentEntries)
                 {
-                    bool pinned = !string.IsNullOrWhiteSpace(entry.LinkedCapabilityId) &&
-                                  (isCapabilityPinned?.Invoke(entry.LinkedCapabilityId!) ?? false);
-                    var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(4, 6, 4, 6) };
+                    var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(4, 6, 4, 6), Tag = entry.Id };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -455,25 +464,24 @@ public static class CustomWidgetApiDocsDialogHelper
                         Text = entry.Summary,
                         FontSize = 11,
                         Foreground = LookupBrush("TextFillColorSecondaryBrush"),
-                        MaxLines = isSideDrawerMode ? 2 : 1,
-                        TextWrapping = isSideDrawerMode ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                        MaxLines = 1,
+                        TextWrapping = TextWrapping.NoWrap,
                         TextTrimming = TextTrimming.CharacterEllipsis
                     });
                     Grid.SetColumn(textCol, 1);
                     row.Children.Add(textCol);
 
-                    if (pinned)
+                    var pinIcon = new FontIcon
                     {
-                        var pinIcon = new FontIcon
-                        {
-                            Glyph = "\uE73E",
-                            FontSize = 11,
-                            Foreground = LookupBrush("AccentTextFillColorPrimaryBrush"),
-                            VerticalAlignment = VerticalAlignment.Center
-                        };
-                        Grid.SetColumn(pinIcon, 2);
-                        row.Children.Add(pinIcon);
-                    }
+                        Glyph = "\uE73E",
+                        FontSize = 11,
+                        Foreground = LookupBrush("AccentTextFillColorPrimaryBrush"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Visibility = Visibility.Collapsed
+                    };
+                    Grid.SetColumn(pinIcon, 2);
+                    row.Children.Add(pinIcon);
+                    navPinIcons[entry.Id] = pinIcon;
 
                     var lvi = new ListViewItem
                     {
@@ -481,16 +489,26 @@ public static class CustomWidgetApiDocsDialogHelper
                         HorizontalContentAlignment = HorizontalAlignment.Stretch,
                         Content = row
                     };
+                    AutomationProperties.SetName(lvi, entry.Title);
                     navListView.Items.Add(lvi);
+                    // ItemClick 的 ClickedItem 对“直接放入 Items 的 ListViewItem”返回的是它的 Content（row），
+                    // 而不是 ListViewItem 本身；两者都登记，保证点击任何一种都能解析出条目 ID。
+                    navEntryIdsByItem[lvi] = entry.Id;
+                    navEntryIdsByItem[row] = entry.Id;
+                    navItemsById[entry.Id] = lvi;
                     if (string.Equals(entry.Id, selectedId, StringComparison.OrdinalIgnoreCase))
                     {
                         matchedNavItem = lvi;
                     }
                 }
 
-                if (!isSideDrawerMode && matchedNavItem is not null)
+                if (matchedNavItem is not null)
                 {
                     navListView.SelectedItem = matchedNavItem;
+                    if (scrollSelectedIntoView)
+                    {
+                        navListView.ScrollIntoView(matchedNavItem);
+                    }
                 }
             }
             finally
@@ -498,33 +516,41 @@ public static class CustomWidgetApiDocsDialogHelper
                 suppressNavSelection = false;
             }
 
+            RefreshNavPinIcons();
+        }
+
+        void RenderNavAndDetail(bool scrollSelectedIntoView = false)
+        {
+            RenderNav(scrollSelectedIntoView);
+            RenderDetail();
+        }
+
+        void OpenEntryDetail(string id)
+        {
+            bool alreadyRendered = string.Equals(selectedId, id, StringComparison.OrdinalIgnoreCase) &&
+                                   string.Equals(lastRenderedDetailId, id, StringComparison.OrdinalIgnoreCase);
+            selectedId = id;
+            SyncSelectedNavItem(scrollIntoView: false);
+            if (!alreadyRendered)
+            {
+                RenderDetail();
+            }
+        }
+
+        void RenderDetail()
+        {
+            List<UnifiedReferenceEntry> entries = currentEntries;
             detailStack.Children.Clear();
             UnifiedReferenceEntry? selected = entries.FirstOrDefault(e => string.Equals(e.Id, selectedId, StringComparison.OrdinalIgnoreCase));
             if (selected is null)
             {
+                lastRenderedDetailId = null;
                 detailStack.Children.Add(new TextBlock
                 {
                     Text = T("CustomWidget.ApiDocs.EmptySearch"),
                     Foreground = LookupBrush("TextFillColorSecondaryBrush")
                 });
                 return;
-            }
-
-            if (isSideDrawerMode)
-            {
-                var backBtn = new Button
-                {
-                    Height = 28,
-                    Padding = new Thickness(8, 0, 10, 0),
-                    CornerRadius = new CornerRadius(6),
-                    Content = CreateIconText("\uE72B", T("CustomWidget.ApiDocs.BackToList"))
-                };
-                backBtn.Click += (_, _) =>
-                {
-                    isDetailOpenInDrawer = false;
-                    RenderNavAndDetail();
-                };
-                detailStack.Children.Add(backBtn);
             }
 
             var headerWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
@@ -593,7 +619,7 @@ public static class CustomWidgetApiDocsDialogHelper
                         CornerRadius = new CornerRadius(6),
                         Padding = new Thickness(10, 0, 10, 0),
                         FontSize = 12,
-                        Style = !pinned && !isSideDrawerMode ? LookupStyle("AccentButtonStyle") : null,
+                        Style = !pinned ? LookupStyle("AccentButtonStyle") : null,
                         Content = CreateIconText(
                             pinned ? "\uE73E" : "\uE710",
                             T(pinned ? "CustomWidget.ApiDocs.PinnedButton" : "CustomWidget.ApiDocs.PinToPromptButton"))
@@ -601,7 +627,8 @@ public static class CustomWidgetApiDocsDialogHelper
                     pinBtn.Click += (_, _) =>
                     {
                         onTogglePinCapability(capId);
-                        RenderNavAndDetail();
+                        RefreshNavPinIcons();
+                        RenderDetail();
                     };
                     actionWrap.Children.Add(pinBtn);
                 }
@@ -720,7 +747,7 @@ public static class CustomWidgetApiDocsDialogHelper
 
                 detailStack.Children.Add(new Expander
                 {
-                    IsExpanded = !isSideDrawerMode,
+                    IsExpanded = true,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     CornerRadius = new CornerRadius(8),
@@ -737,23 +764,55 @@ public static class CustomWidgetApiDocsDialogHelper
                 });
             }
 
-            detailScroller.ChangeView(null, 0, null, disableAnimation: true);
+            // 只有切换到另一个条目时才回到详情顶部；同一条目的原地刷新（如固定/取消固定）保持阅读位置。
+            if (!string.Equals(lastRenderedDetailId, selected.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                detailScroller.ChangeView(null, 0, null, disableAnimation: true);
+            }
+
+            lastRenderedDetailId = selected.Id;
         }
 
         void NavigateToCapability(string? capabilityId)
         {
-            if (!string.IsNullOrWhiteSpace(capabilityId) &&
-                CustomWidgetCapabilityRegistry.GetById(capabilityId) is { } target)
+            bool tabChanged = false;
+            bool queryChanged = false;
+            if (TryResolveCapabilityNavigation(
+                    capabilityId,
+                    activeTab,
+                    selectedId,
+                    searchQuery,
+                    isSideDrawerMode,
+                    currentDetailOpen: true,
+                    out ReferenceSectionTab resolvedTab,
+                    out string resolvedId,
+                    out string resolvedQuery,
+                    out _))
             {
-                activeTab = ReferenceSectionTab.Capabilities;
-                selectedId = target.Id;
-                isDetailOpenInDrawer = isSideDrawerMode;
+                tabChanged = activeTab != resolvedTab;
+                activeTab = resolvedTab;
+                selectedId = resolvedId;
+                if (!string.Equals(searchQuery, resolvedQuery, StringComparison.Ordinal))
+                {
+                    queryChanged = true;
+                    searchQuery = resolvedQuery;
+                    suppressSearchInput = true;
+                    try
+                    {
+                        searchBox.Text = resolvedQuery;
+                    }
+                    finally
+                    {
+                        suppressSearchInput = false;
+                    }
+                }
+
                 suppressTabSelection = true;
                 try
                 {
                     foreach (SelectorBarItem sbi in selectorBar.Items)
                     {
-                        sbi.IsSelected = sbi.Tag is ReferenceSectionTab t && t == ReferenceSectionTab.Capabilities;
+                        sbi.IsSelected = sbi.Tag is ReferenceSectionTab t && t == activeTab;
                     }
                 }
                 finally
@@ -761,7 +820,16 @@ public static class CustomWidgetApiDocsDialogHelper
                     suppressTabSelection = false;
                 }
             }
-            RenderNavAndDetail();
+
+            if (tabChanged || queryChanged || currentEntries.Count == 0)
+            {
+                RenderNavAndDetail(scrollSelectedIntoView: true);
+            }
+            else
+            {
+                SyncSelectedNavItem(scrollIntoView: true);
+                RenderDetail();
+            }
         }
 
         selectorBar.SelectionChanged += (_, _) =>
@@ -771,48 +839,196 @@ public static class CustomWidgetApiDocsDialogHelper
                 return;
             }
             activeTab = nextTab;
-            isDetailOpenInDrawer = false;
             RenderNavAndDetail();
         };
 
         searchBox.TextChanged += (sender, args) =>
         {
-            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+            if (!suppressSearchInput && args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
             {
                 searchQuery = sender.Text ?? string.Empty;
-                isDetailOpenInDrawer = false;
                 RenderNavAndDetail();
             }
         };
 
         navListView.SelectionChanged += (_, _) =>
         {
-            if (!suppressNavSelection && !isSideDrawerMode && navListView.SelectedItem is ListViewItem { Tag: string id })
+            if (!suppressNavSelection &&
+                ResolveClickedReferenceEntryId(navListView.SelectedItem, navEntryIdsByItem) is { } id)
             {
-                selectedId = id;
-                RenderNavAndDetail();
+                OpenEntryDetail(id);
             }
         };
 
         navListView.ItemClick += (_, e) =>
         {
-            if (isSideDrawerMode &&
-                navListView.ContainerFromItem(e.ClickedItem) is ListViewItem { Tag: string id })
+            // 直接把 ListViewItem 放进 Items 时，ClickedItem 是该项的 Content（row Grid），
+            // 通过登记表把 row / ListViewItem 都解析到条目 ID，并在右侧详情面板即时展示。
+            if (ResolveClickedReferenceEntryId(e.ClickedItem, navEntryIdsByItem) is { } id)
             {
-                selectedId = id;
-                isDetailOpenInDrawer = true;
-                RenderNavAndDetail();
-            }
-            else if (isSideDrawerMode && e.ClickedItem is ListViewItem { Tag: string directId })
-            {
-                selectedId = directId;
-                isDetailOpenInDrawer = true;
-                RenderNavAndDetail();
+                OpenEntryDetail(id);
             }
         };
 
         RenderNavAndDetail();
-        return new ApiReferenceViewHandle(root, NavigateToCapability, RenderNavAndDetail);
+        return new ApiReferenceViewHandle(
+            root,
+            NavigateToCapability,
+            () =>
+            {
+                RefreshNavPinIcons();
+                RenderDetail();
+            });
+    }
+
+    internal static double ComputeNavColumnWidth(double containerWidth, bool isSideDrawerMode)
+    {
+        if (!isSideDrawerMode)
+        {
+            return containerWidth < 680 ? 212 : 272;
+        }
+
+        if (containerWidth < 500)
+        {
+            return 184;
+        }
+
+        if (containerWidth < 600)
+        {
+            return 208;
+        }
+
+        return containerWidth < 720 ? 232 : 256;
+    }
+
+    /// <summary>
+    /// Resolves the reference entry id for a ListView ItemClick/SelectedItem payload. When ListViewItems are
+    /// added directly to <c>Items</c>, WinUI reports the item's <em>Content</em> as <c>ClickedItem</c>, so both
+    /// the container and its content must be registered in <paramref name="entryIdsByItem"/>.
+    /// </summary>
+    internal static string? ResolveClickedReferenceEntryId(object? clickedItem, IReadOnlyDictionary<object, string> entryIdsByItem)
+    {
+        if (clickedItem is null)
+        {
+            return null;
+        }
+
+        if (entryIdsByItem.TryGetValue(clickedItem, out string? id) && !string.IsNullOrWhiteSpace(id))
+        {
+            return id;
+        }
+
+        if (clickedItem is FrameworkElement { Tag: string tagId } && !string.IsNullOrWhiteSpace(tagId))
+        {
+            return tagId;
+        }
+
+        return clickedItem is string raw && entryIdsByItem.Values.Contains(raw, StringComparer.OrdinalIgnoreCase)
+            ? raw
+            : null;
+    }
+
+    internal static bool TryResolveCapabilityNavigation(
+        string? capabilityId,
+        ReferenceSectionTab currentTab,
+        string currentSelectedId,
+        string currentSearchQuery,
+        bool isSideDrawerMode,
+        bool currentDetailOpen,
+        out ReferenceSectionTab nextTab,
+        out string nextSelectedId,
+        out string nextSearchQuery,
+        out bool nextDetailOpen)
+    {
+        nextTab = currentTab;
+        nextSelectedId = currentSelectedId;
+        nextSearchQuery = currentSearchQuery;
+        nextDetailOpen = currentDetailOpen;
+
+        if (string.IsNullOrWhiteSpace(capabilityId) ||
+            CustomWidgetCapabilityRegistry.GetById(capabilityId) is not { } target)
+        {
+            return false;
+        }
+
+        nextTab = ReferenceSectionTab.Capabilities;
+        nextSelectedId = target.Id;
+        nextDetailOpen = isSideDrawerMode;
+        if (!string.IsNullOrWhiteSpace(currentSearchQuery) &&
+            !CustomWidgetCapabilityRegistry.Search(currentSearchQuery)
+                .Any(s => string.Equals(s.Id, target.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            nextSearchQuery = string.Empty;
+        }
+
+        return true;
+    }
+
+    internal static List<UnifiedReferenceEntry> BuildReferenceEntries(
+        ReferenceSectionTab activeTab,
+        string searchQuery,
+        string culture,
+        LocalizationService? loc = null,
+        IReadOnlyList<UnifiedReferenceEntry>? curatedEndpointsOverride = null)
+    {
+        string TranslateKey(string key) => loc is not null
+            ? AiProviderConfigFormController.Translate(loc, key)
+            : LocalizationService.TranslateForCulture(culture, key);
+
+        string ResolveShortCategoryTag(CustomWidgetCapabilityCategory cat) => cat switch
+        {
+            CustomWidgetCapabilityCategory.DataSource => TranslateKey("CustomWidget.ApiDocs.Category.Sources"),
+            CustomWidgetCapabilityCategory.Component => TranslateKey("CustomWidget.ApiDocs.Category.Components"),
+            CustomWidgetCapabilityCategory.Action => TranslateKey("CustomWidget.ApiDocs.Category.Actions"),
+            CustomWidgetCapabilityCategory.ConfigAndSecurity => TranslateKey("CustomWidget.ApiDocs.Category.Security"),
+            _ => string.Empty
+        };
+
+        UnifiedReferenceEntry MapSpecToEntry(CustomWidgetCapabilitySpec spec) => new(
+            Id: spec.Id,
+            Glyph: spec.Glyph,
+            GroupLabel: ResolveShortCategoryTag(spec.Category),
+            Title: FormatConciseTitle(spec.GetTitle(culture)),
+            Summary: spec.GetSummary(culture),
+            CodeBadge: "@" + spec.Id,
+            RequiredCapabilityIds: spec.RequiredCapabilityIds,
+            Members: spec.Members,
+            SnippetJson: spec.GoldenSnippetJson,
+            LinkedCapabilityId: spec.Id);
+
+        IReadOnlyList<UnifiedReferenceEntry> endpoints = curatedEndpointsOverride ?? BuildCuratedEndpointEntries(culture);
+        IEnumerable<UnifiedReferenceEntry> source = activeTab switch
+        {
+            ReferenceSectionTab.Components => CustomWidgetCapabilityRegistry.All
+                .Where(static s => s.Category == CustomWidgetCapabilityCategory.Component)
+                .Select(MapSpecToEntry),
+            ReferenceSectionTab.Actions => CustomWidgetCapabilityRegistry.All
+                .Where(static s => s.Category == CustomWidgetCapabilityCategory.Action)
+                .Select(MapSpecToEntry),
+            ReferenceSectionTab.Expressions => CustomWidgetCapabilityRegistry.All
+                .Where(static s => s.Category is CustomWidgetCapabilityCategory.DataSource or CustomWidgetCapabilityCategory.ConfigAndSecurity)
+                .Select(MapSpecToEntry),
+            ReferenceSectionTab.PublicEndpoints => endpoints,
+            _ => (string.IsNullOrWhiteSpace(searchQuery)
+                    ? CustomWidgetCapabilityRegistry.All
+                    : CustomWidgetCapabilityRegistry.Search(searchQuery))
+                .Select(MapSpecToEntry)
+        };
+
+        if (activeTab == ReferenceSectionTab.Capabilities || string.IsNullOrWhiteSpace(searchQuery))
+        {
+            return source.ToList();
+        }
+
+        string q = searchQuery.Trim();
+        return source.Where(e =>
+            e.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            e.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            e.Summary.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            e.Members.Any(m =>
+                m.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                ResolveMemberDocText(e.LinkedCapabilityId, m, culture).Contains(q, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
     }
 
     private static string ResolveMemberDocText(string? capabilityId, CustomWidgetApiMemberDoc member, string cultureName)

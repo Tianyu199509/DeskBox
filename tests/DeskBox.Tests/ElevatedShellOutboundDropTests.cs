@@ -23,6 +23,7 @@ public sealed class ElevatedShellOutboundDropTests
         "ko-KR",
         "pt-BR",
         "ru-RU",
+        "tr-TR",
         "zh-CN",
         "zh-TW",
     ];
@@ -174,8 +175,8 @@ public sealed class ElevatedShellOutboundDropTests
             "DragDropPermissionService.OpenUserAccountControlSettings",
             settingsMaintenance,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "DragDropPermissionService.OpenUserAccountControlSettings",
+        Assert.DoesNotContain(
+            "ExplainFullyElevated",
             noticeWindow,
             StringComparison.Ordinal);
     }

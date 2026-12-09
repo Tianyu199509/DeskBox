@@ -149,35 +149,75 @@ internal static class LocalSourcePayloadHelper
     }
 
 
-    internal static void ApplyTextOrCommandPayloadOnUi(
+    internal static bool RequiresJsonMapping(CustomWidgetSourceSpec spec) =>
+        !string.IsNullOrWhiteSpace(spec.ItemsPath) || spec.FieldMap is { Count: > 0 } ||
+        spec.StateMap?.Values.Any(selector => !IsRawPayloadSelector(selector)) == true;
+
+    private static bool IsRawPayloadSelector(string? selector) =>
+        string.IsNullOrWhiteSpace(selector) ||
+        selector.Trim() is "text" or "stdout" or "raw" or "$" or "." or "content";
+
+    internal static Task<bool> ApplyTextOrCommandPayloadAsync(
         CustomWidgetViewModel vm,
-        
         CustomWidgetSourceSpec spec,
         string primaryStatePrefix,
         bool succeeded,
         string payloadText,
         string? errorMessage,
-        Action? extraMetaSetter = null)
+        CancellationToken ct,
+        Action? extraMetaSetter = null,
+        FileSnapshotBinding? binding = null)
     {
-        void Apply()
+        bool structured = RequiresJsonMapping(spec);
+        (Dictionary<string, JsonElement> StateUpdates, List<CustomWidgetRecord> Items)? mapped = null;
+        var trimmed = payloadText.AsSpan().TrimStart();
+        bool tryLegacyJson = !trimmed.IsEmpty && trimmed[0] is '{' or '[' &&
+            (spec.StateMap is { Count: > 0 } || !string.IsNullOrWhiteSpace(spec.TargetCollection));
+        if (succeeded && (structured || tryLegacyJson))
         {
-            if (vm.IsDisposedInternal)
+            try
             {
-                return;
+                mapped = CustomWidgetNetworkSourceEngine.ExtractHttpJson(payloadText, spec,
+                    requireCollectionArray: structured);
+                if (structured && spec.StateMap is not null)
+                {
+                    foreach (var (key, selector) in spec.StateMap)
+                    {
+                        if (!IsRawPayloadSelector(selector) && !mapped.Value.StateUpdates.ContainsKey(key))
+                            throw new JsonException($"State mapping '{key}' could not find '{selector}'.");
+                    }
+                }
             }
+            catch (JsonException ex)
+            {
+                if (structured)
+                {
+                    succeeded = false;
+                    errorMessage = ex.Message;
+                }
+                // Sources with only legacy text/line mappings retain their plain-text fallback.
+            }
+        }
 
+        bool Apply()
+        {
+            if (vm.IsDisposedInternal || ct.IsCancellationRequested) return false;
+            string successKey = $"sourceLastSuccessAt.{spec.Id ?? binding?.Slot ?? spec.Type}";
+            binding?.InvalidateChangedSource(vm, spec, successKey);
             if (!succeeded)
             {
                 string err = string.IsNullOrWhiteSpace(errorMessage) ? "Source failed." : errorMessage.Trim();
+                string status = structured && vm.StateInternal.ContainsKey(successKey) ? "stale" : "error";
                 if (!string.IsNullOrWhiteSpace(spec.Id))
                 {
-                    vm.StateInternal[$"sourceStatus.{spec.Id}"] = "error";
+                    vm.StateInternal[$"sourceStatus.{spec.Id}"] = status;
                     vm.StateInternal[$"sourceError.{spec.Id}"] = err;
                 }
-                vm.StateInternal["sourceStatus"] = "error";
+                vm.StateInternal["sourceStatus"] = status;
                 vm.StateInternal["sourceError"] = err;
+                vm.RefreshCapsuleProjection(bumpLiveState: true);
                 vm.NotifyViewRebuildRequested();
-                return;
+                return false;
             }
 
             vm.StateInternal[primaryStatePrefix] = payloadText;
@@ -192,7 +232,14 @@ internal static class LocalSourcePayloadHelper
             vm.StateInternal["sourceUpdatedAt"] = DateTimeOffset.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
             extraMetaSetter?.Invoke();
 
-            ExtractTextOrJsonSourceMappings(vm, spec, payloadText);
+            ApplySourceMappings(vm, spec, payloadText, mapped);
+            binding?.Remember(vm, spec);
+            if (structured)
+            {
+                string acceptedAt = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                vm.StateInternal[successKey] = acceptedAt;
+                vm.StateInternal["sourceLastSuccessAt"] = acceptedAt;
+            }
 
             IReadOnlyList<CustomWidgetActionSpec>? dispatched = null;
             if (vm.CompiledScriptInternal is not null &&
@@ -226,16 +273,24 @@ internal static class LocalSourcePayloadHelper
             {
                 _ = vm.ExecuteActionsAsync(dispatched, isNested: true, depth: 1);
             }
+            return true;
         }
 
-        if (vm.DispatcherQueueInternal is not null && !vm.DispatcherQueueInternal.HasThreadAccess)
+        if (vm.DispatcherQueueInternal is not { HasThreadAccess: false } dispatcher)
         {
-            vm.DispatcherQueueInternal.TryEnqueue(Apply);
+            bool applied = false;
+            vm.RunWithHeadlessStateGate(() => applied = Apply());
+            return Task.FromResult(applied);
         }
-        else
+
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dispatcher.TryEnqueue(() =>
         {
-            Apply();
-        }
+            try { completion.TrySetResult(Apply()); }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        }))
+            return Task.FromResult(false);
+        return completion.Task.WaitAsync(ct);
     }
 
     internal static void ApplyLocalFolderSourceOutcomeOnUi(
@@ -366,65 +421,48 @@ internal static class LocalSourcePayloadHelper
         }
     }
 
-    internal static void ExtractTextOrJsonSourceMappings(
-        CustomWidgetViewModel vm,
-        CustomWidgetSourceSpec spec, string payloadText)
+    private static void ApplySourceMappings(CustomWidgetViewModel vm, CustomWidgetSourceSpec spec,
+        string safePayload, (Dictionary<string, JsonElement> StateUpdates, List<CustomWidgetRecord> Items)? mapped)
     {
         static string NormalizeTargetStateKey(string rawKey) =>
-            rawKey.StartsWith("state.", StringComparison.OrdinalIgnoreCase)
-                ? rawKey["state.".Length..]
-                : rawKey;
+            rawKey.StartsWith("state.", StringComparison.OrdinalIgnoreCase) ? rawKey["state.".Length..] : rawKey;
 
-        static bool IsRawPayloadSelector(string? selector) =>
-            string.IsNullOrWhiteSpace(selector) ||
-            selector.Trim() is "text" or "stdout" or "raw" or "$" or "." or "content";
-
-        string safePayload = payloadText ?? string.Empty;
-        string trimmed = safePayload.Trim();
-        bool looksJson = trimmed.StartsWith('{') || trimmed.StartsWith('[');
-        if (looksJson && (spec.StateMap is { Count: > 0 } || !string.IsNullOrWhiteSpace(spec.TargetCollection)))
+        if (mapped is { } snapshot)
         {
-            try
+            var (stateUpdates, items) = snapshot;
+            var appliedKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach ((string sk, JsonElement sv) in stateUpdates)
             {
-                var (stateUpdates, items) = CustomWidgetNetworkSourceEngine.ExtractHttpJson(trimmed, spec);
-                var appliedKeys = new HashSet<string>(StringComparer.Ordinal);
-                foreach ((string sk, JsonElement sv) in stateUpdates)
+                string normalizedKey = NormalizeTargetStateKey(sk);
+                if (!string.IsNullOrWhiteSpace(normalizedKey))
                 {
-                    string normalizedKey = NormalizeTargetStateKey(sk);
-                    if (!string.IsNullOrWhiteSpace(normalizedKey))
+                    vm.SetStructuredStateValue(normalizedKey, sv);
+                    appliedKeys.Add(normalizedKey);
+                }
+            }
+
+            if (spec.StateMap is { Count: > 0 })
+            {
+                foreach ((string rawKey, string selector) in spec.StateMap)
+                {
+                    string normalizedKey = NormalizeTargetStateKey(rawKey);
+                    if (!string.IsNullOrWhiteSpace(normalizedKey) &&
+                        !appliedKeys.Contains(normalizedKey) &&
+                        IsRawPayloadSelector(selector))
                     {
-                        vm.SetStructuredStateValue(normalizedKey, sv);
-                        appliedKeys.Add(normalizedKey);
+                        vm.StateInternal[normalizedKey] = safePayload;
                     }
                 }
-
-                if (spec.StateMap is { Count: > 0 })
-                {
-                    foreach ((string rawKey, string selector) in spec.StateMap)
-                    {
-                        string normalizedKey = NormalizeTargetStateKey(rawKey);
-                        if (!string.IsNullOrWhiteSpace(normalizedKey) &&
-                            !appliedKeys.Contains(normalizedKey) &&
-                            IsRawPayloadSelector(selector))
-                        {
-                            vm.StateInternal[normalizedKey] = safePayload;
-                        }
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(spec.TargetCollection))
-                {
-                    int maxItems = vm.ManifestInternal.Collections.TryGetValue(spec.TargetCollection, out CustomWidgetCollectionSchema? schema)
-                        ? schema.MaxItems
-                        : Math.Clamp(spec.MaxItems, 1, 200);
-                    vm.CollectionsInternal[spec.TargetCollection] = items.Take(maxItems).ToList();
-                }
-                return;
             }
-            catch
+
+            if (!string.IsNullOrWhiteSpace(spec.TargetCollection))
             {
-                // Fall back to plain-text state/collection mapping when payload is not valid JSON.
+                int maxItems = vm.ManifestInternal.Collections.TryGetValue(spec.TargetCollection, out CustomWidgetCollectionSchema? schema)
+                    ? schema.MaxItems
+                    : Math.Clamp(spec.MaxItems, 1, 200);
+                vm.CollectionsInternal[spec.TargetCollection] = items.Take(maxItems).ToList();
             }
+            return;
         }
 
         if (spec.StateMap is { Count: > 0 })
@@ -487,7 +525,7 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
 {
     private readonly CustomWidgetViewModel _vm;
     private readonly Dictionary<string, FileSystemWatcher> _fileTextWatchers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, long> _fileTextSourceLastFetchUtcTicks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Configuration, long Started)> _fileTextAttempts = new(StringComparer.Ordinal);
     private readonly object _fileTextWatchDebounceGate = new();
     private DispatcherQueueTimer? _fileTextSourceTimer;
     private CancellationTokenSource? _fileTextFetchCts;
@@ -501,7 +539,7 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
     public string ProviderId => "fileText";
     public IReadOnlyList<string> CapabilityIds => ["fileText", CustomWidgetSourceTypes.LocalFolder];
 
-    internal void ClearFetchTimestamps() => _fileTextSourceLastFetchUtcTicks.Clear();
+    internal void ClearFetchTimestamps() => _fileTextAttempts.Clear();
 
     public void UpdateSubscription() => UpdateFileTextSourcesSubscription();
 
@@ -809,23 +847,20 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
         Interlocked.Exchange(ref _fileTextFetchCts, cts);
         try
         {
-            CustomWidgetSourceSpec[] specs = _vm.ManifestInternal.Sources
-                .Where(s =>
-                    (string.Equals(s.Type, "fileText", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(s.Type, CustomWidgetSourceTypes.LocalFolder, StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrWhiteSpace(targetSourceId) ||
-                     string.Equals(s.Id, targetSourceId, StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
-            if (specs.Length == 0)
-            {
-                return false;
-            }
-
+            var sources = _vm.ManifestInternal.Sources;
             bool anyUpdated = false;
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             CustomWidgetEvaluationContext evalCtx = _vm.CreateEvaluationContext();
-            foreach (CustomWidgetSourceSpec spec in specs)
+            for (int index = 0; index < sources.Count; index++)
             {
+                var spec = sources[index];
+                bool isLocalFolder = string.Equals(spec.Type, CustomWidgetSourceTypes.LocalFolder, StringComparison.OrdinalIgnoreCase);
+                if ((!isLocalFolder && !string.Equals(spec.Type, "fileText", StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(targetSourceId) && !string.Equals(spec.Id, targetSourceId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
                 if (_vm.IsDisposedInternal || cts.IsCancellationRequested)
                 {
                     break;
@@ -833,7 +868,6 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
 
                 string rawPath = CustomWidgetExpressionEvaluator.Interpolate(spec.Path ?? spec.Url, evalCtx).Trim();
                 rawPath = CustomWidgetOnboardingHelper.ExpandUserProfilePlaceholder(rawPath);
-                bool isLocalFolder = string.Equals(spec.Type, CustomWidgetSourceTypes.LocalFolder, StringComparison.OrdinalIgnoreCase);
                 string effectiveSort = isLocalFolder
                     ? CustomWidgetExpressionEvaluator.Interpolate(spec.Sort, evalCtx).Trim()
                     : string.Empty;
@@ -841,18 +875,20 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
                 {
                     effectiveSort = "nameAsc";
                 }
+                var binding = isLocalFolder ? null : FileSnapshotBinding.Create(spec, rawPath, index);
                 string cacheKey = isLocalFolder
                     ? $"folder|{spec.Id}|{rawPath}|{spec.Recursive}|{spec.MaxItems}|{effectiveSort}|{string.Join(',', spec.Extensions ?? [])}"
-                    : $"{spec.Id}|{rawPath}|{spec.TailLines}";
+                    : $"{binding!.Slot}|{binding.Fingerprint}|{spec.TailLines}";
                 int minMs = Math.Clamp(spec.IntervalMs is > 0 ? spec.IntervalMs : 15_000, 2_000, 3_600_000);
-                if (respectMinInterval &&
-                    _fileTextSourceLastFetchUtcTicks.TryGetValue(cacheKey, out long lastTicks) &&
-                    nowTicks - lastTicks < TimeSpan.FromMilliseconds(minMs * 0.85).Ticks)
+                string slot = binding?.Slot ?? $"folder:{spec.Id ?? rawPath}";
+                if (respectMinInterval && _fileTextAttempts.TryGetValue(slot, out var previousAttempt) &&
+                    previousAttempt.Configuration == cacheKey && nowTicks - previousAttempt.Started < TimeSpan.FromMilliseconds(minMs * 0.85).Ticks)
                 {
                     continue;
                 }
 
-                LocalSourcePayloadHelper.RecordBoundedTimestamp(_fileTextSourceLastFetchUtcTicks, cacheKey, nowTicks);
+                if (_fileTextAttempts.Count >= 256 && !_fileTextAttempts.ContainsKey(slot)) _fileTextAttempts.Clear();
+                _fileTextAttempts[slot] = (cacheKey, nowTicks);
                 if (isLocalFolder)
                 {
                     string? globPattern = LocalSourcePayloadHelper.BuildGlobPatternFromExtensions(spec.Extensions);
@@ -876,21 +912,22 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
                     continue;
                 }
 
-                CustomWidgetFileReadOutcome outcome = await CustomWidgetLocalFileEngine.ReadTextSourceAsync(
-                    rawPath,
-                    spec.TailLines,
-                    cts.Token);
+                CustomWidgetFileReadOutcome outcome = LocalSourcePayloadHelper.RequiresJsonMapping(spec)
+                    ? await CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(rawPath, cts.Token)
+                    : await CustomWidgetLocalFileEngine.ReadTextSourceAsync(rawPath, spec.TailLines, cts.Token);
                 if (_vm.IsDisposedInternal || cts.IsCancellationRequested)
                 {
                     break;
                 }
 
-                LocalSourcePayloadHelper.ApplyTextOrCommandPayloadOnUi(_vm, 
+                anyUpdated |= await LocalSourcePayloadHelper.ApplyTextOrCommandPayloadAsync(_vm,
                     spec,
+                    binding: binding,
                     primaryStatePrefix: "fileText",
                     succeeded: outcome.Succeeded,
                     payloadText: outcome.Content,
                     errorMessage: outcome.ErrorMessage,
+                    ct: cts.Token,
                     extraMetaSetter: () =>
                     {
                         string linesStr = outcome.LineCount.ToString(CultureInfo.InvariantCulture);
@@ -900,10 +937,6 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
                             _vm.StateInternal[$"fileLineCount.{spec.Id}"] = linesStr;
                         }
                     });
-                if (outcome.Succeeded)
-                {
-                    anyUpdated = true;
-                }
             }
 
             return anyUpdated;
@@ -1122,12 +1155,13 @@ internal sealed class CommandCapabilityProvider : ICustomWidgetCapabilityProvide
                 }
 
                 string cleanStdout = (outcome.Stdout ?? string.Empty).TrimEnd('\r', '\n');
-                LocalSourcePayloadHelper.ApplyTextOrCommandPayloadOnUi(_vm, 
+                anyUpdated |= await LocalSourcePayloadHelper.ApplyTextOrCommandPayloadAsync(_vm,
                     spec,
                     primaryStatePrefix: "commandStdout",
                     succeeded: outcome.Succeeded,
                     payloadText: cleanStdout,
                     errorMessage: outcome.ErrorMessage ?? outcome.Stderr,
+                    ct: cts.Token,
                     extraMetaSetter: () =>
                     {
                         string codeStr = outcome.ExitCode.ToString(CultureInfo.InvariantCulture);
@@ -1137,10 +1171,6 @@ internal sealed class CommandCapabilityProvider : ICustomWidgetCapabilityProvide
                             _vm.StateInternal[$"commandExitCode.{spec.Id}"] = codeStr;
                         }
                     });
-                if (outcome.Succeeded)
-                {
-                    anyUpdated = true;
-                }
             }
 
             return anyUpdated;

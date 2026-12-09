@@ -156,7 +156,8 @@ internal static class StudioTurnResponseParser
         StudioAgenticActionRequest request,
         bool useNativeTools,
         CancellationToken cancellationToken,
-        bool allowLocalProbe = false)
+        bool allowLocalProbe = false,
+        bool readOnly = false)
     {
         var sb = new StringBuilder(2048);
         if (string.Equals(request.Action, "inspectCapabilities", StringComparison.OrdinalIgnoreCase))
@@ -274,6 +275,15 @@ internal static class StudioTurnResponseParser
                     }
                     sb.AppendLine();
                 }
+
+                string archetypesBlock = CustomWidgetCapabilityRegistry.FormatMatchingLayoutArchetypesBlock(
+                    request.CapabilityIds,
+                    request.Query);
+                if (!string.IsNullOrWhiteSpace(archetypesBlock))
+                {
+                    sb.AppendLine(archetypesBlock);
+                    sb.AppendLine();
+                }
             }
         }
         else if (string.Equals(request.Action, "probeHttp", StringComparison.OrdinalIgnoreCase) &&
@@ -330,7 +340,7 @@ internal static class StudioTurnResponseParser
             }
         }
 
-        sb.AppendLine(useNativeTools
+        sb.AppendLine(readOnly ? "Use this evidence to complete the read-only turn in the requested response format." : useNativeTools
             ? "Now synthesize your widget changes using `write_bundle` / `edit_manifest` / `patch_script` and call `finish_turn` (or `finish_turn(kind='clarify')` if user input is required)."
             : "Now produce your final studio turn response (`deskbox-meta` + `deskbox-manifest` / `deskbox-manifest-edit` + optional `deskbox-script` + optional `deskbox-sample`, or `kind: \"clarify\"` if user input is required).");
         return sb.ToString().Trim();
@@ -515,6 +525,11 @@ internal static class StudioTurnResponseParser
             string? limitationNote = StudioToolTransport.NormalizeOptionalLimitationNote(GetStringProp(root, "limitationNote"));
             StudioBriefUpdateSpec? briefUpdates = ParseBriefUpdatesElement(root);
             List<string> suggestions = ReadStringListProp(root, "suggestions", maxItems: 4);
+            List<string> planChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(
+                ReadStringListProp(root, "planChecklist", maxItems: 5) is { Count: > 0 } pcl
+                    ? pcl
+                    : ReadStringListProp(root, "checklist", maxItems: 5),
+                briefUpdates);
             List<StudioClarifyQuestionSpec> clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(root, maxQuestions: 3);
             string? sampleDataJson = root.TryGetProperty("sampleData", out JsonElement sampleEl) &&
                                      sampleEl.ValueKind == JsonValueKind.Object
@@ -565,7 +580,7 @@ internal static class StudioTurnResponseParser
             string? manifestEditPayload = null;
             if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
                 root.TryGetProperty("manifestEdit", out JsonElement editEl) &&
-                editEl.ValueKind == JsonValueKind.Object)
+                (editEl.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
             {
                 manifestEditPayload = editEl.GetRawText();
             }
@@ -573,7 +588,9 @@ internal static class StudioTurnResponseParser
                      (root.TryGetProperty("upsertElements", out _) ||
                       root.TryGetProperty("removeElements", out _) ||
                       root.TryGetProperty("patchRoot", out _) ||
-                      root.TryGetProperty("removeRootKeys", out _)))
+                      root.TryGetProperty("removeRootKeys", out _) ||
+                      root.TryGetProperty("ops", out _) ||
+                      root.TryGetProperty("patches", out _)))
             {
                 manifestEditPayload = root.GetRawText();
             }
@@ -623,7 +640,8 @@ internal static class StudioTurnResponseParser
                     ErrorMessage: null,
                     ProviderId: providerId,
                     EffectiveModel: effectiveModel,
-                    ClarifyQuestions: clarifyQuestions.Count > 0 ? clarifyQuestions : null);
+                    ClarifyQuestions: clarifyQuestions.Count > 0 ? clarifyQuestions : null,
+                    PlanChecklist: planChecklist.Count > 0 ? planChecklist : null);
             }
 
             return FinalizeParsedEditBundle(
@@ -647,7 +665,8 @@ internal static class StudioTurnResponseParser
                 currentLocales: currentLocales,
                 effectiveFallbackCulture: effectiveFallbackCulture,
                 runOnInitDryRun: runOnInitDryRun,
-                limitationNote: limitationNote);
+                limitationNote: limitationNote,
+                planChecklist: planChecklist.Count > 0 ? planChecklist : null);
         }
         catch (JsonException ex)
         {
@@ -685,9 +704,10 @@ internal static class StudioTurnResponseParser
         Dictionary<string, List<string>> blocks = ExtractTaggedFencedBlocks(trimmedVisible, out string proseOutside);
         bool hasMetaBlock = blocks.TryGetValue("deskbox-meta", out List<string>? metaList) && metaList.Count > 0;
         bool hasManifestBlock = blocks.TryGetValue("deskbox-manifest", out List<string>? manifestList) && manifestList.Count > 0;
-        bool hasManifestEditBlock = blocks.TryGetValue("deskbox-manifest-edit", out List<string>? editList) &&
-                                    editList.Count > 0 &&
-                                    !string.IsNullOrWhiteSpace(currentManifestJson);
+        bool hasManifestEditBlock =
+            ((blocks.TryGetValue("deskbox-manifest-edit", out List<string>? editList) && editList.Count > 0) ||
+             (blocks.TryGetValue("deskbox-manifest-patch", out editList) && editList.Count > 0)) &&
+            !string.IsNullOrWhiteSpace(currentManifestJson);
         bool hasScriptBlock = blocks.TryGetValue("deskbox-script", out List<string>? scriptList) && scriptList.Count > 0;
         bool hasScriptPatchBlock = blocks.TryGetValue("deskbox-script-patch", out List<string>? scriptPatchList) &&
                                    scriptPatchList.Count > 0 &&
@@ -706,6 +726,7 @@ internal static class StudioTurnResponseParser
         StudioBriefUpdateSpec? briefUpdates = null;
         List<string> suggestions = [];
         List<StudioClarifyQuestionSpec> clarifyQuestions = [];
+        List<string> planChecklist = [];
         string logicJsModeHint = string.Empty;
         bool deleteScriptFlag = false;
         CustomWidgetLocaleCatalog? turnLocales = null;
@@ -738,6 +759,11 @@ internal static class StudioTurnResponseParser
                         limitationNote = StudioToolTransport.NormalizeOptionalLimitationNote(GetStringProp(metaRoot, "limitationNote"));
                         briefUpdates = ParseBriefUpdatesElement(metaRoot);
                         suggestions = ReadStringListProp(metaRoot, "suggestions", maxItems: 4);
+                        planChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(
+                            ReadStringListProp(metaRoot, "planChecklist", maxItems: 5) is { Count: > 0 } metaPcl
+                                ? metaPcl
+                                : ReadStringListProp(metaRoot, "checklist", maxItems: 5),
+                            briefUpdates);
                         clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(metaRoot, maxQuestions: 3);
                         logicJsModeHint = GetStringProp(metaRoot, "logicJsMode").Trim().ToLowerInvariant();
                         if (metaRoot.TryGetProperty("deleteScript", out JsonElement delScriptEl))
@@ -875,7 +901,8 @@ internal static class StudioTurnResponseParser
                 ErrorMessage: null,
                 ProviderId: providerId,
                 EffectiveModel: effectiveModel,
-                ClarifyQuestions: clarifyQuestions.Count > 0 ? clarifyQuestions : null);
+                ClarifyQuestions: clarifyQuestions.Count > 0 ? clarifyQuestions : null,
+                PlanChecklist: planChecklist.Count > 0 ? planChecklist : null);
             return true;
         }
 
@@ -912,7 +939,8 @@ internal static class StudioTurnResponseParser
             currentLocales: currentLocales,
             effectiveFallbackCulture: effectiveFallbackCulture,
             runOnInitDryRun: runOnInitDryRun,
-            limitationNote: limitationNote);
+            limitationNote: limitationNote,
+            planChecklist: planChecklist.Count > 0 ? planChecklist : null);
         return true;
     }
 
@@ -937,7 +965,8 @@ internal static class StudioTurnResponseParser
         CustomWidgetLocaleCatalog? currentLocales,
         string effectiveFallbackCulture,
         bool runOnInitDryRun = true,
-        string? limitationNote = null)
+        string? limitationNote = null,
+        IReadOnlyList<string>? planChecklist = null)
     {
         var workspace = new StudioWorkspaceEngine(currentManifestJson, currentLogicJs, currentLocales);
         string? workspacePatchError = null;
@@ -1092,7 +1121,8 @@ internal static class StudioTurnResponseParser
             LogicJsPatchMode: effectivePatchMode,
             LogicJs: effectivePatchMode == StudioLogicJsPatchMode.Replace ? effectiveLogicJs : null,
             Locales: effectiveLocales,
-            LimitationNote: limitationNote);
+            LimitationNote: limitationNote,
+            PlanChecklist: planChecklist);
     }
 
     private static CustomWidgetLocaleCatalog? TryParseLocaleCatalogFromObject(JsonElement obj)
@@ -1318,6 +1348,10 @@ internal static class StudioTurnResponseParser
                 : null,
             AddConfirmed = ReadStringListProp(bu, "addConfirmed", maxItems: 6),
             AddRejected = ReadStringListProp(bu, "addRejected", maxItems: 6),
+            RemoveNotes = ReadStringListProp(bu, "removeNotes", maxItems: 8),
+            AddNextSteps = ReadStringListProp(bu, "addNextSteps", maxItems: 8),
+            CompleteSteps = ReadStringListProp(bu, "completeSteps", maxItems: 8),
+            AddOpenQuestions = ReadStringListProp(bu, "addOpenQuestions", maxItems: 8),
             AddStylePreferences = ReadStringListProp(bu, "addStylePreferences", maxItems: 6)
         };
         return spec.HasAnyChange ? spec : null;

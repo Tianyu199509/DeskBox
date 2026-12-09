@@ -7,6 +7,18 @@ using Windows.Storage.Streams;
 
 namespace DeskBox.Services;
 
+public enum ClipboardOcrOutcome
+{
+    Recognized = 0,
+    EmptyText = 1,
+    EngineUnavailable = 2,
+    TransientError = 3,
+}
+
+public readonly record struct ClipboardOcrExtractionResult(
+    ClipboardOcrOutcome Outcome,
+    string? Text);
+
 /// <summary>
 /// Offline, zero-bundle-size image text extraction backed by Windows 10/11 built-in
 /// <see cref="OcrEngine"/>. Automatically scales oversized long screenshots into
@@ -21,89 +33,101 @@ public static class ClipboardOcrService
         string? imagePath,
         CancellationToken cancellationToken = default)
     {
+        ClipboardOcrExtractionResult result = await ExtractTextDetailedAsync(imagePath, cancellationToken)
+            .ConfigureAwait(false);
+        return result.Text;
+    }
+
+    public static async Task<ClipboardOcrExtractionResult> ExtractTextDetailedAsync(
+        string? imagePath,
+        CancellationToken cancellationToken = default)
+    {
         if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
         {
-            return null;
+            return new ClipboardOcrExtractionResult(ClipboardOcrOutcome.TransientError, null);
         }
 
-        OcrEngine? engine = CreateBestOcrEngine();
-        if (engine is null)
-        {
-            return null;
-        }
-
+        Interlocked.Increment(ref s_inFlightOcrCount);
         try
         {
+            OcrEngine? engine = CreateBestOcrEngine();
+            if (engine is null)
+            {
+                return new ClipboardOcrExtractionResult(ClipboardOcrOutcome.EngineUnavailable, null);
+            }
+
             using IRandomAccessStream stream = DeskBox.Platform.ClipboardStorageFileOps.OpenReadRandomAccessStream(imagePath);
             BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellationToken).ConfigureAwait(false);
 
-                uint width = decoder.PixelWidth;
-                uint height = decoder.PixelHeight;
-                if (width == 0 || height == 0)
+            uint width = decoder.PixelWidth;
+            uint height = decoder.PixelHeight;
+            if (width == 0 || height == 0)
+            {
+                return new ClipboardOcrExtractionResult(ClipboardOcrOutcome.EmptyText, null);
+            }
+
+            uint maxDim = OcrEngine.MaxImageDimension;
+            SoftwareBitmap bitmap;
+            if (width > maxDim || height > maxDim)
+            {
+                double scale = Math.Min(maxDim / (double)width, maxDim / (double)height);
+                var transform = new BitmapTransform
                 {
-                    return null;
+                    InterpolationMode = BitmapInterpolationMode.Fant,
+                    ScaledWidth = Math.Max(1u, (uint)Math.Floor(width * scale)),
+                    ScaledHeight = Math.Max(1u, (uint)Math.Floor(height * scale))
+                };
+
+                bitmap = await decoder.GetSoftwareBitmapAsync(
+                    BitmapPixelFormat.Bgra8,
+                    BitmapAlphaMode.Premultiplied,
+                    transform,
+                    ExifOrientationMode.RespectExifOrientation,
+                    ColorManagementMode.DoNotColorManage).AsTask(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                bitmap = await decoder.GetSoftwareBitmapAsync(
+                    BitmapPixelFormat.Bgra8,
+                    BitmapAlphaMode.Premultiplied).AsTask(cancellationToken).ConfigureAwait(false);
+            }
+
+            using (bitmap)
+            {
+                OcrResult? result = await engine.RecognizeAsync(bitmap).AsTask(cancellationToken).ConfigureAwait(false);
+                if (result is null || result.Lines.Count == 0)
+                {
+                    return new ClipboardOcrExtractionResult(ClipboardOcrOutcome.EmptyText, null);
                 }
 
-                uint maxDim = OcrEngine.MaxImageDimension;
-                SoftwareBitmap bitmap;
-                if (width > maxDim || height > maxDim)
+                var lines = new List<IReadOnlyList<string>>(result.Lines.Count);
+                foreach (OcrLine line in result.Lines)
                 {
-                    double scale = Math.Min(maxDim / (double)width, maxDim / (double)height);
-                    var transform = new BitmapTransform
+                    if (line.Words.Count == 0)
                     {
-                        InterpolationMode = BitmapInterpolationMode.Fant,
-                        ScaledWidth = Math.Max(1u, (uint)Math.Floor(width * scale)),
-                        ScaledHeight = Math.Max(1u, (uint)Math.Floor(height * scale))
-                    };
-
-                    bitmap = await decoder.GetSoftwareBitmapAsync(
-                        BitmapPixelFormat.Bgra8,
-                        BitmapAlphaMode.Premultiplied,
-                        transform,
-                        ExifOrientationMode.RespectExifOrientation,
-                        ColorManagementMode.DoNotColorManage).AsTask(cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    bitmap = await decoder.GetSoftwareBitmapAsync(
-                        BitmapPixelFormat.Bgra8,
-                        BitmapAlphaMode.Premultiplied).AsTask(cancellationToken).ConfigureAwait(false);
-                }
-
-                using (bitmap)
-                {
-                    OcrResult? result = await engine.RecognizeAsync(bitmap).AsTask(cancellationToken).ConfigureAwait(false);
-                    if (result is null || result.Lines.Count == 0)
-                    {
-                        return null;
+                        continue;
                     }
 
-                    var lines = new List<IReadOnlyList<string>>(result.Lines.Count);
-                    foreach (OcrLine line in result.Lines)
+                    var words = new List<string>(line.Words.Count);
+                    foreach (OcrWord word in line.Words)
                     {
-                        if (line.Words.Count == 0)
+                        if (!string.IsNullOrWhiteSpace(word.Text))
                         {
-                            continue;
-                        }
-
-                        var words = new List<string>(line.Words.Count);
-                        foreach (OcrWord word in line.Words)
-                        {
-                            if (!string.IsNullOrWhiteSpace(word.Text))
-                            {
-                                words.Add(word.Text.Trim());
-                            }
-                        }
-
-                        if (words.Count > 0)
-                        {
-                            lines.Add(words);
+                            words.Add(word.Text.Trim());
                         }
                     }
 
-                    string formatted = JoinOcrLines(lines);
-                    return string.IsNullOrWhiteSpace(formatted) ? null : formatted;
+                    if (words.Count > 0)
+                    {
+                        lines.Add(words);
+                    }
                 }
+
+                string formatted = JoinOcrLines(lines);
+                return string.IsNullOrWhiteSpace(formatted)
+                    ? new ClipboardOcrExtractionResult(ClipboardOcrOutcome.EmptyText, null)
+                    : new ClipboardOcrExtractionResult(ClipboardOcrOutcome.Recognized, formatted);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -111,7 +135,15 @@ public static class ClipboardOcrService
         }
         catch
         {
-            return null;
+            return new ClipboardOcrExtractionResult(ClipboardOcrOutcome.TransientError, null);
+        }
+        finally
+        {
+            Volatile.Write(ref s_lastOcrCompletedTick64, Environment.TickCount64);
+            if (Interlocked.Decrement(ref s_inFlightOcrCount) <= 0)
+            {
+                ScheduleIdleEngineUnloadCheck();
+            }
         }
     }
 
@@ -210,9 +242,83 @@ public static class ClipboardOcrService
         (ch >= '\u3000' && ch <= '\u303F') ||   // CJK Symbols and Punctuation
         (ch >= '\uFF00' && ch <= '\uFFEF');     // Halfwidth and Fullwidth Forms
 
+    private const int DefaultIdleUnloadSeconds = 60;
     private static readonly object s_ocrEngineLock = new();
     private static OcrEngine? s_cachedOcrEngine;
     private static string? s_cachedOcrLanguageStamp;
+    private static int s_inFlightOcrCount;
+    private static long s_lastOcrCompletedTick64;
+    private static Timer? s_idleUnloadTimer;
+
+    public static event Action? IdleEngineReleased;
+
+    public static bool HasCachedEngine
+    {
+        get
+        {
+            lock (s_ocrEngineLock)
+            {
+                return s_cachedOcrEngine is not null;
+            }
+        }
+    }
+
+    public static bool ReleaseIdleEngine(TimeSpan minIdle, bool force = false)
+    {
+        if (!force)
+        {
+            if (Volatile.Read(ref s_inFlightOcrCount) > 0)
+            {
+                return false;
+            }
+
+            long lastTick = Volatile.Read(ref s_lastOcrCompletedTick64);
+            long minIdleMs = Math.Max(0L, (long)minIdle.TotalMilliseconds);
+            if (lastTick > 0 && Environment.TickCount64 - lastTick < minIdleMs)
+            {
+                return false;
+            }
+        }
+
+        lock (s_ocrEngineLock)
+        {
+            if (!force && Volatile.Read(ref s_inFlightOcrCount) > 0)
+            {
+                return false;
+            }
+
+            bool hadEngine = s_cachedOcrEngine is not null;
+            s_cachedOcrEngine = null;
+            s_cachedOcrLanguageStamp = null;
+            return hadEngine;
+        }
+    }
+
+    private static void ScheduleIdleEngineUnloadCheck()
+    {
+        lock (s_ocrEngineLock)
+        {
+            if (s_cachedOcrEngine is null)
+            {
+                return;
+            }
+
+            s_idleUnloadTimer ??= new Timer(
+                static _ =>
+                {
+                    if (ReleaseIdleEngine(TimeSpan.FromSeconds(DefaultIdleUnloadSeconds)))
+                    {
+                        IdleEngineReleased?.Invoke();
+                    }
+                },
+                state: null,
+                Timeout.Infinite,
+                Timeout.Infinite);
+            s_idleUnloadTimer.Change(
+                TimeSpan.FromSeconds(DefaultIdleUnloadSeconds + 2),
+                Timeout.InfiniteTimeSpan);
+        }
+    }
 
     private static OcrEngine? CreateBestOcrEngine()
     {

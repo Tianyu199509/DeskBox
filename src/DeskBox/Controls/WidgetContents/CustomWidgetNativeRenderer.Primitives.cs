@@ -1261,8 +1261,8 @@ public sealed partial class CustomWidgetNativeRenderer
             MaxHeight = spec.MaxHeight ?? 180,
             Padding = new Thickness(10, 8, 10, 8),
             CornerRadius = CornerSmall,
-            FontSize = spec.FontSize is > 0
-                ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value)
+            FontSize = TryResolveExplicitFontSize(spec, ctx, out double explicitTextAreaFs)
+                ? explicitTextAreaFs
                 : (isMonoEditor ? Math.Max(10.5, BodyFontSize - 0.5) : BodyFontSize)
         };
         if (isMonoEditor)
@@ -2023,6 +2023,20 @@ public sealed partial class CustomWidgetNativeRenderer
         string? effectiveAccept = !string.IsNullOrWhiteSpace(spec.Accept)
             ? CustomWidgetExpressionEvaluator.Interpolate(spec.Accept, ctx).Trim()
             : _viewModel.EffectiveDropAccept;
+        string? effectiveZoneMode = !string.IsNullOrWhiteSpace(spec.StorageMode)
+            ? CustomWidgetExpressionEvaluator.Interpolate(spec.StorageMode, ctx).Trim()
+            : _viewModel.EffectiveDropMode;
+        bool preferLinkForZoneFiles = string.Equals(effectiveZoneMode, "link", StringComparison.OrdinalIgnoreCase);
+
+        OpenPopoverEntry? ownerPopoverEntry = _currentPopoverBuildOwner;
+        if (ownerPopoverEntry is null)
+        {
+            _activeDropZones.Add(new MountedDropZoneTarget(
+                zoneBorder,
+                spec.OnDropActions,
+                effectiveZoneMode,
+                effectiveAccept));
+        }
 
         zoneBorder.DragOver += (_, e) =>
         {
@@ -2030,7 +2044,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     e.DataView,
                     effectiveAccept,
                     e.AllowedOperations,
-                    preferLinkForFiles: false,
+                    preferLinkForFiles: preferLinkForZoneFiles,
                     out DataPackageOperation negotiated,
                     out string _))
             {
@@ -2045,7 +2059,7 @@ public sealed partial class CustomWidgetNativeRenderer
             zoneBorder.BorderBrush = restBorder;
             zoneBorder.Background = restBg;
         };
-        zoneBorder.Drop += (_, e) => FireAndForgetSafeUi(async () =>
+        zoneBorder.Drop += (_, e) =>
         {
             zoneBorder.BorderBrush = restBorder;
             zoneBorder.Background = restBg;
@@ -2053,38 +2067,46 @@ public sealed partial class CustomWidgetNativeRenderer
                     e.DataView,
                     effectiveAccept,
                     e.AllowedOperations,
-                    preferLinkForFiles: false,
+                    preferLinkForFiles: preferLinkForZoneFiles,
                     out DataPackageOperation expectedOp,
                     out string _))
             {
                 return;
             }
 
+            e.Handled = true;
             DragOperationDeferral deferral = e.GetDeferral();
-            try
+            FireAndForgetSafeUi(async () =>
             {
-                using CustomWidgetExtractedDropBatch? extracted =
-                    await DeskBoxDragData.TryExtractCustomWidgetDropAsync(e.DataView, effectiveAccept);
-                if (extracted is not null)
+                try
                 {
-                    bool handled = await _viewModel.HandleStructuredDropAsync(
-                        extracted.Payload,
-                        spec.OnDropActions,
-                        nodeDropMode: spec.StorageMode,
-                        nodeAcceptSpec: effectiveAccept);
-                    e.AcceptedOperation = handled ? expectedOp : DataPackageOperation.None;
-                    e.Handled = true;
+                    using CustomWidgetExtractedDropBatch? extracted =
+                        await DeskBoxDragData.TryExtractCustomWidgetDropAsync(e.DataView, effectiveAccept);
+                    if (extracted is not null)
+                    {
+                        bool handled = await _viewModel.HandleStructuredDropAsync(
+                            extracted.Payload,
+                            spec.OnDropActions,
+                            nodeDropMode: effectiveZoneMode,
+                            nodeAcceptSpec: effectiveAccept);
+                        e.AcceptedOperation = handled ? expectedOp : DataPackageOperation.None;
+                    }
+                    else
+                    {
+                        e.AcceptedOperation = DataPackageOperation.None;
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[CustomWidget] DropZone drop failed: {ex.Message}");
-            }
-            finally
-            {
-                deferral.Complete();
-            }
-        });
+                catch (Exception ex)
+                {
+                    e.AcceptedOperation = DataPackageOperation.None;
+                    App.Log($"[CustomWidget] DropZone drop failed: {ex.Message}");
+                }
+                finally
+                {
+                    deferral.Complete();
+                }
+            });
+        };
 
         zoneBorder.Tapped += (_, e) =>
         {
@@ -2099,14 +2121,33 @@ public sealed partial class CustomWidgetNativeRenderer
                 if (CustomWidgetDropAcceptHelper.AllowsFiles(effectiveAccept) &&
                     (spec.OnDropActions.Count > 0 || _viewModel.Manifest.OnDrop is not null))
                 {
-                    IntPtr hwnd = _viewModel.OwnerWindowHandleResolver?.Invoke() ?? IntPtr.Zero;
-                    IReadOnlyList<string> picked = await FileOpenPickerService.PickFilesAsync(hwnd);
-                    if (picked.Count > 0)
+                    DeskBox.Views.WidgetEditorPopoverWindow? activePopover =
+                        ownerPopoverEntry?.Window is { IsShown: true } popoverWindow
+                            ? popoverWindow
+                            : DeskBox.Views.WidgetEditorPopoverWindow.TryFindShownByElement(zoneBorder);
+                    IntPtr hwnd = activePopover?.WindowHandle ?? (_viewModel.OwnerWindowHandleResolver?.Invoke() ?? IntPtr.Zero);
+                    if (hwnd != IntPtr.Zero)
                     {
-                        await _viewModel.HandleDropZoneFilesAsync(
-                            picked,
-                            spec.OnDropActions,
-                            nodeDropMode: spec.StorageMode);
+                        IReadOnlyList<string> picked;
+                        using (activePopover?.BeginModalPickerScope())
+                        {
+                            IReadOnlyList<string> filters = CustomWidgetOnboardingHelper.ParseAcceptFileTypeFilters(effectiveAccept);
+                            picked = filters.Count > 0
+                                ? await FileOpenPickerService.PickMultipleFilesAsync(
+                                    hwnd,
+                                    filters,
+                                    Microsoft.Windows.Storage.Pickers.PickerLocationId.Desktop)
+                                : await FileOpenPickerService.PickFilesAsync(hwnd);
+                        }
+
+                        if (picked.Count > 0)
+                        {
+                            await _viewModel.HandleDropZoneFilesAsync(
+                                picked,
+                                spec.OnDropActions,
+                                nodeDropMode: effectiveZoneMode,
+                                nodeAcceptSpec: effectiveAccept);
+                        }
                     }
                 }
                 else if (spec.OnClick.Count > 0)
@@ -2152,6 +2193,18 @@ public sealed partial class CustomWidgetNativeRenderer
             effectiveAccept = !string.IsNullOrWhiteSpace(spec.Accept)
                 ? CustomWidgetExpressionEvaluator.Interpolate(spec.Accept, liveCtx).Trim()
                 : _viewModel.EffectiveDropAccept;
+            effectiveZoneMode = !string.IsNullOrWhiteSpace(spec.StorageMode)
+                ? CustomWidgetExpressionEvaluator.Interpolate(spec.StorageMode, liveCtx).Trim()
+                : _viewModel.EffectiveDropMode;
+            preferLinkForZoneFiles = string.Equals(effectiveZoneMode, "link", StringComparison.OrdinalIgnoreCase);
+            if (ownerPopoverEntry is null)
+            {
+                UpdateMountedDropZone(
+                    zoneBorder,
+                    spec.OnDropActions,
+                    effectiveZoneMode,
+                    effectiveAccept);
+            }
         });
 
         return zoneBorder;
@@ -2543,6 +2596,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
             if (resolvedUri is null)
             {
+                if (System.IO.Path.IsPathRooted(trimmed)) appliedSrc = "\0";
                 img.Source = null;
                 img.Visibility = Visibility.Collapsed;
                 fallbackHost.Visibility = Visibility.Visible;
@@ -2571,6 +2625,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     {
                         if (!ok && currentGen == loadGeneration)
                         {
+                            appliedSrc = "\0";
                             img.Source = null;
                             img.Visibility = Visibility.Collapsed;
                             fallbackHost.Visibility = Visibility.Visible;
@@ -2587,6 +2642,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
             catch
             {
+                appliedSrc = "\0";
                 img.Source = null;
                 img.Visibility = Visibility.Collapsed;
                 fallbackHost.Visibility = Visibility.Visible;
@@ -2696,6 +2752,10 @@ public sealed partial class CustomWidgetNativeRenderer
         return container;
     }
 
+    private Dictionary<string, string>? _previewTabs;
+    internal string PreviewTabSelection => _previewTabs is null ? string.Empty :
+        string.Join("/", _previewTabs.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => t.Key + "=" + t.Value));
+
     private FrameworkElement BuildTabs(
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx,
@@ -2733,6 +2793,12 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         }
 
+        void TrackPreviewTab()
+        {
+            if (_viewModel.IsPreviewOnlyInternal)
+                (_previewTabs ??= new(StringComparer.Ordinal))[spec.Id ?? spec.NodePath] = tabKeys[activeIndex];
+        }
+        TrackPreviewTab();
         var tabBarGrid = new Grid { ColumnSpacing = 2 };
         var tabButtons = new List<Button>(spec.Children.Count);
         var tabLabelBlocks = new List<(string RawLabel, TextBlock Tb)>(spec.Children.Count);
@@ -2832,6 +2898,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     return;
                 }
                 activeIndex = capturedIdx;
+                TrackPreviewTab();
                 for (int j = 0; j < panes.Count; j++)
                 {
                     panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
@@ -2897,6 +2964,7 @@ public sealed partial class CustomWidgetNativeRenderer
             if (nextIdx >= 0 && nextIdx != activeIndex)
             {
                 activeIndex = nextIdx;
+                TrackPreviewTab();
                 for (int j = 0; j < panes.Count; j++)
                 {
                     panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
@@ -3051,7 +3119,6 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetEvaluationContext ctx)
     {
         string rawCol = (spec.Collection ?? spec.Items ?? string.Empty).Trim();
-        int maxRows = spec.MaxLines > 0 ? Math.Clamp(spec.MaxLines, 1, 30) : 8;
         string titleField = string.IsNullOrWhiteSpace(spec.TitleField) ? "title" : spec.TitleField!;
         string valueField = string.IsNullOrWhiteSpace(spec.ValueField) ? "value" : spec.ValueField!;
         string? subtitleField = spec.SubtitleField;
@@ -3079,6 +3146,7 @@ public sealed partial class CustomWidgetNativeRenderer
         string? lastSignature = null;
         void PopulateBarRows(CustomWidgetEvaluationContext evalCtx)
         {
+            int maxRows = CustomWidgetBarList.ResolveLimit(spec, evalCtx);
             List<CustomWidgetRecord> activeRecords;
             if (TryResolveComputedRecords(rawCol, evalCtx, out IReadOnlyList<CustomWidgetRecord> computedRecords))
             {

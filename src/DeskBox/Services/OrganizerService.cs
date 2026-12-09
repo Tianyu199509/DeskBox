@@ -14,6 +14,7 @@ public sealed class OrganizerService
     private readonly Func<string> _desktopPathProvider;
     private readonly DesktopAutoOrganizationSuppressionRegistry _autoOrganizationSuppressions;
     private readonly DesktopIconPositionService? _desktopIconPositions;
+    private readonly DesktopShortcutAutoUpdateService _shortcutAutoUpdate;
 
     /// <summary>
     /// The widget's mapped folder (or the destination folder inside it) is
@@ -79,13 +80,20 @@ public sealed class OrganizerService
         Func<string>? desktopPathProvider,
         DesktopAutoOrganizationSuppressionRegistry autoOrganizationSuppressions,
         string? recoveryJournalPath = null,
-        DesktopIconPositionService? desktopIconPositions = null)
+        DesktopIconPositionService? desktopIconPositions = null,
+        string? shortcutBackupRootPath = null,
+        Func<string, ShortcutMetadataSnapshot?>? shortcutMetadataReader = null)
     {
         _settingsService = settingsService;
         _fileService = fileService;
         _desktopPathProvider = desktopPathProvider ?? GetDefaultDesktopPath;
         _autoOrganizationSuppressions = autoOrganizationSuppressions;
         _desktopIconPositions = desktopIconPositions;
+        _shortcutAutoUpdate = new DesktopShortcutAutoUpdateService(
+            settingsService,
+            autoOrganizationSuppressions,
+            shortcutBackupRootPath,
+            shortcutMetadataReader);
         // Read-only view of the desktop organization journal used to protect
         // a pending transaction's receipts from retention. The path is
         // injectable so tests never touch the real data directory.
@@ -97,6 +105,12 @@ public sealed class OrganizerService
 
     internal DesktopIconPositionService? DesktopIconPositions =>
         _desktopIconPositions;
+
+    public DesktopShortcutAutoUpdateService ShortcutAutoUpdate =>
+        _shortcutAutoUpdate;
+
+    internal Task RecordShortcutAutoUpdateHistoryAsync(OrganizationHistoryEntry entry) =>
+        AddHistoryEntryAsync(entry);
 
     /// <summary>
     /// Exception.Data key carrying the partial-import history entry id out of
@@ -627,6 +641,12 @@ public sealed class OrganizerService
                 DesktopIconPositions = _desktopIconPositions,
             };
             await transaction.UndoAsync(historyEntryId, ownerWindowHandle);
+            return;
+        }
+
+        if (historyEntry.ActionType == OrganizationActionType.ShortcutAutoUpdate)
+        {
+            await _shortcutAutoUpdate.UndoAsync(historyEntry);
             return;
         }
 

@@ -21,7 +21,7 @@ public interface ISettingsMigration
 public sealed class SettingsMigrationPipeline
 {
     /// <summary>The current schema version that the application expects.</summary>
-    public const int CurrentSchemaVersion = 19;
+    public const int CurrentSchemaVersion = 22;
 
     private readonly List<ISettingsMigration> _migrations = [];
 
@@ -47,6 +47,9 @@ public sealed class SettingsMigrationPipeline
         _migrations.Add(new Migration_16_To_17());
         _migrations.Add(new Migration_17_To_18());
         _migrations.Add(new Migration_18_To_19());
+        _migrations.Add(new Migration_19_To_20());
+        _migrations.Add(new Migration_20_To_21());
+        _migrations.Add(new Migration_21_To_22());
     }
 
     /// <summary>
@@ -109,7 +112,8 @@ public sealed class SettingsMigrationPipeline
             bool isVersionAdvanceOnly = migration is Migration_9_To_10
                 or Migration_14_To_15
                 or Migration_17_To_18
-                or Migration_18_To_19;
+                or Migration_18_To_19
+                or Migration_20_To_21;
 
             if (anyApplied && !isVersionAdvanceOnly)
             {
@@ -985,6 +989,65 @@ internal sealed class Migration_18_To_19 : ISettingsMigration
 
     public void Migrate(AppSettings settings)
     {
+    }
+}
+
+/// <summary>
+/// Schema v20 expands Dynamic click-raise scope to Single, CurrentDisplay, and
+/// AllDisplays, upgrading legacy "Group" profiles to CurrentDisplay so
+/// multi-monitor setups only raise widgets on the active screen by default
+/// while preserving explicit "Single" selections.
+/// </summary>
+internal sealed class Migration_19_To_20 : ISettingsMigration
+{
+    public int FromVersion => 19;
+
+    public void Migrate(AppSettings settings)
+    {
+        string? raw = settings.WidgetShell.DynamicClickRaiseScope;
+        if (string.Equals(raw, Contracts.DynamicClickRaiseScopes.Single, StringComparison.Ordinal) ||
+            string.Equals(raw, Contracts.DynamicClickRaiseScopes.AllDisplays, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        settings.WidgetShell.DynamicClickRaiseScope = Contracts.DynamicClickRaiseScopes.CurrentDisplay;
+    }
+}
+
+/// <summary>
+/// Schema v21 introduces storage-overview preferences (SyncMappedWidgetShortcuts,
+/// CustomWidgetExportRootPath) so 1.6.x builds enter forward-compatible read-only
+/// mode instead of stripping configured export paths or shortcut toggles.
+/// </summary>
+internal sealed class Migration_20_To_21 : ISettingsMigration
+{
+    public int FromVersion => 20;
+
+    public void Migrate(AppSettings settings)
+    {
+    }
+}
+
+/// <summary>
+/// Schema v22 adds the clipboard recording switch. Profiles from before it
+/// recorded whenever the Clipboard widget or the quick-paste hotkey was on,
+/// so they keep recording; only new profiles start with the switch off.
+/// </summary>
+internal sealed class Migration_21_To_22 : ISettingsMigration
+{
+    public int FromVersion => 21;
+
+    public void Migrate(AppSettings settings)
+    {
+        bool widgetOn = FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Clipboard);
+        bool hotkeyOn = settings.Clipboard.ClipboardHotkeyEnabled;
+        settings.Clipboard.ClipboardRecordingEnabled = widgetOn || hotkeyOn;
+
+        // History without the widget is a deliberate setup in the new model (a new
+        // profile has the hotkey on but recording off), so it counts as hand-set and
+        // survives closing the widget later.
+        settings.Clipboard.ClipboardRecordingPinnedByUser = !widgetOn && hotkeyOn;
     }
 }
 

@@ -722,6 +722,43 @@ public sealed class SteamShortcutAndDesktopGhostRegressionTests : IDisposable
         return ms.ToArray();
     }
 
+    [Fact]
+    public void TryNotifyShellItemMoved_TriggersDesktopGhostPurgeForRealDesktopMoves()
+    {
+        string personalDesktop = @"C:\Users\Alice\Desktop";
+        string publicDesktop = @"C:\Users\Public\Desktop";
+
+        Assert.True(DeskBox.Platform.DesktopIconPositionInterop.ShouldTriggerDesktopGhostPurgeForMove(
+            Path.Combine(personalDesktop, "Report.pdf"),
+            @"C:\Users\Alice\Documents\DeskBox\PDF\Report.pdf",
+            isDirectory: false,
+            personalDesktop,
+            publicDesktop));
+
+        Assert.True(DeskBox.Platform.DesktopIconPositionInterop.ShouldTriggerDesktopGhostPurgeForMove(
+            Path.Combine(publicDesktop, "Game.lnk"),
+            @"D:\DeskBoxWidgets\Games\Game.lnk",
+            isDirectory: false,
+            personalDesktop,
+            publicDesktop));
+
+        Assert.False(DeskBox.Platform.DesktopIconPositionInterop.ShouldTriggerDesktopGhostPurgeForMove(
+            Path.Combine(personalDesktop, "OldName.txt"),
+            Path.Combine(personalDesktop, "NewName.txt"),
+            isDirectory: false,
+            personalDesktop,
+            publicDesktop));
+
+        string interopCode = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Platform/DesktopIconPositionInterop.cs"));
+        int methodStart = interopCode.IndexOf("internal static bool TryNotifyShellItemMoved(", StringComparison.Ordinal);
+        int methodEnd = interopCode.IndexOf("internal static void NotifyDesktopNamespaceIfMatch(", methodStart, StringComparison.Ordinal);
+        Assert.True(methodStart >= 0 && methodEnd > methodStart);
+        string methodBody = interopCode[methodStart..methodEnd];
+        Assert.Contains("FilterMovedDesktopItems(", methodBody, StringComparison.Ordinal);
+        Assert.Contains("DispatchMissingDesktopItems(", methodBody, StringComparison.Ordinal);
+    }
+
     private static byte[] CreateMinimalJpegHeaderBytes(ushort width, ushort height)
     {
         // SOI (FF D8) + APP0 JFIF (16B) + SOF0 (FF C0, length 11, precision 8, height, width, 1 component) + EOI (FF D9)

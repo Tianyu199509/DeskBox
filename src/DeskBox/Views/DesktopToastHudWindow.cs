@@ -63,6 +63,7 @@ internal sealed partial class DesktopToastHudWindow : Window
     internal const double ShowHideSlideDistanceDip = 16.0;
     internal const int ShowAnimationDurationMs = 180;
     internal const int HideAnimationDurationMs = 150;
+    internal const int IdleWindowReclaimDelaySeconds = 60;
     internal const double FixedAcrylicSurfaceOpacity = 0.85;
     internal const double FixedAcrylicMaterialIntensity = 0.5;
 
@@ -79,6 +80,7 @@ internal sealed partial class DesktopToastHudWindow : Window
     private readonly DispatcherQueueTimer _autoHideTimer;
     private readonly DispatcherQueueTimer _interactionStateTimer;
     private readonly DispatcherQueueTimer _exitAnimationTimer;
+    private readonly DispatcherQueueTimer _idleReclaimTimer;
     private readonly Grid _hostRoot;
     private readonly Border _pillBorder;
     private readonly SystemBackdropElement _backdropElement;
@@ -189,6 +191,11 @@ internal sealed partial class DesktopToastHudWindow : Window
         _exitAnimationTimer = DispatcherQueue.CreateTimer();
         _exitAnimationTimer.IsRepeating = false;
         _exitAnimationTimer.Tick += ExitAnimationTimer_Tick;
+
+        _idleReclaimTimer = DispatcherQueue.CreateTimer();
+        _idleReclaimTimer.IsRepeating = false;
+        _idleReclaimTimer.Interval = TimeSpan.FromSeconds(IdleWindowReclaimDelaySeconds);
+        _idleReclaimTimer.Tick += IdleReclaimTimer_Tick;
 
         _statusIcon = new FontIcon
         {
@@ -399,14 +406,11 @@ internal sealed partial class DesktopToastHudWindow : Window
             Color hcFg = WindowsCompatibilityService.TryGetUiColor(
                     Windows.UI.ViewManagement.UIColorType.Foreground)
                 ?? Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
-            Color hcCaution = severity == DesktopToastSeverity.Warning
-                ? Color.FromArgb(0xFF, 0xFF, 0xEB, 0x3B)
-                : hcFg;
             return new HudPaletteSnapshot(
                 FallbackBackground: hcBg,
                 Border: hcFg,
                 PrimaryText: hcFg,
-                StatusIcon: hcCaution,
+                StatusIcon: hcFg,
                 SecondaryGlyph: hcFg);
         }
 
@@ -449,6 +453,7 @@ internal sealed partial class DesktopToastHudWindow : Window
         _isDismissHovered = false;
         _autoHideTimer.Stop();
         _exitAnimationTimer.Stop();
+        _idleReclaimTimer.Stop();
 
         _currentActionCallback = request.OnActionAsync;
         _currentDismissCallback = request.OnDismissAsync;
@@ -683,6 +688,11 @@ internal sealed partial class DesktopToastHudWindow : Window
     /// </summary>
     private void AnnounceToAutomation(string message, DesktopToastSeverity severity)
     {
+        if (!AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+        {
+            return;
+        }
+
         try
         {
             AutomationPeer? peer = FrameworkElementAutomationPeer.FromElement(_messageText) ??
@@ -757,6 +767,7 @@ internal sealed partial class DesktopToastHudWindow : Window
         _autoHideTimer.Stop();
         _interactionStateTimer.Stop();
         _exitAnimationTimer.Stop();
+        _idleReclaimTimer.Stop();
         _currentActionCallback = null;
         _currentDismissCallback = null;
         DesktopToastHudService.Shared.SetActiveHudWindowHandle(IntPtr.Zero);
@@ -911,7 +922,12 @@ internal sealed partial class DesktopToastHudWindow : Window
                 if (!controller.AddSystemBackdropTarget(target))
                 {
                     controller.Dispose();
-                    _acrylicAttachFailed = true;
+                    if (!WindowsCompatibilityService.IsSoftwareOrRemoteGraphicsSession &&
+                        !WindowsCompatibilityService.IsHighContrast)
+                    {
+                        _acrylicAttachFailed = true;
+                    }
+
                     App.Log("[DragHud] Fixed acrylic target registration failed; falling back to solid");
                     return;
                 }
@@ -1191,6 +1207,7 @@ internal sealed partial class DesktopToastHudWindow : Window
 
         try
         {
+            DisposeAcrylicController();
             DesktopToastHudInterop.SetCloaked(WindowHandle, cloaked: true);
             if (_appWindow.IsVisible)
             {
@@ -1210,6 +1227,20 @@ internal sealed partial class DesktopToastHudWindow : Window
             DesktopToastHudService.Shared.NotifyWindowHidden(
                 _currentSpec.Generation,
                 _currentSpec.HintId);
+            if (!_closed && !_isShown)
+            {
+                _idleReclaimTimer.Stop();
+                _idleReclaimTimer.Start();
+            }
+        }
+    }
+
+    private void IdleReclaimTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        sender.Stop();
+        if (!_closed && !_isShown)
+        {
+            DesktopToastHudService.Shared.TryReclaimIdleWindow(this);
         }
     }
 

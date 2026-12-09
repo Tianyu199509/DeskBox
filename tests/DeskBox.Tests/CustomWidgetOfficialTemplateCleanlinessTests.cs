@@ -134,7 +134,10 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
             Assert.NotNull(parsed.Manifest);
             Assert.Equal(1, parsed.Manifest!.SchemaVersion);
             Assert.Equal($"deskbox.{templateId}", parsed.Manifest.Id);
-            Assert.Equal("1.0.0", parsed.Manifest.Version);
+            Assert.True(
+                Version.TryParse(parsed.Manifest.Version, out Version? manifestVersion) &&
+                manifestVersion >= new Version(1, 0, 0),
+                $"Template '{templateId}' must declare a valid version >= 1.0.0, got '{parsed.Manifest.Version}'.");
             Assert.Equal("DeskBox", parsed.Manifest.Author);
             IReadOnlyList<CustomWidgetValidationDiagnostic> smokeFindings =
                 StudioBehavioralSmokeVerifier.Verify(parsed.Manifest, bundle.ManifestJson, bundle.LogicJs, bundle.Locales, null);
@@ -164,7 +167,7 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
             Assert.Equal(CustomWidgetOriginKinds.Official, stampedParsed.Manifest!.Origin);
 
             CustomWidgetLocaleCatalog locales = bundle.Locales!;
-            Assert.Equal(13, locales.Locales.Count);
+            Assert.Equal(14, locales.Locales.Count);
             Assert.NotNull(locales.Meta);
 
             string baseLocaleCode = locales.Meta!.BaseLocale;
@@ -607,23 +610,29 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
         Assert.Empty(emptyResult.AreaPoints);
         Assert.Equal(bottomY, emptyResult.CursorPoint.Y, precision: 3);
 
+        var singleSample = DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer
+            .ComputeAdaptiveSparklinePoints([74.5], width, height, 0, 100);
+        Assert.Equal(2, singleSample.LinePoints.Length);
+        Assert.All(singleSample.LinePoints, pt => Assert.True(pt.Y < bottomY - 10.0));
+        Assert.Equal(singleSample.LinePoints[0].Y, singleSample.LinePoints[1].Y, precision: 3);
+        Assert.Equal(width, singleSample.CursorPoint.X, precision: 3);
+
         var twoSamples = DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer
             .ComputeAdaptiveSparklinePoints([62.1, 62.3], width, height, 0, 100);
         var fiveSamples = DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer
             .ComputeAdaptiveSparklinePoints([60.0, 61.0, 62.0, 62.1, 62.3], width, height, 0, 100);
 
-        // Column count and horizontal step density stay constant as data accumulates.
-        Assert.Equal(twoSamples.LinePoints.Length, fiveSamples.LinePoints.Length);
+        // Horizontal step density stays constant and right-aligned as data accumulates, without fake 0% leading points.
+        Assert.Equal(2, twoSamples.LinePoints.Length);
+        Assert.Equal(5, fiveSamples.LinePoints.Length);
         double step2 = twoSamples.LinePoints[1].X - twoSamples.LinePoints[0].X;
         double step5 = fiveSamples.LinePoints[1].X - fiveSamples.LinePoints[0].X;
         Assert.Equal(step2, step5, precision: 4);
+        Assert.Equal(width, twoSamples.LinePoints[^1].X, precision: 3);
+        Assert.Equal(width, fiveSamples.LinePoints[^1].X, precision: 3);
+        Assert.All(twoSamples.LinePoints, pt => Assert.True(pt.Y < bottomY - 5.0));
+        Assert.All(fiveSamples.LinePoints, pt => Assert.True(pt.Y < bottomY - 5.0));
 
-        // Leading empty columns remain flat on the bottom baseline, and tiny 0.2% variance does not swing full-height.
-        int slotCount = twoSamples.LinePoints.Length;
-        for (int i = 0; i < slotCount - 2; i++)
-        {
-            Assert.Equal(bottomY, twoSamples.LinePoints[i].Y, precision: 3);
-        }
         double deltaY = Math.Abs(twoSamples.LinePoints[^1].Y - twoSamples.LinePoints[^2].Y);
         Assert.True(deltaY < 1.0, $"Tiny 0.2% delta should not swing full height (got deltaY={deltaY}).");
 
@@ -759,6 +768,112 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
             {
                 Assert.DoesNotContain("function onSettingsChanged", bundle.LogicJs, StringComparison.Ordinal);
             }
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task SystemPulseTemplate_TopProcessCountAndMetricsHistoryRetention_RespectSettingsUpgradeAndOcclusionTtl()
+    {
+        CustomWidgetTemplateBundle bundle = CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.SystemPulseTemplateId);
+        CustomWidgetManifest manifest = CustomWidgetManifestParser.Parse(bundle.ManifestJson).Manifest!;
+        Assert.Equal("1.0.1", manifest.Version);
+
+        CustomWidgetNodeSpec topProcGrid = manifest.View
+            .EnumerateAllNodes()
+            .Single(n => string.Equals(n.Items, "$sys.topProcesses", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0, topProcGrid.MaxItems);
+        Assert.True(DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer.IsBoundedVirtualItemsBinding(topProcGrid.Items));
+
+        var entries = Enumerable.Range(1, 12)
+            .Select(i => new CustomWidgetProcessEntry(
+                Name: $"App{i}",
+                InstanceCount: 1,
+                CpuPercent: 20.0 - i,
+                MemoryBytes: (1200L - (i * 50L)) * 1024 * 1024,
+                CpuText: $"{20 - i}%",
+                MemoryText: $"{1200 - (i * 50)} MB",
+                CpuBarPercent: 50,
+                MemoryBarPercent: 60,
+                GroupKey: $"app{i}"))
+            .ToArray();
+        var sysSnapshot = new CustomWidgetSystemMetricsSnapshot
+        {
+            MemoryTotalGb = 32,
+            TopProcessesByMemory = entries,
+            TopProcessesByCpu = entries
+        };
+
+        foreach (int expectedCount in new[] { 3, 5, 8, 10 })
+        {
+            var evalCtx = new CustomWidgetEvaluationContext
+            {
+                SystemMetrics = sysSnapshot,
+                Settings = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["topProcessCount"] = expectedCount.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                },
+                CultureName = "en-US"
+            };
+            Assert.True(CustomWidgetExpressionEvaluator.TryResolveVirtualCollection(
+                "$sys.topProcesses",
+                evalCtx,
+                out IReadOnlyList<CustomWidgetRecord> resolved));
+            Assert.Equal(expectedCount, resolved.Count);
+        }
+
+        // Verify uncustomized v1.0.0 workspace copy auto-upgrades to v1.0.1 without hardcoded maxItems: 3.
+        string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"deskbox-syspulse-upg-{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
+        {
+            string legacyV100 = bundle.ManifestJson
+                .Replace("\"version\": \"1.0.1\"", "\"version\": \"1.0.0\"", StringComparison.Ordinal)
+                .Replace("\"columns\": \"1\",", "\"columns\": \"1\",\n      \"maxItems\": 3,", StringComparison.Ordinal);
+            string stampedLegacy = CustomWidgetManifestMetadataStamper.StampProvenance(
+                legacyV100,
+                origin: CustomWidgetOriginKinds.Official,
+                isCustomized: false);
+
+            var store = new CustomWidgetDataStore("sys-pulse-upgrade-test", tempDir);
+            await store.WriteWorkspaceBundleAsync(stampedLegacy, bundle.LogicJs, locales: bundle.Locales);
+            string upgradedJson = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
+            CustomWidgetManifest upgradedManifest = CustomWidgetManifestParser.Parse(upgradedJson).Manifest!;
+            Assert.Equal("1.0.1", upgradedManifest.Version);
+            Assert.Equal(
+                0,
+                upgradedManifest.View.EnumerateAllNodes()
+                    .Single(n => string.Equals(n.Items, "$sys.topProcesses", StringComparison.OrdinalIgnoreCase))
+                    .MaxItems);
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+
+        // Verify transient unsubscribe (e.g. maximized window occlusion / group switch) retains history within TTL and clears after TTL.
+        long fakeTick = 10_000;
+        var isolatedMetrics = new CustomWidgetSystemMetricsSource(() => fakeTick);
+        object sub = new();
+        try
+        {
+            isolatedMetrics.Subscribe(sub, new CustomWidgetMetricsSubscriptionOptions(IntervalMs: 5000, EnableGpu: false, EnableProcesses: false));
+            _ = isolatedMetrics.SampleNow();
+            int historyBeforeOcclusion = isolatedMetrics.Latest.MemoryHistory.Count;
+            Assert.True(historyBeforeOcclusion >= 2);
+
+            isolatedMetrics.Unsubscribe(sub);
+            fakeTick += 120_000; // 2 minutes occluded (< 5 min TTL)
+            isolatedMetrics.Subscribe(sub, new CustomWidgetMetricsSubscriptionOptions(IntervalMs: 5000, EnableGpu: false, EnableProcesses: false));
+            Assert.Equal(historyBeforeOcclusion + 1, isolatedMetrics.Latest.MemoryHistory.Count);
+
+            isolatedMetrics.Unsubscribe(sub);
+            fakeTick += CustomWidgetSystemMetricsSource.HistoryRetentionWindowMs + 1_000; // > 5 min stale gap
+            isolatedMetrics.Subscribe(sub, new CustomWidgetMetricsSubscriptionOptions(IntervalMs: 5000, EnableGpu: false, EnableProcesses: false));
+            Assert.Single(isolatedMetrics.Latest.MemoryHistory);
+        }
+        finally
+        {
+            isolatedMetrics.Unsubscribe(sub);
         }
     }
 

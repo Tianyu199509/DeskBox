@@ -361,6 +361,9 @@ $requiredFiles = @(
     "DeskBox.exe",
     "DeskBox.Updater.exe",
     "DeskBox.ThumbnailProxy.exe",
+    "DeskBox.UIAccess.exe",
+    "deskbox_shell_ext.dll",
+    "DeskBox.Shell.msix",
     "DeskBox.pri",
     "deskbox_native.dll",
     "deskbox_qjs.dll"
@@ -373,6 +376,9 @@ foreach ($requiredFile in $requiredFiles) {
 
 foreach ($moduleName in @(
         "DeskBox.ThumbnailProxy.exe",
+        "DeskBox.UIAccess.exe",
+        "deskbox_shell_ext.dll",
+        "DeskBox.Shell.msix",
         "deskbox_native.dll",
         "deskbox_qjs.dll")) {
     $matches = @(Get-ChildItem -LiteralPath $publishDir -Filter $moduleName -File -Recurse)
@@ -420,6 +426,8 @@ foreach ($requiredSymbol in @(
         "DeskBox.pdb",
         "DeskBox.Updater.pdb",
         "DeskBox.ThumbnailProxy.pdb",
+        "DeskBox.UIAccess.pdb",
+        "deskbox_shell_ext.pdb",
         "deskbox_native.pdb",
         "deskbox_qjs.pdb")) {
     if (-not ($symbolFiles | Where-Object Name -eq $requiredSymbol)) {
@@ -454,6 +462,8 @@ $peResults = @(
             "DeskBox.exe",
             "DeskBox.Updater.exe",
             "DeskBox.ThumbnailProxy.exe",
+            "DeskBox.UIAccess.exe",
+            "deskbox_shell_ext.dll",
             "deskbox_native.dll",
             "deskbox_qjs.dll")) {
         $path = Join-Path $publishDir $fileName

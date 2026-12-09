@@ -49,9 +49,8 @@ public sealed class RenderWindowContractTests
     /// <summary>
     /// Icons, folder counts, shortcut targets, and shell kinds must all draw
     /// from the windowed hydration universe so metadata work stays proportional
-    /// to what the user can see. The fifth universe read is the
-    /// HealReleasedItemIconsIfIdle predicate: release/acquire pairing needs
-    /// the same universe to decide whether a heal pass has work to do.
+    /// to what the user can see (direct, initial-batch, queued, folder-count,
+    /// shortcut-target, and shell-kind passes).
     /// </summary>
     [Fact]
     public void ItemHydration_UsesTheRenderWindowUniverse()
@@ -59,7 +58,7 @@ public sealed class RenderWindowContractTests
         string source = File.ReadAllText(GetRepoFile(
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
-        Assert.Equal(5, CountOccurrences(source, "HydrationUniverseItems"));
+        Assert.Equal(6, CountOccurrences(source, "HydrationUniverseItems"));
     }
 
     [Fact]

@@ -35,6 +35,20 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
     }
 
     [Fact]
+    public void TrayIcon_KeepsUsableHandleWhenNewAssetCannotLoad()
+    {
+        using var host = new NativeTrayIconHost("DeskBox tray icon regression");
+        host.SetIconPath(TestPaths.FromRepository("src/DeskBox/Assets/deskbox.ico"));
+        var handleField = typeof(NativeTrayIconHost).GetField("_iconHandle", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var original = Assert.IsType<IntPtr>(handleField.GetValue(host));
+        Assert.NotEqual(IntPtr.Zero, original);
+        host.SetIconPath(Path.Combine(_tempRoot, "removed.ico"));
+        Assert.Equal(original, Assert.IsType<IntPtr>(handleField.GetValue(host)));
+        Assert.True(IconPngEncoder.TryExtractIconBitmap(original, out var bitmap));
+        using (bitmap) Assert.True(IconPngEncoder.HasVisiblePixels(bitmap));
+    }
+
+    [Fact]
     public void ProxyFailureWindow_UsesShortRetryWindowForIconsAndLongWindowForThumbnails()
     {
         Assert.Equal(
@@ -64,17 +78,17 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
                 ShellThumbnailProxy.ShellImageMode.Icon,
                 @"C:\fast0.lnk",
                 48,
-                new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously)),
+                new TaskCompletionSource<ShellThumbnailProxy.ExtractionResult>(TaskCreationOptions.RunContinuationsAsynchronously)),
             new ShellThumbnailProxy.ProxyBatchRequest(
                 ShellThumbnailProxy.ShellImageMode.Icon,
                 @"C:\fast1.lnk",
                 48,
-                new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously)),
+                new TaskCompletionSource<ShellThumbnailProxy.ExtractionResult>(TaskCreationOptions.RunContinuationsAsynchronously)),
             new ShellThumbnailProxy.ProxyBatchRequest(
                 ShellThumbnailProxy.ShellImageMode.Icon,
                 @"C:\hung2.lnk",
                 48,
-                new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously)),
+                new TaskCompletionSource<ShellThumbnailProxy.ExtractionResult>(TaskCreationOptions.RunContinuationsAsynchronously)),
         };
 
         // Frame 0 arrives after 80 ms, frame 1 arrives 80 ms after frame 0
@@ -97,8 +111,8 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
         Assert.True(fulfilled[0]);
         Assert.True(fulfilled[1]);
         Assert.False(fulfilled[2]);
-        Assert.Equal(okPayload, await requests[0].Completion.Task);
-        Assert.Equal(okPayload, await requests[1].Completion.Task);
+        Assert.Equal(okPayload, (await requests[0].Completion.Task).Bytes);
+        Assert.Equal(okPayload, (await requests[1].Completion.Task).Bytes);
         Assert.False(requests[2].Completion.Task.IsCompleted);
     }
 
@@ -129,7 +143,7 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
     }
 
     [Fact]
-    public void LoadingPlaceholderAndHydrationRetry_KeepVisibleVectorGlyphAndResetTransientFailures()
+    public void LoadingPlaceholderAndHydrationRetry_KeepVisibleVectorGlyphAndPreserveFailureCooldown()
     {
         string surfaceXaml = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Controls/FileItemSurface.xaml"));
@@ -137,11 +151,18 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
         Assert.Contains("x:Key=\"FileIconLoadingPlaceholderStyle\"", surfaceXaml, StringComparison.Ordinal);
-        Assert.Contains("<Border", surfaceXaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("<Path", surfaceXaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("<FontIcon", surfaceXaml, StringComparison.Ordinal);
+        var document = System.Xml.Linq.XDocument.Parse(surfaceXaml);
+        var placeholders = document.Descendants().Where(node =>
+            (string?)node.Attribute("Style") == "{StaticResource FileIconLoadingPlaceholderStyle}").ToArray();
+        Assert.Equal(2, placeholders.Length);
+        Assert.All(placeholders, node => Assert.Equal("{Binding FallbackGlyph}", (string?)node.Attribute("Content")));
+        Assert.Contains(document.Descendants(), node => node.Name.LocalName == "ContentPresenter" &&
+            (string?)node.Attribute("FontFamily") == "{ThemeResource SymbolThemeFontFamily}" &&
+            (string?)node.Attribute("Content") == "{TemplateBinding Content}");
         Assert.Contains("EnsureProjectionAndRenderWindowSynchronizedForHydration()", hydrationSource, StringComparison.Ordinal);
-        Assert.Contains("resetTransientFailures: true", hydrationSource, StringComparison.Ordinal);
+        int loadStart = hydrationSource.IndexOf("Result)> HydrateIconAsync(", StringComparison.Ordinal);
+        int loadEnd = hydrationSource.IndexOf("_fileService.GetIconDetailedAsync(", loadStart, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearIconCache", hydrationSource[loadStart..loadEnd], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -591,5 +612,37 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
             throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) =>
             throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void Kernel32DecodeCodePageString_DecodesGbkAndDecisionSkipsShellProxyOnNonAsciiIconFile()
+    {
+        // GBK bytes for "D:\游戏\star.ico" ("游戏" = D3 CE CF B7 in CP936).
+        byte[] gbkBytes =
+        [
+            (byte)'D', (byte)':', (byte)'\\',
+            0xD3, 0xCE, 0xCF, 0xB7,
+            (byte)'\\', (byte)'s', (byte)'t', (byte)'a', (byte)'r', (byte)'.', (byte)'i', (byte)'c', (byte)'o'
+        ];
+        Assert.Equal(@"D:\游戏\star.ico", Kernel32NativeMethods.DecodeCodePageString(gbkBytes, 936));
+
+        string nonAsciiDir = Path.Combine(_tempRoot, "中文游戏");
+        Directory.CreateDirectory(nonAsciiDir);
+        string iconPath = Path.Combine(nonAsciiDir, "game.ico");
+        File.WriteAllBytes(iconPath, [0x00, 0x00, 0x01, 0x00]);
+
+        string urlPath = Path.Combine(_tempRoot, "game.url");
+        File.WriteAllText(
+            urlPath,
+            $"[InternetShortcut]\r\nURL=https://example.com\r\nIconFile={iconPath}\r\nIconIndex=0\r\n",
+            Encoding.UTF8);
+
+        (bool useShellProxyFirst, string? fallbackPath) =
+            IconHelper.ResolveInternetShortcutLoadDecisionForTests(
+                urlPath,
+                hideShortcutArrowOverlay: false);
+
+        Assert.False(useShellProxyFirst);
+        Assert.Equal(iconPath, fallbackPath);
     }
 }

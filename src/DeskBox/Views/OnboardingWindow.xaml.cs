@@ -1,4 +1,5 @@
 using System.Numerics;
+using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
@@ -34,6 +35,10 @@ public sealed partial class OnboardingWindow : Window
     private const double TextRevealTravel = 18;
     private static readonly UIntPtr OnboardingWindowSubclassId = new(0xD05C0B01);
 
+    private readonly ICapsuleSettings _capsuleSettings;
+    private readonly IAppearanceSettings _appearanceSettings;
+    private readonly Func<Task<StartupOperationResult>> _getAutoStartStatus;
+    private readonly Func<bool, Task<StartupOperationResult>> _setAutoStartEnabled;
     private readonly SettingsService _settingsService;
     private readonly LocalizationService _localizationService;
     private readonly ThemeService? _themeService;
@@ -63,6 +68,10 @@ public sealed partial class OnboardingWindow : Window
     public OnboardingWindow(
         SettingsService settingsService,
         LocalizationService localizationService,
+        ICapsuleSettings capsuleSettings,
+        IAppearanceSettings appearanceSettings,
+        Func<Task<StartupOperationResult>> getAutoStartStatus,
+        Func<bool, Task<StartupOperationResult>> setAutoStartEnabled,
         int initialStep = 0,
         ThemeService? themeService = null,
         WidgetManager? widgetManager = null,
@@ -70,6 +79,10 @@ public sealed partial class OnboardingWindow : Window
         Action? showDesktopOrganization = null,
         Func<SearchHotkeyService?>? searchHotkeyProvider = null)
     {
+        _capsuleSettings = capsuleSettings;
+        _appearanceSettings = appearanceSettings;
+        _getAutoStartStatus = getAutoStartStatus;
+        _setAutoStartEnabled = setAutoStartEnabled;
         _settingsService = settingsService;
         _localizationService = localizationService;
         _themeService = themeService;
@@ -93,6 +106,7 @@ public sealed partial class OnboardingWindow : Window
 
         Title = localizationService.T("Onboarding.WindowTitle");
         _hWnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => RootGrid);
         var windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         ApplyTitleBarButtonColors();

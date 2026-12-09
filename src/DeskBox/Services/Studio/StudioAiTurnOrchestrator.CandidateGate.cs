@@ -10,7 +10,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool IsClean,
         bool HasBlockingFailure,
         bool HasSoftFailure,
-        string? PreflightFeedback);
+        string? PreflightFeedback,
+        StudioGateFacts? Facts = null);
 
     internal static bool IsStructurallyValidEdit(StudioTurnResult candidate) =>
         candidate.Success &&
@@ -63,14 +64,24 @@ internal sealed partial class StudioAiTurnOrchestrator
             baselineLogicJs,
             candidateTurn.LogicJsPatchMode,
             candidateTurn.LogicJs);
-        string[]? preflightNotes = string.IsNullOrWhiteSpace(gate.PreflightFeedback)
-            ? null
-            : [gate.PreflightFeedback];
+        IReadOnlyList<CustomWidgetValidationDiagnostic> diagnostics = candidateTurn.ParseResult?.Diagnostics ?? [];
+        var preflightNotes = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(gate.PreflightFeedback))
+        {
+            preflightNotes.Add(gate.PreflightFeedback);
+        }
+
+        string aggregated = BuildAggregatedValidationBlock(diagnostics, isChinese);
+        if (aggregated.Length > 0)
+        {
+            preflightNotes.Add(aggregated);
+        }
+
         return StudioWorkspaceEngine.BuildLocalizedRepairFeedback(
-            candidateTurn.ParseResult?.Diagnostics ?? [],
+            diagnostics,
             candidateTurn.ManifestJson,
             effectiveTurnJs,
-            preFlightNotes: preflightNotes,
+            preFlightNotes: preflightNotes.Count > 0 ? preflightNotes : null,
             extraSummary: extraSummary,
             isChinese: isChinese);
     }
@@ -93,7 +104,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             string effectiveModel,
             int repairRoundsUsed,
             CancellationToken cancellationToken,
-            IReadOnlyDictionary<string, string>? failedProbeHosts = null)
+            IReadOnlyDictionary<string, string>? failedProbeHosts = null,
+            bool forbidSizeGrowth = false)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -110,7 +122,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             wasAutoRepaired: wasAutoRepaired,
             providerId: providerId,
             effectiveModel: effectiveModel,
-            runCompilerPipeline: true);
+            runCompilerPipeline: true,
+            forbidSizeGrowth: forbidSizeGrowth);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -120,7 +133,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         if (structurallyValid && compilerResult is not null)
         {
-            bool overflowResolved = TryResolveVerticalOverflowDeterministically(
+            bool overflowResolved = !forbidSizeGrowth && TryResolveVerticalOverflowDeterministically(
                 ref candidateTurn,
                 compilerResult,
                 effectiveTurnJs);
@@ -144,7 +157,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         App.Log(
             $"[StudioAI] Validate mode=studio kind={candidateTurn.Kind} repair={repairRoundsUsed} structural=false manifestId={candidateTurn.ParseResult?.Manifest?.Id ?? "(none)"} diags={candidateTurn.ParseResult?.Diagnostics.Count ?? 0} preflightChars=0");
-        return (new TwoTierGateEvaluation(IsClean: false, HasBlockingFailure: true, HasSoftFailure: false, PreflightFeedback: null), candidateTurn);
+        return (new TwoTierGateEvaluation(IsClean: false, HasBlockingFailure: true, HasSoftFailure: false, PreflightFeedback: null, Facts: BuildStructuralFacts(candidateTurn)), candidateTurn);
     }
 
     private static bool TryResolveVerticalOverflowDeterministically(
@@ -208,7 +221,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 IsClean: false,
                 HasBlockingFailure: true,
                 HasSoftFailure: false,
-                PreflightFeedback: null);
+                PreflightFeedback: null,
+                Facts: BuildGateFacts(compiler, smokeErrorCount: 0, probeBlocking: false, skipResolvedVerticalOverflow: false));
         }
 
         IReadOnlyList<CustomWidgetValidationDiagnostic> smokeErrors = StudioBehavioralSmokeVerifier.Verify(
@@ -222,7 +236,12 @@ internal sealed partial class StudioAiTurnOrchestrator
         (string? blockingProbe, string? softProbe) = await _preFlightProbe
             .BuildNetworkProbeFeedbackAsync(compiler.Manifest, ct, logicJs, failedProbeHosts)
             .ConfigureAwait(false);
-        bool hasBlocking = !string.IsNullOrWhiteSpace(blockingProbe) || smokeErrors.Count > 0;
+        StudioGateFacts facts = BuildGateFacts(
+            compiler,
+            smokeErrors.Count,
+            probeBlocking: !string.IsNullOrWhiteSpace(blockingProbe),
+            skipResolvedVerticalOverflow);
+        bool hasBlocking = !string.IsNullOrWhiteSpace(blockingProbe) || smokeErrors.Count > 0 || facts.BlockingGroups.Count > 0;
 
         var notes = new StringBuilder();
         foreach (CustomWidgetValidationDiagnostic smoke in smokeErrors)
@@ -235,26 +254,16 @@ internal sealed partial class StudioAiTurnOrchestrator
             notes.AppendLine(blockingProbe);
         }
 
-        int emittedSoftCount = 0;
-        foreach (CustomWidgetCompilerDiagnostic soft in compiler.ActionableSoftDiagnostics)
+        // Studio gate policy: grid collisions / render overlap are blocking even though runtime keeps rendering.
+        if (facts.BlockingGroups.Count > 0)
         {
-            if (skipResolvedVerticalOverflow &&
-                string.Equals(soft.Code, "layout.vertical_overflow", StringComparison.Ordinal))
-            {
-                continue;
-            }
+            notes.AppendLine(StudioDiagnosticAggregator.Format(facts.BlockingGroups));
+        }
 
-            notes.Append("- [").Append(soft.Code).Append("] ").Append(soft.Message);
-            if (!string.IsNullOrWhiteSpace(soft.SuggestedPrompt))
-            {
-                notes.Append(" -> ").Append(soft.SuggestedPrompt);
-            }
-            notes.AppendLine();
-
-            if (++emittedSoftCount >= 4)
-            {
-                break;
-            }
+        // Root cause D: report EVERY soft code (aggregated by code with affected IDs) instead of the first 4 lines.
+        if (facts.SoftGroups.Count > 0)
+        {
+            notes.AppendLine(StudioDiagnosticAggregator.Format(facts.SoftGroups));
         }
 
         if (!string.IsNullOrWhiteSpace(softProbe))
@@ -266,7 +275,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool hasSoft = !hasBlocking && !string.IsNullOrWhiteSpace(combinedFeedback);
         bool isClean = !hasBlocking && !hasSoft;
 
-        return new TwoTierGateEvaluation(isClean, hasBlocking, hasSoft, combinedFeedback);
+        return new TwoTierGateEvaluation(isClean, hasBlocking, hasSoft, combinedFeedback, facts);
     }
 
     internal static (StudioTurnResult Turn, CustomWidgetCompilerResult? Compiler) BuildWorkspaceTurnResult(
@@ -284,7 +293,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool wasAutoRepaired,
         string providerId,
         string effectiveModel,
-        bool runCompilerPipeline = true)
+        bool runCompilerPipeline = true,
+        bool forbidSizeGrowth = false)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
@@ -308,9 +318,12 @@ internal sealed partial class StudioAiTurnOrchestrator
             effectiveLocales = PruneIncompleteInitialSecondaryLocales(effectiveLocales);
         }
 
-        manifestJson = StudioTurnResponseParser.CalibrateDefaultHeightOnOverflowJson(
-            manifestJson,
-            isInitialCreation ? null : originalManifestJson);
+        if (!forbidSizeGrowth)
+        {
+            manifestJson = StudioTurnResponseParser.CalibrateDefaultHeightOnOverflowJson(
+                manifestJson,
+                isInitialCreation ? null : originalManifestJson);
+        }
 
         string? effectiveCapturedSample = !string.IsNullOrWhiteSpace(capturedSampleDataJson)
             ? capturedSampleDataJson
@@ -397,6 +410,9 @@ internal sealed partial class StudioAiTurnOrchestrator
         IReadOnlyList<string> suggestions = latestFinish?.Suggestions is { Count: > 0 }
             ? latestFinish.Suggestions
             : (firstFinish?.Suggestions ?? []);
+        IReadOnlyList<string>? planChecklist = latestFinish?.PlanChecklist is { Count: > 0 }
+            ? latestFinish.PlanChecklist
+            : firstFinish?.PlanChecklist;
 
         var resultTurn = new StudioTurnResult(
             Success: isOk,
@@ -416,7 +432,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             LogicJs: logicMode == StudioLogicJsPatchMode.Replace ? effectiveLogicJs : null,
             Locales: effectiveLocales,
             FineGrainedDiffPills: finePills,
-            LimitationNote: limitationNote);
+            LimitationNote: limitationNote,
+            PlanChecklist: planChecklist);
         return (resultTurn, compilerResult);
     }
 
@@ -424,7 +441,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         StudioTurnResult turn,
         string? existingSampleDataJson,
         string? originalLogicJs,
-        string effectiveLanguage)
+        string effectiveLanguage,
+        bool allowSizeGrowth = true)
     {
         if (string.IsNullOrWhiteSpace(turn.ManifestJson))
         {
@@ -459,7 +477,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 string.Equals(d.Code, "layout.vertical_overflow", StringComparison.Ordinal) ||
                 string.Equals(d.Code, "layout.cjk_column_squeeze", StringComparison.Ordinal)))
         {
-            updated = ApplyDeterministicGeometryFallback(updated, compiler, effJs);
+            updated = ApplyDeterministicGeometryFallback(updated, compiler, effJs, allowSizeGrowth);
         }
 
         return updated;
@@ -468,7 +486,8 @@ internal sealed partial class StudioAiTurnOrchestrator
     internal static StudioTurnResult ApplyDeterministicGeometryFallback(
         StudioTurnResult turn,
         CustomWidgetCompilerResult compiler,
-        string? effJs)
+        string? effJs,
+        bool allowSizeGrowth = true)
     {
         if (compiler.Manifest is null)
         {
@@ -489,10 +508,10 @@ internal sealed partial class StudioAiTurnOrchestrator
 
             int currentW = compiler.Manifest.DefaultSize.Width;
             int currentH = compiler.Manifest.DefaultSize.Height;
-            int nextW = hasCjkSqueeze && currentW < 340 ? 340 : currentW;
+            int nextW = allowSizeGrowth && hasCjkSqueeze && currentW < 340 ? 340 : currentW;
             int nextH = currentH;
 
-            if (hasVerticalOverflow)
+            if (allowSizeGrowth && hasVerticalOverflow)
             {
                 double estBody = CustomWidgetHealthAnalyzer.EstimateManifestLayoutHeight(compiler.Manifest, out int overflowPx, out _);
                 if (overflowPx > 0)

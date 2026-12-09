@@ -60,14 +60,14 @@ public sealed class DesktopOrganizationCheckBoxStatesContractTests
 
     private static string FindRepositoryRoot()
     {
-        string dir = AppContext.BaseDirectory;
+        string? dir = AppContext.BaseDirectory;
         while (dir is not null &&
             !File.Exists(Path.Combine(dir, "DeskBox.sln")))
         {
             dir = Path.GetDirectoryName(dir);
         }
 
-        Assert.False(dir is null, "Repository root not found");
-        return dir;
+        Assert.NotNull(dir);
+        return dir!;
     }
 }

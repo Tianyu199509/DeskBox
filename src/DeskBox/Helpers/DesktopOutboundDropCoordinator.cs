@@ -1,5 +1,6 @@
 using DeskBox.Controls;
 using DeskBox.Services;
+using DeskBox.Services.DesktopOrganization;
 
 namespace DeskBox.Helpers;
 
@@ -40,269 +41,76 @@ internal static class DesktopOutboundDropCoordinator
         }
     }
 
-    internal static bool MightTouchNetworkPath(string? path)
+    // Called only by bounded background probes. Inspect from the root outwards:
+    // never issue an existence query through a junction just to decide whether it is local.
+    internal static bool IsConfirmedLocalSource(string path)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        string full = Path.GetFullPath(path);
+        string? root = Path.GetPathRoot(full);
+        if (root is null || root.Length != 3 || root[1] != ':' ||
+            new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram)) return false;
+        string current = root;
+        foreach (string part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
+            current = Path.Combine(current, part);
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+        }
+        return true;
+    }
+
+    private static readonly OutboundSourceAvailabilityProbe s_sourceAvailability =
+        new(path => File.Exists(path) || Directory.Exists(path), IsConfirmedLocalSource);
+
+    internal static Task<bool> AreAllSourcesAvailableAsync(
+        IReadOnlyList<string> sourcePaths, int timeoutMs = 3000) =>
+        s_sourceAvailability.CheckAsync(sourcePaths, timeoutMs);
+
+    internal static bool CanPrepareSynchronously(IReadOnlyList<string> paths)
+    {
+        var check = AreAllSourcesAvailableAsync(paths, 650);
+        // Interactive callers preflight before the synchronous WinRT event. A legacy
+        // synchronous caller may wait only on a thread without a UI dispatcher.
+        if (!check.IsCompleted && Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread() is not null) return false;
+        return check.GetAwaiter().GetResult();
+    }
+
+    private static readonly OutboundSourceAvailabilityProbe s_localMissing = new(path =>
+    {
+        string? parent = Path.GetDirectoryName(path);
+        if (parent is null || !IsConfirmedLocalSource(parent)) return false;
+        try
+        {
+            _ = File.GetAttributes(path);
             return false;
         }
-
-        if (IsFastNetworkCandidatePath(path))
+        catch (FileNotFoundException)
         {
             return true;
         }
+    });
 
-        try
+    // Explorer can return None after moving a file. Treat only a confirmed absence
+    // under a reachable local parent as evidence for hiding the search popup.
+    internal static async Task<bool> HasLocalSourceDisappearedAsync(IReadOnlyList<string> paths)
+    {
+        long deadline = Environment.TickCount64 + 300;
+        foreach (string path in paths)
         {
-            string fullPath = Path.GetFullPath(path);
-
-            // Inspect only local reparse buffers so symlinks/junctions pointing to an
-            // offline SMB/WebDAV share are pre-probed asynchronously before Shell COM.
-            string? current = Path.TrimEndingDirectorySeparator(fullPath);
-            while (!string.IsNullOrWhiteSpace(current))
-            {
-                if (File.Exists(current) || Directory.Exists(current))
-                {
-                    FileAttributes attrs = File.GetAttributes(current);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0)
-                    {
-                        FileSystemInfo info = Directory.Exists(current)
-                            ? new DirectoryInfo(current)
-                            : new FileInfo(current);
-                        if (info.ResolveLinkTarget(returnFinalTarget: false) is { FullName: { } targetPath } &&
-                            IsFastNetworkCandidatePath(targetPath))
-                        {
-                            return true;
-                        }
-                    }
-                }
-
-                string? parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrWhiteSpace(parent) ||
-                    string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
+            int remainingMs = (int)(deadline - Environment.TickCount64);
+            if (remainingMs <= 0) break;
+            if (await s_localMissing.CheckAsync([path], remainingMs).ConfigureAwait(false)) return true;
         }
-        catch
-        {
-        }
-
         return false;
     }
 
-    internal readonly record struct BoundedSourcePathProbeResult(
-        bool TimedOut,
-        string[] ExistingPaths);
+    private static readonly OutboundSourceAvailabilityProbe s_destinationAvailability =
+        new(Directory.Exists, path => IsConfirmedLocalSource(path) && Directory.Exists(path));
 
-    internal static BoundedSourcePathProbeResult FilterExistingPathsWithBoundedNetworkProbe(
-        IReadOnlyList<string> sourcePaths,
-        int timeoutMs = 650)
-    {
-        if (sourcePaths.Count == 0)
-        {
-            return new BoundedSourcePathProbeResult(TimedOut: false, []);
-        }
-
-        var networkIndices = new List<int>();
-        var existsMask = new bool[sourcePaths.Count];
-        for (int i = 0; i < sourcePaths.Count; i++)
-        {
-            string? path = sourcePaths[i];
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                continue;
-            }
-
-            if (MightTouchNetworkPath(path))
-            {
-                networkIndices.Add(i);
-            }
-            else
-            {
-                existsMask[i] = File.Exists(path) || Directory.Exists(path);
-            }
-        }
-
-        if (networkIndices.Count > 0)
-        {
-            string[] networkSnapshot = new string[networkIndices.Count];
-            for (int k = 0; k < networkIndices.Count; k++)
-            {
-                networkSnapshot[k] = sourcePaths[networkIndices[k]];
-            }
-
-            bool[] networkExists = new bool[networkSnapshot.Length];
-            using var done = new ManualResetEventSlim(false);
-            var probeThread = new Thread(() =>
-            {
-                try
-                {
-                    for (int k = 0; k < networkSnapshot.Length; k++)
-                    {
-                        string candidate = networkSnapshot[k];
-                        networkExists[k] = File.Exists(candidate) || Directory.Exists(candidate);
-                    }
-                }
-                catch
-                {
-                }
-
-                try
-                {
-                    done.Set();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            })
-            {
-                IsBackground = true,
-                Name = "DeskBox.ShellDragUncReachabilityProbe",
-            };
-            probeThread.SetApartmentState(ApartmentState.STA);
-            probeThread.Start();
-
-            if (!done.Wait(timeoutMs))
-            {
-                return new BoundedSourcePathProbeResult(TimedOut: true, []);
-            }
-
-            for (int k = 0; k < networkIndices.Count; k++)
-            {
-                existsMask[networkIndices[k]] = Volatile.Read(ref networkExists[k]);
-            }
-        }
-
-        var existing = new List<string>(sourcePaths.Count);
-        for (int i = 0; i < sourcePaths.Count; i++)
-        {
-            if (existsMask[i])
-            {
-                existing.Add(sourcePaths[i]);
-            }
-        }
-
-        return new BoundedSourcePathProbeResult(TimedOut: false, [.. existing]);
-    }
-
-    internal static nint TryCreateShellDataObjectWithTimeout(
-        IReadOnlyList<string> sourcePaths,
-        int timeoutMs) =>
-        TryCreateShellDataObjectWithTimeout(sourcePaths, timeoutMs, out _);
-
-    internal static nint TryCreateShellDataObjectWithTimeout(
-        IReadOnlyList<string> sourcePaths,
-        int timeoutMs,
-        out string[] resolvedPhysicalPaths,
-        bool networkReachabilityVerified = false)
-    {
-        resolvedPhysicalPaths = [];
-        if (networkReachabilityVerified)
-        {
-            return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
-        }
-
-        bool touchesNetwork = false;
-        for (int i = 0; i < sourcePaths.Count; i++)
-        {
-            string? path = sourcePaths[i];
-            if (!string.IsNullOrWhiteSpace(path) && MightTouchNetworkPath(path))
-            {
-                touchesNetwork = true;
-                break;
-            }
-        }
-
-        if (!touchesNetwork)
-        {
-            return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
-        }
-
-        // Warm and bound SMB / \\wsl / mapped-network / network-reparse reachability on
-        // a background STA thread so CreateShellDataObject itself always runs on the calling
-        // UI STA thread (keeping Shell COM proxies apartment-safe without freezing).
-        BoundedSourcePathProbeResult probe = FilterExistingPathsWithBoundedNetworkProbe(
-            sourcePaths,
-            timeoutMs);
-        if (probe.TimedOut || probe.ExistingPaths.Length != sourcePaths.Count)
-        {
-            return 0;
-        }
-
-        return TryCreateShellDataObjectSafe(probe.ExistingPaths, out resolvedPhysicalPaths);
-    }
-
-    private static nint TryCreateShellDataObjectSafe(
-        IReadOnlyList<string> sourcePaths,
-        out string[] resolvedPhysicalPaths)
-    {
-        resolvedPhysicalPaths = [];
-        try
-        {
-            return NativeShellFileDragProvider.CreateShellDataObject(
-                sourcePaths,
-                out resolvedPhysicalPaths);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[DragProtocol] CreateShellDataObject failed: {ex.Message}");
-            return 0;
-        }
-    }
-
-    private static bool RunBoundedStaProbe(string threadName, int timeoutMs, Func<bool> probe)
-    {
-        bool result = false;
-        using var done = new ManualResetEventSlim(false);
-        var probeThread = new Thread(() =>
-        {
-            bool succeeded = false;
-            try
-            {
-                succeeded = probe();
-            }
-            catch
-            {
-                succeeded = false;
-            }
-
-            Volatile.Write(ref result, succeeded);
-            try
-            {
-                done.Set();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        })
-        {
-            IsBackground = true,
-            Name = threadName,
-        };
-        probeThread.SetApartmentState(ApartmentState.STA);
-        probeThread.Start();
-
-        return done.Wait(timeoutMs) && Volatile.Read(ref result);
-    }
-
-    internal static Task<bool> IsDestinationDirectoryReachableAsync(
-        string? destinationFolder,
-        int timeoutMs = 450)
-    {
-        if (string.IsNullOrWhiteSpace(destinationFolder))
-        {
-            return Task.FromResult(false);
-        }
-
-        return Task.Run(() => RunBoundedStaProbe(
-            "DeskBox.DestinationReachabilityProbe",
-            timeoutMs,
-            () => Directory.Exists(destinationFolder)));
-    }
+    internal static Task<bool> IsDestinationDirectoryReachableAsync(string destinationFolder, int timeoutMs) =>
+        !string.IsNullOrWhiteSpace(destinationFolder)
+            ? s_destinationAvailability.CheckAsync([destinationFolder], timeoutMs)
+            : Task.FromResult(false);
 
     internal static bool IsUserDesktopPath(string? folderPath)
     {
@@ -351,16 +159,23 @@ internal static class DesktopOutboundDropCoordinator
 
         if (settingsService is null ||
             organizerService is null ||
-            sourcePaths.Count == 0 ||
-            !settingsService.Settings.DesktopOrganization.DesktopAutoOrganizationEnabled)
+            sourcePaths.Count == 0)
+        {
+            return;
+        }
+
+        bool generalAutoEnabled = settingsService.Settings.DesktopOrganization.DesktopAutoOrganizationEnabled;
+        bool shortcutAutoUpdateEnabled = settingsService.Settings.DesktopOrganization.DesktopShortcutAutoUpdateEnabled;
+        if (!generalAutoEnabled && !shortcutAutoUpdateEnabled)
         {
             return;
         }
 
         try
         {
-            TimeSpan organizationDelay = DesktopAutoOrganizationPolicy.GetDelay(
-                settingsService.Settings);
+            TimeSpan organizationDelay = generalAutoEnabled
+                ? DesktopAutoOrganizationPolicy.GetDelay(settingsService.Settings)
+                : TimeSpan.FromSeconds(DesktopAutoOrganizationPolicy.DefaultDelaySeconds);
             string userDesktop = Environment.GetFolderPath(
                 Environment.SpecialFolder.DesktopDirectory);
             if (string.IsNullOrWhiteSpace(userDesktop))
@@ -414,6 +229,12 @@ internal static class DesktopOutboundDropCoordinator
                         }
                     }
                 }
+            }
+
+            if (!generalAutoEnabled)
+            {
+                arrivals.RemoveAll(static item =>
+                    !DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(item.DestinationPath));
             }
 
             if (arrivals.Count == 0)
@@ -488,6 +309,14 @@ internal static class DesktopOutboundDropCoordinator
                 AddIfNew(results, $"{name}{localizedShortcutSuffix}.lnk");
             }
         }
+        else
+        {
+            AddIfNew(results, $"{stem} - Shortcut.lnk");
+            if (!string.IsNullOrEmpty(localizedShortcutSuffix))
+            {
+                AddIfNew(results, $"{stem}{localizedShortcutSuffix}.lnk");
+            }
+        }
 
         return results;
     }
@@ -507,7 +336,8 @@ internal static class DesktopOutboundDropCoordinator
         ("ru", " - копия", null),
         ("ar", " - نسخة", null),
         ("hi", " - प्रतिलिपि", null),
-        ("bn", " - প্রতিलिपि", null),
+        ("bn", " - প্রতিলিপি", null),
+        ("tr", " - Kopya", " - Kısayol"),
     ];
 
     private static (string? CopySuffix, string? ShortcutSuffix) ResolveLocalizedSuffixesForCulture(
@@ -568,6 +398,7 @@ internal static class DesktopOutboundDropCoordinator
         " - نسخة",
         " - प्रतिलिपि",
         " - প্রতিলিপি",
+        " - Kopya",
     ];
 
     internal static IEnumerable<string> GetArrivalNameCandidates(

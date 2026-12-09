@@ -54,6 +54,15 @@ public sealed class DesktopOrganizationScanner
             NormalizeOptionalPath(_publicDesktopPathProvider()),
             includeSlowItems: false);
 
+    internal DesktopOrganizationFileSnapshot CreatePublicShortcutOrganizationSnapshot(string path) =>
+        CreateSnapshot(
+            path,
+            publicDesktopPath: string.Empty,
+            includeSlowItems: false) with
+        {
+            SourceScope = DesktopOrganizationSourceScope.Public
+        };
+
     private DesktopOrganizationScanResult Scan(bool includeSlowItems, CancellationToken cancellationToken)
     {
         string desktopPath = Path.GetFullPath(_desktopPathProvider());

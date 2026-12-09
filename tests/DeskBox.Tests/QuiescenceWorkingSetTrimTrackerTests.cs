@@ -300,6 +300,33 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
     }
 
     [Fact]
+    public void VisibleActivityAfterTrim_HoldsVisibleEpisodeRearmForTenMinutes_WhileHiddenStillTrimsPromptly()
+    {
+        var tracker = new QuiescenceWorkingSetTrimTracker();
+        Observe(tracker, T0, VisibleBackground, workingSet: 200 * MB);
+
+        DateTimeOffset firstTrimAt = T0 + QuiescenceWorkingSetTrimTracker.VisibleBackgroundQuietDuration;
+        Assert.True(Observe(tracker, firstTrimAt, VisibleBackground, workingSet: 200 * MB).ShouldTrim);
+        tracker.CommitTrim(firstTrimAt);
+
+        // User interacts with a visible widget 45s later: must NOT page out warm XAML pages 30s later.
+        tracker.NoteActivity();
+        DateTimeOffset resumeIdleAt = firstTrimAt + TimeSpan.FromSeconds(45);
+        Observe(tracker, resumeIdleAt, VisibleBackground, workingSet: 200 * MB);
+
+        DateTimeOffset afterThirtySecondsQuiet =
+            resumeIdleAt + QuiescenceWorkingSetTrimTracker.VisibleBackgroundQuietDuration;
+        var heldDecision = Observe(tracker, afterThirtySecondsQuiet, VisibleBackground, workingSet: 200 * MB);
+        Assert.False(heldDecision.ShouldTrim);
+        Assert.Equal("trim-cooldown", heldDecision.Reason);
+
+        // Once 10 minutes have elapsed since the previous trim, episode trim may run again.
+        DateTimeOffset afterTenMinutes = firstTrimAt + QuiescenceWorkingSetTrimTracker.VisibleEpisodeRearmInterval;
+        var allowedDecision = Observe(tracker, afterTenMinutes, VisibleBackground, workingSet: 200 * MB);
+        Assert.True(allowedDecision.ShouldTrim);
+    }
+
+    [Fact]
     public void SingleMasterSwitch_AndUnfocusedSearchPopup_DoNotDeadlockIdleCompression()
     {
         string settingsXaml = File.ReadAllText(

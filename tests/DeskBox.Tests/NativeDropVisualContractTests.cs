@@ -217,15 +217,19 @@ public sealed class NativeDropVisualContractTests
         }
 
         Assert.Contains(
-            "e.DragUIOverride.IsContentVisible = isInternalFileDrag;",
+            "!HasActiveNativeShellDragWindow;",
             interaction,
             StringComparison.Ordinal);
         Assert.Contains(
-            "e.DragUIOverride.IsGlyphVisible = isInternalFileDrag;",
+            "e.DragUIOverride.IsContentVisible = showXamlOverride;",
             interaction,
             StringComparison.Ordinal);
         Assert.Contains(
-            "e.DragUIOverride.IsCaptionVisible = isInternalFileDrag;",
+            "e.DragUIOverride.IsGlyphVisible = showXamlOverride;",
+            interaction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "e.DragUIOverride.IsCaptionVisible = showXamlOverride;",
             interaction,
             StringComparison.Ordinal);
 

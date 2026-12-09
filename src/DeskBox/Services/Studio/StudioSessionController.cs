@@ -6,9 +6,17 @@ using DeskBox.Contracts;
 using DeskBox.Controls.WidgetContents;
 using DeskBox.Helpers;
 using DeskBox.Models;
+using DeskBox.Platform;
 using DeskBox.Services;
 
 namespace DeskBox.Services.Studio;
+
+internal sealed record StudioPendingPlanContinuation(
+    string ClarifyMessageId,
+    IReadOnlyList<StudioStreamStepItem> Phase1Steps,
+    IReadOnlyList<string> ConfirmedChecklist,
+    string ReceiptSummary,
+    IReadOnlyList<StudioReferenceImageAttachment>? CarriedReferenceImages = null);
 
 /// <summary>
 /// Owns the mutable session state, revision history, chat transcript, capability pinning,
@@ -57,7 +65,12 @@ internal sealed class StudioSessionController
         {
             if (!string.Equals(_targetWidgetId, value, StringComparison.Ordinal))
             {
+                bool wasCreateDraft = string.IsNullOrWhiteSpace(_targetWidgetId);
                 _targetWidgetId = value;
+                if (wasCreateDraft && !string.IsNullOrWhiteSpace(value))
+                {
+                    MigrateActiveComposerAttachmentsToWidget(value!);
+                }
                 AgentUpsertTargetPotentiallyChanged?.Invoke();
             }
         }
@@ -70,6 +83,10 @@ internal sealed class StudioSessionController
     // ── Session Collections ─────────────────────────────────────────────
     internal List<StudioPersistedRevision> Revisions { get; } = [];
     internal List<StudioChatMessage> ChatMessages { get; } = [];
+    internal List<StudioReferenceImageAttachment> StartDraftImages { get; } = [];
+    internal List<StudioReferenceImageAttachment> RefineDraftImages { get; } = [];
+    internal IReadOnlyList<StudioReferenceImageAttachment> ActiveComposerImages =>
+        Page == StudioPage.Preview ? RefineDraftImages : StartDraftImages;
     internal List<string> PinnedCapabilityIds { get; } = [];
     internal HashSet<string> LoadedCapabilityPackIds { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal Dictionary<string, string> SessionSettingOverrides { get; } = new(StringComparer.Ordinal);
@@ -80,7 +97,19 @@ internal sealed class StudioSessionController
         new(StringComparer.OrdinalIgnoreCase);
 
     // ── Brief, Drafts & Stage Preview State ─────────────────────────────
-    internal string BriefMarkdown { get; set; } = string.Empty;
+    private string _briefMarkdown = string.Empty;
+    private CustomWidgetDesignBrief? _parsedBrief;
+    internal string BriefMarkdown
+    {
+        get => _briefMarkdown;
+        set
+        {
+            if (_briefMarkdown == value) return;
+            _briefMarkdown = value;
+            _parsedBrief = null;
+        }
+    }
+    internal CustomWidgetDesignBrief CurrentBrief => _parsedBrief ??= CustomWidgetStudioSessionStore.ParseBriefMarkdown(BriefMarkdown);
     internal string? PreviewSampleDataJson { get; set; }
     internal StudioDraftSnapshot? PendingRecoveryDraft { get; set; }
     internal bool WasReconciledExternalOnOpen { get; set; }
@@ -124,7 +153,11 @@ internal sealed class StudioSessionController
         }
     }
     internal string? PendingChannelSelectionIdea { get; set; }
+    internal string? SelectedStarterPromptText { get; set; }
     internal string? PendingAgentStageId { get; set; }
+    internal string? PendingStageRevision { get; set; }
+    internal string? ReviewedStageId { get; set; }
+    internal System.Text.Json.Nodes.JsonObject? StageReview { get; set; }
     internal string? PendingAgentStageManifest { get; set; }
     internal bool IsCommittingPendingAgentStage { get; set; }
     internal string RefineDraftIdea
@@ -203,6 +236,7 @@ internal sealed class StudioSessionController
     internal string? InFlightTargetNodeLabel { get; set; }
     internal string InFlightDetectedWidgetName { get; set; } = string.Empty;
     internal AiGenerationStage InFlightStage { get; set; } = AiGenerationStage.Connecting;
+    internal StudioPendingPlanContinuation? ActivePlanContinuation { get; set; }
 
     // ── I18n Queue & Preview Culture ────────────────────────────────────
     internal bool IsLocaleCenterOpen { get; set; }
@@ -271,10 +305,8 @@ internal sealed class StudioSessionController
         }
 
         RevisionIndex = clamped;
-        if (Revisions[clamped].BriefMarkdown is { } revBrief)
-        {
-            BriefMarkdown = revBrief;
-        }
+        PendingBriefResetUpdate = null;
+        BriefMarkdown = Revisions[clamped].BriefMarkdown ?? string.Empty;
         InvalidateI18nSyncPlanCache();
         SyncChatSupersededWithRevisionIndex();
         return true;
@@ -340,6 +372,8 @@ internal sealed class StudioSessionController
         writer.WriteBoolean("isCapsuleViewport", IsCapsulePreviewMode);
         writer.WriteBoolean("hasUnsavedChanges", HasUnsavedWork);
         writer.WriteNumber("revisionCount", Revisions.Count);
+        string? revision = Revisions.ElementAtOrDefault(RevisionIndex)?.ManifestSha256;
+        writer.WriteString("revision", revision);
 
         writer.WriteStartArray("pinnedCapabilities");
         foreach (string capId in PinnedCapabilityIds)
@@ -365,12 +399,34 @@ internal sealed class StudioSessionController
         if (!string.IsNullOrWhiteSpace(PendingAgentStageId))
         {
             writer.WriteString("pendingPreviewStageId", PendingAgentStageId);
+            writer.WriteString("stageRevision", PendingStageRevision);
+            if (revision == PendingStageRevision && ReviewedStageId == PendingAgentStageId && StageReview is { } receipt &&
+                receipt["revision"]?.GetValue<string>() == revision)
+            {
+                writer.WritePropertyName("previewReview");
+                receipt.WriteTo(writer);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(BriefMarkdown))
         {
             writer.WriteString("briefMarkdown", BriefMarkdown);
         }
+
+        IReadOnlyList<StudioReferenceImageAttachment> contextImages = CollectContextReferenceImages();
+        writer.WriteStartArray("referenceImages");
+        foreach (StudioReferenceImageAttachment img in contextImages)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id", img.Id);
+            writer.WriteString("path", img.FullFilePath!);
+            writer.WriteString("mimeType", img.MimeType);
+            writer.WriteNumber("width", img.Width);
+            writer.WriteNumber("height", img.Height);
+            writer.WriteString("displayName", !string.IsNullOrWhiteSpace(img.DisplayName) ? img.DisplayName : img.FileName);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
 
         writer.WriteBoolean("hasLogicJs", !string.IsNullOrWhiteSpace(CurrentLogicJs));
         writer.WriteBoolean("hasLocales", CurrentLocales is { HasAnyLocale: true });
@@ -497,6 +553,7 @@ internal sealed class StudioSessionController
                 {
                     UncommittedEditCount--;
                 }
+                BriefMarkdown = Revisions[^1].BriefMarkdown ?? string.Empty;
                 SyncChatSupersededWithRevisionIndex();
                 return Revisions[^1];
             }
@@ -580,12 +637,13 @@ internal sealed class StudioSessionController
         for (int i = 0; i < ChatMessages.Count; i++)
         {
             StudioChatMessage msg = ChatMessages[i];
-            if (!string.IsNullOrWhiteSpace(msg.LinkedRevisionId))
+            string? revision = msg.LinkedRevisionId ?? msg.BaseRevisionId;
+            if (!string.IsNullOrWhiteSpace(revision))
             {
-                bool isSuperseded = !indexByRevisionId.TryGetValue(msg.LinkedRevisionId, out int revIdx) ||
+                bool isSuperseded = !indexByRevisionId.TryGetValue(revision, out int revIdx) ||
                                     revIdx > RevisionIndex;
                 supersededFlags[i] = isSuperseded;
-                if (i > 0 &&
+                if (msg.Role == "assistant" && i > 0 &&
                     string.Equals(ChatMessages[i - 1].Role, "user", StringComparison.OrdinalIgnoreCase))
                 {
                     supersededFlags[i - 1] = isSuperseded;
@@ -602,24 +660,46 @@ internal sealed class StudioSessionController
         }
     }
 
+    internal void AppendImportReview(StudioChatMessage message)
+    {
+        // Opening a staged/imported preview must not replace the user's recoverable draft or archive its chat.
+        // A subsequent user turn or dirty revision resumes the normal draft lifecycle.
+        ChatMessages.Add(message with { BaseRevisionId = message.LinkedRevisionId });
+        _suppressDraftPersistOnExit = true;
+    }
+
     internal void AppendChatMessage(StudioChatMessage message)
     {
         _suppressDraftPersistOnExit = false;
-        ChatMessages.Add(message);
-        IReadOnlyList<StudioChatMessage> trimmed = CustomWidgetStudioSessionStore.TrimChatMessages(ChatMessages);
-        if (trimmed.Count != ChatMessages.Count)
+        if (message.Role == "user") PendingBriefResetUpdate = null;
+        ChatMessages.Add(message with
         {
-            ChatMessages.Clear();
-            ChatMessages.AddRange(trimmed);
+            EarlierPageId = ChatMessages.FirstOrDefault()?.EarlierPageId,
+            BaseRevisionId = message.BaseRevisionId ?? Revisions.ElementAtOrDefault(RevisionIndex)?.RevisionId
+        });
+        if (ChatMessages.Count <= CustomWidgetStudioSessionStore.MaxChatMessages) return;
+        try
+        {
+            int count = CustomWidgetStudioSessionStore.HistoryPageSize;
+            string pageId = _sessionStore.ArchiveChatPage(TargetWidgetId, ChatMessages.GetRange(0, count));
+            ChatMessages.RemoveRange(0, count);
+            for (int i = 0; i < ChatMessages.Count; i++)
+                ChatMessages[i] = ChatMessages[i] with { EarlierPageId = pageId };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _hostBridge.Log($"[Studio] Could not archive earlier messages: {ex.Message}");
+            if (ChatMessages.Count > CustomWidgetStudioSessionStore.MaxChatMessages * 2)
+                ChatMessages.RemoveAt(0);
         }
     }
 
-    internal bool MergeTurnBriefUpdates(StudioBriefUpdateSpec? updates, CustomWidgetManifest? newManifest, string? userPrompt)
+    internal bool MergeTurnBriefUpdates(StudioBriefUpdateSpec? updates, CustomWidgetManifest? newManifest, string? userPrompt, bool stampRevision = true)
     {
-        CustomWidgetDesignBrief current = CustomWidgetStudioSessionStore.ParseBriefMarkdown(BriefMarkdown);
+        CustomWidgetDesignBrief current = CurrentBrief;
         bool hadEmptyBrief = current.IsEmpty || StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(current.Purpose);
 
-        if (IsEditMode && updates is { Reset: true } && !hadEmptyBrief)
+        if ((IsEditMode || current.PinnedConstraints.Count > 0) && updates is { Reset: true } && !current.IsEmpty)
         {
             PendingBriefResetUpdate = updates;
             return true;
@@ -656,22 +736,60 @@ internal sealed class StudioSessionController
             BriefMarkdown = string.Empty;
         }
 
-        if (RevisionIndex >= 0 && RevisionIndex < Revisions.Count)
+        if (updates is { HasAnyChange: true } && !string.IsNullOrWhiteSpace(userPrompt))
         {
-            Revisions[RevisionIndex] = Revisions[RevisionIndex] with
+            int index = ChatMessages.FindLastIndex(m => m.Role == "user" && !m.IsSuperseded && m.Text == userPrompt);
+            if (index >= 0)
             {
-                BriefMarkdown = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown
-            };
+                string[] changes = updates.AddConfirmed.Select(x => "+ " + x)
+                    .Concat(updates.AddRejected.Select(x => "× " + x))
+                    .Concat(updates.RemoveNotes.Select(x => "− " + x))
+                    .Concat(updates.AddStylePreferences.Select(x => "+ " + x))
+                    .Concat(updates.AddNextSteps.Select(x => "☐ " + x))
+                    .Concat(updates.CompleteSteps.Select(x => "☑ " + x))
+                    .Concat(updates.AddOpenQuestions.Select(x => "? " + x))
+                    .Select(x => x.Length > 140 ? x[..140] : x).ToArray();
+                ChatMessages[index] = ChatMessages[index] with
+                {
+                    DecisionChanges = changes,
+                    DecisionRevisionId = Revisions.ElementAtOrDefault(RevisionIndex)?.RevisionId
+                };
+            }
+        }
+        if (stampRevision) StampCurrentBrief();
+        return false;
+    }
+
+    internal bool IsPendingStepContinuation(string prompt)
+    {
+        if (string.IsNullOrWhiteSpace(BriefMarkdown)) return false;
+        string? step = CurrentBrief.NextSteps.FirstOrDefault();
+        if (step is null) return false;
+        string text = prompt.Trim();
+        return text == _loc.Format("CustomWidget.Workshop.Memory.Continue", step) ||
+               text.ToLowerInvariant() is "继续" or "继续制作" or "继续下一步" or "繼續" or "continue" or "continue building";
+    }
+
+    internal void StampCurrentBrief()
+    {
+        string? snapshot = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown;
+        if (RevisionIndex >= 0 && RevisionIndex < Revisions.Count && Revisions[RevisionIndex].BriefMarkdown != snapshot)
+        {
+            Revisions[RevisionIndex] = Revisions[RevisionIndex] with { BriefMarkdown = snapshot };
         }
 
-        return false;
     }
 
     internal void PersistActiveDraftIfDirty()
     {
         if (_suppressDraftPersistOnExit ||
             Committed ||
-            (UncommittedEditCount <= 0 && !HasDirtySettingOverrides && ChatMessages.Count == 0 && PinnedCapabilityIds.Count == 0))
+            (UncommittedEditCount <= 0 &&
+             !HasDirtySettingOverrides &&
+             ChatMessages.Count == 0 &&
+             PinnedCapabilityIds.Count == 0 &&
+             StartDraftImages.Count == 0 &&
+             RefineDraftImages.Count == 0))
         {
             return;
         }
@@ -692,7 +810,9 @@ internal sealed class StudioSessionController
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = LoadedCapabilityPackIds.OrderBy(static x => x, StringComparer.Ordinal).ToList(),
                 Revisions = Revisions.ToList(),
-                ChatMessages = ChatMessages.ToList()
+                ChatMessages = ChatMessages.ToList(),
+                StartDraftImages = StartDraftImages.ToList(),
+                RefineDraftImages = RefineDraftImages.ToList()
             };
 
             if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
@@ -714,6 +834,7 @@ internal sealed class StudioSessionController
     {
         _suppressDraftPersistOnExit = false;
         PendingRecoveryDraft = null;
+        ActivePlanContinuation = null;
         WasReconciledExternalOnOpen = false;
         IsExternalImportSession = draft.IsExternalImportSession;
         if (!string.IsNullOrWhiteSpace(draft.SelectedEmoji))
@@ -777,6 +898,11 @@ internal sealed class StudioSessionController
         ChatMessages.AddRange(draft.ChatMessages);
         SyncChatSupersededWithRevisionIndex();
 
+        StartDraftImages.Clear();
+        StartDraftImages.AddRange(draft.StartDraftImages);
+        RefineDraftImages.Clear();
+        RefineDraftImages.AddRange(draft.RefineDraftImages);
+
         AiRevisionCount = Math.Max(1, Revisions.Count(static r => string.Equals(r.Source, "ai", StringComparison.OrdinalIgnoreCase)));
         UncommittedEditCount = Math.Max(1, Revisions.Count(static r => !r.IsCommitted));
 
@@ -800,10 +926,13 @@ internal sealed class StudioSessionController
     {
         _suppressDraftPersistOnExit = true;
         PendingRecoveryDraft = null;
+        ActivePlanContinuation = null;
         UncommittedEditCount = 0;
         HasDirtySettingOverrides = false;
         HasDirtyChromeModeOverride = false;
         ChatMessages.Clear();
+        StartDraftImages.Clear();
+        RefineDraftImages.Clear();
         PinnedCapabilityIds.Clear();
         LoadedCapabilityPackIds.Clear();
         if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
@@ -1090,7 +1219,9 @@ internal sealed class StudioSessionController
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = GetSortedLoadedCapabilityPackIds().ToList(),
                 Revisions = trimmed,
-                ChatMessages = ChatMessages.ToList()
+                ChatMessages = ChatMessages.ToList(),
+                StartDraftImages = StartDraftImages.ToList(),
+                RefineDraftImages = RefineDraftImages.ToList()
             };
 
             if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
@@ -1229,6 +1360,8 @@ internal sealed class StudioSessionController
         WaitingKind = WaitingKind.None;
         Revisions.Clear();
         ChatMessages.Clear();
+        StartDraftImages.Clear();
+        RefineDraftImages.Clear();
         PinnedCapabilityIds.Clear();
         LoadedCapabilityPackIds.Clear();
         BriefMarkdown = string.Empty;
@@ -1256,6 +1389,8 @@ internal sealed class StudioSessionController
         PendingChannelSelectionIdea = null;
         PendingAgentStageId = null;
         PendingAgentStageManifest = null;
+        PendingStageRevision = ReviewedStageId = null;
+        StageReview = null;
         IsCommittingPendingAgentStage = false;
         LastBrokenJson = null;
         LastBrokenLogicJs = null;
@@ -1275,6 +1410,7 @@ internal sealed class StudioSessionController
         LastFailedLocaleErrors.Clear();
         InFlightTargetNodeLabel = null;
         InFlightDetectedWidgetName = string.Empty;
+        ActivePlanContinuation = null;
         SessionSettingOverrides.Clear();
         SessionSecretOverrides.Clear();
         IsExternalImportSession = false;
@@ -1422,5 +1558,131 @@ internal sealed class StudioSessionController
         {
             _hostBridge.Log($"[CustomWidgetStudio] Persist preview settings on commit failed: {ex.Message}");
         }
+    }
+
+    internal string GetActiveAttachmentStagingDirectory()
+    {
+        string dir = !string.IsNullOrWhiteSpace(TargetWidgetId)
+            ? _sessionStore.GetWidgetAttachmentsDirectory(TargetWidgetId!)
+            : _sessionStore.GetCreateDraftAttachmentsDirectory();
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private void MigrateActiveComposerAttachmentsToWidget(string newWidgetId)
+    {
+        if (StartDraftImages.Count == 0 && RefineDraftImages.Count == 0)
+        {
+            return;
+        }
+
+        string sourceDir = _sessionStore.GetCreateDraftAttachmentsDirectory();
+        string targetDir = _sessionStore.GetWidgetAttachmentsDirectory(newWidgetId);
+        if (StartDraftImages.Count > 0)
+        {
+            List<StudioReferenceImageAttachment> migratedStart =
+                StudioImageAttachmentProcessor.MigrateStagingAttachments(sourceDir, targetDir, StartDraftImages);
+            StartDraftImages.Clear();
+            StartDraftImages.AddRange(migratedStart);
+        }
+
+        if (RefineDraftImages.Count > 0)
+        {
+            List<StudioReferenceImageAttachment> migratedRefine =
+                StudioImageAttachmentProcessor.MigrateStagingAttachments(sourceDir, targetDir, RefineDraftImages);
+            RefineDraftImages.Clear();
+            RefineDraftImages.AddRange(migratedRefine);
+        }
+    }
+
+    internal IReadOnlyList<StudioReferenceImageAttachment> CollectContextReferenceImages()
+    {
+        string fallbackDir = !string.IsNullOrWhiteSpace(TargetWidgetId)
+            ? _sessionStore.GetWidgetAttachmentsDirectory(TargetWidgetId!)
+            : _sessionStore.GetCreateDraftAttachmentsDirectory();
+
+        var results = new List<StudioReferenceImageAttachment>(StudioReferenceImageAttachment.MaxAttachmentsPerTurn * 2);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAppend(StudioReferenceImageAttachment? candidate)
+        {
+            if (candidate is null)
+            {
+                return;
+            }
+
+            string? diskPath = StudioImageAttachmentProcessor.ResolveExistingAttachmentPath(candidate, fallbackDir);
+            if (string.IsNullOrWhiteSpace(diskPath) || !seenPaths.Add(diskPath))
+            {
+                return;
+            }
+
+            results.Add(string.Equals(candidate.FullFilePath, diskPath, StringComparison.OrdinalIgnoreCase)
+                ? candidate
+                : candidate with { FullFilePath = diskPath });
+        }
+
+        foreach (StudioReferenceImageAttachment active in ActiveComposerImages)
+        {
+            TryAppend(active);
+        }
+
+        for (int i = ChatMessages.Count - 1; i >= 0; i--)
+        {
+            StudioChatMessage msg = ChatMessages[i];
+            if (!msg.IsSuperseded &&
+                string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase) &&
+                msg.ReferenceImages.Count > 0)
+            {
+                foreach (StudioReferenceImageAttachment chatImg in msg.ReferenceImages)
+                {
+                    TryAppend(chatImg);
+                }
+
+                break;
+            }
+        }
+
+        return results;
+    }
+
+    internal bool TryAddComposerImage(StudioReferenceImageAttachment attachment, bool isPreviewPage, out bool wasDuplicate)
+    {
+        ArgumentNullException.ThrowIfNull(attachment);
+        wasDuplicate = false;
+        List<StudioReferenceImageAttachment> list = isPreviewPage ? RefineDraftImages : StartDraftImages;
+        if (list.Any(a => string.Equals(a.Id, attachment.Id, StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(a.FileName, attachment.FileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            wasDuplicate = true;
+            return true;
+        }
+
+        if (list.Count >= StudioReferenceImageAttachment.MaxAttachmentsPerTurn)
+        {
+            return false;
+        }
+
+        list.Add(attachment);
+        _suppressDraftPersistOnExit = false;
+        return true;
+    }
+
+    internal bool RemoveComposerImage(string attachmentId, bool isPreviewPage)
+    {
+        if (string.IsNullOrWhiteSpace(attachmentId))
+        {
+            return false;
+        }
+
+        List<StudioReferenceImageAttachment> list = isPreviewPage ? RefineDraftImages : StartDraftImages;
+        int removed = list.RemoveAll(a => string.Equals(a.Id, attachmentId, StringComparison.OrdinalIgnoreCase));
+        return removed > 0;
+    }
+
+    internal void ClearComposerImages(bool isPreviewPage)
+    {
+        List<StudioReferenceImageAttachment> list = isPreviewPage ? RefineDraftImages : StartDraftImages;
+        list.Clear();
     }
 }

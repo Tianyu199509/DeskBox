@@ -164,12 +164,6 @@ public sealed partial class WidgetManager
             _foregroundAtRaiseTime = sourceForeground;
             _suppressTrayLayerRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(160);
             SetWidgetsRaisedFromTray(shownWindows.Count > 0);
-            // Release the raised group once the foreground leaves DeskBox (e.g. the
-            // user clicks another app window). Without the monitor the widgets stay
-            // topmost until the next toggle, covering whatever the user clicks.
-            StartTrayLayerRestoreMonitor(
-                shownWindows.Count > 0,
-                preserveSourceForeground);
             if (WidgetLayerService.UsesQuickRevealMode())
             {
                 // Activation pulses TOPMOST back into the normal band for the
@@ -197,7 +191,17 @@ public sealed partial class WidgetManager
                 QueueTrayRaiseTopMostConfirmation(shownWindows);
             }
             PlayPreparedTrayShowAnimations(windowsToAnimate);
+            // Release the raised group once the foreground leaves DeskBox (e.g. the
+            // user clicks another app window). Start monitoring after launching the
+            // show animation so the 2nd click's release bounce cannot cancel it mid-flight.
+            StartTrayLayerRestoreMonitor(
+                shownWindows.Count > 0,
+                preserveSourceForeground);
             await _trayBatchAnimationDriver.WaitForIdleAsync();
+            if (preserveSourceForeground && shownWindows.Count > 0)
+            {
+                _suppressTrayLayerRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(160);
+            }
             SaveBatchVisibilityState();
             if (!WidgetLayerService.UsesQuickRevealMode() &&
                 shownWindows.Count > 0)
@@ -707,39 +711,46 @@ public sealed partial class WidgetManager
 
         UiDispatch.RunOrDefer(async () =>
         {
-            await Task.Delay(TrayRaiseBandRecheckDelayMs);
-            if (generation != _trayRaiseBatchGeneration ||
-                !_widgetsRaisedFromTray ||
-                _isTogglingWidgetsDesktopLayer ||
-                IsWidgetInteractionActive ||
-                !IsForegroundDeskBoxWindow())
+            try
             {
-                return;
-            }
+                await Task.Delay(TrayRaiseBandRecheckDelayMs);
+                if (generation != _trayRaiseBatchGeneration ||
+                    !_widgetsRaisedFromTray ||
+                    _isTogglingWidgetsDesktopLayer ||
+                    IsWidgetInteractionActive ||
+                    !IsForegroundDeskBoxWindow())
+                {
+                    return;
+                }
 
-            if (windows.Any(window => window.IsTitleBarDragTransitionActive))
+                if (windows.Any(window => window.IsTitleBarDragTransitionActive))
+                {
+                    return;
+                }
+
+                List<IntPtr> handles = windows
+                    .Where(window => window.Visible && Win32Helper.IsWindow(window.WindowHandle))
+                    .Select(window => window.WindowHandle)
+                    .ToList();
+                if (handles.Count < 2 ||
+                    !WidgetLayerService.IsForeignWindowAboveRaisedPeers(
+                        handles,
+                        exemptShellDesktopWindows: true))
+                {
+                    return;
+                }
+
+                WidgetLayerService.BringGroupTemporarilyToFront(handles, handles[0]);
+                WidgetLayerService.ApplyPeerOrderHighestToLowest(handles);
+                App.Log(
+                    "[ZOrder] Raised band split repaired by delayed recheck " +
+                    $"generation={generation} count={handles.Count} " +
+                    $"active=0x{handles[0].ToInt64():X}");
+            }
+            catch (Exception ex)
             {
-                return;
+                App.Log($"[ZOrder] Delayed tray-raise band recheck failed: {ex.Message}");
             }
-
-            List<IntPtr> handles = windows
-                .Where(window => window.Visible && Win32Helper.IsWindow(window.WindowHandle))
-                .Select(window => window.WindowHandle)
-                .ToList();
-            if (handles.Count < 2 ||
-                !WidgetLayerService.IsForeignWindowAboveRaisedPeers(
-                    handles,
-                    exemptShellDesktopWindows: true))
-            {
-                return;
-            }
-
-            WidgetLayerService.BringGroupTemporarilyToFront(handles, handles[0]);
-            WidgetLayerService.ApplyPeerOrderHighestToLowest(handles);
-            App.Log(
-                "[ZOrder] Raised band split repaired by delayed recheck " +
-                $"generation={generation} count={handles.Count} " +
-                $"active=0x{handles[0].ToInt64():X}");
         });
     }
 

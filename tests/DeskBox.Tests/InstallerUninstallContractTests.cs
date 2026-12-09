@@ -16,7 +16,8 @@ public sealed class InstallerUninstallContractTests
         "arabic",
         "bengali",
         "russian",
-        "korean"
+        "korean",
+        "turkish"
     ];
 
     private static readonly string[] AppDataChoiceMessages =
@@ -49,6 +50,18 @@ public sealed class InstallerUninstallContractTests
         "DependencyInstallFailed",
         "DependencyInstallFailedSummary",
         "RuntimeDependencyComment"
+    ];
+
+    private static readonly string[] PerUserMigrationMessages =
+    [
+        "ProxyRepairHint",
+        "PerUserMigrateTitle",
+        "PerUserMigratePrompt",
+        "PerUserMigrateToAllUsersButton",
+        "PerUserKeepInPlaceButton",
+        "PerUserMigrateConfirmBody",
+        "PerUserMigrateElevationCancelled",
+        "PerUserMigrateCleanupFailed"
     ];
 
     [Fact]
@@ -156,6 +169,20 @@ public sealed class InstallerUninstallContractTests
             code.LastIndexOf("RemoveStartupRegistryEntry;", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void DirectInstallers_UseUnifiedPublisherWhileStoreManifestPreservesPartnerCenterDisplayName()
+    {
+        string installerX64 = ReadRepositoryFile("installer/DeskBox.iss");
+        string installerArm64 = ReadRepositoryFile("installer/DeskBox.arm64.iss");
+        string storeManifest = ReadRepositoryFile("src/DeskBox/Package.appxmanifest");
+
+        Assert.Contains("#define MyAppPublisher \"Tianyu Zhu\"", installerX64, StringComparison.Ordinal);
+        Assert.Contains("#define MyAppPublisher \"Tianyu Zhu\"", installerArm64, StringComparison.Ordinal);
+        Assert.DoesNotContain("#define MyAppPublisher \"朱天雨\"", installerX64, StringComparison.Ordinal);
+        Assert.DoesNotContain("#define MyAppPublisher \"朱天雨\"", installerArm64, StringComparison.Ordinal);
+        Assert.Contains("<PublisherDisplayName>朱天雨</PublisherDisplayName>", storeManifest, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("installer/DeskBox.iss")]
     [InlineData("installer/DeskBox.arm64.iss")]
@@ -254,6 +281,34 @@ public sealed class InstallerUninstallContractTests
     }
 
     [Fact]
+    public void PerUserMigrationMessages_AreLocalizedAndWiredForEveryInstallerLanguage()
+    {
+        string messages = ReadRepositoryFile("installer/DeskBox.MigrationCustomMessages.iss");
+        string installerX64 = ReadRepositoryFile("installer/DeskBox.iss");
+        string installerArm64 = ReadRepositoryFile("installer/DeskBox.arm64.iss");
+        string installation = ReadRepositoryFile("installer/DeskBox.Installation.iss");
+        string migration = ReadRepositoryFile("installer/DeskBox.Migration.iss");
+
+        Assert.Contains("#include \"DeskBox.MigrationCustomMessages.iss\"", installerX64, StringComparison.Ordinal);
+        Assert.Contains("#include \"DeskBox.MigrationCustomMessages.iss\"", installerArm64, StringComparison.Ordinal);
+        Assert.Contains("RestoreMigratedPerUserAutoStart(WizardDirValue);", installerX64, StringComparison.Ordinal);
+        Assert.Contains("RestoreMigratedPerUserAutoStart(WizardDirValue);", installerArm64, StringComparison.Ordinal);
+        Assert.Contains("HasInstallerCmdArg('/CURRENTUSER')", installation, StringComparison.Ordinal);
+        Assert.Contains("MigrateOutOldPerUserInstallation", migration, StringComparison.Ordinal);
+
+        foreach (string language in InstallerLanguages)
+        {
+            foreach (string message in PerUserMigrationMessages)
+            {
+                Assert.Contains(
+                    $"{language}.{message}=",
+                    messages,
+                    StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [Fact]
     public void AllInstallerInnoScripts_StartWithUtf8ByteOrderMark()
     {
         string installerDir = Path.Combine(FindRepositoryRoot(), "installer");
@@ -323,7 +378,7 @@ public sealed class InstallerUninstallContractTests
         const string nativeSource =
             "Source: \"{#MyAppReleaseDir}\\deskbox_native.dll\"; DestDir: \"{app}\"; Flags: ignoreversion";
         const string nativeExclusions =
-            "Excludes: \"DeskBox.Updater.*,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
+            "Excludes: \"DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
 
         Assert.Contains("-p:DeskBoxRustNative=true", retailPublish, StringComparison.Ordinal);
         Assert.Contains(nativeExclusions, x64, StringComparison.Ordinal);
@@ -559,6 +614,7 @@ public sealed class InstallerUninstallContractTests
     [InlineData("bengali", "bn-BD")]
     [InlineData("russian", "ru-RU")]
     [InlineData("korean", "ko-KR")]
+    [InlineData("turkish", "tr-TR")]
     [InlineData("chinesetraditional", "zh-TW")]
     public void InstallerLanguage_IsPassedToFirstAppLaunch(
         string installerLanguage,
@@ -610,6 +666,88 @@ public sealed class InstallerUninstallContractTests
     }
 
     [Fact]
+    public void InstallerScripts_RefuseUnsignedRetailBuildsUnlessTheBuildOptsIn()
+    {
+        const string gate = "#ifndef DeskBoxAllowUnsignedOutput";
+        const string errorDirective = "#error Compiling a retail installer without signing.";
+
+        foreach (string script in new[] { "installer/DeskBox.iss", "installer/DeskBox.arm64.iss" })
+        {
+            string source = ReadRepositoryFile(script);
+            int gateIndex = source.IndexOf(gate, StringComparison.Ordinal);
+            Assert.True(gateIndex >= 0, $"{script} must carry the unsigned-output gate");
+            Assert.Contains(errorDirective, source, StringComparison.Ordinal);
+
+            // Ahead of [Setup], so a refused build never gets as far as evaluating settings.
+            Assert.True(
+                gateIndex < source.IndexOf("[Setup]", StringComparison.Ordinal),
+                $"{script}: the gate must precede [Setup]");
+        }
+
+        // The gate must stay out of the shared sections: two contract-test probes include
+        // those without any signing define and have to keep compiling.
+        foreach (string shared in new[]
+                 {
+                     "installer/DeskBox.Installation.iss",
+                     "installer/DeskBox.Migration.iss",
+                     "installer/DeskBox.Uninstall.iss",
+                     "installer/DeskBox.Dependencies.iss",
+                     "installer/DeskBox.Dependencies.arm64.iss"
+                 })
+        {
+            Assert.DoesNotContain(errorDirective, ReadRepositoryFile(shared), StringComparison.Ordinal);
+        }
+
+        // The CI audit build is the one pipeline caller that produces unsigned output on
+        // purpose; it states so, while the signing branch keeps passing DeskBoxUseSignTool.
+        string stage7c1 = ReadRepositoryFile("scripts/build-stage-7c1-distribution.ps1");
+        Assert.Contains("\"/DDeskBoxAllowUnsignedOutput=1\"", stage7c1, StringComparison.Ordinal);
+        Assert.Contains("\"/DDeskBoxUseSignTool=1\"", stage7c1, StringComparison.Ordinal);
+
+        string? isccPath = TryFindInnoSetupCompiler();
+        if (isccPath is null)
+        {
+            return;
+        }
+
+        // Behavioural half: the compiler really refuses the build that stays silent.
+        string repoRoot = FindRepositoryRoot();
+        string scratch = Path.Combine(
+            Path.GetTempPath(),
+            "DeskBox-InstallerGate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            Exception? refusal = Record.Exception(() => RunProcessOrThrow(
+                isccPath,
+                [
+                    "/Qp",
+                    "/DDeskBoxNativeAot=1",
+                    "/DDeskBoxBundledRuntime=1",
+                    $"/DMyAppReleaseDir={scratch}",
+                    $"/O{scratch}",
+                    Path.Combine(repoRoot, "installer", "DeskBox.iss")
+                ]));
+            Assert.NotNull(refusal);
+            Assert.Contains("retail installer without signing", refusal!.ToString(), StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFiles(scratch, "*.exe"));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(scratch))
+                {
+                    Directory.Delete(scratch, recursive: true);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    [Fact]
     public void DirectInstaller_InstallationScript_CompilesAndEvaluatesDiscoveryRules()
     {
         string? isccPath = TryFindInnoSetupCompiler();
@@ -629,6 +767,7 @@ public sealed class InstallerUninstallContractTests
             Directory.CreateDirectory(Path.Combine(fakePublish, "Assets"));
             File.WriteAllText(Path.Combine(fakePublish, "DeskBox.exe"), "MZ");
             File.WriteAllText(Path.Combine(fakePublish, "DeskBox.Updater.exe"), "MZ");
+            File.WriteAllText(Path.Combine(fakePublish, "DeskBox.ThumbnailProxy.exe"), "MZ");
             File.WriteAllText(Path.Combine(fakePublish, "deskbox_native.dll"), "MZ");
             File.WriteAllText(Path.Combine(fakePublish, "DeskBox.InstallManifest.txt"), "DeskBox.exe");
             File.Copy(
@@ -646,6 +785,9 @@ public sealed class InstallerUninstallContractTests
                         "/Qp",
                         "/DDeskBoxNativeAot=1",
                         "/DDeskBoxBundledRuntime=1",
+                        // The installer scripts refuse an unsigned retail build unless the
+                        // build opts in; this probe installer is never distributed.
+                        "/DDeskBoxAllowUnsignedOutput=1",
                         $"/DMyAppReleaseDir={fakePublish}",
                         $"/O{compiledInstallerDir}",
                         Path.Combine(repoRoot, "installer", scriptName)
@@ -685,21 +827,51 @@ public sealed class InstallerUninstallContractTests
                 Assert.Contains("_x64.exe", arm64RejectLogText, StringComparison.Ordinal);
                 Assert.Contains("仅适用于 ARM64 处理器电脑", arm64RejectLogText, StringComparison.Ordinal);
 
-                string x64InstallerExe = Directory.GetFiles(compiledInstallerDir, "*_x64.exe").Single();
-                string compatRejectLog = Path.Combine(tempRoot, "x64-win7compat.log");
-                var compatPsi = new System.Diagnostics.ProcessStartInfo
+                // Compatibility shims are host policy and can be silently ignored.
+                // Exercise Inno's real early version rejection with the shipped
+                // language tables, without ever starting an installable payload.
+                string installerDir = Path.Combine(repoRoot, "installer");
+                string retailScript = File.ReadAllText(Path.Combine(installerDir, "DeskBox.iss"));
+                Assert.Contains("MinVersion=10.0.19041", retailScript, StringComparison.Ordinal);
+                int languagesStart = retailScript.IndexOf("[Languages]", StringComparison.Ordinal);
+                int languagesEnd = retailScript.IndexOf("[Messages]", languagesStart, StringComparison.Ordinal);
+                string languages = retailScript[languagesStart..languagesEnd].Replace(
+                    "MessagesFile: \"Languages", $"MessagesFile: \"{installerDir}\\Languages", StringComparison.Ordinal);
+                string versionProbe = Path.Combine(tempRoot, "MinVersionProbe.iss");
+                File.WriteAllText(versionProbe, $$"""
+                    #define MyAppOutputBaseName "DeskBoxProbe"
+                    #define MyAppVersion "1.0"
+                    #define MyAppRuntimeArchitecture "x64"
+                    [Setup]
+                    AppName=DeskBoxMinVersionProbe
+                    AppVersion=1.0
+                    MinVersion=99.0
+                    CreateAppDir=no
+                    Uninstallable=no
+                    PrivilegesRequired=lowest
+                    OutputBaseFilename=MinVersionProbe
+                    {{languages}}
+                    [Messages]
+                    #include "{{Path.Combine(installerDir, "DeskBox.StartupErrorMessages.iss")}}"
+                    [Code]
+                    function InitializeSetup(): Boolean;
+                    begin
+                      Result := False;
+                    end;
+                    """, System.Text.Encoding.UTF8);
+                RunProcessOrThrow(isccPath, ["/Qp", $"/O{compiledInstallerDir}", versionProbe]);
+                string compatRejectLog = Path.Combine(tempRoot, "minversion.log");
+                using (var probe = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
-                    FileName = x64InstallerExe,
-                    Arguments = $"/CURRENTUSER /LANG=chinesesimplified /VERYSILENT /SUPPRESSMSGBOXES \"/LOG={compatRejectLog}\"",
+                    FileName = Path.Combine(compiledInstallerDir, "MinVersionProbe.exe"),
+                    Arguments = $"/LANG=chinesesimplified /VERYSILENT /SUPPRESSMSGBOXES \"/LOG={compatRejectLog}\"",
                     UseShellExecute = false,
                     CreateNoWindow = true
-                };
-                compatPsi.Environment["__COMPAT_LAYER"] = "WIN7RTM";
-                using (var compatProc = System.Diagnostics.Process.Start(compatPsi))
+                }))
                 {
-                    Assert.NotNull(compatProc);
-                    Assert.True(compatProc.WaitForExit(15000), "Compatibility-shim rejection probe timed out.");
-                    Assert.NotEqual(0, compatProc.ExitCode);
+                    Assert.NotNull(probe);
+                    Assert.True(probe.WaitForExit(15000), "Minimum-version probe timed out.");
+                    Assert.NotEqual(0, probe.ExitCode);
                 }
 
                 string compatRejectLogText = File.ReadAllText(compatRejectLog);
@@ -736,6 +908,13 @@ public sealed class InstallerUninstallContractTests
                 MultipleInstallationsFooter=Footer
                 UpgradeDirectoryMismatch=%1 vs %2
                 PerUserUpgradeScopeMismatch=%1
+                PerUserMigrateTitle=Migrate
+                PerUserMigratePrompt=%1
+                PerUserMigrateToAllUsersButton=Yes
+                PerUserKeepInPlaceButton=No
+                PerUserMigrateConfirmBody=%1
+                PerUserMigrateElevationCancelled=Cancelled
+                PerUserMigrateCleanupFailed=%1
                 ArchitectureMismatchBody=%1
                 StoreEditionDataPreserved=Preserved
                 StoreEditionStateUnknown=Unknown
@@ -815,6 +994,17 @@ public sealed class InstallerUninstallContractTests
                   SaveStringToFile('{{tempRoot}}\RegisteredWithUninstaller\unins000.dat', 'stub', False);
                   LogBool('FOOTPRINT_PORTABLE', HasAnyInstallFootprintForPath('{{tempRoot}}\PortableUnregistered'));
                   LogBool('FOOTPRINT_UNINS', HasAnyInstallFootprintForPath('{{tempRoot}}\RegisteredWithUninstaller'));
+                  LogBool('MIGRATE_SELF_PERUSER', CanMigrateCurrentUserInstallPath('{{currentUserProfile}}\AppData\Local\Programs\DeskBox'));
+                  LogBool('MIGRATE_OTHER_USER', CanMigrateCurrentUserInstallPath('{{usersRoot}}\AnotherDeskBoxUser\AppData\Local\Programs\DeskBox'));
+                  LogBool('MIGRATE_TARGET_PF', IsPerUserMigrationTargetCompatible('C:\Program Files\DeskBox', '{{currentUserProfile}}\AppData\Local\Programs\DeskBox'));
+                  LogBool('MIGRATE_TARGET_PROFILE', IsPerUserMigrationTargetCompatible('{{currentUserProfile}}\AppData\Local\Programs\DeskBox', '{{currentUserProfile}}\AppData\Local\Programs\DeskBox'));
+                  ForceDirectories('{{tempRoot}}\PerUserMig');
+                  SaveStringToFile('{{tempRoot}}\PerUserMig\DeskBox.exe', 'stub', False);
+                  SaveStringToFile('{{tempRoot}}\PerUserMig\unrelated-user-note.txt', 'keep', False);
+                  SelfExePath := '';
+                  LogBool('MIGRATE_EXEC_CLEANUP', MigrateOutOldPerUserInstallation('{{tempRoot}}\PerUserMig', SelfExePath));
+                  LogBool('MIGRATE_EXE_GONE', not FileExists('{{tempRoot}}\PerUserMig\DeskBox.exe'));
+                  LogBool('MIGRATE_NOTE_KEPT', FileExists('{{tempRoot}}\PerUserMig\unrelated-user-note.txt'));
                   // Excluded temp root is bypassed only when probing outside %TEMP%; testHasAnyInstallFootprint directly above,
                   // and test AddRunningUnregisteredProcessPath + AddHeuristicInstallCandidate separation:
                   AddRunningUnregisteredProcessPath('D:\PortableApps\DeskBox', 'probe');
@@ -871,6 +1061,13 @@ public sealed class InstallerUninstallContractTests
             Assert.Contains("PROBE:STORE_UNKNOWN=2", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:FOOTPRINT_PORTABLE=0", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:FOOTPRINT_UNINS=1", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_SELF_PERUSER=1", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_OTHER_USER=0", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_TARGET_PF=1", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_TARGET_PROFILE=0", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_EXEC_CLEANUP=1", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_EXE_GONE=1", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_NOTE_KEPT=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:UNREG_COUNT=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:INSTALL_COUNT_AFTER_UNREG=0", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:DONE", log, StringComparison.Ordinal);

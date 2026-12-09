@@ -468,7 +468,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             maxTextHeight: 210,
             compactToolbar: false,
             includeCodeToolInMore: true,
-            onTextEdited: text => _session.StartDraftIdea = text.Trim(),
+            onTextEdited: text => _session.StartDraftIdea = text,
             out TextBox ideaBox);
         _shell.ComposerBuilder.StartIdeaTextBox = ideaBox;
         composer.Margin = new Thickness(0, 18, 0, 0);
@@ -492,6 +492,8 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         (string Emoji, string LabelKey, string PromptKey)[] starterChips =
         [
+            ("📖", "CustomWidget.Workshop.Start.CompareLabel", "CustomWidget.Workshop.Start.ComparePrompt"),
+            ("💡", "CustomWidget.Workshop.Start.AskPrompt", "CustomWidget.Workshop.Start.AskPrompt"),
             ("📚", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Studio.Starter.Schedule.Prompt"),
             ("💰", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Studio.Starter.Expense.Prompt"),
             ("🎛️", "CustomWidget.Studio.Starter.ControlHub.Label", "CustomWidget.Studio.Starter.ControlHub.Prompt"),
@@ -511,6 +513,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             chip.Click += (_, _) =>
             {
                 _session.SelectedEmoji = capturedEmoji;
+                _session.SelectedStarterPromptText = prompt.Trim();
                 _shell.ComposerBuilder.RefreshStartEmojiBadge();
                 string existing = (ideaBox.Text ?? string.Empty).Trim();
                 if (string.IsNullOrEmpty(existing) || starterChips.Any(sc => string.Equals(existing, _loc.T(sc.PromptKey).Trim(), StringComparison.Ordinal)))

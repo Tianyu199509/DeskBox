@@ -1,16 +1,21 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using DeskBox.Contracts;
 
 namespace DeskBox.Services.Lyrics;
 
 /// <summary>
 /// Resolves user-supplied local lyric files (<c>.qrc</c>, <c>.yrc</c>, <c>.krc</c>, <c>.lrcx</c>, <c>.lrc</c>,
-/// <c>.ttml</c>, <c>.srt</c>, <c>.vtt</c>, NetEase <c>.json</c>, <c>.txt</c>) with UTF-8/GB18030 detection,
-/// player cache filename matching, and automatic companion translation merging.
+/// <c>.ttml</c>, <c>.srt</c>, <c>.vtt</c>, NetEase <c>.json</c> / <c>Temp</c> / <c>webdata</c>, <c>.txt</c>)
+/// across one or more semicolon-separated folders with UTF-8/GB18030 detection, player cache matching,
+/// and automatic companion translation merging.
 /// </summary>
 public static class LocalFileLyricsProvider
 {
     private const long MaxLyricFileBytes = 2 * 1024 * 1024;
+    private const long MaxNetEaseQueueFileBytes = 16 * 1024 * 1024;
     private const int MaxScannedFilesPerSearch = 10_000;
     private const double MinimumLocalAcceptScore = 0.74;
 
@@ -36,7 +41,9 @@ public static class LocalFileLyricsProvider
         "QQMusicLyricNew",
         "QQMusicLyric",
         "Lyric",
-        "Lyrics"
+        "Lyrics",
+        @"Cache\Lyric",
+        @"Download\Lyric"
     ];
 
     private static readonly string[] AudioDoubleExtensions =
@@ -87,6 +94,15 @@ public static class LocalFileLyricsProvider
         string FilePath,
         double Score,
         int ExtensionPriority,
+        int? DurationSeconds,
+        int FolderOrder = 0);
+
+    private readonly record struct IndexedNetEaseTrack(
+        string SongId,
+        string SongIdMd5Hex,
+        string Title,
+        string? AliasOrTransTitle,
+        string Artist,
         int? DurationSeconds);
 
     private readonly record struct IndexedLocalLyricFile(
@@ -135,10 +151,24 @@ public static class LocalFileLyricsProvider
         public DateTimeOffset LastAccessedUtc { get; set; }
     }
 
-    private const int MaxCachedDirectories = 4;
+    private sealed class CachedNetEaseQueueIndex
+    {
+        public required string NetEaseRoot { get; init; }
+        public required DateTime PlayingListLastWriteUtc { get; init; }
+        public required long PlayingListLength { get; init; }
+        public required DateTime FmPlayLastWriteUtc { get; init; }
+        public required long FmPlayLength { get; init; }
+        public required IndexedNetEaseTrack[] Tracks { get; init; }
+        public DateTimeOffset LastAccessedUtc { get; set; }
+    }
+
+    private const int MaxCachedDirectories = 6;
+    private const int MaxCachedNetEaseRoots = 2;
     private static readonly TimeSpan DefaultDirectoryIndexIdleTtl = TimeSpan.FromMinutes(10);
     private static readonly object s_directoryIndexGate = new();
     private static readonly Dictionary<string, CachedDirectoryIndex> s_directoryIndexCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, CachedNetEaseQueueIndex> s_netEaseQueueCache =
         new(StringComparer.OrdinalIgnoreCase);
 
     internal static int CachedDirectoryIndexCount
@@ -157,39 +187,93 @@ public static class LocalFileLyricsProvider
         lock (s_directoryIndexGate)
         {
             s_directoryIndexCache.Clear();
+            s_netEaseQueueCache.Clear();
         }
     }
 
-    internal static void TrimIdleDirectoryIndex(TimeSpan? maxIdle = null)
+    internal static TimeSpan? TrimIdleDirectoryIndex(TimeSpan? maxIdle = null)
     {
         TimeSpan ttl = maxIdle ?? DefaultDirectoryIndexIdleTtl;
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        TimeSpan? earliestRemaining = null;
         lock (s_directoryIndexGate)
         {
-            if (s_directoryIndexCache.Count == 0)
+            if (s_directoryIndexCache.Count > 0)
             {
-                return;
-            }
-
-            List<string>? expiredKeys = null;
-            foreach (KeyValuePair<string, CachedDirectoryIndex> pair in s_directoryIndexCache)
-            {
-                if (now - pair.Value.LastAccessedUtc >= ttl)
+                List<string>? expiredKeys = null;
+                foreach (KeyValuePair<string, CachedDirectoryIndex> pair in s_directoryIndexCache)
                 {
-                    expiredKeys ??= new List<string>(s_directoryIndexCache.Count);
-                    expiredKeys.Add(pair.Key);
+                    TimeSpan elapsed = now - pair.Value.LastAccessedUtc;
+                    if (elapsed >= ttl)
+                    {
+                        expiredKeys ??= new List<string>(s_directoryIndexCache.Count);
+                        expiredKeys.Add(pair.Key);
+                    }
+                    else
+                    {
+                        TimeSpan remaining = ttl - elapsed;
+                        if (earliestRemaining is null || remaining < earliestRemaining.Value)
+                        {
+                            earliestRemaining = remaining;
+                        }
+                    }
+                }
+
+                if (expiredKeys is not null)
+                {
+                    for (int i = 0; i < expiredKeys.Count; i++)
+                    {
+                        s_directoryIndexCache.Remove(expiredKeys[i]);
+                    }
                 }
             }
 
-            if (expiredKeys is not null)
+            if (s_netEaseQueueCache.Count > 0)
             {
-                for (int i = 0; i < expiredKeys.Count; i++)
+                List<string>? expiredNeKeys = null;
+                foreach (KeyValuePair<string, CachedNetEaseQueueIndex> pair in s_netEaseQueueCache)
                 {
-                    s_directoryIndexCache.Remove(expiredKeys[i]);
+                    TimeSpan elapsed = now - pair.Value.LastAccessedUtc;
+                    if (elapsed >= ttl)
+                    {
+                        expiredNeKeys ??= new List<string>(s_netEaseQueueCache.Count);
+                        expiredNeKeys.Add(pair.Key);
+                    }
+                    else
+                    {
+                        TimeSpan remaining = ttl - elapsed;
+                        if (earliestRemaining is null || remaining < earliestRemaining.Value)
+                        {
+                            earliestRemaining = remaining;
+                        }
+                    }
+                }
+
+                if (expiredNeKeys is not null)
+                {
+                    for (int i = 0; i < expiredNeKeys.Count; i++)
+                    {
+                        s_netEaseQueueCache.Remove(expiredNeKeys[i]);
+                    }
                 }
             }
         }
+
+        return earliestRemaining;
     }
+
+    /// <summary>
+    /// Splits a single or semicolon-delimited (<c>;</c> or <c>；</c>) local lyrics folder setting into
+    /// trimmed, deduplicated directory paths in user-configured priority order.
+    /// </summary>
+    public static IReadOnlyList<string> SplitConfiguredFolders(string? configuredFolders) =>
+        LocalLyricsFolderList.Split(configuredFolders);
+
+    /// <summary>
+    /// Appends <paramref name="newFolder"/> to an existing semicolon-delimited folder string without duplicating entries.
+    /// </summary>
+    public static string AppendConfiguredFolder(string? existingFolders, string? newFolder) =>
+        LocalLyricsFolderList.Append(existingFolders, newFolder);
 
     private static IndexedLocalLyricFile[] GetOrBuildDirectoryIndex(
         string dir,
@@ -299,15 +383,48 @@ public static class LocalFileLyricsProvider
             return null;
         }
 
-        List<string>? searchDirs = ResolveCandidateDirectories(localFolder, query);
-        if (searchDirs is null || searchDirs.Count == 0)
+        IReadOnlyList<string> configuredFolders = SplitConfiguredFolders(localFolder);
+        if (configuredFolders.Count == 0)
+        {
+            return null;
+        }
+
+        var searchDirs = new List<(string Dir, int FolderOrder)>(configuredFolders.Count * 3);
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var netEaseRoots = new List<(string NetEaseRoot, int FolderOrder)>(2);
+        var seenNetEaseRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int folderIdx = 0; folderIdx < configuredFolders.Count; folderIdx++)
+        {
+            string rawFolder = configuredFolders[folderIdx];
+            List<string>? dirsForRoot = ResolveCandidateDirectories(rawFolder, query, out string? fullRoot);
+            if (dirsForRoot is not null)
+            {
+                for (int d = 0; d < dirsForRoot.Count; d++)
+                {
+                    if (seenDirs.Add(dirsForRoot[d]))
+                    {
+                        searchDirs.Add((dirsForRoot[d], folderIdx));
+                    }
+                }
+            }
+
+            if (fullRoot is not null &&
+                TryResolveNetEaseDataRoot(fullRoot) is { } neRoot &&
+                seenNetEaseRoots.Add(neRoot))
+            {
+                netEaseRoots.Add((neRoot, folderIdx));
+            }
+        }
+
+        if (searchDirs.Count == 0 && netEaseRoots.Count == 0)
         {
             return null;
         }
 
         // 1. Fast O(1) exact path probes before enumerating any directory entries.
         List<string> exactBaseNames = BuildExactCandidateBaseNames(query);
-        foreach (string dir in searchDirs)
+        foreach ((string dir, _) in searchDirs)
         {
             foreach (string baseName in exactBaseNames)
             {
@@ -335,12 +452,18 @@ public static class LocalFileLyricsProvider
             }
         }
 
-        // 2. Bounded smart filename scan (handles QQMusic *_qm.qrc, Kugou -{md5}.krc, 01 - Artist - Title.flac.lrc, etc.).
+        // 2. Bounded smart filename scan (QQMusic *_qm.qrc, Kugou -{md5}.krc, etc.) + NetEase CloudMusic Temp/webdata lookup.
         var matches = new List<ScoredLocalFile>(8);
         int scannedFiles = 0;
         PreparedLyricsQuery preparedQuery = PreparedLyricsQuery.Create(query);
 
-        foreach (string dir in searchDirs)
+        foreach ((string neRoot, int folderOrder) in netEaseRoots)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CollectNetEaseMatches(neRoot, folderOrder, in preparedQuery, matches, cancellationToken);
+        }
+
+        foreach ((string dir, int folderOrder) in searchDirs)
         {
             if (scannedFiles >= MaxScannedFilesPerSearch)
             {
@@ -362,7 +485,8 @@ public static class LocalFileLyricsProvider
                         entry.FilePath,
                         score,
                         entry.ExtensionPriority,
-                        entry.ParsedStem.DurationSeconds));
+                        entry.ParsedStem.DurationSeconds,
+                        folderOrder));
                 }
             }
         }
@@ -378,6 +502,12 @@ public static class LocalFileLyricsProvider
             if (Math.Abs(a.Score - b.Score) > 0.005 && scoreCmp != 0)
             {
                 return scoreCmp;
+            }
+
+            int folderCmp = a.FolderOrder.CompareTo(b.FolderOrder);
+            if (folderCmp != 0)
+            {
+                return folderCmp;
             }
 
             int prioCmp = b.ExtensionPriority.CompareTo(a.ExtensionPriority);
@@ -561,12 +691,17 @@ public static class LocalFileLyricsProvider
         return null;
     }
 
-    private static List<string>? ResolveCandidateDirectories(string localFolder, LyricsQuery query)
+    private static List<string>? ResolveCandidateDirectories(
+        string localFolder,
+        LyricsQuery query,
+        out string? resolvedFullRoot)
     {
+        resolvedFullRoot = null;
         string root;
         try
         {
-            root = Path.GetFullPath(localFolder.Trim());
+            root = Path.GetFullPath(localFolder.Trim())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (!Directory.Exists(root))
             {
                 return null;
@@ -577,7 +712,8 @@ public static class LocalFileLyricsProvider
             return null;
         }
 
-        var dirs = new List<string>(6) { root };
+        resolvedFullRoot = root;
+        var dirs = new List<string>(8) { root };
 
         foreach (string sub in KnownCacheSubfolders)
         {
@@ -598,6 +734,452 @@ public static class LocalFileLyricsProvider
         }
 
         return dirs;
+    }
+
+    private static string? TryResolveNetEaseDataRoot(string configuredFullRoot)
+    {
+        if (HasNetEaseLayout(configuredFullRoot))
+        {
+            return configuredFullRoot;
+        }
+
+        string leaf = Path.GetFileName(configuredFullRoot);
+        if (!IsNetEaseInternalSubfolderName(leaf))
+        {
+            return null;
+        }
+
+        string? parent = Path.GetDirectoryName(configuredFullRoot);
+        if (string.IsNullOrWhiteSpace(parent))
+        {
+            return null;
+        }
+
+        if (HasNetEaseLayout(parent))
+        {
+            return parent;
+        }
+
+        string parentLeaf = Path.GetFileName(parent);
+        if (IsNetEaseInternalSubfolderName(parentLeaf))
+        {
+            string? grandParent = Path.GetDirectoryName(parent);
+            if (!string.IsNullOrWhiteSpace(grandParent) && HasNetEaseLayout(grandParent))
+            {
+                return grandParent;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsNetEaseInternalSubfolderName(string folderName) =>
+        folderName.Equals("Cache", StringComparison.OrdinalIgnoreCase) ||
+        folderName.Equals("Temp", StringComparison.OrdinalIgnoreCase) ||
+        folderName.Equals("webdata", StringComparison.OrdinalIgnoreCase) ||
+        folderName.Equals("lyric", StringComparison.OrdinalIgnoreCase) ||
+        folderName.Equals("file", StringComparison.OrdinalIgnoreCase) ||
+        folderName.Equals("Library", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool HasNetEaseLayout(string candidateRoot)
+    {
+        try
+        {
+            string webdataDir = Path.Combine(candidateRoot, "webdata");
+            if (!Directory.Exists(webdataDir))
+            {
+                return false;
+            }
+
+            return File.Exists(Path.Combine(webdataDir, "file", "playingList")) ||
+                   File.Exists(Path.Combine(webdataDir, "file", "fmPlay")) ||
+                   Directory.Exists(Path.Combine(webdataDir, "lyric"));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CollectNetEaseMatches(
+        string neRoot,
+        int folderOrder,
+        in PreparedLyricsQuery prepared,
+        List<ScoredLocalFile> matches,
+        CancellationToken cancellationToken)
+    {
+        string tempDir = Path.Combine(neRoot, "Temp");
+        string legacyLyricDir = Path.Combine(neRoot, "webdata", "lyric");
+        string cacheLyricDir = Path.Combine(neRoot, "Cache", "Lyric");
+
+        bool hasTemp = Directory.Exists(tempDir);
+        bool hasLegacy = Directory.Exists(legacyLyricDir);
+        bool hasCacheLyric = Directory.Exists(cacheLyricDir);
+        if (!hasTemp && !hasLegacy && !hasCacheLyric)
+        {
+            return;
+        }
+
+        IndexedNetEaseTrack[] tracks = GetOrBuildNetEaseQueueIndex(neRoot, cancellationToken);
+        if (tracks.Length == 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < tracks.Length; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            IndexedNetEaseTrack track = tracks[i];
+            double score = ScoreArtistTitlePair(track.Artist, track.Title, track.DurationSeconds, in prepared);
+            if (!string.IsNullOrWhiteSpace(track.AliasOrTransTitle))
+            {
+                string combinedTitle = $"{track.Title} ({track.AliasOrTransTitle})";
+                score = Math.Max(score, ScoreArtistTitlePair(track.Artist, combinedTitle, track.DurationSeconds, in prepared));
+            }
+
+            if (score < MinimumLocalAcceptScore)
+            {
+                continue;
+            }
+
+            string? existingLyricPath = null;
+            if (hasTemp)
+            {
+                string tempCandidate = Path.Combine(tempDir, track.SongIdMd5Hex);
+                if (File.Exists(tempCandidate))
+                {
+                    existingLyricPath = tempCandidate;
+                }
+            }
+
+            if (existingLyricPath is null && hasLegacy)
+            {
+                string legacyCandidate = Path.Combine(legacyLyricDir, track.SongId);
+                if (File.Exists(legacyCandidate))
+                {
+                    existingLyricPath = legacyCandidate;
+                }
+            }
+
+            if (existingLyricPath is null && hasCacheLyric)
+            {
+                string cacheCandidate = Path.Combine(cacheLyricDir, track.SongId);
+                if (File.Exists(cacheCandidate))
+                {
+                    existingLyricPath = cacheCandidate;
+                }
+            }
+
+            if (existingLyricPath is not null)
+            {
+                matches.Add(new ScoredLocalFile(
+                    existingLyricPath,
+                    score,
+                    ExtensionPriority: 3,
+                    track.DurationSeconds,
+                    folderOrder));
+            }
+        }
+    }
+
+    private static IndexedNetEaseTrack[] GetOrBuildNetEaseQueueIndex(
+        string neRoot,
+        CancellationToken cancellationToken)
+    {
+        string playingListPath = Path.Combine(neRoot, "webdata", "file", "playingList");
+        string fmPlayPath = Path.Combine(neRoot, "webdata", "file", "fmPlay");
+
+        GetFileStamp(playingListPath, out DateTime plWriteUtc, out long plLength);
+        GetFileStamp(fmPlayPath, out DateTime fmWriteUtc, out long fmLength);
+
+        if (plLength <= 0 && fmLength <= 0)
+        {
+            return [];
+        }
+
+        lock (s_directoryIndexGate)
+        {
+            if (s_netEaseQueueCache.TryGetValue(neRoot, out CachedNetEaseQueueIndex? cached) &&
+                cached.PlayingListLastWriteUtc == plWriteUtc &&
+                cached.PlayingListLength == plLength &&
+                cached.FmPlayLastWriteUtc == fmWriteUtc &&
+                cached.FmPlayLength == fmLength)
+            {
+                cached.LastAccessedUtc = DateTimeOffset.UtcNow;
+                return cached.Tracks;
+            }
+        }
+
+        var list = new List<IndexedNetEaseTrack>(128);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+
+        if (plLength > 0 && plLength <= MaxNetEaseQueueFileBytes)
+        {
+            ParseNetEaseQueueFile(playingListPath, "list", list, seenIds, cancellationToken);
+        }
+
+        if (fmLength > 0 && fmLength <= MaxNetEaseQueueFileBytes)
+        {
+            ParseNetEaseQueueFile(fmPlayPath, "queue", list, seenIds, cancellationToken);
+        }
+
+        IndexedNetEaseTrack[] tracks = list.ToArray();
+        lock (s_directoryIndexGate)
+        {
+            if (!s_netEaseQueueCache.ContainsKey(neRoot) &&
+                s_netEaseQueueCache.Count >= MaxCachedNetEaseRoots)
+            {
+                string? oldestKey = null;
+                DateTimeOffset oldestAccess = DateTimeOffset.MaxValue;
+                foreach (KeyValuePair<string, CachedNetEaseQueueIndex> pair in s_netEaseQueueCache)
+                {
+                    if (pair.Value.LastAccessedUtc < oldestAccess)
+                    {
+                        oldestAccess = pair.Value.LastAccessedUtc;
+                        oldestKey = pair.Key;
+                    }
+                }
+
+                if (oldestKey is not null)
+                {
+                    s_netEaseQueueCache.Remove(oldestKey);
+                }
+            }
+
+            s_netEaseQueueCache[neRoot] = new CachedNetEaseQueueIndex
+            {
+                NetEaseRoot = neRoot,
+                PlayingListLastWriteUtc = plWriteUtc,
+                PlayingListLength = plLength,
+                FmPlayLastWriteUtc = fmWriteUtc,
+                FmPlayLength = fmLength,
+                Tracks = tracks,
+                LastAccessedUtc = DateTimeOffset.UtcNow
+            };
+        }
+
+        return tracks;
+    }
+
+    private static void GetFileStamp(string path, out DateTime lastWriteUtc, out long length)
+    {
+        lastWriteUtc = default;
+        length = 0;
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length > 0)
+            {
+                lastWriteUtc = info.LastWriteTimeUtc;
+                length = info.Length;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void ParseNetEaseQueueFile(
+        string jsonPath,
+        string arrayPropertyName,
+        List<IndexedNetEaseTrack> output,
+        HashSet<string> seenIds,
+        CancellationToken cancellationToken)
+    {
+        byte[]? bytes = ReadBoundedBytesSyncShared(jsonPath, MaxNetEaseQueueFileBytes);
+        if (bytes is null || bytes.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            ReadOnlyMemory<byte> jsonBytes =
+                bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
+                    ? bytes.AsMemory(3)
+                    : bytes;
+            using JsonDocument doc = JsonDocument.Parse(jsonBytes);
+            JsonElement root = doc.RootElement;
+            JsonElement arrayEl;
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                arrayEl = root;
+            }
+            else if (root.ValueKind == JsonValueKind.Object &&
+                     root.TryGetProperty(arrayPropertyName, out JsonElement propEl) &&
+                     propEl.ValueKind == JsonValueKind.Array)
+            {
+                arrayEl = propEl;
+            }
+            else
+            {
+                return;
+            }
+
+            foreach (JsonElement item in arrayEl.EnumerateArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                JsonElement trackEl = item.TryGetProperty("track", out JsonElement nested) &&
+                                      nested.ValueKind == JsonValueKind.Object
+                    ? nested
+                    : item;
+
+                string? songId = TryReadJsonId(trackEl, "id") ?? TryReadJsonId(item, "id");
+                if (string.IsNullOrWhiteSpace(songId) || !seenIds.Add(songId))
+                {
+                    continue;
+                }
+
+                string? title = TryReadJsonString(trackEl, "name");
+                if (string.IsNullOrWhiteSpace(title))
+                {
+                    continue;
+                }
+
+                string? aliasOrTrans =
+                    TryReadFirstArrayString(trackEl, "transNames") ??
+                    TryReadFirstArrayString(trackEl, "tns") ??
+                    TryReadFirstArrayString(trackEl, "alias") ??
+                    TryReadFirstArrayString(trackEl, "alia");
+
+                string artist = ReadNetEaseArtists(trackEl);
+                int? durationSeconds = ReadNetEaseDurationSeconds(trackEl);
+                string md5Hex = ComputeAsciiMd5HexLower(songId);
+
+                output.Add(new IndexedNetEaseTrack(
+                    songId,
+                    md5Hex,
+                    title,
+                    aliasOrTrans,
+                    artist,
+                    durationSeconds));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+        }
+    }
+
+    internal static string ComputeAsciiMd5HexLower(string value)
+    {
+        int byteCount = Encoding.UTF8.GetByteCount(value);
+        Span<byte> utf8 = byteCount <= 128 ? stackalloc byte[byteCount] : new byte[byteCount];
+        Encoding.UTF8.GetBytes(value, utf8);
+        Span<byte> hash = stackalloc byte[16];
+        MD5.HashData(utf8, hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    private static string? TryReadJsonId(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out JsonElement prop))
+        {
+            return null;
+        }
+
+        return prop.ValueKind switch
+        {
+            JsonValueKind.String => prop.GetString()?.Trim(),
+            JsonValueKind.Number when prop.TryGetInt64(out long num) => num.ToString(CultureInfo.InvariantCulture),
+            _ => null
+        };
+    }
+
+    private static string? TryReadJsonString(JsonElement obj, string propertyName)
+    {
+        return obj.TryGetProperty(propertyName, out JsonElement prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()?.Trim()
+            : null;
+    }
+
+    private static string? TryReadFirstArrayString(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out JsonElement arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (JsonElement item in arr.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                string? s = item.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(s))
+                {
+                    return s;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string ReadNetEaseArtists(JsonElement trackEl)
+    {
+        JsonElement arr;
+        if (!(trackEl.TryGetProperty("artists", out arr) && arr.ValueKind == JsonValueKind.Array) &&
+            !(trackEl.TryGetProperty("ar", out arr) && arr.ValueKind == JsonValueKind.Array))
+        {
+            return string.Empty;
+        }
+
+        StringBuilder? sb = null;
+        string? firstArtist = null;
+
+        foreach (JsonElement artistEl in arr.EnumerateArray())
+        {
+            if (artistEl.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            string? name = TryReadJsonString(artistEl, "name");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            if (firstArtist is null)
+            {
+                firstArtist = name;
+            }
+            else
+            {
+                sb ??= new StringBuilder(firstArtist.Length + name.Length + 8).Append(firstArtist);
+                sb.Append(" / ").Append(name);
+            }
+        }
+
+        return sb?.ToString() ?? firstArtist ?? string.Empty;
+    }
+
+    private static int? ReadNetEaseDurationSeconds(JsonElement trackEl)
+    {
+        long ms = 0;
+        if (trackEl.TryGetProperty("duration", out JsonElement durEl) && durEl.ValueKind == JsonValueKind.Number)
+        {
+            _ = durEl.TryGetInt64(out ms);
+        }
+        else if (trackEl.TryGetProperty("dt", out JsonElement dtEl) && dtEl.ValueKind == JsonValueKind.Number)
+        {
+            _ = dtEl.TryGetInt64(out ms);
+        }
+
+        if (ms < 5_000 || ms > 36_000_000)
+        {
+            return null;
+        }
+
+        return (int)Math.Round(ms / 1000.0);
     }
 
     private static void TryAddExistingDirectory(List<string> dirs, string candidate)
@@ -1008,11 +1590,77 @@ public static class LocalFileLyricsProvider
                 return null;
             }
 
-            return await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
+            await using var stream = new FileStream(
+                filePath,
+                new FileStreamOptions
+                {
+                    Mode = FileMode.Open,
+                    Access = FileAccess.Read,
+                    Share = FileShare.ReadWrite | FileShare.Delete,
+                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+                });
+
+            long len = stream.Length;
+            if (len <= 0 || len > MaxLyricFileBytes)
+            {
+                return null;
+            }
+
+            byte[] buffer = new byte[(int)len];
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                offset += read;
+            }
+
+            return offset == buffer.Length ? buffer : buffer[..offset];
         }
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? ReadBoundedBytesSyncShared(string filePath, long maxBytes)
+    {
+        try
+        {
+            using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+
+            long len = stream.Length;
+            if (len <= 0 || len > maxBytes)
+            {
+                return null;
+            }
+
+            byte[] buffer = new byte[(int)len];
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int read = stream.Read(buffer, offset, buffer.Length - offset);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                offset += read;
+            }
+
+            return offset == buffer.Length ? buffer : buffer[..offset];
         }
         catch
         {

@@ -771,6 +771,12 @@ public partial class App
                 "NativeAotRuntime",
                 "The managed UI matrix did not run inside a Native AOT process.");
 
+            if (scenario is AotManagedUiBasicReadOnlyScenario)
+            {
+                await CheckTextShadowTransitionAsync(result);
+                await CheckFrameFaultIsolationAsync(result);
+            }
+
             await CaptureAotManagedUiTrayAndWidgetsAsync(result);
             CaptureAotManagedUiLocales(result);
             if (scenario is AotManagedUiBasicReadOnlyScenario)
@@ -1063,9 +1069,9 @@ public partial class App
             .ToList();
         RequireAotManagedUi(
             result,
-            localeDiagnostics.Count == 13 &&
+            localeDiagnostics.Count == 14 &&
             localeDiagnostics.Select(locale => locale.Locale).Distinct(
-                StringComparer.Ordinal).Count() == 13 &&
+                StringComparer.Ordinal).Count() == 14 &&
             localeDiagnostics.All(locale =>
                 locale.ResourceCount > 0 &&
                 locale.HasSettingsTitle &&

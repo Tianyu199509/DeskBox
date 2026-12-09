@@ -56,7 +56,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private bool _isClosed;
     private CustomWidgetApiDocsDialogHelper.ApiReferenceViewHandle? _apiDocsDrawerHandle;
     private bool _isApiDocsDrawerOpen;
-    private double _preferredApiDrawerWidth = 488;
+    private double _preferredApiDrawerWidth = 620;
     private StudioPage? _lastRenderedPage;
     private bool _isDialogOpen;
     private readonly bool _usesSolidWindowBackdrop;
@@ -73,6 +73,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private readonly StudioCoCreationChatPanel _chatPanel;
     private readonly StudioGenerationCoordinator _generation;
     private readonly StudioCommitAndWorkspaceCoordinator _commitAndWorkspace;
+    private StudioPreviewGeometryProbe? _previewGeometryProbe;
 
     public bool HasUnsavedWork => _session.HasUnsavedWork;
     private bool IsEditMode => _session.IsEditMode;
@@ -106,6 +107,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         _windowSubclassProc = CallbackDepth.WrapSubclassProc(WindowSubclassProc);
         _hWnd = WindowNative.GetWindowHandle(this);
+        _ = WindowWheelAndFocusGuard.Attach(this, _hWnd, () => RootGrid);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
         AppBranding.ApplyWindowIcon(_appWindow);
@@ -160,6 +162,8 @@ public sealed partial class CustomWidgetStudioWindow : Window
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         RootGrid.AllowDrop = true;
+        RootGrid.DragEnter += _commitAndWorkspace.OnStudioRootDragEnter;
+        RootGrid.DragLeave += _commitAndWorkspace.OnStudioRootDragLeave;
         RootGrid.DragOver += _commitAndWorkspace.OnStudioRootDragOver;
         RootGrid.Drop += _commitAndWorkspace.OnStudioRootDrop;
         ResizeAndCenter(windowId);
@@ -395,6 +399,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     private void TryAutoLoadLatestAgentStageIntoPreview()
     {
+        if ((_session.IsInPlaceGenerating && _session.WaitingKind != WaitingKind.AgentMcp) || _session.IsI18nQueueRunning)
+        {
+            return;
+        }
+
         IReadOnlyList<AgentStageSummary> pending = _hostBridge.GetPendingAgentStages();
         if (pending.Count == 0)
         {
@@ -422,6 +431,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
     internal void LoadAgentStageIntoPreview(AgentStageSummary stage, bool forceLoadOverUnsaved = false)
     {
         if (string.IsNullOrWhiteSpace(stage.StageId))
+        {
+            return;
+        }
+
+        if ((_session.IsInPlaceGenerating && _session.WaitingKind != WaitingKind.AgentMcp) || _session.IsI18nQueueRunning)
         {
             return;
         }
@@ -505,6 +519,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
         _session.PendingAgentStageManifest = _session.CurrentManifestJson;
+        _session.PendingStageRevision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256;
         UpdateWindowTitle();
         ShowPageMessage(
             InfoBarSeverity.Informational,
@@ -605,7 +620,8 @@ public sealed partial class CustomWidgetStudioWindow : Window
         CustomWidgetLocaleCatalog? locales = bundle.HasLocales
             ? CustomWidgetLocaleCatalog.ParseCatalogJson(bundle.LocalesJson)
             : (_session.IsEditMode ? _session.CurrentLocales : null);
-        _session.AddRevision(
+        var previous = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex);
+        var staged = _session.AddRevision(
             bundle.ManifestJson,
             _loc.T("CustomWidget.Workshop.AgentStage.HistoryLabel"),
             isAiChange: false,
@@ -620,8 +636,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
         // ResetSession 会清空暂存态，必须在 AddRevision 后绑定当前预览对应的暂存快照。
         _session.PendingAgentStageId = bundle.StageId;
         _session.PendingAgentStageManifest = _session.CurrentManifestJson;
+        _session.PendingStageRevision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256;
 
         _stageViewport.ShowPreviewPage(justLoaded: true);
+        if (previous?.RevisionId != staged.RevisionId)
+            _chatPanel.HealthRepair.ReviewImport(staged, parsed.Diagnostics, previous);
         ShowPageMessage(
             InfoBarSeverity.Informational,
             string.Empty,
@@ -712,7 +731,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         string label = !string.IsNullOrWhiteSpace(sourceLabel)
             ? sourceLabel!
             : effectiveManifest?.ResolveLocalizedName(_loc.CurrentCultureName) ?? _loc.T("CustomWidget.Title");
-        _session.AddRevision(
+        var imported = _session.AddRevision(
             manifestJson,
             _loc.Format("CustomWidget.Workshop.History.FromTemplate", label),
             isAiChange: false,
@@ -725,6 +744,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             hasExplicitLocales: true);
         _session.IsExternalImportSession = true;
         _stageViewport.ShowPreviewPage(justLoaded: true);
+        _chatPanel.HealthRepair.ReviewImport(imported, parsed.Diagnostics);
         RefreshExternalImportSetupBanner(effectiveManifest);
     }
 
@@ -1076,7 +1096,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         bool hasRevisions = _session.RestoreDraftState(draft);
         _apiDocsDrawerHandle?.RefreshPinnedState();
         _composerBuilder.RefreshActiveComposerCapabilityChrome();
-        if (hasRevisions)
+        if (hasRevisions || _session.ChatMessages.Count > 0)
         {
             _stageViewport.ShowPreviewPage(justLoaded: true);
         }
@@ -1092,7 +1112,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         CustomWidgetSizeSpec? newSize = null)
     {
         string? current = _session.CurrentManifestJson;
-        if (string.IsNullOrWhiteSpace(current))
+        if (_session.IsAnyStudioJobRunning || string.IsNullOrWhiteSpace(current))
         {
             return;
         }
@@ -1170,7 +1190,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         string? changeSummary = null)
     {
         string? current = _session.CurrentManifestJson;
-        if (string.IsNullOrWhiteSpace(current) || string.IsNullOrWhiteSpace(nodePath))
+        if (_session.IsAnyStudioJobRunning || string.IsNullOrWhiteSpace(current) || string.IsNullOrWhiteSpace(nodePath))
         {
             return;
         }
@@ -1276,15 +1296,17 @@ public sealed partial class CustomWidgetStudioWindow : Window
         CustomWidgetStorePayload? storeSnapshot = BuildLiveOrPreviewStoreSnapshot();
         double measuredW = 0;
         double measuredH = 0;
-        if (_stageViewport.PreviewContent is not null)
+        if (_stageViewport.PreviewContent is { HasCurrentPreviewLayout: true } currentPreview &&
+            _session.Page == StudioPage.Preview && !_session.IsCapsulePreviewMode &&
+            string.Equals(manifestJson, _session.CurrentManifestJson, StringComparison.Ordinal))
         {
-            var natural = _stageViewport.PreviewContent.MeasureNaturalContentSize(
+            var natural = currentPreview.MeasureNaturalContentSize(
                 Math.Max(220, effectiveManifest.DefaultSize.Width));
             measuredW = natural.MeasuredWidth;
             measuredH = natural.MeasuredHeight;
         }
 
-        return CustomWidgetHealthAnalyzer.AnalyzeHealth(
+        CustomWidgetHealthReport report = CustomWidgetHealthAnalyzer.AnalyzeHealth(
             rawManifestJson: manifestJson,
             manifest: effectiveManifest,
             storePayload: storeSnapshot,
@@ -1292,6 +1314,45 @@ public sealed partial class CustomWidgetStudioWindow : Window
             measuredHeight: measuredH,
             cultureName: _session.EffectivePreviewCultureName,
             logicJs: _session.CurrentLogicJs);
+
+        // Studio-preview-only render-tree geometry verification (layout.render_overlap / layout.render_clipped).
+        if (_isClosed || !DispatcherQueue.HasThreadAccess)
+        {
+            return report;
+        }
+
+        CustomWidgetContent? livePreview =
+            _session.Page == StudioPage.Preview &&
+            !_session.IsCapsulePreviewMode &&
+            string.Equals(manifestJson, _session.CurrentManifestJson, StringComparison.Ordinal)
+                ? _stageViewport.PreviewContent
+                : null;
+
+        _previewGeometryProbe ??= new StudioPreviewGeometryProbe(
+            DispatcherQueue,
+            () => _session.EffectivePreviewCultureName,
+            OnPreviewGeometryFindingsChanged);
+        return _previewGeometryProbe.TrackAndMerge(livePreview, manifestJson, report);
+    }
+
+    internal bool MeasureCurrentPreviewGeometry() =>
+        _stageViewport.PreviewContent is { } preview && _previewGeometryProbe?.MeasureCurrent(preview) == true;
+
+    private void OnPreviewGeometryFindingsChanged()
+    {
+        if (_isClosed ||
+            _previewGeometryProbe is null ||
+            _session.Page != StudioPage.Preview ||
+            _session.IsCapsulePreviewMode ||
+            !_previewGeometryProbe.MatchesManifest(_session.CurrentManifestJson))
+        {
+            return;
+        }
+
+        _session.LatestHealthReport = StudioPreviewGeometryProbe.MergeIntoReport(
+            _session.LatestHealthReport,
+            _previewGeometryProbe.LatestIssues);
+        _chatPanel.RefreshSuggestionChips();
     }
 
     internal CustomWidgetStorePayload? BuildLiveOrPreviewStoreSnapshot()
@@ -1378,28 +1439,35 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     private async void CloseApiDocsDrawer()
     {
-        if (!_isApiDocsDrawerOpen)
+        try
         {
-            return;
+            if (!_isApiDocsDrawerOpen)
+            {
+                return;
+            }
+
+            if (ApiDrawerColumn.ActualWidth >= 420)
+            {
+                _preferredApiDrawerWidth = ApiDrawerColumn.ActualWidth;
+            }
+
+            _isApiDocsDrawerOpen = false;
+            ApiDrawerOverlayScrim.Visibility = Visibility.Collapsed;
+            _composerBuilder.RefreshApiDocsToggleButtons();
+
+            if (ApiDrawerBorder.Visibility == Visibility.Visible)
+            {
+                await FluentMotionHelper.PlayExitSlideAndFadeAsync(ApiDrawerBorder, offsetX: 14f, offsetY: 0f, durationMs: 130);
+            }
+
+            if (!_isApiDocsDrawerOpen && !_isClosed)
+            {
+                ApplyApiDrawerLayout(WorkspaceShellGrid.ActualWidth);
+            }
         }
-
-        if (ApiDrawerColumn.ActualWidth >= 360)
+        catch (Exception ex)
         {
-            _preferredApiDrawerWidth = ApiDrawerColumn.ActualWidth;
-        }
-
-        _isApiDocsDrawerOpen = false;
-        ApiDrawerOverlayScrim.Visibility = Visibility.Collapsed;
-        _composerBuilder.RefreshApiDocsToggleButtons();
-
-        if (ApiDrawerBorder.Visibility == Visibility.Visible)
-        {
-            await FluentMotionHelper.PlayExitSlideAndFadeAsync(ApiDrawerBorder, offsetX: 14f, offsetY: 0f, durationMs: 130);
-        }
-
-        if (!_isApiDocsDrawerOpen && !_isClosed)
-        {
-            ApplyApiDrawerLayout(WorkspaceShellGrid.ActualWidth);
+            App.Log($"[CustomWidgetStudio] CloseApiDocsDrawer failed: {ex.Message}");
         }
     }
 
@@ -1432,9 +1500,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         ApiDrawerBorder.Visibility = Visibility.Visible;
         double effectiveWidth = shellWidth > 0 ? shellWidth : DesiredWidth;
-        double dockThreshold = _session.Page == StudioPage.Preview ? 1140 : 980;
+        double dockThreshold = _session.Page == StudioPage.Preview ? 1120 : 960;
 
-        // Wide workspace: side-by-side resizable pane; Narrow workspace: right-aligned overlay drawer with scrim
+        // Wide workspace: side-by-side resizable master-detail pane; Narrow workspace: right-aligned master-detail overlay drawer with scrim
         if (effectiveWidth >= dockThreshold)
         {
             ApiDrawerOverlayScrim.Visibility = Visibility.Collapsed;
@@ -1443,11 +1511,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
             ApiDrawerBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
             ApiDrawerBorder.Width = double.NaN;
 
-            double maxAllowed = Math.Clamp(effectiveWidth - (_session.Page == StudioPage.Preview ? 680 : 500), 380, 640);
-            double targetWidth = Math.Clamp(_preferredApiDrawerWidth, 380, maxAllowed);
-            ApiDrawerColumn.MinWidth = 360;
+            double maxAllowed = Math.Clamp(effectiveWidth - (_session.Page == StudioPage.Preview ? 600 : 460), 460, 780);
+            double targetWidth = Math.Clamp(_preferredApiDrawerWidth, 460, maxAllowed);
+            ApiDrawerColumn.MinWidth = 440;
             ApiDrawerColumn.MaxWidth = maxAllowed;
-            if (ApiDrawerSplitter.Visibility != Visibility.Visible || ApiDrawerColumn.Width.Value < 300)
+            if (ApiDrawerSplitter.Visibility != Visibility.Visible || ApiDrawerColumn.Width.Value < 420)
             {
                 ApiDrawerColumn.Width = new GridLength(targetWidth);
             }
@@ -1455,7 +1523,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
         else
         {
-            if (ApiDrawerColumn.ActualWidth >= 360)
+            if (ApiDrawerColumn.ActualWidth >= 420)
             {
                 _preferredApiDrawerWidth = ApiDrawerColumn.ActualWidth;
             }
@@ -1469,7 +1537,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             Grid.SetColumn(ApiDrawerBorder, 0);
             Grid.SetColumnSpan(ApiDrawerBorder, 3);
             ApiDrawerBorder.HorizontalAlignment = HorizontalAlignment.Right;
-            ApiDrawerBorder.Width = Math.Clamp(effectiveWidth - 56, 340, 488);
+            ApiDrawerBorder.Width = Math.Clamp(effectiveWidth - 48, 440, 640);
         }
     }
 
@@ -1582,6 +1650,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     internal void ResetSession()
     {
+        _chatPanel.HealthRepair.InvalidateReviews();
         _generation.CancelGeneration();
         _localeCenter.CancelI18nQueue();
         _channelOnboarding.StopOnboardingAnimationTimer();
@@ -1955,10 +2024,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         if (!_isClosed && !_isDialogOpen && !_session.IsAnyStudioJobRunning)
         {
-            bool wasTourActive = _channelOnboarding.ActiveOnboardingOverlayKind == OnboardingOverlayKind.StepTour;
-            StudioAiChannelKind prevTourChannel = _channelOnboarding.ActiveStepTourChannel;
-            int prevTourStep = _channelOnboarding.ActiveStepTourStep;
-
             if (_session.Page == StudioPage.Start)
             {
                 _startGallery.ShowStartPage(_session.StartDraftIdea);
@@ -1966,11 +2031,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
             else if (_session.Page == StudioPage.Preview)
             {
                 _stageViewport.ShowPreviewPage(justLoaded: false);
-            }
-
-            if (wasTourActive)
-            {
-                _ = _channelOnboarding.RunChannelStepTourAsync(++_channelOnboarding.OnboardingTourRunId, prevTourChannel, prevTourStep);
             }
         }
     }
@@ -2136,6 +2196,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private void CustomWidgetStudioWindow_Closed(object sender, WindowEventArgs args)
     {
         _isClosed = true;
+        _previewGeometryProbe?.Dispose();
         Activated -= CustomWidgetStudioWindow_Activated;
         _loc.LanguageChanged -= OnLocalizationLanguageChanged;
         CustomWidgetRemoteCatalogService.Shared.CatalogUpdated -= OnRemoteCatalogUpdated;
@@ -2185,6 +2246,34 @@ public sealed partial class CustomWidgetStudioWindow : Window
             _windowSubclassProc,
             StudioWindowSubclassId,
             UIntPtr.Zero);
+        if (DragDropPermissionService.IsCurrentProcessElevatedCached())
+        {
+            AllowElevatedLegacyFileDrops();
+        }
+    }
+
+    private void AllowElevatedLegacyFileDrops()
+    {
+        if (_hWnd == IntPtr.Zero || !Win32Helper.IsWindow(_hWnd))
+        {
+            return;
+        }
+
+        Win32Helper.AllowShellDragDropMessages(_hWnd);
+        _ = Win32Helper.EnumChildWindows(
+            _hWnd,
+            static (childWindow, _) =>
+            {
+                Span<char> className = stackalloc char[128];
+                int length = Win32Helper.GetClassName(childWindow, className);
+                if (length > 0 && className[..length].SequenceEqual("Microsoft.UI.Content.DesktopChildSiteBridge"))
+                {
+                    Win32Helper.AllowShellDragDropMessageFilterOnly(childWindow);
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
     }
 
     private void RemoveMinimumSizeHook()
@@ -2209,6 +2298,40 @@ public sealed partial class CustomWidgetStudioWindow : Window
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (message == Win32Helper.WM_DROPFILES)
+        {
+            IReadOnlyList<string> rawPaths = Win32Helper.GetDroppedFilePathsAndScreenPoint(
+                (IntPtr)wParam,
+                hWnd,
+                out _,
+                out _);
+            if (rawPaths.Count > 0)
+            {
+                _ = DispatcherQueue.TryEnqueue(async () =>
+                {
+                    if (!_isClosed)
+                    {
+                        await _commitAndWorkspace.HandleElevatedLegacyFileDropAsync(rawPaths);
+                    }
+                });
+            }
+
+            return IntPtr.Zero;
+        }
+
+        if (message == 0x0210u /* WM_PARENTNOTIFY */ &&
+            ((uint)wParam & 0xFFFFu) == 1u /* WM_CREATE */ &&
+            DragDropPermissionService.IsCurrentProcessElevatedCached())
+        {
+            _ = DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_isClosed)
+                {
+                    AllowElevatedLegacyFileDrops();
+                }
+            });
+        }
+
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {
             return WindowShellState.ApplyMinTrackSizeWithWorkAreaClamp(
@@ -2296,8 +2419,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
         StudioPage? previousPage = _lastRenderedPage;
         _lastRenderedPage = _session.Page;
 
+        if (_channelOnboarding.ActiveOnboardingOverlayKind == OnboardingOverlayKind.StepTour)
+            _channelOnboarding.StopOnboardingAnimationTimer();
         PageHost.Children.Clear();
         PageHost.Children.Add(element);
+        _channelOnboarding.RefreshStepTour();
 
         if (previousPage.HasValue && previousPage.Value != _session.Page)
         {

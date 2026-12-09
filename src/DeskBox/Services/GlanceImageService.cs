@@ -312,6 +312,26 @@ public sealed partial class GlanceImageService
         }
     }
 
+    private static bool IsPathUnderDirectory(string? candidatePath, string directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(directoryPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            string fullDir = Path.GetFullPath(directoryPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                             Path.DirectorySeparatorChar;
+            string fullCandidate = Path.GetFullPath(candidatePath);
+            return fullCandidate.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static GlanceImageInfo CreateLocalImage(string path)
     {
         string fullPath = Path.GetFullPath(path);
@@ -333,10 +353,39 @@ public sealed partial class GlanceImageService
         try
         {
             string json = await File.ReadAllTextAsync(_catalogPath, cancellationToken);
-            return JsonSerializer.Deserialize(
+            List<GlanceImageInfo> loaded = JsonSerializer.Deserialize(
                        json,
                        GlanceImageCatalogJsonContext.Default.ImageCatalog) ??
                    [];
+            for (int i = 0; i < loaded.Count; i++)
+            {
+                GlanceImageInfo entry = loaded[i];
+                if (string.IsNullOrWhiteSpace(entry.LocalPath) ||
+                    IsPathUnderDirectory(entry.LocalPath, _imageDirectory))
+                {
+                    continue;
+                }
+
+                string fileName = Path.GetFileName(entry.LocalPath);
+                if (!string.IsNullOrWhiteSpace(fileName))
+                {
+                    string remapped = Path.Combine(_imageDirectory, fileName);
+                    if (File.Exists(remapped))
+                    {
+                        loaded[i] = new GlanceImageInfo
+                        {
+                            Id = entry.Id,
+                            LocalPath = remapped,
+                            Title = entry.Title,
+                            OnlineProvider = entry.OnlineProvider,
+                            OnlineCategory = entry.OnlineCategory,
+                            CachedAtUtc = entry.CachedAtUtc
+                        };
+                    }
+                }
+            }
+
+            return loaded;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -587,7 +636,8 @@ public sealed partial class GlanceImageService
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (GlanceImageInfo stale in catalog.Where(image => !kept.Contains(image)).ToArray())
         {
-            if (!keptPaths.Contains(stale.LocalPath))
+            if (!keptPaths.Contains(stale.LocalPath) &&
+                IsPathUnderDirectory(stale.LocalPath, _imageDirectory))
             {
                 TryDelete(stale.LocalPath);
             }

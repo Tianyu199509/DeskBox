@@ -371,6 +371,7 @@
 
             <Border
                 x:Name="TodoSearchBarHost"
+                x:Load="False"
                 Padding="8,2"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -461,6 +462,7 @@
                 DragItemsStarting="TodoListView_DragItemsStarting"
                 DragLeave="ExternalTodoDrag_DragLeave"
                 DragOver="TodoListView_DragOver"
+                Drop="TodoListView_Drop"
                 ContainerContentChanging="TodoListView_ContainerContentChanging"
                 IsItemClickEnabled="True"
                 ItemClick="TodoListView_ItemClick"

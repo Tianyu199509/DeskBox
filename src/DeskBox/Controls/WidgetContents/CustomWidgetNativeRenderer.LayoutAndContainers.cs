@@ -47,240 +47,35 @@ public sealed partial class CustomWidgetNativeRenderer
         string? resolvedCols,
         string? resolvedRows)
     {
-        string normalizedCols = CustomWidgetGridTrackNormalizer.NormalizeRuntimeTrackString(resolvedCols);
-        string normalizedRows = CustomWidgetGridTrackNormalizer.NormalizeRuntimeTrackString(resolvedRows);
-
-        var cols = new List<GridLength>();
-        if (!string.IsNullOrWhiteSpace(normalizedCols) &&
-            !normalizedCols.Contains("${", StringComparison.Ordinal))
+        // Single source of truth shared with CustomWidgetHealthAnalyzer: see CustomWidgetGridPlacementPlanner.
+        CustomWidgetGridPlacementPlan plan = CustomWidgetGridPlacementPlanner.Plan(spec, resolvedCols, resolvedRows);
+        var cols = new List<GridLength>(plan.Columns.Count);
+        foreach (CustomWidgetGridTrack track in plan.Columns)
         {
-            foreach (string colToken in normalizedCols.Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                cols.Add(ParseGridLength(colToken));
-            }
+            cols.Add(ToGridLength(track));
         }
 
-        var rows = new List<GridLength>();
-        bool hasStarRow = false;
-        if (!string.IsNullOrWhiteSpace(normalizedRows) &&
-            !normalizedRows.Contains("${", StringComparison.Ordinal))
+        var rows = new List<GridLength>(plan.Rows.Count);
+        foreach (CustomWidgetGridTrack track in plan.Rows)
         {
-            foreach (string rowToken in normalizedRows.Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                GridLength rowLen = ParseGridLength(rowToken);
-                if (rowLen.IsStar)
-                {
-                    hasStarRow = true;
-                }
-                rows.Add(rowLen);
-            }
+            rows.Add(ToGridLength(track));
         }
 
-        int colCount = cols.Count;
-        int rowCount = rows.Count;
-        bool hasFixedRows = !string.IsNullOrWhiteSpace(normalizedRows);
-
-        var placements = new List<(int Row, int Column, int RowSpan, int ColumnSpan)>(spec.Children.Count);
-        var outOfRange = new List<bool>(spec.Children.Count);
-
-        if (colCount <= 0)
+        var placements = new List<(int Row, int Column, int RowSpan, int ColumnSpan)>(plan.Placements.Count);
+        foreach (CustomWidgetGridCellPlacement p in plan.Placements)
         {
-            int maxRowExtent = rowCount;
-            for (int idx = 0; idx < spec.Children.Count; idx++)
-            {
-                CustomWidgetNodeSpec child = spec.Children[idx];
-                bool isChildOutOfRange = hasFixedRows && rowCount > 0 && child.Row >= rowCount;
-                int effectiveCol = Math.Max(0, child.Column);
-                int effectiveRow = hasFixedRows && rowCount > 0
-                    ? Math.Clamp(child.Row, 0, rowCount - 1)
-                    : Math.Max(0, child.Row);
-                int effectiveColSpan = Math.Max(1, child.ColumnSpan);
-                int rawRowSpan = Math.Max(1, child.RowSpan);
-                int effectiveRowSpan = hasFixedRows && rowCount > 0
-                    ? Math.Clamp(rawRowSpan, 1, Math.Max(1, rowCount - effectiveRow))
-                    : rawRowSpan;
-                placements.Add((effectiveRow, effectiveCol, effectiveRowSpan, effectiveColSpan));
-                outOfRange.Add(isChildOutOfRange);
-                maxRowExtent = Math.Max(maxRowExtent, effectiveRow + effectiveRowSpan);
-            }
-
-            if (!hasFixedRows && spec.Children.Count > 0)
-            {
-                while (rows.Count < maxRowExtent)
-                {
-                    rows.Add(GridLength.Auto);
-                }
-            }
-
-            return (cols, rows, placements, outOfRange, hasStarRow);
+            placements.Add((p.Row, p.Column, p.RowSpan, p.ColumnSpan));
         }
 
-        // Two-pass 2D CSS Grid occupancy placement:
-        // Pass 1 reserves explicitly positioned items (preserving intentional $when overlaps);
-        // Pass 2 flows implicit items left-to-right, top-to-bottom around occupied cells.
-        var placedArray = new (int Row, int Column, int RowSpan, int ColumnSpan)[spec.Children.Count];
-        var outOfRangeArray = new bool[spec.Children.Count];
-        var occupied = new List<bool[]>();
-
-        void EnsureOccupiedRows(int requiredRows)
-        {
-            while (occupied.Count < requiredRows)
-            {
-                occupied.Add(new bool[colCount]);
-            }
-        }
-
-        void MarkOccupied(int startRow, int startCol, int rowSpan, int colSpan)
-        {
-            EnsureOccupiedRows(startRow + rowSpan);
-            for (int r = startRow; r < startRow + rowSpan; r++)
-            {
-                for (int c = startCol; c < startCol + colSpan && c < colCount; c++)
-                {
-                    occupied[r][c] = true;
-                }
-            }
-        }
-
-        bool IsSpanFree(int startRow, int startCol, int rowSpan, int colSpan)
-        {
-            if (startCol + colSpan > colCount)
-            {
-                return false;
-            }
-
-            for (int r = startRow; r < startRow + rowSpan; r++)
-            {
-                if (r >= occupied.Count)
-                {
-                    continue;
-                }
-
-                for (int c = startCol; c < startCol + colSpan; c++)
-                {
-                    if (occupied[r][c])
-                    {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
-        }
-
-        static bool IsExplicitlyPlaced(CustomWidgetNodeSpec child) =>
-            child.HasExplicitRow || child.HasExplicitColumn || child.Row > 0 || child.Column > 0;
-
-        int maxExtent = rowCount;
-
-        // Pass 1: Explicit row/column children
-        for (int idx = 0; idx < spec.Children.Count; idx++)
-        {
-            CustomWidgetNodeSpec child = spec.Children[idx];
-            if (!IsExplicitlyPlaced(child))
-            {
-                continue;
-            }
-
-            bool isChildOutOfRange = child.Column >= colCount ||
-                                     (hasFixedRows && rowCount > 0 && child.Row >= rowCount);
-            int effectiveCol = Math.Clamp(child.Column, 0, colCount - 1);
-            int effectiveRow = hasFixedRows && rowCount > 0
-                ? Math.Clamp(child.Row, 0, rowCount - 1)
-                : Math.Max(0, child.Row);
-
-            int rawColSpan = Math.Max(1, child.ColumnSpan);
-            int effectiveColSpan = Math.Clamp(rawColSpan, 1, Math.Max(1, colCount - effectiveCol));
-            int rawRowSpan = Math.Max(1, child.RowSpan);
-            int effectiveRowSpan = hasFixedRows && rowCount > 0
-                ? Math.Clamp(rawRowSpan, 1, Math.Max(1, rowCount - effectiveRow))
-                : rawRowSpan;
-
-            placedArray[idx] = (effectiveRow, effectiveCol, effectiveRowSpan, effectiveColSpan);
-            outOfRangeArray[idx] = isChildOutOfRange;
-            MarkOccupied(effectiveRow, effectiveCol, effectiveRowSpan, effectiveColSpan);
-            maxExtent = Math.Max(maxExtent, effectiveRow + effectiveRowSpan);
-        }
-
-        // Pass 2: Implicit children flow via 2D cursor
-        int cursorRow = 0;
-        int cursorCol = 0;
-        for (int idx = 0; idx < spec.Children.Count; idx++)
-        {
-            CustomWidgetNodeSpec child = spec.Children[idx];
-            if (IsExplicitlyPlaced(child))
-            {
-                continue;
-            }
-
-            int desiredColSpan = Math.Clamp(Math.Max(1, child.ColumnSpan), 1, colCount);
-            int desiredRowSpan = Math.Max(1, child.RowSpan);
-
-            int placedRow = -1;
-            int placedCol = -1;
-            int maxSearchRow = hasFixedRows && rowCount > 0 ? rowCount - 1 : int.MaxValue;
-
-            while (cursorRow <= maxSearchRow)
-            {
-                if (cursorCol + desiredColSpan > colCount)
-                {
-                    cursorRow++;
-                    cursorCol = 0;
-                    continue;
-                }
-
-                int effectiveSearchRowSpan = hasFixedRows && rowCount > 0
-                    ? Math.Clamp(desiredRowSpan, 1, Math.Max(1, rowCount - cursorRow))
-                    : desiredRowSpan;
-
-                if (IsSpanFree(cursorRow, cursorCol, effectiveSearchRowSpan, desiredColSpan))
-                {
-                    placedRow = cursorRow;
-                    placedCol = cursorCol;
-                    break;
-                }
-
-                cursorCol++;
-            }
-
-            if (placedRow < 0)
-            {
-                // Fixed-rows overflow fallback: clamp onto last declared row
-                placedRow = hasFixedRows && rowCount > 0 ? rowCount - 1 : 0;
-                placedCol = idx % colCount;
-                desiredColSpan = Math.Clamp(desiredColSpan, 1, Math.Max(1, colCount - placedCol));
-            }
-
-            int finalRowSpan = hasFixedRows && rowCount > 0
-                ? Math.Clamp(desiredRowSpan, 1, Math.Max(1, rowCount - placedRow))
-                : desiredRowSpan;
-
-            placedArray[idx] = (placedRow, placedCol, finalRowSpan, desiredColSpan);
-            outOfRangeArray[idx] = false;
-            MarkOccupied(placedRow, placedCol, finalRowSpan, desiredColSpan);
-            maxExtent = Math.Max(maxExtent, placedRow + finalRowSpan);
-
-            cursorRow = placedRow;
-            cursorCol = placedCol + desiredColSpan;
-            if (cursorCol >= colCount)
-            {
-                cursorRow++;
-                cursorCol = 0;
-            }
-        }
-
-        if (!hasFixedRows && spec.Children.Count > 0)
-        {
-            while (rows.Count < maxExtent)
-            {
-                rows.Add(GridLength.Auto);
-            }
-        }
-
-        placements.AddRange(placedArray);
-        outOfRange.AddRange(outOfRangeArray);
-        return (cols, rows, placements, outOfRange, hasStarRow);
+        return (cols, rows, placements, plan.OutOfRange, plan.HasStarRow);
     }
+
+    internal static GridLength ToGridLength(CustomWidgetGridTrack track) => track.Unit switch
+    {
+        CustomWidgetGridTrackUnit.Auto => GridLength.Auto,
+        CustomWidgetGridTrackUnit.Pixel => new GridLength(track.Value, GridUnitType.Pixel),
+        _ => new GridLength(track.Value, GridUnitType.Star)
+    };
 
     private static void ApplyGridTrackDefinitionsAndPlacement(
         Grid grid,
@@ -476,9 +271,17 @@ public sealed partial class CustomWidgetNativeRenderer
                 ? ResolveEffectiveRootSafePadding(spec.Padding)
                 : ParseThickness(spec.Padding)
         };
-        foreach (CustomWidgetNodeSpec child in spec.Children)
+        _unboundedScrollStackDepth++;
+        try
         {
-            inner.Children.Add(BuildNode(child, ctx));
+            foreach (CustomWidgetNodeSpec child in spec.Children)
+            {
+                inner.Children.Add(BuildNode(child, ctx));
+            }
+        }
+        finally
+        {
+            _unboundedScrollStackDepth--;
         }
 
         var sv = new ScrollViewer
@@ -981,9 +784,17 @@ public sealed partial class CustomWidgetNativeRenderer
                 effectivePadding.Right,
                 0);
 
-            for (int r = 0; r < rowPlans.Count - 1; r++)
+            _unboundedScrollStackDepth++;
+            try
             {
-                container.Children.Add(BuildVisualRow(rowPlans[r]));
+                for (int r = 0; r < rowPlans.Count - 1; r++)
+                {
+                    container.Children.Add(BuildVisualRow(rowPlans[r]));
+                }
+            }
+            finally
+            {
+                _unboundedScrollStackDepth--;
             }
 
             var upperScrollViewer = new ScrollViewer
@@ -1020,9 +831,23 @@ public sealed partial class CustomWidgetNativeRenderer
             return pinnedRootGrid;
         }
 
-        for (int r = 0; r < rowPlans.Count; r++)
+        if (isRoot)
         {
-            container.Children.Add(BuildVisualRow(rowPlans[r]));
+            _unboundedScrollStackDepth++;
+        }
+        try
+        {
+            for (int r = 0; r < rowPlans.Count; r++)
+            {
+                container.Children.Add(BuildVisualRow(rowPlans[r]));
+            }
+        }
+        finally
+        {
+            if (isRoot)
+            {
+                _unboundedScrollStackDepth--;
+            }
         }
 
         if (isRoot)
@@ -2166,6 +1991,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 Foreground = ResolveForegroundBrush(spec.Color)
             };
             ApplyTypography(labelBlock, string.IsNullOrWhiteSpace(spec.Style) ? "body" : spec.Style);
+            ApplyIconFallbackFontIfNeeded(labelBlock, labelBlock.Text);
         }
 
         RegisterRetainedPatcher(liveCtx =>

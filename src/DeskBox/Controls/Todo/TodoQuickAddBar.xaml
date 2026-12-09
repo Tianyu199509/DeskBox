@@ -48,6 +48,7 @@
 
         <Border
             x:Name="InlineComposerCard"
+            x:Load="False"
             Padding="10,8,10,6"
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"

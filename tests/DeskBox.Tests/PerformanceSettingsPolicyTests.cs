@@ -18,7 +18,7 @@ public sealed class PerformanceSettingsPolicyTests
             effective.Mode);
         Assert.Equal(30, effective.HiddenCacheCleanupDelaySeconds);
         Assert.Equal(60, effective.HiddenDeepCleanupDelaySeconds);
-        Assert.Equal(5 * 60, effective.VisibleIdleCacheCleanupDelaySeconds);
+        Assert.Equal(10, effective.VisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(2 * 60, effective.TransientWindowReleaseDelaySeconds);
         Assert.Equal(
             PerformanceSettingsPolicy.CacheBudgetSmall,
@@ -26,7 +26,7 @@ public sealed class PerformanceSettingsPolicyTests
         Assert.Equal(
             PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
             effective.HiddenCacheCleanupScope);
-        Assert.False(effective.KeepCapsuleContentWarm);
+        Assert.True(effective.KeepCapsuleContentWarm);
         Assert.True(effective.AllowTextMarqueeAnimations);
         Assert.True(effective.AllowVinylRotationAnimations);
         Assert.True(effective.AllowGlanceImageAutoRotation);
@@ -60,7 +60,7 @@ public sealed class PerformanceSettingsPolicyTests
 
         Assert.Equal(30, effective.HiddenCacheCleanupDelaySeconds);
         Assert.Equal(60, effective.HiddenDeepCleanupDelaySeconds);
-        Assert.Equal(5 * 60, effective.VisibleIdleCacheCleanupDelaySeconds);
+        Assert.Equal(10, effective.VisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(2 * 60, effective.TransientWindowReleaseDelaySeconds);
         Assert.Equal(
             PerformanceSettingsPolicy.CacheBudgetSmall,
@@ -68,7 +68,9 @@ public sealed class PerformanceSettingsPolicyTests
         Assert.Equal(
             PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
             effective.HiddenCacheCleanupScope);
-        Assert.False(effective.KeepCapsuleContentWarm);
+        Assert.True(effective.KeepCapsuleContentWarm);
+        Assert.True(settings.Performance.KeepCapsuleContentWarm);
+        Assert.True(PerformanceSettingsPolicy.ResolveEffectiveKeepCapsuleContentWarm(settings));
         Assert.True(effective.AllowTextMarqueeAnimations);
         Assert.False(effective.AllowVinylRotationAnimations);
         Assert.True(effective.AllowGlanceImageAutoRotation);
@@ -189,8 +191,8 @@ public sealed class PerformanceSettingsPolicyTests
 
     [Theory]
     [InlineData(PerformanceSettingsPolicy.CacheBudgetSmall, 1)]
-    [InlineData(PerformanceSettingsPolicy.CacheBudgetBalanced, 1)]
-    [InlineData(PerformanceSettingsPolicy.CacheBudgetLarge, 2)]
+    [InlineData(PerformanceSettingsPolicy.CacheBudgetBalanced, 2)]
+    [InlineData(PerformanceSettingsPolicy.CacheBudgetLarge, 3)]
     public void CacheBudget_ControlsInactiveGroupContentRetention(
         string cacheBudget,
         int expectedCapacity)

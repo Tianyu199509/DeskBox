@@ -10,7 +10,10 @@ public sealed record CustomWidgetFileReadOutcome(
     string ResolvedPath,
     string Content,
     int LineCount,
-    long LastWriteUtcTicks);
+    long LastWriteUtcTicks)
+{
+    internal bool SharingViolation { get; init; }
+}
 
 public sealed record CustomWidgetFileWriteOutcome(
     bool Succeeded,
@@ -178,10 +181,13 @@ public static class CustomWidgetLocalFileEngine
     }
 
     /// <summary>
-    /// Resolves the widget's managed export root under <c>%USERPROFILE%\Documents\DeskBox\&lt;safeSlug&gt;</c>.
-    /// Lives under User Documents so both Direct and Microsoft Store MSIX builds bypass AppData VFS redirection.
+    /// Optional provider returning the user-configured export root path from
+    /// <c>AppSettings.FileWidget.CustomWidgetExportRootPath</c>. Null or empty
+    /// falls back to <c>%USERPROFILE%\Documents\DeskBox</c>.
     /// </summary>
-    public static string ResolveWidgetManagedDocumentsRoot(string? widgetFolderSlug)
+    public static Func<string?>? ConfiguredExportRootProvider { get; set; }
+
+    public static string GetDefaultExportRootPath()
     {
         string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (string.IsNullOrWhiteSpace(docs))
@@ -192,7 +198,42 @@ public static class CustomWidgetLocalFileEngine
                 : Path.GetTempPath();
         }
 
-        return Path.GetFullPath(Path.Combine(docs, "DeskBox", SanitizeWidgetFolderSlug(widgetFolderSlug)));
+        return Path.GetFullPath(Path.Combine(docs, "DeskBox"));
+    }
+
+    public static string ResolveEffectiveExportRootPath(string? configuredRootOverride = null)
+    {
+        string? raw = configuredRootOverride ?? ConfiguredExportRootProvider?.Invoke();
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            try
+            {
+                string expanded = Environment.ExpandEnvironmentVariables(raw.Trim());
+                if (Path.IsPathFullyQualified(expanded) &&
+                    !expanded.StartsWith(@"\\", StringComparison.Ordinal) &&
+                    !ManagedStoragePathService.IsDriveOrShareRoot(expanded))
+                {
+                    return Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded));
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return Path.TrimEndingDirectorySeparator(GetDefaultExportRootPath());
+    }
+
+    /// <summary>
+    /// Resolves the widget's managed export root under the configured export root
+    /// (default <c>%USERPROFILE%\Documents\DeskBox\&lt;safeSlug&gt;</c>).
+    /// Lives outside AppData so both Direct and Microsoft Store MSIX builds bypass AppData VFS redirection.
+    /// </summary>
+    public static string ResolveWidgetManagedDocumentsRoot(string? widgetFolderSlug)
+    {
+        return Path.GetFullPath(Path.Combine(
+            ResolveEffectiveExportRootPath(),
+            SanitizeWidgetFolderSlug(widgetFolderSlug)));
     }
 
     /// <summary>
@@ -451,6 +492,19 @@ public static class CustomWidgetLocalFileEngine
         return true;
     }
 
+    internal static async Task<CustomWidgetFileReadOutcome> ReadSnapshotSourceAsync(
+        string rawPath, CancellationToken ct)
+    {
+        var result = await ReadTextSourceAsync(rawPath, 0, ct).ConfigureAwait(false);
+        for (int delayMs = 40; delayMs <= 160; delayMs *= 2)
+        {
+            if (!result.SharingViolation && !(result.Succeeded && result.Content.Length == 0)) break;
+            await Task.Delay(delayMs, ct).ConfigureAwait(false);
+            result = await ReadTextSourceAsync(rawPath, 0, ct).ConfigureAwait(false);
+        }
+        return result;
+    }
+
     public static async Task<CustomWidgetFileReadOutcome> ReadTextSourceAsync(
         string? rawPath,
         int tailLines = 0,
@@ -494,7 +548,7 @@ public static class CustomWidgetLocalFileEngine
                 {
                     return new CustomWidgetFileReadOutcome(
                         false,
-                        $"File exceeds {MaxFileBytes / 1024} KB limit ({length} bytes). Set 'tailLines' to tail large log files.",
+                        $"File exceeds {MaxFileBytes / 1024} KB limit ({length} bytes).",
                         fullPath,
                         string.Empty,
                         0,
@@ -538,7 +592,10 @@ public static class CustomWidgetLocalFileEngine
         }
         catch (Exception ex)
         {
-            return new CustomWidgetFileReadOutcome(false, ex.Message, fullPath, string.Empty, 0, 0);
+            return new CustomWidgetFileReadOutcome(false, ex.Message, fullPath, string.Empty, 0, 0)
+            {
+                SharingViolation = ex is IOException && (ex.HResult & 0xffff) is 32 or 33
+            };
         }
     }
 
@@ -599,8 +656,18 @@ public static class CustomWidgetLocalFileEngine
             else
             {
                 string tempPath = fullPath + $".{Guid.NewGuid():N}.tmp";
-                await File.WriteAllBytesAsync(tempPath, utf8, ct).ConfigureAwait(false);
-                DeskBox.Platform.CustomWidgetStorageFileOps.MoveFileOverwrite(tempPath, fullPath);
+                try
+                {
+                    await File.WriteAllBytesAsync(tempPath, utf8, ct).ConfigureAwait(false);
+                    DeskBox.Platform.CustomWidgetStorageFileOps.MoveFileOverwrite(tempPath, fullPath);
+                }
+                catch
+                {
+                    // The target may be locked by another app or the write was cancelled:
+                    // never leave the orphaned temp file behind in the user's folder.
+                    try { DeskBox.Platform.CustomWidgetStorageFileOps.DeleteFileIfExists(tempPath); } catch { }
+                    throw;
+                }
             }
 
             return new CustomWidgetFileWriteOutcome(true, null, fullPath, utf8.Length);

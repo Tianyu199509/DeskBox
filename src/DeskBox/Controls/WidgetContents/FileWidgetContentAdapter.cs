@@ -213,7 +213,9 @@ public sealed class FileWidgetContentAdapter :
             content.OutboundDragCompleted -= Content_OutboundDragCompleted;
             content.DisposeLeafOnly();
             _rematerializeProgressively = true;
-            ViewModel.ReleaseAllItemIcons(resetRenderWindow: true);
+            ViewModel.ReleaseAllItemIcons(
+                resetRenderWindow: true,
+                preserveSharedTypeIcons: _isWindowVisible && !_isCompactCollapsed);
         }
     }
 
@@ -477,10 +479,16 @@ public sealed class FileWidgetContentAdapter :
             return false;
         }
 
-        return Win32Helper.ConfirmExtensionChange(
-            _hostWindowHandle,
-            _localizationService.T("Widget.Rename.ExtensionChangeWarning"),
-            _localizationService.T("Common.Rename"));
+        string message = _localizationService.T("Widget.Rename.ExtensionChangeWarning");
+        string caption = _localizationService.T("Common.Rename");
+        if (Surface is { } surface)
+        {
+            return surface.RunWithDialogOwner(
+                sourcePath,
+                ownerHwnd => Win32Helper.ConfirmExtensionChange(ownerHwnd, message, caption));
+        }
+
+        return Win32Helper.ConfirmExtensionChange(_hostWindowHandle, message, caption);
     }
 
     internal void RevealSavedItem(string itemPath)
@@ -637,6 +645,9 @@ public sealed class FileWidgetContentAdapter :
 
     internal bool HasActiveSystemContextMenu =>
         Surface?.HasActiveSystemContextMenu ?? false;
+
+    internal bool HasActiveInternalPointerInteraction =>
+        Surface?.IsBoxSelectingActive ?? false;
 
     internal IntPtr ActiveStackPopoverWindowHandle =>
         Surface?.ActiveStackPopoverWindowHandle ?? IntPtr.Zero;
@@ -1126,9 +1137,10 @@ public sealed class FileWidgetContentAdapter :
             e.DataView,
             resolved,
             e.AllowedOperations);
-        e.DragUIOverride.IsContentVisible = isInternal;
-        e.DragUIOverride.IsGlyphVisible = isInternal && e.AcceptedOperation != DataPackageOperation.None;
-        e.DragUIOverride.IsCaptionVisible = isInternal && e.AcceptedOperation != DataPackageOperation.None;
+        bool showXamlVisual = isInternal || HostHasActiveShellDragWindowProbe?.Invoke() != true;
+        e.DragUIOverride.IsContentVisible = showXamlVisual;
+        e.DragUIOverride.IsGlyphVisible = showXamlVisual && e.AcceptedOperation != DataPackageOperation.None;
+        e.DragUIOverride.IsCaptionVisible = showXamlVisual && e.AcceptedOperation != DataPackageOperation.None;
         e.Handled = true;
     }
 

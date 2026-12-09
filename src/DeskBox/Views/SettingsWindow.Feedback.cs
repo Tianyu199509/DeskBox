@@ -220,8 +220,16 @@ public sealed partial class SettingsWindow
         };
 
         // Rate limiting outlives a single validation pass: editing the text
-        // must not re-enable submit while the server window is still open.
+        // must not re-enable submit while the window is still open, yet the
+        // dialog auto-unlocks via timer once the cooldown expires (FB#1270).
         bool rateLimitedPrimaryDisabled = false;
+        DateTimeOffset? cooldownEndsAtUtc = null;
+        Microsoft.UI.Dispatching.DispatcherQueueTimer? cooldownTimer = null;
+
+        void StopCooldownTimer()
+        {
+            cooldownTimer?.Stop();
+        }
 
         void RefreshValidation()
         {
@@ -229,6 +237,51 @@ public sealed partial class SettingsWindow
             counterText.Text = _localizationService.Format("Feedback.Dialog.CharCount", length);
             tooShortText.Opacity = length is > 0 and < 10 ? 1 : 0;
             dialog.IsPrimaryButtonEnabled = !rateLimitedPrimaryDisabled && length is >= 10 and <= 2000;
+        }
+
+        void UpdateCooldownCountdown()
+        {
+            if (cooldownEndsAtUtc is not DateTimeOffset endsAt)
+            {
+                StopCooldownTimer();
+                return;
+            }
+
+            int remainingMinutes = FeedbackCooldownPolicy.ComputeDisplayRemainingMinutes(
+                DateTimeOffset.UtcNow,
+                endsAt);
+            if (remainingMinutes <= 0)
+            {
+                cooldownEndsAtUtc = null;
+                rateLimitedPrimaryDisabled = false;
+                errorText.Opacity = 0;
+                StopCooldownTimer();
+                RefreshValidation();
+                return;
+            }
+
+            errorText.Text = F("Feedback.Dialog.RateLimited", remainingMinutes);
+        }
+
+        void StartCooldownTimer(TimeSpan waitDuration)
+        {
+            cooldownEndsAtUtc = DateTimeOffset.UtcNow + waitDuration;
+            if (cooldownTimer is null)
+            {
+                Microsoft.UI.Dispatching.DispatcherQueue? queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+                if (queue is not null)
+                {
+                    cooldownTimer = queue.CreateTimer();
+                    cooldownTimer.Interval = TimeSpan.FromSeconds(1);
+                    cooldownTimer.IsRepeating = true;
+                    cooldownTimer.Tick += (_, _) => UpdateCooldownCountdown();
+                }
+            }
+
+            if (cooldownTimer is not null && !cooldownTimer.IsRunning)
+            {
+                cooldownTimer.Start();
+            }
         }
 
         void RestoreFormControls()
@@ -241,7 +294,7 @@ public sealed partial class SettingsWindow
             RefreshValidation();
         }
 
-        void ShowSubmitError(string message, bool disablePrimary)
+        void ShowSubmitError(string message, bool disablePrimary, TimeSpan? cooldownWait = null)
         {
             rateLimitedPrimaryDisabled = disablePrimary;
             errorText.Text = message;
@@ -250,9 +303,18 @@ public sealed partial class SettingsWindow
             if (disablePrimary)
             {
                 // Retrying inside the rate-limit window can only fail again;
-                // keep the button off so pressing it never looks silently
-                // ignored. The text stays editable for when the user returns.
+                // keep the button off while active, and start the countdown so
+                // it re-enables automatically once the cooldown ends.
                 dialog.IsPrimaryButtonEnabled = false;
+                if (cooldownWait is TimeSpan wait && wait > TimeSpan.Zero)
+                {
+                    StartCooldownTimer(wait);
+                }
+            }
+            else
+            {
+                cooldownEndsAtUtc = null;
+                StopCooldownTimer();
             }
         }
 
@@ -260,6 +322,8 @@ public sealed partial class SettingsWindow
 
         submitAnotherButton.Click += (_, _) =>
         {
+            cooldownEndsAtUtc = null;
+            StopCooldownTimer();
             rateLimitedPrimaryDisabled = false;
             errorText.Opacity = 0;
             formPanel.Visibility = Visibility.Visible;
@@ -273,6 +337,13 @@ public sealed partial class SettingsWindow
             // inputs disabled — RestoreFormControls undoes both, otherwise
             // the "submit another" form comes back dead.
             RestoreFormControls();
+            if (FeedbackService.TryGetRemainingCooldown() is TimeSpan remaining && remaining > TimeSpan.Zero)
+            {
+                int minutes = FeedbackCooldownPolicy.ComputeDisplayRemainingMinutes(
+                    DateTimeOffset.UtcNow,
+                    DateTimeOffset.UtcNow + remaining);
+                ShowSubmitError(F("Feedback.Dialog.RateLimited", minutes), disablePrimary: true, cooldownWait: remaining);
+            }
         };
 
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -318,7 +389,13 @@ public sealed partial class SettingsWindow
                 }
                 else if (result.RetryAfterMinutes is int minutes && minutes > 0)
                 {
-                    ShowSubmitError(F("Feedback.Dialog.RateLimited", minutes), disablePrimary: true);
+                    TimeSpan wait = FeedbackCooldownPolicy.ResolveRateLimitWait(
+                        FeedbackService.TryGetRemainingCooldown(),
+                        minutes);
+                    int displayMinutes = FeedbackCooldownPolicy.ComputeDisplayRemainingMinutes(
+                        DateTimeOffset.UtcNow,
+                        DateTimeOffset.UtcNow + wait);
+                    ShowSubmitError(F("Feedback.Dialog.RateLimited", displayMinutes), disablePrimary: true, cooldownWait: wait);
                 }
                 else
                 {
@@ -339,6 +416,7 @@ public sealed partial class SettingsWindow
             }
         };
 
+        dialog.Closed += (_, _) => StopCooldownTimer();
         await dialog.ShowAsync();
     }
 

@@ -55,10 +55,16 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
 
     /// <summary>
     /// Detects the executable and process state. IPC is attempted only after the user
-    /// has enabled Everything integration and the caller permits a connection probe.
+    /// has enabled Everything / compatible IPC integration and the caller permits a connection probe.
     /// </summary>
-    public async Task<EverythingConnectionSnapshot> RefreshConnectionAsync(
+    public Task<EverythingConnectionSnapshot> RefreshConnectionAsync(
         bool allowIpcProbe = true,
+        CancellationToken cancellationToken = default) =>
+        RefreshConnectionAsync(allowIpcProbe, providerOverride: null, cancellationToken);
+
+    public async Task<EverythingConnectionSnapshot> RefreshConnectionAsync(
+        bool allowIpcProbe,
+        string? providerOverride,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -69,60 +75,68 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
             DiagnosticCode = null
         });
 
-        string configuredPath = _settingsService.Settings.SearchEverythingExecutablePath;
-        EverythingInstallationSnapshot installation = await Task.Run(
-            () => EverythingInstallationDetector.Detect(configuredPath),
-            cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
-        _lastInstallation = installation;
-
-        if (string.IsNullOrWhiteSpace(installation.ExecutablePath))
+        if (!string.IsNullOrWhiteSpace(providerOverride))
         {
-            return PublishSnapshot(CreateSnapshot(
-                EverythingConnectionState.NotInstalled,
-                installation,
-                "executable-not-found"));
+            _settingsService.Settings.Search.SearchFileIndexProvider =
+                SearchSettingsSlice.NormalizeFileIndexProvider(providerOverride);
         }
 
-        if (!_settingsService.Settings.SearchEverythingEnabled || !allowIpcProbe)
+        string providerMode = SearchSettingsSlice.NormalizeFileIndexProvider(
+            _settingsService.Settings.Search.SearchFileIndexProvider);
+        string configuredPath = _settingsService.Settings.SearchEverythingExecutablePath;
+        bool effectiveConsent = _settingsService.Settings.SearchEverythingEnabled ||
+                                (providerOverride is not null && allowIpcProbe);
+        bool canProbeIpc = effectiveConsent && allowIpcProbe;
+
+        if (!canProbeIpc)
         {
+            EverythingInstallationSnapshot passiveInstallation = await Task.Run(
+                () => EverythingInstallationDetector.Detect(configuredPath, providerMode),
+                cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            _lastInstallation = passiveInstallation;
+
+            if (string.IsNullOrWhiteSpace(passiveInstallation.ExecutablePath))
+            {
+                return PublishSnapshot(CreateSnapshot(
+                    EverythingConnectionState.NotInstalled,
+                    passiveInstallation,
+                    "executable-not-found"));
+            }
+
             return PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.NotConfirmed,
-                installation,
+                passiveInstallation,
                 "consent-required"));
         }
 
-        if (!installation.IsRunning)
-        {
-            return PublishSnapshot(CreateSnapshot(
-                EverythingConnectionState.NotRunning,
-                installation,
-                "process-not-running"));
-        }
-
+        EverythingInstallationSnapshot? installation = null;
         try
         {
             await _nativeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                (bool connected, string? version, uint error) = await Task.Run(
-                    ProbeNativeConnection,
-                    cancellationToken).ConfigureAwait(false);
+                (EverythingIpcProbeResult probe, EverythingInstallationSnapshot detected) =
+                    await Task.Run(
+                        () =>
+                        {
+                            EverythingIpcProbeResult p =
+                                EverythingNativeMethods.ProbeConnectionDetailed();
+                            EverythingInstallationSnapshot inst = EverythingInstallationDetector.Detect(
+                                configuredPath,
+                                providerMode,
+                                p.OwnerExecutablePath);
+                            return (p, inst);
+                        },
+                        cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
+                installation = detected;
+                _lastInstallation = detected;
                 Interlocked.Exchange(ref _lastProbeTick, Environment.TickCount64);
-                if (!connected)
-                {
-                    return PublishSnapshot(ClassifyIpcFailure(installation, error));
-                }
 
-                return PublishSnapshot(new EverythingConnectionSnapshot(
-                    EverythingConnectionState.Connected,
-                    installation.ExecutablePath,
-                    version ?? installation.Version,
-                    true,
-                    installation.UsesManualPath,
-                    null));
+                return PublishSnapshot(ResolveProbedConnectionSnapshot(providerMode, detected, probe));
             }
             finally
             {
@@ -136,35 +150,184 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         catch (DllNotFoundException ex)
         {
             App.Log($"[Everything] SDK wrapper is missing: {ex.Message}");
+            EverythingInstallationSnapshot fallback = installation ??
+                EverythingInstallationDetector.Detect(configuredPath, providerMode);
             return PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.SdkUnavailable,
-                installation,
+                fallback,
                 "sdk-missing"));
         }
         catch (BadImageFormatException ex)
         {
             App.Log($"[Everything] SDK architecture mismatch: {ex.Message}");
+            EverythingInstallationSnapshot fallback = installation ??
+                EverythingInstallationDetector.Detect(configuredPath, providerMode);
             return PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.SdkUnavailable,
-                installation,
+                fallback,
                 "sdk-architecture-mismatch"));
         }
         catch (EntryPointNotFoundException ex)
         {
             App.Log($"[Everything] SDK export is unavailable: {ex.Message}");
+            EverythingInstallationSnapshot fallback = installation ??
+                EverythingInstallationDetector.Detect(configuredPath, providerMode);
             return PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.SdkUnavailable,
-                installation,
+                fallback,
                 "sdk-export-missing"));
         }
         catch (Exception ex)
         {
             App.Log($"[Everything] Connection probe failed: {ex}");
+            EverythingInstallationSnapshot fallback = installation ??
+                EverythingInstallationDetector.Detect(configuredPath, providerMode);
             return PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.Error,
-                installation,
+                fallback,
                 "probe-failed"));
         }
+    }
+
+    internal static EverythingConnectionSnapshot ResolveProbedConnectionSnapshot(
+        string providerMode,
+        EverythingInstallationSnapshot installation,
+        EverythingIpcProbeResult probe)
+    {
+        string normalizedMode = SearchSettingsSlice.NormalizeFileIndexProvider(providerMode);
+        string ipcOwnerProvider = probe.WindowFound
+            ? EverythingInstallationDetector.ClassifyIpcServerProvider(probe.OwnerExecutablePath, probe.Version)
+            : string.Empty;
+
+        if (string.Equals(normalizedMode, SearchSettingsSlice.FileIndexProviderAuto, StringComparison.Ordinal))
+        {
+            if (probe.Connected)
+            {
+                string activeProvider = string.IsNullOrEmpty(ipcOwnerProvider)
+                    ? installation.DetectedProvider
+                    : ipcOwnerProvider;
+                string? resolvedVersion = string.Equals(
+                        activeProvider,
+                        SearchSettingsSlice.FileIndexProviderLertaro,
+                        StringComparison.Ordinal)
+                    ? (string.Equals(installation.DetectedProvider, SearchSettingsSlice.FileIndexProviderLertaro, StringComparison.Ordinal)
+                        ? installation.Version ?? probe.Version
+                        : probe.Version)
+                    : probe.Version ?? installation.Version;
+                string? resolvedPath = string.Equals(installation.DetectedProvider, activeProvider, StringComparison.Ordinal)
+                    ? installation.ExecutablePath ?? probe.OwnerExecutablePath
+                    : probe.OwnerExecutablePath ?? installation.ExecutablePath;
+                return new EverythingConnectionSnapshot(
+                    EverythingConnectionState.Connected,
+                    resolvedPath,
+                    resolvedVersion,
+                    true,
+                    installation.UsesManualPath,
+                    null,
+                    activeProvider);
+            }
+
+            if (probe.WindowFound && probe.Error == EverythingNativeMethods.ErrorOk)
+            {
+                string loadingProvider = string.IsNullOrEmpty(ipcOwnerProvider)
+                    ? installation.DetectedProvider
+                    : ipcOwnerProvider;
+                string? loadingPath = string.Equals(installation.DetectedProvider, loadingProvider, StringComparison.Ordinal)
+                    ? installation.ExecutablePath ?? probe.OwnerExecutablePath
+                    : probe.OwnerExecutablePath ?? installation.ExecutablePath;
+                return new EverythingConnectionSnapshot(
+                    EverythingConnectionState.LoadingDatabase,
+                    loadingPath,
+                    probe.Version ?? installation.Version,
+                    true,
+                    installation.UsesManualPath,
+                    "database-loading",
+                    loadingProvider);
+            }
+
+            if (string.IsNullOrWhiteSpace(installation.ExecutablePath))
+            {
+                return CreateSnapshot(
+                    EverythingConnectionState.NotInstalled,
+                    installation,
+                    "executable-not-found");
+            }
+
+            if (!installation.IsRunning)
+            {
+                return CreateSnapshot(
+                    EverythingConnectionState.NotRunning,
+                    installation,
+                    "process-not-running");
+            }
+
+            return ClassifyIpcFailure(installation, probe.Error, probe.WindowFound);
+        }
+
+        // Explicit mode ("everything" or "lertaro"): verify the IPC window belongs to the requested provider.
+        bool ownerMatchesMode = probe.WindowFound &&
+                                string.Equals(ipcOwnerProvider, normalizedMode, StringComparison.Ordinal);
+        if (probe.Connected && ownerMatchesMode)
+        {
+            string? resolvedVersion = string.Equals(
+                    normalizedMode,
+                    SearchSettingsSlice.FileIndexProviderLertaro,
+                    StringComparison.Ordinal)
+                ? installation.Version ?? probe.Version
+                : probe.Version ?? installation.Version;
+            return new EverythingConnectionSnapshot(
+                EverythingConnectionState.Connected,
+                installation.ExecutablePath ?? probe.OwnerExecutablePath,
+                resolvedVersion,
+                true,
+                installation.UsesManualPath,
+                null,
+                normalizedMode);
+        }
+
+        if (probe.WindowFound && ownerMatchesMode && probe.Error == EverythingNativeMethods.ErrorOk)
+        {
+            return new EverythingConnectionSnapshot(
+                EverythingConnectionState.LoadingDatabase,
+                installation.ExecutablePath ?? probe.OwnerExecutablePath,
+                probe.Version ?? installation.Version,
+                true,
+                installation.UsesManualPath,
+                "database-loading",
+                normalizedMode);
+        }
+
+        if (string.IsNullOrWhiteSpace(installation.ExecutablePath))
+        {
+            return CreateSnapshot(
+                EverythingConnectionState.NotInstalled,
+                installation,
+                "executable-not-found");
+        }
+
+        if (!installation.IsRunning)
+        {
+            return CreateSnapshot(
+                EverythingConnectionState.NotRunning,
+                installation,
+                "process-not-running");
+        }
+
+        if (probe.WindowFound && !ownerMatchesMode)
+        {
+            string conflictCode = string.Equals(
+                    normalizedMode,
+                    SearchSettingsSlice.FileIndexProviderLertaro,
+                    StringComparison.Ordinal)
+                ? "ipc-owned-by-everything"
+                : "ipc-owned-by-lertaro";
+            return CreateSnapshot(
+                EverythingConnectionState.IpcUnavailable,
+                installation,
+                conflictCode);
+        }
+
+        return ClassifyIpcFailure(installation, probe.Error, probe.WindowFound);
     }
 
     internal async Task<SearchFileQueryPage> SearchPageAsync(
@@ -196,7 +359,8 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         int offset = Math.Max(0, resultOffset);
         int resultCount = Math.Max(1, requestedResults);
         bool advancedSyntax = _settingsService.Settings.SearchEverythingAdvancedSyntaxEnabled;
-        string providerQuery = BuildProviderQuery(query, advancedSyntax);
+        string activeProvider = connection.ActiveProvider;
+        string providerQuery = BuildProviderQuery(query, advancedSyntax, activeProvider);
         if (string.IsNullOrWhiteSpace(providerQuery))
         {
             return SearchFileQueryPage.Empty;
@@ -212,7 +376,8 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
                     offset,
                     resultCount,
                     cancellationToken,
-                    advancedSyntax),
+                    advancedSyntax,
+                    activeProvider: activeProvider),
                 cancellationToken).ConfigureAwait(false);
             return page;
         }
@@ -222,22 +387,28 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         }
         catch (EverythingIpcException ex)
         {
+            string providerMode = SearchSettingsSlice.NormalizeFileIndexProvider(
+                _settingsService.Settings.Search.SearchFileIndexProvider);
             EverythingInstallationSnapshot installation = _lastInstallation ??
                 await Task.Run(
                     () => EverythingInstallationDetector.Detect(
-                        _settingsService.Settings.SearchEverythingExecutablePath),
+                        _settingsService.Settings.SearchEverythingExecutablePath,
+                        providerMode),
                     CancellationToken.None).ConfigureAwait(false);
             _lastInstallation = installation;
-            PublishSnapshot(ClassifyIpcFailure(installation, ex.ErrorCode));
+            PublishSnapshot(ClassifyIpcFailure(installation, ex.ErrorCode, windowFound: false));
             App.Log($"[Everything] Query IPC failed with error {ex.ErrorCode}.");
             return SearchFileQueryPage.Empty;
         }
         catch (Exception ex) when (
             ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
+            string providerMode = SearchSettingsSlice.NormalizeFileIndexProvider(
+                _settingsService.Settings.Search.SearchFileIndexProvider);
             EverythingInstallationSnapshot installation = _lastInstallation ??
                 EverythingInstallationDetector.Detect(
-                    _settingsService.Settings.SearchEverythingExecutablePath);
+                    _settingsService.Settings.SearchEverythingExecutablePath,
+                    providerMode);
             PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.SdkUnavailable,
                 installation,
@@ -257,12 +428,22 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        if (!EverythingInstallationDetector.IsValidExecutablePath(path))
+        if (!EverythingInstallationDetector.IsValidExecutablePath(path, SearchSettingsSlice.FileIndexProviderAuto))
         {
             return false;
         }
 
-        _settingsService.Settings.SearchEverythingExecutablePath = Path.GetFullPath(path);
+        string fullPath = Path.GetFullPath(path);
+        _settingsService.Settings.SearchEverythingExecutablePath = fullPath;
+        string currentMode = SearchSettingsSlice.NormalizeFileIndexProvider(
+            _settingsService.Settings.Search.SearchFileIndexProvider);
+        if (!string.Equals(currentMode, SearchSettingsSlice.FileIndexProviderAuto, StringComparison.Ordinal) &&
+            EverythingInstallationDetector.TryClassifyExecutableProvider(fullPath) is { } pickedProvider &&
+            !string.Equals(currentMode, pickedProvider, StringComparison.Ordinal))
+        {
+            _settingsService.Settings.Search.SearchFileIndexProvider = pickedProvider;
+        }
+
         _settingsService.SaveDebounced();
         await RefreshConnectionAsync(
             allowIpcProbe: _settingsService.Settings.SearchEverythingEnabled,
@@ -285,14 +466,17 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
     public async Task<bool> LaunchEverythingAsync(
         CancellationToken cancellationToken = default)
     {
+        string providerMode = SearchSettingsSlice.NormalizeFileIndexProvider(
+            _settingsService.Settings.Search.SearchFileIndexProvider);
         EverythingInstallationSnapshot installation = await Task.Run(
             () => EverythingInstallationDetector.Detect(
-                _settingsService.Settings.SearchEverythingExecutablePath),
+                _settingsService.Settings.SearchEverythingExecutablePath,
+                providerMode),
             cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         _lastInstallation = installation;
-        if (!EverythingInstallationDetector.IsValidExecutablePath(installation.ExecutablePath))
+        if (!EverythingInstallationDetector.IsValidExecutablePath(installation.ExecutablePath, providerMode))
         {
             PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.NotInstalled,
@@ -326,12 +510,23 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         }
     }
 
-    internal static string BuildProviderQuery(string query, bool advancedSyntax)
+    internal static string BuildProviderQuery(
+        string query,
+        bool advancedSyntax,
+        string activeProvider = SearchSettingsSlice.FileIndexProviderEverything)
     {
         string normalized = query.Trim();
         if (advancedSyntax || normalized.Length == 0)
         {
             return normalized;
+        }
+
+        if (string.Equals(
+                activeProvider,
+                SearchSettingsSlice.FileIndexProviderLertaro,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildLertaroProviderQuery(normalized);
         }
 
         // Everything uses quotes to make operators (|, !, <, >) literal within each term,
@@ -360,6 +555,44 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
             sb.Append('"');
             sb.Append(tokens[i]);
             sb.Append('"');
+        }
+
+        return sb.ToString();
+    }
+
+    private static string BuildLertaroProviderQuery(string normalized)
+    {
+        // Lertaro's fzf query parser treats ordinary double quotes as literal filename
+        // characters rather than term-quoting delimiters, except for leading drive paths
+        // ("C:\Program Files\...") handled by EverythingQueryParser.ExtractLeadingPath.
+        IReadOnlyList<string> tokens = ExtractLiteralTokens(normalized);
+        if (tokens.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new System.Text.StringBuilder(normalized.Length + 4);
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(' ');
+            }
+
+            string token = tokens[i];
+            bool isDrivePathWithSpaces =
+                token.Length >= 2 &&
+                char.IsAsciiLetter(token[0]) &&
+                token[1] == ':' &&
+                token.AsSpan().IndexOfAny(' ', '\t') >= 0;
+            if (isDrivePathWithSpaces)
+            {
+                sb.Append('"').Append(token).Append('"');
+            }
+            else
+            {
+                sb.Append(token);
+            }
         }
 
         return sb.ToString();
@@ -694,11 +927,6 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static (bool Connected, string? Version, uint Error) ProbeNativeConnection()
-    {
-        return EverythingNativeMethods.ProbeConnection();
-    }
-
     internal static SearchFileQueryPage QueryNative(
         string providerQuery,
         string rankingQuery,
@@ -706,9 +934,14 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         int resultCount,
         CancellationToken cancellationToken,
         bool advancedSyntax = false,
-        string ipcWindowClass = EverythingNativeMethods.DefaultIpcWindowClass)
+        string ipcWindowClass = EverythingNativeMethods.DefaultIpcWindowClass,
+        string activeProvider = SearchSettingsSlice.FileIndexProviderEverything)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        bool isLertaro = string.Equals(
+            activeProvider,
+            SearchSettingsSlice.FileIndexProviderLertaro,
+            StringComparison.OrdinalIgnoreCase);
         uint searchFlags = !advancedSyntax && HasPathSeparator(rankingQuery)
             ? EverythingNativeMethods.SearchFlagMatchPath
             : 0;
@@ -727,19 +960,21 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         }
 
         var results = new List<SearchResultItem>(Math.Min(
-            Math.Max(reply.Items.Count + (resultOffset == 0 ? SupplementaryTopHitBatchSize * 2 : 0), 1),
+            Math.Max(reply.Items.Count + (!isLertaro && resultOffset == 0 ? SupplementaryTopHitBatchSize * 2 : 0), 1),
             MaximumInitialListCapacity));
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var preparedRanking = new PreparedRankingQuery(rankingQuery);
         int totalMatches = ClampToInt(reply.TotalResults);
         uint nativeCount = (uint)reply.Items.Count;
 
-        AppendQueryEntries(reply.Items, in preparedRanking, seenPaths, results, cancellationToken);
+        AppendQueryEntries(reply.Items, in preparedRanking, seenPaths, results, cancellationToken, isLertaro);
 
-        // When a broad query exceeds the first alphabetical page, supplement page 0 with
-        // filename-prefix matches and recently modified matches so exact/prefix hits and
-        // active user files beyond ASCII alphabetical order are never truncated from page 1.
-        if (resultOffset == 0 &&
+        // When a broad Everything query exceeds the first alphabetical page, supplement page 0 with
+        // filename-prefix matches and recently modified matches so exact/prefix hits and active user
+        // files beyond ASCII alphabetical order are never truncated from page 1. Lertaro already ranks
+        // page 0 via SearchResultRankComparer and does not interpret trailing '*' as a prefix wildcard.
+        if (!isLertaro &&
+            resultOffset == 0 &&
             reply.TotalResults > nativeCount &&
             rankingQuery.Length >= 2)
         {
@@ -758,7 +993,7 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
                         searchFlags: 0,
                         sortType: EverythingNativeMethods.SortNameAscending))
                 {
-                    AppendQueryEntries(prefixReply.Items, in preparedRanking, seenPaths, results, cancellationToken);
+                    AppendQueryEntries(prefixReply.Items, in preparedRanking, seenPaths, results, cancellationToken, isLertaro: false);
                 }
             }
 
@@ -778,7 +1013,7 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
                         searchFlags: searchFlags,
                         sortType: EverythingNativeMethods.SortDateModifiedDescending))
                 {
-                    AppendQueryEntries(recentReply.Items, in preparedRanking, seenPaths, results, cancellationToken);
+                    AppendQueryEntries(recentReply.Items, in preparedRanking, seenPaths, results, cancellationToken, isLertaro: false);
                 }
             }
         }
@@ -795,10 +1030,12 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         in PreparedRankingQuery preparedRanking,
         HashSet<string> seenPaths,
         List<SearchResultItem> results,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isLertaro = false)
     {
-        foreach (EverythingIpcResultEntry entry in entries)
+        for (int index = 0; index < entries.Count; index++)
         {
+            EverythingIpcResultEntry entry = entries[index];
             cancellationToken.ThrowIfCancellationRequested();
             if (entry.FileName.Length == 0)
             {
@@ -824,6 +1061,13 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
                 }
             }
 
+            double score = ComputeRelevanceCore(entry.FileName, in preparedRanking, fullPath);
+            if (isLertaro && score <= 10 && !preparedRanking.IsEmpty)
+            {
+                // Preserve Lertaro's native Pinyin / fzf ranking order below direct literal matches (>=45).
+                score = Math.Max(15.0, 42.0 - (index * 0.25));
+            }
+
             results.Add(new SearchResultItem
             {
                 Kind = entry.IsFolder ? SearchResultKind.Folder : SearchResultKind.File,
@@ -832,28 +1076,35 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
                 DetailPath = fullPath,
                 FileSize = entry.IsFolder ? null : entry.FileSize,
                 ModifiedAt = modified,
-                RelevanceScore = entry.FileName.Length == 0
-                    ? 0
-                    : ComputeRelevanceCore(entry.FileName, in preparedRanking, fullPath)
+                RelevanceScore = score
             });
         }
     }
 
-    private EverythingConnectionSnapshot ClassifyIpcFailure(
+    private static EverythingConnectionSnapshot ClassifyIpcFailure(
         EverythingInstallationSnapshot installation,
-        uint error)
+        uint error,
+        bool windowFound)
     {
         bool permissionMismatch = error == EverythingNativeMethods.ErrorIpc &&
                                   !installation.IsCurrentProcessElevated &&
                                   !installation.HasUnelevatedProcess &&
                                   (installation.HasElevatedProcess ||
                                    installation.ConfiguredToRunAsAdministrator);
+        string diagnosticCode = permissionMismatch
+            ? "integrity-level-mismatch"
+            : !windowFound && string.Equals(
+                installation.DetectedProvider,
+                SearchSettingsSlice.FileIndexProviderLertaro,
+                StringComparison.Ordinal)
+                ? "lertaro-ipc-disabled"
+                : $"ipc-error-{error}";
         return CreateSnapshot(
             permissionMismatch
                 ? EverythingConnectionState.PermissionMismatch
                 : EverythingConnectionState.IpcUnavailable,
             installation,
-            permissionMismatch ? "integrity-level-mismatch" : $"ipc-error-{error}");
+            diagnosticCode);
     }
 
     private static EverythingConnectionSnapshot CreateSnapshot(
@@ -865,7 +1116,8 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         installation.Version,
         installation.IsRunning,
         installation.UsesManualPath,
-        diagnosticCode);
+        diagnosticCode,
+        installation.DetectedProvider);
 
     private EverythingConnectionSnapshot PublishSnapshot(
         EverythingConnectionSnapshot snapshot)

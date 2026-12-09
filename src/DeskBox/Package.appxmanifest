@@ -5,14 +5,16 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap5 desktop com rescap">
+  IgnorableNamespaces="uap uap5 desktop desktop4 desktop5 com rescap">
 
   <Identity
     Name="D1FC332A.DeskBoxWidgets"
     Publisher="CN=3B75AA4A-2433-4F71-9CC1-B644B26F474A"
-    Version="1.6.2.0" />
+    Version="1.6.3.0" />
 
   <mp:PhoneIdentity PhoneProductId="7bb59608-421d-4fd4-8f12-8929f87d086a" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
@@ -43,6 +45,7 @@
     <Resource Language="bn-BD" />
     <Resource Language="ru-RU" />
     <Resource Language="ko-KR" />
+    <Resource Language="tr-TR" />
   </Resources>
 
   <Applications>
@@ -97,8 +100,31 @@
               DisplayName="DeskBox">
               <com:Class Id="4D54EEC6-13BE-4C8F-A8F7-81FE72F4B2C9" DisplayName="DeskBox" />
             </com:ExeServer>
+            <com:SurrogateServer DisplayName="DeskBox Shell Context Menu">
+              <com:Class
+                Id="8A7E4C20-5B92-4D3E-9A11-2F6C8B40E201"
+                Path="deskbox_shell_ext.dll"
+                ThreadingModel="Both" />
+              <com:Class
+                Id="8A7E4C21-5B92-4D3E-9A11-2F6C8B40E202"
+                Path="deskbox_shell_ext.dll"
+                ThreadingModel="Both" />
+            </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*">
+              <desktop4:Verb Id="DeskBoxSendItem" Clsid="8A7E4C20-5B92-4D3E-9A11-2F6C8B40E201" />
+            </desktop4:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="DeskBoxSendDirectory" Clsid="8A7E4C20-5B92-4D3E-9A11-2F6C8B40E201" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="DeskBoxBackground" Clsid="8A7E4C21-5B92-4D3E-9A11-2F6C8B40E202" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
       </Extensions>
     </Application>
   </Applications>

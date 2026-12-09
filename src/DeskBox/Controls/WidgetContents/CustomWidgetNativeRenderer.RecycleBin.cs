@@ -6,13 +6,21 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class CustomWidgetNativeRenderer
 {
+    internal readonly record struct MountedDropZoneTarget(
+        Microsoft.UI.Xaml.Controls.Border Element,
+        IReadOnlyList<CustomWidgetActionSpec> OnDropActions,
+        string? StorageMode,
+        string? EffectiveAccept);
+
     private readonly List<CustomWidgetRecycleBinCard> _activeRecycleBinCards = [];
+    private readonly List<MountedDropZoneTarget> _activeDropZones = [];
 
     internal bool HasMountedRecycleBinCards =>
         _activeRecycleBinCards.Any(static card => card.IsLoaded && card.Visibility == Visibility.Visible);
 
     private void ResetRecycleBinState()
     {
+        _activeDropZones.Clear();
         foreach (CustomWidgetRecycleBinCard card in _activeRecycleBinCards)
         {
             try
@@ -25,6 +33,31 @@ public sealed partial class CustomWidgetNativeRenderer
         }
 
         _activeRecycleBinCards.Clear();
+    }
+
+    private void UpdateMountedDropZone(
+        Microsoft.UI.Xaml.Controls.Border element,
+        IReadOnlyList<CustomWidgetActionSpec> onDropActions,
+        string? storageMode,
+        string? effectiveAccept)
+    {
+        for (int i = 0; i < _activeDropZones.Count; i++)
+        {
+            if (ReferenceEquals(_activeDropZones[i].Element, element))
+            {
+                _activeDropZones[i] = new MountedDropZoneTarget(
+                    element,
+                    onDropActions,
+                    storageMode,
+                    effectiveAccept);
+                return;
+            }
+        }
+    }
+
+    private void ForgetMountedDropZone(Microsoft.UI.Xaml.Controls.Border element)
+    {
+        _activeDropZones.RemoveAll(zone => ReferenceEquals(zone.Element, element));
     }
 
     private void ForgetRecycleBinCard(CustomWidgetRecycleBinCard card)
@@ -111,6 +144,61 @@ public sealed partial class CustomWidgetNativeRenderer
                 card.SetDragHover(false);
             }
         }
+    }
+
+    internal MountedDropZoneTarget? TryResolveDropZoneAtScreenPoint(
+        int screenX,
+        int screenY,
+        IntPtr hostHwnd)
+    {
+        if (hostHwnd == IntPtr.Zero || _activeDropZones.Count == 0)
+        {
+            return null;
+        }
+
+        var clientPt = new DeskBox.Platform.Win32Helper.POINT { X = screenX, Y = screenY };
+        if (!DeskBox.Platform.Win32Helper.ScreenToClient(hostHwnd, ref clientPt))
+        {
+            return null;
+        }
+
+        for (int i = _activeDropZones.Count - 1; i >= 0; i--)
+        {
+            MountedDropZoneTarget entry = _activeDropZones[i];
+            Microsoft.UI.Xaml.Controls.Border border = entry.Element;
+            if (!border.IsLoaded ||
+                border.Visibility != Visibility.Visible ||
+                border.ActualWidth <= 0 ||
+                border.ActualHeight <= 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                double scale = border.XamlRoot?.RasterizationScale ?? 1.0;
+                if (scale <= 0)
+                {
+                    scale = 1.0;
+                }
+
+                double dipX = clientPt.X / scale;
+                double dipY = clientPt.Y / scale;
+                Windows.Foundation.Rect bounds = border
+                    .TransformToVisual(null)
+                    .TransformBounds(new Windows.Foundation.Rect(0, 0, border.ActualWidth, border.ActualHeight));
+                if (dipX >= bounds.Left && dipX <= bounds.Right &&
+                    dipY >= bounds.Top && dipY <= bounds.Bottom)
+                {
+                    return entry;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
     }
 
     private FrameworkElement BuildRecycleBin(

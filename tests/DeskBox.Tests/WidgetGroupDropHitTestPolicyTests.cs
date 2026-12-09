@@ -63,23 +63,34 @@ public sealed class WidgetGroupDropHitTestPolicyTests
     }
 
     [Fact]
-    public void GetCenterZone_InsetsAQuarterOfEachEdge()
+    public void GetCenterZone_InsetsEdgesAndEliminatesTitleToCenterDeadZone()
     {
         RectInt32? zone = WidgetGroupDropHitTestPolicy.GetCenterZone(
             new RectInt32(100, 100, 400, 300),
             minimumSize: 80);
 
-        Assert.Equal(new RectInt32(200, 175, 200, 150), zone);
+        Assert.Equal(new RectInt32(156, 142, 288, 216), zone);
+
+        // With a top title strip, the center zone begins immediately below the
+        // title bar so no horizontal dead band exists between Title and Center.
+        var surface = new RectInt32(100, 100, 400, 300);
+        var title = new RectInt32(100, 100, 400, 40);
+        RectInt32? seamlessZone = WidgetGroupDropHitTestPolicy.GetCenterZone(
+            surface,
+            title,
+            minimumSize: 80,
+            maxInset: 36);
+        Assert.Equal(new RectInt32(136, 140, 328, 224), seamlessZone);
     }
 
     [Fact]
     public void GetCenterZone_GrowsToTheMinimumButNeverPastTheSurface()
     {
         RectInt32? zone = WidgetGroupDropHitTestPolicy.GetCenterZone(
-            new RectInt32(0, 0, 120, 40),
+            new RectInt32(0, 0, 100, 40),
             minimumSize: 80);
 
-        Assert.Equal(new RectInt32(20, 0, 80, 40), zone);
+        Assert.Equal(new RectInt32(10, 0, 80, 40), zone);
         Assert.Null(WidgetGroupDropHitTestPolicy.GetCenterZone(null, 80));
         Assert.Null(WidgetGroupDropHitTestPolicy.GetCenterZone(new RectInt32(0, 0, 0, 40), 80));
     }
@@ -94,16 +105,44 @@ public sealed class WidgetGroupDropHitTestPolicyTests
         // pointer is over the widget but outside every drop zone.
         Assert.Equal(
             WidgetGroupDropZone.None,
-            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 110, 380, 80));
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 110, 380, 80, 36));
         Assert.Equal(
             WidgetGroupDropZone.None,
-            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 490, 250, 80));
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 490, 250, 80, 36));
+        // Directly below the title bar hits Center with zero dead zone.
         Assert.Equal(
             WidgetGroupDropZone.Center,
-            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 300, 250, 80));
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 300, 145, 80, 36));
+        Assert.Equal(
+            WidgetGroupDropZone.Center,
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 300, 250, 80, 36));
         Assert.Equal(
             WidgetGroupDropZone.Title,
-            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 110, 120, 80));
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 110, 120, 80, 36));
+    }
+
+    [Fact]
+    public void ResolveZone_RetainsEngagedTargetAcrossSurfaceAndReadyJitterMargin()
+    {
+        var surface = new RectInt32(100, 100, 400, 300);
+        var title = new RectInt32(100, 100, 400, 40);
+
+        // Fresh entry near the bottom edge stays None so edge snapping works.
+        Assert.Equal(
+            WidgetGroupDropZone.None,
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 110, 390, 80, 36, stayEngaged: false));
+
+        // Once engaged, moving near the outer edge or within the Ready jitter
+        // margin keeps the merge target locked instead of dropping out.
+        Assert.Equal(
+            WidgetGroupDropZone.Center,
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 110, 390, 80, 36, stayEngaged: true, stayOuterMargin: 0));
+        Assert.Equal(
+            WidgetGroupDropZone.Center,
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 100, 405, 80, 36, stayEngaged: true, stayOuterMargin: 8));
+        Assert.Equal(
+            WidgetGroupDropZone.None,
+            WidgetGroupDropHitTestPolicy.ResolveZone(surface, title, 100, 415, 80, 36, stayEngaged: true, stayOuterMargin: 8));
     }
 
     [Fact]
@@ -134,10 +173,13 @@ public sealed class WidgetGroupDropHitTestPolicyTests
     public void GetDwell_TitleFastLaneArmsSoonerThanTheCenterZone()
     {
         Assert.Equal(
-            TimeSpan.FromMilliseconds(200),
+            TimeSpan.FromMilliseconds(100),
             WidgetGroupDropHitTestPolicy.GetDwell(WidgetGroupDropZone.Title));
         Assert.Equal(
-            TimeSpan.FromMilliseconds(450),
+            TimeSpan.FromMilliseconds(160),
             WidgetGroupDropHitTestPolicy.GetDwell(WidgetGroupDropZone.Center));
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(80),
+            WidgetGroupDropHitTestPolicy.GetDwell(WidgetGroupDropZone.Center, canJoin: false));
     }
 }

@@ -9,7 +9,13 @@ public sealed record CustomWidgetHealthIssue(
     string Code,
     string Message,
     string? SuggestedPrompt,
-    bool IsWarning = true);
+    bool IsWarning = true,
+    string? Path = null)
+{
+    public LayoutOverflowReading? Overflow { get; init; }
+}
+
+public sealed record LayoutOverflowReading(string SizeKind, int Width, int Height, int Pixels, bool Measured);
 
 public sealed record CustomWidgetHealthReport(
     int TargetWidth,
@@ -70,13 +76,24 @@ public static partial class CustomWidgetHealthAnalyzer
                     Message: LocalizationService.FormatForCulture(
                         cultureName,
                         "CustomWidget.Health.VerticalOverflowMessageFormat",
-                        verticalOverflow),
+                        verticalOverflow) + FormatVerificationSizeSuffix(cultureName, "defaultSize", manifest.DefaultSize),
                     SuggestedPrompt: LocalizationService.FormatForCulture(
                         cultureName,
                         "CustomWidget.Health.VerticalOverflowAdviceFormat",
-                        verticalOverflow)));
+                        verticalOverflow),
+                    Path: measuredHeight > 0 ? manifest.View.NodePath : overflowNodePath)
+                {
+                    Overflow = new("defaultSize", targetW, targetH, verticalOverflow, measuredHeight > 0)
+                });
+            }
+            else if (staticOverflowPx <= 24 &&
+                     AnalyzeAdditionalSizeOverflow(rawManifestJson, manifest, cultureName) is { } sizeOverflowIssue)
+            {
+                issues.Add(sizeOverflowIssue);
             }
         }
+
+        issues.AddRange(AnalyzeGridPlacementAnomalies(manifest, cultureName));
 
         foreach (CustomWidgetNodeSpec pop in manifest.Popovers)
         {
@@ -1193,8 +1210,8 @@ public static partial class CustomWidgetHealthAnalyzer
                     ? $"布局容器设置了自定义背景色/渐变（{containerSurfaceOverrides[0]}），会遮挡宿主云母/亚克力材质。"
                     : $"Layout container specifies custom background/gradient ({containerSurfaceOverrides[0]}), which occludes host Mica/Acrylic glass.",
                 SuggestedPrompt: isZh
-                    ? $"请移除 Stack/Grid/Card 容器上的自定义 `background`（如 {containerSurfaceOverrides[0]}）、`linearGradient`、`cornerRadius`、中性十六进制 `textColor`（如 #E2E8F0）及自定义 `fontSize`；改用宿主默认玻璃底板、`Card.tone`（如 `subtle`/`card`）、语义 `Text.style`（`caption`/`body`/`subtitle`/`metric`）与语义 `color`（`default`/`secondary`/`accent`）。"
-                    : $"Remove custom `background` ({containerSurfaceOverrides[0]}), `linearGradient`, `cornerRadius`, neutral hex `textColor`, and raw `fontSize` on Stack/Grid/Card; use host Mica/Acrylic surface, `Card.tone`, semantic `Text.style`, and semantic `color`."));
+                    ? $"请移除 Stack/Grid/Card 容器上的自定义 `background`（如 {containerSurfaceOverrides[0]}）、`linearGradient`、`cornerRadius` 及中性十六进制 `textColor`（如 #E2E8F0）；改用宿主默认玻璃底板、`Card.tone`（如 `subtle`/`card`）、语义 `Text.style`（或按需连续 `fontSize`）与语义 `color`（`default`/`secondary`/`accent`）。"
+                    : $"Remove custom `background` ({containerSurfaceOverrides[0]}), `linearGradient`, `cornerRadius`, and neutral hex `textColor` on Stack/Grid/Card; use host Mica/Acrylic surface, `Card.tone`, semantic `Text.style` (or continuous `fontSize` when needed), and semantic `color`."));
         }
 
         return issues;

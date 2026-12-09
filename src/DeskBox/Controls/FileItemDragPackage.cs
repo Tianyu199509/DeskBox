@@ -50,6 +50,138 @@ public static class FileItemDragPackage
     internal const DataPackageOperation ProtectedWin11Operations =
         DataPackageOperation.Copy | DataPackageOperation.Link;
 
+    private const long DragProbeCacheTtlMs = 2_000;
+    private const int MaxDragProbeCacheEntries = 256;
+
+    private readonly record struct CachedDragPathProbe(
+        long ExpiresAtTick64,
+        bool ExistsAsFile,
+        bool ExistsAsDirectory,
+        bool IsAppExecLink);
+
+    private static readonly Lock s_dragProbeCacheLock = new();
+    private static readonly Dictionary<string, CachedDragPathProbe> s_dragProbeCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal static void PrewarmPathsInBackground(IReadOnlyList<WidgetItem> candidateItems)
+    {
+        if (candidateItems.Count == 0)
+        {
+            return;
+        }
+
+        var paths = new List<string>(Math.Min(candidateItems.Count, 32));
+        for (int i = 0; i < candidateItems.Count && paths.Count < 32; i++)
+        {
+            string path = candidateItems[i].Path;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                paths.Add(path);
+            }
+        }
+
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static state =>
+            {
+                foreach (string path in state)
+                {
+                    try
+                    {
+                        if (DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path)) _ = GetOrProbePath(path);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        // A stale prewarm hint never prevents the drag-start preflight.
+                    }
+                }
+            },
+            paths,
+            preferLocal: false);
+    }
+
+    internal static bool ExistsFileOrDirectoryCached(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        if (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(path))
+        {
+            return true;
+        }
+
+        CachedDragPathProbe probe = GetOrProbePath(path);
+        return probe.ExistsAsFile || probe.ExistsAsDirectory;
+    }
+
+    internal static bool ExistsFileCached(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        return GetOrProbePath(path).ExistsAsFile;
+    }
+
+    private static bool IsAppExecLinkCached(string path) =>
+        !string.IsNullOrWhiteSpace(path) && GetOrProbePath(path).IsAppExecLink;
+
+    private static CachedDragPathProbe GetOrProbePath(string path)
+    {
+        long now = Environment.TickCount64;
+        lock (s_dragProbeCacheLock)
+        {
+            if (s_dragProbeCache.TryGetValue(path, out CachedDragPathProbe cached) &&
+                now < cached.ExpiresAtTick64)
+            {
+                return cached;
+            }
+        }
+
+        bool isFile = File.Exists(path);
+        bool isDirectory = !isFile && Directory.Exists(path);
+        bool isAppExecLink = false;
+        if (isFile &&
+            string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) &&
+            !DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(path))
+        {
+            try
+            {
+                isAppExecLink = StorageMigrationNativeMethods.IsAppExecutionAliasReparsePoint(path);
+            }
+            catch
+            {
+            }
+        }
+
+        var entry = new CachedDragPathProbe(
+            now + DragProbeCacheTtlMs,
+            isFile,
+            isDirectory,
+            isAppExecLink);
+        if (isFile || isDirectory)
+        {
+            lock (s_dragProbeCacheLock)
+            {
+                if (s_dragProbeCache.Count >= MaxDragProbeCacheEntries)
+                {
+                    s_dragProbeCache.Clear();
+                }
+
+                s_dragProbeCache[path] = entry;
+            }
+        }
+
+        return entry;
+    }
+
     // The user's drag-out preference becomes the OLE preferred drop effect:
     // receivers honoring it take it as the default, receivers ignoring it
     // fall back to their own rules. FollowWindows maps to None so the
@@ -198,8 +330,7 @@ public static class FileItemDragPackage
             return false;
         }
 
-        Func<string, bool> probe = appExecLinkProbe ??
-            StorageMigrationNativeMethods.IsAppExecutionAliasReparsePoint;
+        Func<string, bool> probe = appExecLinkProbe ?? IsAppExecLinkCached;
         foreach (string rawPath in sourcePaths)
         {
             if (string.IsNullOrWhiteSpace(rawPath) ||
@@ -235,6 +366,7 @@ public static class FileItemDragPackage
         StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(sourcePaths);
 
     internal static bool IsProtectedCopyOnlySource(FileItemDragPackageResult result) =>
+        !result.UsesNativeShellDataObject ||
         IsProtectedCopyOnlySource(result.SourcePaths) ||
         (result.PhysicalPaths is { Count: > 0 } physicalPaths &&
          IsProtectedCopyOnlySource(physicalPaths));
@@ -359,6 +491,20 @@ public static class FileItemDragPackage
             : distinctEventItems;
     }
 
+    internal static bool TrySetCompleteStorageItems(
+        DataPackage package,
+        IReadOnlyList<IStorageItem> items,
+        int expectedCount)
+    {
+        if (expectedCount == 0 || items.Count != expectedCount)
+        {
+            return false;
+        }
+
+        package.SetStorageItems(items, readOnly: true);
+        return true;
+    }
+
     public static bool TryPrepare(
         DataPackage dataPackage,
         IReadOnlyList<WidgetItem> draggedItems,
@@ -366,7 +512,17 @@ public static class FileItemDragPackage
         Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject = true)
+        bool allowNativeShellDataObject = true) =>
+        TryPrepare(dataPackage, draggedItems, sourceWidgetId, getStorageItems, getTitle, out result, allowNativeShellDataObject, false);
+
+    internal static bool TryPrepare(
+        DataPackage dataPackage,
+        IReadOnlyList<WidgetItem> draggedItems,
+        string sourceWidgetId,
+        Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
+        Func<IReadOnlyList<string>, string> getTitle,
+        out FileItemDragPackageResult result,
+        bool allowNativeShellDataObject, bool availabilityVerified)
     {
         result = default;
         if (draggedItems.Count == 0)
@@ -381,7 +537,7 @@ public static class FileItemDragPackage
                 getTitle,
                 "widget",
                 out result,
-                allowNativeShellDataObject))
+                allowNativeShellDataObject, availabilityVerified))
         {
             return false;
         }
@@ -413,7 +569,17 @@ public static class FileItemDragPackage
         Func<IReadOnlyList<string>, string> getTitle,
         string logSource,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject = true)
+        bool allowNativeShellDataObject = true) =>
+        TryPreparePaths(dataPackage, paths, getStorageItems, getTitle, logSource, out result, allowNativeShellDataObject, false);
+
+    internal static bool TryPreparePaths(
+        DataPackage dataPackage,
+        IEnumerable<string> paths,
+        Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
+        Func<IReadOnlyList<string>, string> getTitle,
+        string logSource,
+        out FileItemDragPackageResult result,
+        bool allowNativeShellDataObject, bool availabilityVerified)
     {
         result = default;
         string[] sourcePaths = paths
@@ -426,32 +592,8 @@ public static class FileItemDragPackage
             return false;
         }
 
-        bool networkReachabilityVerified = false;
-        if (sourcePaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath))
-        {
-            DesktopOutboundDropCoordinator.BoundedSourcePathProbeResult networkProbe =
-                DesktopOutboundDropCoordinator.FilterExistingPathsWithBoundedNetworkProbe(
-                    sourcePaths,
-                    timeoutMs: 650);
-            if (networkProbe.TimedOut)
-            {
-                App.Log(
-                    $"[DragStart] Canceled network file drag because bounded " +
-                    $"network probe timed out paths={sourcePaths.Length} source={logSource}");
-                return false;
-            }
-
-            sourcePaths = networkProbe.ExistingPaths;
-            if (sourcePaths.Length == 0)
-            {
-                App.Log(
-                    $"[DragStart] Canceled file drag because no source paths " +
-                    $"exist after network probe source={logSource}");
-                return false;
-            }
-
-            networkReachabilityVerified = true;
-        }
+        if (!availabilityVerified && !DesktopOutboundDropCoordinator.CanPrepareSynchronously(sourcePaths))
+            return false;
 
         // Prefer a native Shell IDataObject for every file drag. It is what
         // Explorer itself produces, so external targets see the same formats
@@ -466,13 +608,12 @@ public static class FileItemDragPackage
             allowNativeShellDataObject && NativeShellFileDragProvider.TryAttach(
                 dataPackage,
                 sourcePaths,
-                out attachedPhysicalPaths,
-                networkReachabilityVerified);
+                out attachedPhysicalPaths, availabilityVerified: true);
         IReadOnlyList<IStorageItem> storageItems = [];
         if (!usesNativeShellDataObject)
         {
             if (NativeShellFileDragProvider.RequiresStorageBrokerBypass(
-                    sourcePaths))
+                    sourcePaths, static _ => true))
             {
                 App.Log(
                     $"[DragStart] Canceled broker-blocked file drag because " +
@@ -484,7 +625,7 @@ public static class FileItemDragPackage
             // Never advertise a partial selection or fall back to a
             // coordinate-free filesystem move after Drop.
             storageItems = getStorageItems(sourcePaths);
-            if (storageItems.Count != sourcePaths.Length)
+            if (!TrySetCompleteStorageItems(dataPackage, storageItems, sourcePaths.Length))
             {
                 App.Log(
                     $"[DragStart] Canceled file drag because only a " +
@@ -492,8 +633,6 @@ public static class FileItemDragPackage
                     $"paths={sourcePaths.Length} source={logSource}");
                 return false;
             }
-
-            dataPackage.SetStorageItems(storageItems, readOnly: true);
         }
 
         // No preferred operation: Shell file sources advertise none, so a

@@ -16,12 +16,29 @@
     </UserControl.Resources>
 
     <StackPanel Style="{StaticResource SectionPanelStyle}">
-        <!-- Master enable card sits outside the body panel (batch 1 gating
-             fix): the whole body is grayed while the clipboard widget is
-             disabled, matching the Quick Capture "off = grayed" convention. -->
+        <!-- Recording is the master switch for the clipboard capture listener;
+             the desktop widget and the quick-paste popup only consume it. -->
+        <toolkit:SettingsCard
+            x:Name="RecordingCard"
+            Margin="0,8,0,0"
+            HorizontalContentAlignment="Right"
+            svc:Localized.DescriptionKey="Settings.Clipboard.Recording.DescriptionOn"
+            svc:Localized.HeaderKey="Settings.Clipboard.Recording.Title">
+            <toolkit:SettingsCard.HeaderIcon>
+                <FontIcon Glyph="&#xE722;" />
+            </toolkit:SettingsCard.HeaderIcon>
+            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Clipboard.Recording.Title"
+                x:Name="RecordingToggle"
+                MinWidth="0"
+                OffContent=""
+                OnContent=""
+                Toggled="RecordingToggle_Toggled" />
+        </toolkit:SettingsCard>
+
+        <!-- Enabling the widget turns recording on with it; disabling it turns
+             recording off again unless the user set the switch by hand. -->
         <toolkit:SettingsCard
             x:Name="EnableClipboardCard"
-            Margin="0,8,0,0"
             HorizontalContentAlignment="Right"
             svc:Localized.DescriptionKey="Settings.Clipboard.Enable.Description"
             svc:Localized.HeaderKey="Settings.Clipboard.Enable.Title">

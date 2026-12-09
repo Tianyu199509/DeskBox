@@ -7,6 +7,49 @@ namespace DeskBox.Tests;
 public sealed class MediaSessionIsolationContractTests
 {
     [Fact]
+    public async Task ProxyQueueTimeout_DoesNotSendOrReleaseAnotherRequest()
+    {
+        string eventName = "DeskBox.ProxyQueueTest." + Guid.NewGuid().ToString("N");
+        using var release = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var start = new System.Diagnostics.ProcessStartInfo("powershell.exe")
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false, CreateNoWindow = true
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add($$"""
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"event","name":"entered"}')
+            $null = [Threading.EventWaitHandle]::OpenExisting('{{eventName}}').WaitOne(15000)
+            [Console]::WriteLine('{"type":"response","id":1,"ok":true}')
+            $next = [Console]::ReadLine()
+            [Console]::WriteLine($next)
+            $null = [Console]::ReadLine()
+            """);
+        var process = System.Diagnostics.Process.Start(start)!;
+        var proxy = new MediaSessionProxyClient.ProxyProcess(process, _ => entered.TrySetResult(), (_, _, _) => { });
+        try
+        {
+            var first = proxy.SendAndReceiveAsync(1, "first", TimeSpan.FromSeconds(15));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(await proxy.SendAndReceiveAsync(2, "unexpected", TimeSpan.Zero));
+            Assert.False(first.IsCompleted);
+            release.Set();
+            Assert.True((await first)?.Ok);
+            // The helper echoes exactly the next line. A leaked write would consume this response slot.
+            var third = await proxy.SendAndReceiveAsync(3, """{"type":"response","id":3,"ok":true}""", TimeSpan.FromSeconds(3));
+            Assert.True(third?.Ok);
+        }
+        finally
+        {
+            release.Set();
+            proxy.Dispose(intentional: true);
+        }
+    }
+
+    [Fact]
     public void MainProcessSource_NeverActivatesWindowsMediaControlInProcess()
     {
         string sourceRoot = TestPaths.FromRepository("src/DeskBox");
@@ -131,7 +174,7 @@ public sealed class MediaSessionIsolationContractTests
     {
         string stringsDir = TestPaths.FromRepository("src/DeskBox/Strings");
         string[] localeFiles = Directory.GetFiles(stringsDir, "*.json", SearchOption.TopDirectoryOnly);
-        Assert.Equal(13, localeFiles.Length);
+        Assert.Equal(14, localeFiles.Length);
 
         foreach (string file in localeFiles)
         {

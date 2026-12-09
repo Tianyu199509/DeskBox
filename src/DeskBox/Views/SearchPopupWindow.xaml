@@ -507,13 +507,6 @@
                     </TextBox>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4" Margin="8,0,0,0">
-                        <Button svc:Localized.AutomationNameKey="Common.Close"
-                                x:Name="ClearQueryButton"
-                                Style="{StaticResource ClearInputButtonStyle}"
-                                Visibility="Collapsed"
-                                Click="ClearQueryButton_Click">
-                            <FontIcon Glyph="&#xE711;" FontSize="11"/>
-                        </Button>
                         <Border x:Name="HotkeyHintBadge" Padding="6,2,6,3" CornerRadius="5"
                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                 BorderThickness="0"
@@ -523,6 +516,12 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        VerticalAlignment="Center"/>
                         </Border>
+                        <Button x:Name="ClosePopupButton"
+                                svc:Localized.AutomationNameKey="Common.Close"
+                                Style="{StaticResource ClearInputButtonStyle}"
+                                Click="ClosePopupButton_Click">
+                            <FontIcon Glyph="&#xE8BB;" FontSize="10"/>
+                        </Button>
                     </StackPanel>
                 </Grid>
             </Border>

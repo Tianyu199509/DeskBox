@@ -109,6 +109,69 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
             StringComparison.Ordinal);
     }
 
+    [InnoTheory]
+    [InlineData("success", "RESULT=")]
+    [InlineData("failure", "RESULT=Thumbnail proxy self-test failed (7)")]
+    [InlineData("hang", "RESULT=Thumbnail proxy self-test timed out")]
+    public async Task PostInstallProxyCheckReportsOutcomeAndReapsHungChild(string mode, string expected)
+    {
+        var harness = s_innoProbe.Value ?? throw new InvalidOperationException("The proxy check requires ISCC.");
+        Directory.CreateDirectory(_tempRoot);
+        string fixture = Path.Combine(_tempRoot, "fixture.exe");
+        string source = Path.Combine(_tempRoot, "fixture.cs");
+        await File.WriteAllTextAsync(source, """
+            using System;
+            using System.IO;
+            using System.Diagnostics;
+            using System.Threading;
+            class Fixture {
+                static int Main(string[] args) {
+                    if (args.Length != 1 || args[0] != "--self-test" || !Console.IsOutputRedirected) return 9;
+                    File.WriteAllText("pid.txt", Process.GetCurrentProcess().Id.ToString());
+                    string mode = File.ReadAllText("mode.txt");
+                    if (mode == "hang") Thread.Sleep(30000);
+                    Console.Write("BM");
+                    return mode == "failure" ? 7 : 0;
+                }
+            }
+            """);
+        var compiler = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe")) { UseShellExecute = false, CreateNoWindow = true };
+        compiler.ArgumentList.Add("/nologo");
+        compiler.ArgumentList.Add("/out:" + fixture);
+        compiler.ArgumentList.Add(source);
+        using (var build = Process.Start(compiler)!)
+        {
+            await build.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(0, build.ExitCode);
+        }
+        await File.WriteAllTextAsync(Path.Combine(_tempRoot, "mode.txt"), mode);
+        Assert.Equal(expected, await RunProbeAsync(harness.ExePath, "/PROBECHECK=" + fixture));
+        int pid = int.Parse(await File.ReadAllTextAsync(Path.Combine(_tempRoot, "pid.txt")));
+        try { using var child = Process.GetProcessById(pid); Assert.True(child.HasExited); }
+        catch (ArgumentException) { /* process already reaped */ }
+    }
+
+    [InnoFact]
+    public async Task FailedUpgradeRetainsStartupUntilVerifiedRepairInTheSameDirectory()
+    {
+        var harness = s_innoProbe.Value!;
+        string target = CreateInstallRoot("repair");
+        Assert.Equal("OK", await RunProbeAsync(harness.ExePath, "/REPAIRCHECK=" + target));
+    }
+
+    private async Task<string> RunProbeAsync(string harnessPath, string argument)
+    {
+        string status = Path.Combine(_tempRoot, "status.txt");
+        var start = new ProcessStartInfo(harnessPath) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (string arg in new[] { "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/STATUSFILE=" + status, argument })
+            start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12)); }
+        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        return await File.ReadAllTextAsync(status);
+    }
+
     private string CreateInstallRoot(string name)
     {
         string installRoot = Directory.CreateDirectory(Path.Combine(_tempRoot, name)).FullName;
@@ -203,7 +266,7 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
             await standardError);
     }
 
-    private static InnoCleanupProbe? CreateInnoCleanupProbe()
+    private static string? FindInnoCompiler()
     {
         string[] candidates =
         [
@@ -213,7 +276,28 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Inno Setup 7", "ISCC.exe")
         ];
 
-        string? isccPath = candidates.FirstOrDefault(File.Exists);
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private sealed class InnoFactAttribute : FactAttribute
+    {
+        public InnoFactAttribute()
+        {
+            if (FindInnoCompiler() is null) Skip = "The Inno Setup compiler is required to run this fixture.";
+        }
+    }
+
+    private sealed class InnoTheoryAttribute : TheoryAttribute
+    {
+        public InnoTheoryAttribute()
+        {
+            if (FindInnoCompiler() is null) Skip = "The Inno Setup compiler is required to run this fixture.";
+        }
+    }
+
+    private static InnoCleanupProbe? CreateInnoCleanupProbe()
+    {
+        var isccPath = FindInnoCompiler();
         if (isccPath is null)
         {
             return null;
@@ -255,7 +339,15 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
             MultipleInstallationsFooter=Footer
             UpgradeDirectoryMismatch=%1 vs %2
             PerUserUpgradeScopeMismatch=%1
+            PerUserMigrateTitle=Migrate
+            PerUserMigratePrompt=%1
+            PerUserMigrateToAllUsersButton=Yes
+            PerUserKeepInPlaceButton=No
+            PerUserMigrateConfirmBody=%1
+            PerUserMigrateElevationCancelled=Cancelled
+            PerUserMigrateCleanupFailed=%1
             ArchitectureMismatchBody=%1
+            ProxyRepairHint=Repair using the same installation mode and directory.
 
             #include "{{installationScript}}"
             #include "{{migrationScript}}"
@@ -284,6 +376,42 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
               end;
             end;
 
+            // This fixture uses only its own temporary HKCU keys, never Windows startup.
+            function ProbeStartupRepair(Target: string): string;
+            var
+              RootKey, StateKey, RunKey, Value: string;
+            begin
+              RootKey := 'Software\DeskBox.Tests\Repair-{{Guid.NewGuid():N}}';
+              StateKey := RootKey + '\State';
+              RunKey := RootKey + '\Startup';
+              try
+                Result := 'could not seed migration intent';
+                if not RegWriteStringValue(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir', Target) then Exit;
+                PendingPerUserMigrationAutoStart := False;
+                InstalledProxyCheckFailed := True;
+                RestoreMigratedStartupFromState(Target, StateKey, RunKey, True);
+                Result := 'failed check restored startup';
+                if RegValueExists(HKEY_CURRENT_USER, RunKey, 'DeskBox') then Exit;
+
+                InstalledProxyCheckFailed := False;
+                RestoreMigratedStartupFromState(Target, StateKey, RunKey, False);
+                RestoreMigratedStartupFromState(ExtractFileDir(Target), StateKey, RunKey, True);
+                Result := 'another scope or directory consumed the repair intent';
+                if not RegValueExists(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir') or
+                   RegValueExists(HKEY_CURRENT_USER, RunKey, 'DeskBox') then Exit;
+
+                RestoreMigratedStartupFromState(Target, StateKey, RunKey, True);
+                Result := 'verified repair did not restore the startup command';
+                if not RegQueryStringValue(HKEY_CURRENT_USER, RunKey, 'DeskBox', Value) or
+                   (Value <> '"' + AddBackslash(Target) + 'DeskBox.exe" --startup') then Exit;
+                Result := 'verified repair left a stale migration intent';
+                if RegValueExists(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir') then Exit;
+                Result := 'OK';
+              finally
+                RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, RootKey);
+              end;
+            end;
+
             // Override InitializeSetup via a second [Code] probe hook is not allowed when
             // DeskBox.Migration.iss already defines InitializeSetup, so we abort in
             // InitializeWizard before any install step can run and execute the cleanup
@@ -302,6 +430,16 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
                 Exit;
 
               try
+                if ReadCmdArg('/REPAIRCHECK=') <> '' then
+                begin
+                  SaveStringToFile(StatusFile, ProbeStartupRepair(ReadCmdArg('/REPAIRCHECK=')), False);
+                  Exit;
+                end;
+                if ReadCmdArg('/PROBECHECK=') <> '' then
+                begin
+                  SaveStringToFile(StatusFile, 'RESULT=' + RunDeskBoxProxySelfTest(ReadCmdArg('/PROBECHECK='), 1500), False);
+                  Exit;
+                end;
                 RunDeskBoxInstallCleanup(
                   ReadCmdArg('/INSTALLROOT='),
                   ReadCmdArg('/CURRENTMANIFEST='),

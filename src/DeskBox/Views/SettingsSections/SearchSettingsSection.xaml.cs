@@ -32,12 +32,19 @@ public sealed partial class SearchSettingsSection : UserControl
     private bool _observingModel;
     private bool _everythingExpansionInitialized;
     private bool _lastEverythingUnhealthy;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _everythingLoadingPollTimer;
+    private bool _renderQueued;
+    private int _renderRequestedGeneration;
+    private int _renderCompletedGeneration;
+    private bool _pendingDefaultTabComboRebuild;
+    private string? _renderedCategoryLayoutSignature;
 
     public SearchSettingsSection()
     {
         InitializeComponent();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        ActualThemeChanged += OnActualThemeChanged;
     }
 
     private LocalizationService Localization => _localization;
@@ -102,8 +109,48 @@ public sealed partial class SearchSettingsSection : UserControl
     {
         if (_hostActive && IsLoaded)
         {
-            RenderEditor();
+            ScheduleRenderEditor();
         }
+    }
+
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (_hostActive && IsLoaded && _viewModel is not null)
+        {
+            ScheduleRenderEditor();
+        }
+    }
+
+    private void ScheduleRenderEditor()
+    {
+        ++_renderRequestedGeneration;
+        if (_renderQueued || !_hostActive || !IsLoaded || _viewModel is null)
+        {
+            return;
+        }
+
+        if (DispatcherQueue is { } dispatcher)
+        {
+            _renderQueued = true;
+            if (!dispatcher.TryEnqueue(() =>
+                {
+                    _renderQueued = false;
+                    if (_hostActive &&
+                        IsLoaded &&
+                        _viewModel is not null &&
+                        _renderCompletedGeneration != _renderRequestedGeneration)
+                    {
+                        RenderEditor();
+                    }
+                }))
+            {
+                _renderQueued = false;
+            }
+
+            return;
+        }
+
+        RenderEditor();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -120,8 +167,11 @@ public sealed partial class SearchSettingsSection : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        StopEverythingLoadingPollTimer();
         _everythingExpansionInitialized = false;
         _lastEverythingUnhealthy = false;
+        _pendingDefaultTabComboRebuild = false;
+        _renderedCategoryLayoutSignature = null;
         if (_viewModel is null)
         {
             return;
@@ -153,6 +203,7 @@ public sealed partial class SearchSettingsSection : UserControl
             return;
         }
 
+        _renderCompletedGeneration = _renderRequestedGeneration;
         _isLoading = true;
         try
         {
@@ -161,6 +212,20 @@ public sealed partial class SearchSettingsSection : UserControl
 
             EverythingEnableToggle.IsOn = settings.EverythingEnabled;
             EverythingEnableToggle.IsEnabled = featureEnabled;
+            EverythingProviderCard.IsEnabled = featureEnabled;
+            EverythingProviderComboBox.IsEnabled = featureEnabled;
+            string configuredProvider = SearchSettingsSlice.NormalizeFileIndexProvider(settings.FileIndexProvider);
+            ComboBoxItem? targetProviderItem = EverythingProviderComboBox.Items
+                .OfType<ComboBoxItem>()
+                .FirstOrDefault(item => string.Equals(
+                    item.Tag as string,
+                    configuredProvider,
+                    StringComparison.OrdinalIgnoreCase))
+                ?? EverythingProviderComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
+            if (!ReferenceEquals(EverythingProviderComboBox.SelectedItem, targetProviderItem))
+            {
+                EverythingProviderComboBox.SelectedItem = targetProviderItem;
+            }
             EverythingAdvancedSyntaxToggle.IsOn = settings.AdvancedSyntax;
             bool syntaxEnabled = featureEnabled && settings.EverythingEnabled;
             EverythingAdvancedSyntaxToggle.IsEnabled = syntaxEnabled;
@@ -324,7 +389,7 @@ public sealed partial class SearchSettingsSection : UserControl
         SearchDesktopPrivacyMaskToggle.IsEnabled = subEnabled;
     }
 
-    private bool IsCategoryFeatureEnabled(string categoryId, SearchSettingsSnapshot state) =>
+    internal static bool IsCategoryFeatureEnabled(string categoryId, SearchSettingsSnapshot state) =>
         SearchSettingsSlice.GetLinkedFeatureWidgetKind(categoryId) switch
         {
             WidgetKind.Todo => state.TodoFeatureEnabled,
@@ -332,6 +397,62 @@ public sealed partial class SearchSettingsSection : UserControl
             WidgetKind.Clipboard => state.ClipboardFeatureEnabled,
             _ => true
         };
+
+    internal static IReadOnlyList<(string Id, string Label)> BuildDefaultTabOptions(
+        SearchSettingsSnapshot state,
+        Func<string, string> localize)
+    {
+        ArgumentNullException.ThrowIfNull(localize);
+        SearchPreferences settings = state.Preferences;
+        IReadOnlyList<SearchCategoryEntry> entries = SearchSettingsSlice.ParseCategoryLayout(settings.CategoryLayout);
+        var options = new List<(string Id, string Label)>(entries.Count + 1)
+        {
+            (SearchSettingsSlice.CategoryAll, localize("Search.Tab.All"))
+        };
+
+        foreach (SearchCategoryEntry entry in entries)
+        {
+            if (!entry.SearchEnabled || !entry.TabShown || !IsCategoryFeatureEnabled(entry.Id, state))
+            {
+                continue;
+            }
+
+            options.Add((entry.Id, localize(SearchSettingsSlice.GetCategoryNameKey(entry.Id))));
+        }
+
+        return options;
+    }
+
+    internal static bool AreDefaultTabOptionsEqual(
+        IReadOnlyList<(string Id, string Label)> existing,
+        IReadOnlyList<(string Id, string Label)> desired)
+    {
+        if (existing.Count != desired.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < existing.Count; i++)
+        {
+            if (!string.Equals(existing[i].Id, desired[i].Id, StringComparison.Ordinal) ||
+                !string.Equals(existing[i].Label, desired[i].Label, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static string BuildCategoryLayoutRenderSignature(
+        SearchSettingsSnapshot state,
+        string cultureName,
+        ElementTheme actualTheme,
+        bool allowDragReorder)
+    {
+        string normalizedLayout = SearchSettingsSlice.NormalizeCategoryLayout(state.Preferences.CategoryLayout);
+        return $"{normalizedLayout}|f={(state.FeatureEnabled ? 1 : 0)}|t={(state.TodoFeatureEnabled ? 1 : 0)}|q={(state.QuickCaptureFeatureEnabled ? 1 : 0)}|c={(state.ClipboardFeatureEnabled ? 1 : 0)}|d={(allowDragReorder ? 1 : 0)}|th={(int)actualTheme}|loc={cultureName}";
+    }
 
     private void UpdateLocalScopeSummary(SearchSettingsSnapshot state)
     {
@@ -371,34 +492,63 @@ public sealed partial class SearchSettingsSection : UserControl
     private void RebuildDefaultTabComboBox(SearchSettingsSnapshot state)
     {
         SearchPreferences settings = state.Preferences;
-        IReadOnlyList<SearchCategoryEntry> entries = SearchSettingsSlice.ParseCategoryLayout(settings.CategoryLayout);
         string desiredDefault = SearchSettingsSlice.NormalizeDefaultTabId(settings.DefaultTab);
+        IReadOnlyList<(string Id, string Label)> desiredOptions = BuildDefaultTabOptions(state, Localization.T);
 
-        SearchDefaultTabComboBox.Items.Clear();
-        SearchDefaultTabComboBox.Items.Add(new ComboBoxItem
+        ComboBoxItem[] currentItems = SearchDefaultTabComboBox.Items
+            .OfType<ComboBoxItem>()
+            .ToArray();
+        bool allStringLabels = currentItems.Length == SearchDefaultTabComboBox.Items.Count;
+        var existingOptions = new (string Id, string Label)[currentItems.Length];
+        if (allStringLabels)
         {
-            Tag = SearchSettingsSlice.CategoryAll,
-            Content = Localization.T("Search.Tab.All")
-        });
-
-        foreach (SearchCategoryEntry entry in entries)
-        {
-            if (!entry.SearchEnabled || !entry.TabShown || !IsCategoryFeatureEnabled(entry.Id, state))
+            for (int i = 0; i < currentItems.Length; i++)
             {
-                continue;
+                if (currentItems[i].Tag is string id && currentItems[i].Content is string label)
+                {
+                    existingOptions[i] = (id, label);
+                }
+                else
+                {
+                    allStringLabels = false;
+                    break;
+                }
             }
-
-            SearchDefaultTabComboBox.Items.Add(new ComboBoxItem
-            {
-                Tag = entry.Id,
-                Content = Localization.T(SearchSettingsSlice.GetCategoryNameKey(entry.Id))
-            });
         }
 
-        SearchDefaultTabComboBox.SelectedItem = SearchDefaultTabComboBox.Items
-            .OfType<ComboBoxItem>()
+        if (!allStringLabels || !AreDefaultTabOptionsEqual(existingOptions, desiredOptions))
+        {
+            // Never clear ComboBox.Items while its popup selector is open or
+            // settling; wait for DropDownClosed and apply on the next frame.
+            if (SearchDefaultTabComboBox.IsDropDownOpen)
+            {
+                _pendingDefaultTabComboRebuild = true;
+                return;
+            }
+
+            _pendingDefaultTabComboRebuild = false;
+            SearchDefaultTabComboBox.Items.Clear();
+            foreach ((string id, string label) in desiredOptions)
+            {
+                SearchDefaultTabComboBox.Items.Add(new ComboBoxItem
+                {
+                    Tag = id,
+                    Content = label
+                });
+            }
+
+            currentItems = SearchDefaultTabComboBox.Items
+                .OfType<ComboBoxItem>()
+                .ToArray();
+        }
+
+        ComboBoxItem? targetItem = currentItems
             .FirstOrDefault(item => string.Equals(item.Tag as string, desiredDefault, StringComparison.OrdinalIgnoreCase))
-            ?? SearchDefaultTabComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
+            ?? currentItems.FirstOrDefault();
+        if (!ReferenceEquals(SearchDefaultTabComboBox.SelectedItem, targetItem))
+        {
+            SearchDefaultTabComboBox.SelectedItem = targetItem;
+        }
     }
 
     private void RebuildSearchCategoryLayoutList(SearchSettingsSnapshot state)
@@ -409,6 +559,16 @@ public sealed partial class SearchSettingsSection : UserControl
             state.FeatureEnabled && !SearchSettingsSlice.IsDefaultCategoryLayout(currentLayout);
 
         bool allowDragReorder = state.FeatureEnabled && !DragDropPermissionService.IsCurrentProcessElevatedCached();
+        string renderSignature = BuildCategoryLayoutRenderSignature(
+            state,
+            Localization.CurrentCultureName,
+            ActualTheme,
+            allowDragReorder);
+        if (string.Equals(_renderedCategoryLayoutSignature, renderSignature, StringComparison.Ordinal) &&
+            SearchCategoryLayoutListView.Items.Count == entries.Count)
+        {
+            return;
+        }
         SearchCategoryLayoutListView.AllowDrop = allowDragReorder;
         SearchCategoryLayoutListView.CanDragItems = allowDragReorder;
         SearchCategoryLayoutListView.CanReorderItems = allowDragReorder;
@@ -594,6 +754,8 @@ public sealed partial class SearchSettingsSection : UserControl
                 IsTabStop = false
             });
         }
+
+        _renderedCategoryLayoutSignature = renderSignature;
     }
 
     private static FrameworkElement CreateSettingsCategoryIconElement(string categoryId, double opacity)
@@ -737,8 +899,51 @@ public sealed partial class SearchSettingsSection : UserControl
             return;
         }
 
-        string next = SearchSettingsSlice.ReorderCategories(_viewModel.State.Preferences.CategoryLayout, orderedIds);
+        SearchSettingsSnapshot currentState = _viewModel.State;
+        string next = SearchSettingsSlice.ReorderCategories(currentState.Preferences.CategoryLayout, orderedIds);
+        bool allowDragReorder = currentState.FeatureEnabled && !DragDropPermissionService.IsCurrentProcessElevatedCached();
+        SearchSettingsSnapshot predictedState = currentState with
+        {
+            Preferences = currentState.Preferences with { CategoryLayout = next }
+        };
+        _renderedCategoryLayoutSignature = BuildCategoryLayoutRenderSignature(
+            predictedState,
+            Localization.CurrentCultureName,
+            ActualTheme,
+            allowDragReorder);
+        ResetSearchCategoryLayoutButton.IsEnabled =
+            currentState.FeatureEnabled && !SearchSettingsSlice.IsDefaultCategoryLayout(next);
+        RefreshSearchCategoryMoveButtonsInPlace(currentState.FeatureEnabled);
         _viewModel.UpdatePreferences(new(CategoryLayout: next));
+    }
+
+    private void RefreshSearchCategoryMoveButtonsInPlace(bool featureEnabled)
+    {
+        int count = SearchCategoryLayoutListView.Items.Count;
+        for (int index = 0; index < count; index++)
+        {
+            if (SearchCategoryLayoutListView.Items[index] is not ListViewItem { Content: Grid rowGrid } ||
+                rowGrid.Children.Count <= 3 ||
+                rowGrid.Children[3] is not StackPanel moveButtonsPanel ||
+                moveButtonsPanel.Children.Count < 2)
+            {
+                continue;
+            }
+
+            if (moveButtonsPanel.Children[0] is Button upBtn)
+            {
+                bool canMoveUp = featureEnabled && index > 0;
+                upBtn.IsEnabled = canMoveUp;
+                upBtn.Opacity = canMoveUp ? 0.85 : 0.28;
+            }
+
+            if (moveButtonsPanel.Children[1] is Button downBtn)
+            {
+                bool canMoveDown = featureEnabled && index < count - 1;
+                downBtn.IsEnabled = canMoveDown;
+                downBtn.Opacity = canMoveDown ? 0.85 : 0.28;
+            }
+        }
     }
 
     private void UpdateQuickCreateSummary(
@@ -893,6 +1098,17 @@ public sealed partial class SearchSettingsSection : UserControl
         _viewModel?.UpdatePreferences(new(ShowRecommendations: SearchRecommendationsToggle.IsOn));
     }
 
+    private void SearchDefaultTabComboBox_DropDownClosed(object sender, object e)
+    {
+        if (!_pendingDefaultTabComboRebuild)
+        {
+            return;
+        }
+
+        _pendingDefaultTabComboRebuild = false;
+        ScheduleRenderEditor();
+    }
+
     private void SearchDefaultTabComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isLoading || SearchDefaultTabComboBox.SelectedItem is not ComboBoxItem { Tag: string tabId })
@@ -1016,6 +1232,24 @@ public sealed partial class SearchSettingsSection : UserControl
         _viewModel?.UpdatePreferences(new(IconAnimation: style));
     }
 
+    internal static string ResolveEffectiveProviderForDisplay(
+        string? configuredProvider,
+        EverythingConnectionSnapshot snapshot)
+    {
+        string normalized = SearchSettingsSlice.NormalizeFileIndexProvider(configuredProvider);
+        if (!string.Equals(normalized, SearchSettingsSlice.FileIndexProviderAuto, StringComparison.Ordinal))
+        {
+            return normalized;
+        }
+
+        return string.Equals(
+            snapshot.ActiveProvider,
+            SearchSettingsSlice.FileIndexProviderLertaro,
+            StringComparison.OrdinalIgnoreCase)
+            ? SearchSettingsSlice.FileIndexProviderLertaro
+            : SearchSettingsSlice.FileIndexProviderEverything;
+    }
+
     private void UpdateEverythingDashboard(EverythingConnectionSnapshot snapshot)
     {
         if (_viewModel is null)
@@ -1025,13 +1259,36 @@ public sealed partial class SearchSettingsSection : UserControl
 
         bool featureEnabled = _viewModel.State.FeatureEnabled;
         bool enabled = _viewModel.State.Preferences.EverythingEnabled;
+        string configuredMode = SearchSettingsSlice.NormalizeFileIndexProvider(
+            _viewModel.State.Preferences.FileIndexProvider);
+        string effectiveProvider = ResolveEffectiveProviderForDisplay(configuredMode, snapshot);
+        bool isLertaro = string.Equals(
+            effectiveProvider,
+            SearchSettingsSlice.FileIndexProviderLertaro,
+            StringComparison.Ordinal);
+
+        EverythingLaunchButtonText.Text = Localization.T(
+            isLertaro
+                ? "Settings.Search.Everything.LaunchLertaro"
+                : "Settings.Search.Everything.Launch");
+        EverythingBrowseButtonText.Text = Localization.T(
+            configuredMode switch
+            {
+                SearchSettingsSlice.FileIndexProviderLertaro => "Settings.Search.Everything.BrowseLertaro",
+                SearchSettingsSlice.FileIndexProviderEverything => "Settings.Search.Everything.Browse",
+                _ => "Settings.Search.Everything.BrowseAuto"
+            });
+        EverythingDownloadButtonText.Text = Localization.T(
+            isLertaro
+                ? "Settings.Search.Everything.DownloadLertaro"
+                : "Settings.Search.Everything.Download");
 
         EverythingStatusInfoBar.Title =
             Localization.T("Settings.Search.Everything.StatusTitle");
         EverythingStatusInfoBar.Severity = snapshot.State switch
         {
             EverythingConnectionState.Connected => InfoBarSeverity.Success,
-            EverythingConnectionState.Checking or EverythingConnectionState.NotConfirmed =>
+            EverythingConnectionState.Checking or EverythingConnectionState.NotConfirmed or EverythingConnectionState.LoadingDatabase =>
                 InfoBarSeverity.Informational,
             EverythingConnectionState.NotInstalled or EverythingConnectionState.NotRunning =>
                 InfoBarSeverity.Warning,
@@ -1043,20 +1300,38 @@ public sealed partial class SearchSettingsSection : UserControl
                 Localization.T("Settings.Search.Everything.Status.Unknown"),
             EverythingConnectionState.Checking =>
                 Localization.T("Settings.Search.Everything.Status.Checking"),
+            EverythingConnectionState.LoadingDatabase =>
+                Localization.T("Settings.Search.Everything.Status.LoadingDatabase"),
             EverythingConnectionState.NotConfirmed =>
-                Localization.T("Settings.Search.Everything.Status.NotConfirmed"),
+                Localization.T(isLertaro
+                    ? "Settings.Search.Everything.Status.NotConfirmedLertaro"
+                    : "Settings.Search.Everything.Status.NotConfirmed"),
             EverythingConnectionState.NotInstalled =>
-                Localization.T("Settings.Search.Everything.Status.NotInstalled"),
+                Localization.T(isLertaro
+                    ? "Settings.Search.Everything.Status.NotInstalledLertaro"
+                    : "Settings.Search.Everything.Status.NotInstalled"),
             EverythingConnectionState.NotRunning =>
-                Localization.T("Settings.Search.Everything.Status.NotRunning"),
+                Localization.T(isLertaro
+                    ? "Settings.Search.Everything.Status.NotRunningLertaro"
+                    : "Settings.Search.Everything.Status.NotRunning"),
             EverythingConnectionState.PermissionMismatch =>
                 Localization.T("Settings.Search.Everything.Status.PermissionMismatch"),
-            EverythingConnectionState.IpcUnavailable =>
-                Localization.T("Settings.Search.Everything.Status.IpcUnavailable"),
+            EverythingConnectionState.IpcUnavailable => snapshot.DiagnosticCode switch
+            {
+                "ipc-owned-by-everything" =>
+                    Localization.T("Settings.Search.Everything.Status.IpcOwnedByEverything"),
+                "ipc-owned-by-lertaro" =>
+                    Localization.T("Settings.Search.Everything.Status.IpcOwnedByLertaro"),
+                _ => Localization.T(isLertaro
+                    ? "Settings.Search.Everything.Status.IpcUnavailableLertaro"
+                    : "Settings.Search.Everything.Status.IpcUnavailable")
+            },
             EverythingConnectionState.SdkUnavailable =>
                 Localization.T("Settings.Search.Everything.Status.SdkUnavailable"),
             EverythingConnectionState.Connected => Localization.Format(
-                "Settings.Search.Everything.Status.Connected",
+                isLertaro
+                    ? "Settings.Search.Everything.Status.ConnectedLertaro"
+                    : "Settings.Search.Everything.Status.Connected",
                 snapshot.Version ?? Localization.T("Settings.Search.Everything.VersionUnknown")),
             _ => Localization.T("Settings.Search.Everything.Status.Error")
         };
@@ -1089,7 +1364,9 @@ public sealed partial class SearchSettingsSection : UserControl
             EverythingStatusInfoBar.Severity = InfoBarSeverity.Error;
             EverythingStatusInfoBar.Message = Localization.T(
                 _viewModel.Failure == SearchSettingsFailure.InvalidExecutable
-                    ? "Settings.Search.Everything.Status.InvalidExecutable"
+                    ? (string.Equals(configuredMode, SearchSettingsSlice.FileIndexProviderEverything, StringComparison.Ordinal)
+                        ? "Settings.Search.Everything.Status.InvalidExecutable"
+                        : "Settings.Search.Everything.Status.InvalidExecutableProvider")
                     : "Settings.Search.Everything.Status.Error");
         }
 
@@ -1097,7 +1374,8 @@ public sealed partial class SearchSettingsSection : UserControl
             featureEnabled,
             enabled,
             snapshot.State,
-            _viewModel.Failure);
+            _viewModel.Failure,
+            isLertaro);
 
         bool isUnhealthy = featureEnabled && enabled &&
             (_viewModel.Failure != SearchSettingsFailure.None ||
@@ -1119,13 +1397,62 @@ public sealed partial class SearchSettingsSection : UserControl
         }
 
         _lastEverythingUnhealthy = isUnhealthy;
+
+        if (featureEnabled && enabled && snapshot.State == EverythingConnectionState.LoadingDatabase)
+        {
+            EnsureEverythingLoadingPollTimerRunning();
+        }
+        else
+        {
+            StopEverythingLoadingPollTimer();
+        }
+    }
+
+    private void EnsureEverythingLoadingPollTimerRunning()
+    {
+        if (_everythingLoadingPollTimer is null)
+        {
+            Microsoft.UI.Dispatching.DispatcherQueue? queue = DispatcherQueue
+                ?? Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+            if (queue is null)
+            {
+                return;
+            }
+
+            _everythingLoadingPollTimer = queue.CreateTimer();
+            _everythingLoadingPollTimer.Interval = TimeSpan.FromSeconds(2);
+            _everythingLoadingPollTimer.IsRepeating = true;
+            _everythingLoadingPollTimer.Tick += (_, _) =>
+            {
+                if (_viewModel is not null &&
+                    _viewModel.Connection.State == EverythingConnectionState.LoadingDatabase)
+                {
+                    _ = _viewModel.RefreshAsync();
+                }
+                else
+                {
+                    StopEverythingLoadingPollTimer();
+                }
+            };
+        }
+
+        if (!_everythingLoadingPollTimer.IsRunning)
+        {
+            _everythingLoadingPollTimer.Start();
+        }
+    }
+
+    private void StopEverythingLoadingPollTimer()
+    {
+        _everythingLoadingPollTimer?.Stop();
     }
 
     private string ResolveEverythingSummaryText(
         bool featureEnabled,
         bool enabled,
         EverythingConnectionState state,
-        SearchSettingsFailure failure)
+        SearchSettingsFailure failure,
+        bool isLertaro)
     {
         if (!featureEnabled || !enabled || state == EverythingConnectionState.NotConfirmed)
         {
@@ -1141,14 +1468,30 @@ public sealed partial class SearchSettingsSection : UserControl
         {
             EverythingConnectionState.Connected =>
                 Localization.T("Settings.Search.Everything.Summary.Connected"),
+            EverythingConnectionState.LoadingDatabase =>
+                Localization.T("Settings.Search.Everything.Summary.LoadingDatabase"),
             EverythingConnectionState.Checking or EverythingConnectionState.Unknown =>
                 Localization.T("Settings.Search.Everything.Summary.Checking"),
             EverythingConnectionState.NotInstalled =>
-                Localization.T("Settings.Search.Everything.Summary.NotInstalled"),
+                Localization.T(isLertaro
+                    ? "Settings.Search.Everything.Summary.NotInstalledLertaro"
+                    : "Settings.Search.Everything.Summary.NotInstalled"),
             EverythingConnectionState.NotRunning =>
-                Localization.T("Settings.Search.Everything.Summary.NotRunning"),
+                Localization.T(isLertaro
+                    ? "Settings.Search.Everything.Summary.NotRunningLertaro"
+                    : "Settings.Search.Everything.Summary.NotRunning"),
             _ => Localization.T("Settings.Search.Everything.Summary.Error")
         };
+    }
+
+    private void EverythingProviderComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading || EverythingProviderComboBox.SelectedItem is not ComboBoxItem { Tag: string provider })
+        {
+            return;
+        }
+
+        _viewModel?.UpdatePreferences(new(FileIndexProvider: provider));
     }
 
     private void EverythingEnableToggle_Toggled(object sender, RoutedEventArgs e)
@@ -1225,7 +1568,15 @@ public sealed partial class SearchSettingsSection : UserControl
             return;
         }
 
-        _ = await Launcher.LaunchUriAsync(new Uri("https://www.voidtools.com/downloads/"));
+        bool isLertaro = _viewModel is not null &&
+            string.Equals(
+                ResolveEffectiveProviderForDisplay(_viewModel.State.Preferences.FileIndexProvider, _viewModel.Connection),
+                SearchSettingsSlice.FileIndexProviderLertaro,
+                StringComparison.Ordinal);
+        string targetUrl = isLertaro
+            ? "https://github.com/Lertaro/Lertaro/releases"
+            : "https://www.voidtools.com/downloads/";
+        _ = await Launcher.LaunchUriAsync(new Uri(targetUrl));
     }
 
     private async void EverythingHelpButton_Click(object sender, RoutedEventArgs e)

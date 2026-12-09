@@ -714,4 +714,31 @@ public sealed class FeedbackServiceTests : IDisposable
             return _responder(request);
         }
     }
+
+    [Fact]
+    public async Task CooldownPolicy_TracksRemainingCooldownAndComputesAutoUnlockCountdown()
+    {
+        DateTimeOffset now = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        var handler = new RecordingHandler(_ =>
+            Json(HttpStatusCode.Created, """{"ok":true,"id":88}"""));
+        FeedbackService service = CreateService(handler, utcClock: () => now);
+
+        Assert.Null(service.TryGetRemainingCooldown());
+
+        DeskBoxFeedbackSubmissionResult result = await service.SubmitAsync(
+            DeskBoxFeedbackKind.Suggestion,
+            "Please keep the submit button recovering after cooldown.");
+        Assert.True(result.Ok);
+
+        now = now.AddSeconds(90);
+        TimeSpan? remaining = service.TryGetRemainingCooldown();
+        Assert.NotNull(remaining);
+        TimeSpan wait = FeedbackCooldownPolicy.ResolveRateLimitWait(remaining, serverRetryAfterMinutes: 4);
+        Assert.Equal(TimeSpan.FromSeconds(210), wait);
+        Assert.Equal(4, FeedbackCooldownPolicy.ComputeDisplayRemainingMinutes(now, now + wait));
+
+        now = now.AddMinutes(4);
+        Assert.Null(service.TryGetRemainingCooldown());
+        Assert.Equal(0, FeedbackCooldownPolicy.ComputeDisplayRemainingMinutes(now, now - TimeSpan.FromSeconds(1)));
+    }
 }

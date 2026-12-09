@@ -73,6 +73,13 @@ public static class DataBackupSettingsPolicy
 
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(settingsPath));
             JsonElement root = document.RootElement;
+            // A non-object root makes TryGetProperty throw InvalidOperationException,
+            // which is outside the catch filter below — bail out to defaults.
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return AutomaticBackupOptions.Default;
+            }
+
             bool isEnabled = DefaultEnabled;
             if (root.TryGetProperty("automaticBackupEnabled", out JsonElement enabled))
             {
@@ -84,17 +91,22 @@ public static class DataBackupSettingsPolicy
                 };
             }
 
+            // ValueKind first (a string or bool must read as the default), then
+            // TryGetInt32, not GetInt32: a fractional or out-of-range number makes
+            // GetInt32 throw FormatException, again outside the filter.
             return new AutomaticBackupOptions(
                 isEnabled,
                 NormalizeIntervalMinutes(
                     root.TryGetProperty("automaticBackupIntervalMinutes", out JsonElement interval) &&
-                    interval.ValueKind == JsonValueKind.Number
-                        ? interval.GetInt32()
+                    interval.ValueKind == JsonValueKind.Number &&
+                    interval.TryGetInt32(out int intervalValue)
+                        ? intervalValue
                         : DefaultIntervalMinutes),
                 NormalizeRetentionCount(
                     root.TryGetProperty("automaticBackupRetentionCount", out JsonElement retention) &&
-                    retention.ValueKind == JsonValueKind.Number
-                        ? retention.GetInt32()
+                    retention.ValueKind == JsonValueKind.Number &&
+                    retention.TryGetInt32(out int retentionValue)
+                        ? retentionValue
                         : DefaultRetentionCount),
                 NormalizeCustomDirectory(
                     root.TryGetProperty("automaticBackupDirectory", out JsonElement directory) &&

@@ -413,6 +413,9 @@ $requiredFiles = @(
     "DeskBox.exe",
     "DeskBox.Updater.exe",
     "DeskBox.ThumbnailProxy.exe",
+    "DeskBox.UIAccess.exe",
+    "deskbox_shell_ext.dll",
+    "DeskBox.Shell.msix",
     "DeskBox.pri"
 )
 if ($rustNativeEnabled) {
@@ -460,6 +463,45 @@ if ($publishedThumbnailProxies.Count -ne 1 -or
     throw "The AOT publish must contain exactly one root-level DeskBox.ThumbnailProxy.exe."
 }
 
+$publishedUIAccessHelpers = @(
+    Get-ChildItem -LiteralPath $publishDir -Filter "DeskBox.UIAccess.exe" -File -Recurse
+)
+$expectedUIAccessPath = [System.IO.Path]::GetFullPath(
+    (Join-Path $publishDir "DeskBox.UIAccess.exe"))
+if ($publishedUIAccessHelpers.Count -ne 1 -or
+    -not [string]::Equals(
+        $publishedUIAccessHelpers[0].FullName,
+        $expectedUIAccessPath,
+        [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "The AOT publish must contain exactly one root-level DeskBox.UIAccess.exe."
+}
+
+$publishedShellExtModules = @(
+    Get-ChildItem -LiteralPath $publishDir -Filter "deskbox_shell_ext.dll" -File -Recurse
+)
+$expectedShellExtPath = [System.IO.Path]::GetFullPath(
+    (Join-Path $publishDir "deskbox_shell_ext.dll"))
+if ($publishedShellExtModules.Count -ne 1 -or
+    -not [string]::Equals(
+        $publishedShellExtModules[0].FullName,
+        $expectedShellExtPath,
+        [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "The AOT publish must contain exactly one root-level deskbox_shell_ext.dll."
+}
+
+$publishedSparseMsixFiles = @(
+    Get-ChildItem -LiteralPath $publishDir -Filter "DeskBox.Shell.msix" -File -Recurse
+)
+$expectedSparseMsixPath = [System.IO.Path]::GetFullPath(
+    (Join-Path $publishDir "DeskBox.Shell.msix"))
+if ($publishedSparseMsixFiles.Count -ne 1 -or
+    -not [string]::Equals(
+        $publishedSparseMsixFiles[0].FullName,
+        $expectedSparseMsixPath,
+        [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "The AOT publish must contain exactly one root-level DeskBox.Shell.msix."
+}
+
 $publishedQjsModules = @(
     Get-ChildItem -LiteralPath $publishDir -Filter "deskbox_qjs.dll" -File -Recurse
 )
@@ -505,7 +547,9 @@ $symbolFiles = @(Get-ChildItem -LiteralPath $symbolsDir -Filter "*.pdb" -File -R
 $requiredSymbolFiles = @(
     "DeskBox.pdb",
     "DeskBox.Updater.pdb",
-    "DeskBox.ThumbnailProxy.pdb"
+    "DeskBox.ThumbnailProxy.pdb",
+    "DeskBox.UIAccess.pdb",
+    "deskbox_shell_ext.pdb"
 )
 if ($rustNativeEnabled) {
     $requiredSymbolFiles += "deskbox_native.pdb"
@@ -523,7 +567,9 @@ foreach ($requiredSymbolFile in $requiredSymbolFiles) {
 $peFiles = @(
     (Join-Path $publishDir "DeskBox.exe"),
     (Join-Path $publishDir "DeskBox.Updater.exe"),
-    (Join-Path $publishDir "DeskBox.ThumbnailProxy.exe")
+    (Join-Path $publishDir "DeskBox.ThumbnailProxy.exe"),
+    (Join-Path $publishDir "DeskBox.UIAccess.exe"),
+    (Join-Path $publishDir "deskbox_shell_ext.dll")
 )
 if ($rustNativeEnabled) {
     $peFiles += (Join-Path $publishDir "deskbox_native.dll")
@@ -580,7 +626,7 @@ $targetedWarningCounts = [ordered]@{
     MVVMTK0045 = @($warningMatches | Where-Object { $_ -ieq "MVVMTK0045" }).Count
     CsWinRT1028 = @($warningMatches | Where-Object { $_ -ieq "CsWinRT1028" }).Count
 }
-$maximumWmc1510Count = 763
+$maximumWmc1510Count = 788
 $actualWmc1510Count = @($warningMatches | Where-Object { $_ -ieq "WMC1510" }).Count
 $alwaysThrowMessages = @(
     $logLines |

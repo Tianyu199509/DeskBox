@@ -1833,6 +1833,29 @@ public sealed class WidgetTopologyLayoutServiceTests
         Assert.Equal(16, group.PositionMarginX, 6);
     }
 
+    [Fact]
+    public void ElasticScale_1080pTo1440p_SizeLockedAndAdjacentFileWidgetKeepCompactGap()
+    {
+        WidgetConfig locked = CreateRowWidget("locked-left", WidgetPositionAnchors.LeftTop, 24, width: 360, height: 320);
+        locked.IsSizeLocked = true;
+        WidgetConfig adjacent = CreateRowWidget("adjacent-file", WidgetPositionAnchors.LeftTop, 400, width: 400, height: 320);
+        var settings = new AppSettings { Widgets = [locked, adjacent] };
+        settings.WidgetLayout.WidgetDisplayScalingMode = SettingsService.WidgetDisplayScalingElasticScale;
+        var service = new WidgetTopologyLayoutService();
+
+        WidgetDisplayTopologySnapshot fhd = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor("panel", @"\\.\DISPLAY1", true, 0, 0, 1920, 1080, 1));
+        WidgetDisplayTopologySnapshot qhd = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor("panel", @"\\.\DISPLAY1", true, 0, 0, 2560, 1440, 1));
+
+        service.Activate(settings, fhd);
+        service.Activate(settings, qhd);
+
+        Assert.Equal(360, locked.Width, 6);
+        Assert.Equal(16, adjacent.PositionMarginX - (locked.PositionMarginX + locked.Width), 6);
+        Assert.True(adjacent.Width > 400);
+    }
+
     private static WidgetTopologyMonitorProfile Monitor(
         string stableId,
         string deviceName,

@@ -50,7 +50,7 @@ public sealed class InteractionSettingsEditorTests : IDisposable
             {
                 WidgetShellSettingsSlice shell = settings.Settings.WidgetShell;
                 shell.WidgetLayerMode = WidgetLayerModes.QuickReveal;
-                shell.DynamicClickRaiseScope = DynamicClickRaiseScopes.Group;
+                shell.DynamicClickRaiseScope = DynamicClickRaiseScopes.AllDisplays;
                 shell.ResizeSnapEnabled = false;
                 shell.WidgetSnapSpacing = 12d;
                 settings.Settings.FileWidget.DoubleClickToOpen = true;
@@ -59,7 +59,7 @@ public sealed class InteractionSettingsEditorTests : IDisposable
 
         Assert.Equal(WidgetLayerModes.QuickReveal, editor.LayerMode);
         Assert.False(editor.IsDynamicLayerMode);
-        Assert.Equal(DynamicClickRaiseScopes.Group, editor.ClickRaiseScope);
+        Assert.Equal(DynamicClickRaiseScopes.AllDisplays, editor.ClickRaiseScope);
         Assert.False(editor.SnapEnabled);
         Assert.Equal(12d, editor.SnapSpacing);
         Assert.Equal(FileOpenMethods.DoubleClick, editor.FileOpenMethod);
@@ -80,7 +80,7 @@ public sealed class InteractionSettingsEditorTests : IDisposable
 
         Assert.Equal(WidgetLayerModes.Dynamic, editor.LayerMode);
         Assert.True(editor.IsDynamicLayerMode);
-        Assert.Equal(DynamicClickRaiseScopes.Group, editor.ClickRaiseScope);
+        Assert.Equal(DynamicClickRaiseScopes.CurrentDisplay, editor.ClickRaiseScope);
         Assert.Equal(SettingsService.MaxWidgetSnapSpacing, editor.SnapSpacing);
     }
 
@@ -170,7 +170,7 @@ public sealed class InteractionSettingsEditorTests : IDisposable
         // External mutation (restore, snapshot apply, feature-card reset).
         WidgetShellSettingsSlice shell = settings.Settings.WidgetShell;
         shell.WidgetLayerMode = WidgetLayerModes.DesktopPinned;
-        shell.DynamicClickRaiseScope = DynamicClickRaiseScopes.Group;
+        shell.DynamicClickRaiseScope = DynamicClickRaiseScopes.AllDisplays;
         shell.ResizeSnapEnabled = false;
         shell.WidgetSnapSpacing = 20d;
         settings.Settings.FileWidget.DoubleClickToOpen = true;
@@ -181,7 +181,7 @@ public sealed class InteractionSettingsEditorTests : IDisposable
 
         Assert.Equal(WidgetLayerModes.DesktopPinned, editor.LayerMode);
         Assert.False(editor.IsDynamicLayerMode);
-        Assert.Equal(DynamicClickRaiseScopes.Group, editor.ClickRaiseScope);
+        Assert.Equal(DynamicClickRaiseScopes.AllDisplays, editor.ClickRaiseScope);
         Assert.False(editor.SnapEnabled);
         Assert.Equal(20d, editor.SnapSpacing);
         Assert.Equal(FileOpenMethods.DoubleClick, editor.FileOpenMethod);
@@ -203,11 +203,13 @@ public sealed class InteractionSettingsEditorTests : IDisposable
         Assert.Equal("Settings.WidgetLayerMode.QuickReveal", layerModes[2].DisplayName);
 
         SettingsOption[] clickRaiseScopes = [.. editor.AvailableClickRaiseScopeOptions];
-        Assert.Equal(2, clickRaiseScopes.Length);
+        Assert.Equal(3, clickRaiseScopes.Length);
         Assert.Equal(DynamicClickRaiseScopes.Single, clickRaiseScopes[0].Value);
-        Assert.Equal(DynamicClickRaiseScopes.Group, clickRaiseScopes[1].Value);
+        Assert.Equal(DynamicClickRaiseScopes.CurrentDisplay, clickRaiseScopes[1].Value);
+        Assert.Equal(DynamicClickRaiseScopes.AllDisplays, clickRaiseScopes[2].Value);
         Assert.Equal("Settings.ClickRaiseScope.Single", clickRaiseScopes[0].DisplayName);
-        Assert.Equal("Settings.ClickRaiseScope.Group", clickRaiseScopes[1].DisplayName);
+        Assert.Equal("Settings.ClickRaiseScope.CurrentDisplay", clickRaiseScopes[1].DisplayName);
+        Assert.Equal("Settings.ClickRaiseScope.AllDisplays", clickRaiseScopes[2].DisplayName);
 
         SettingsOption[] openMethods = [.. editor.AvailableFileOpenMethodOptions];
         Assert.Equal(FileOpenMethods.SingleClick, openMethods[0].Value);
@@ -252,6 +254,8 @@ public sealed class InteractionSettingsEditorTests : IDisposable
         Assert.Equal(WidgetLayerModes.DesktopPinned, SettingsService.WidgetLayerModeDesktopPinned);
         Assert.Equal(WidgetLayerModes.QuickReveal, SettingsService.WidgetLayerModeQuickReveal);
         Assert.Equal(DynamicClickRaiseScopes.Single, SettingsService.DynamicClickRaiseScopeSingle);
+        Assert.Equal(DynamicClickRaiseScopes.CurrentDisplay, SettingsService.DynamicClickRaiseScopeCurrentDisplay);
+        Assert.Equal(DynamicClickRaiseScopes.AllDisplays, SettingsService.DynamicClickRaiseScopeAllDisplays);
         Assert.Equal(DynamicClickRaiseScopes.Group, SettingsService.DynamicClickRaiseScopeGroup);
     }
 

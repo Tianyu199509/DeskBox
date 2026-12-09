@@ -277,18 +277,6 @@ public sealed class StoreVirtualizedPathPolicyTests : IDisposable
             altHeld: true));
     }
 
-    private static bool TryCreateDirectoryJunction(string junction, string target)
-    {
-        using Process? mklink = Process.Start(new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            Arguments = $"/c mklink /J \"{junction}\" \"{target}\"",
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        });
-        mklink?.WaitForExit(5000);
-        return mklink?.ExitCode == 0 && Directory.Exists(junction);
-    }
+    private static bool TryCreateDirectoryJunction(string junction, string target) =>
+        TestJunction.TryCreate(junction, target);
 }

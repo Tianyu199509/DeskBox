@@ -144,6 +144,7 @@ public sealed partial class FileSurfaceContent :
     private bool _isImportBusy;
     private IntPtr _hostWindowHandle;
     private bool _hasSurfaceActivationFocus;
+    private bool _pendingPostPointerActivationFocusHeal;
     private DateTimeOffset? _importBusyStartedAtUtc;
     private bool _isDisposed;
     private bool _emptyStateUpdateQueued;
@@ -255,7 +256,7 @@ public sealed partial class FileSurfaceContent :
             handledEventsToo: true);
         Root.AddHandler(
             UIElement.PointerPressedEvent,
-            new PointerEventHandler((_, _) => _suppressNextRightTap = false),
+            new PointerEventHandler(Root_PointerPressedHandled),
             handledEventsToo: true);
         ItemsGrid.AddHandler(
             UIElement.PreviewKeyDownEvent,
@@ -560,6 +561,95 @@ public sealed partial class FileSurfaceContent :
         }
     }
 
+    private void Root_PointerPressedHandled(object sender, PointerRoutedEventArgs e)
+    {
+        _suppressNextRightTap = false;
+        if (_isDisposed ||
+            !IsLoaded ||
+            !e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed ||
+            e.OriginalSource is not DependencyObject source)
+        {
+            return;
+        }
+
+        if (FileItemSelectionGeometry.HasAncestor<ScrollBar>(source) ||
+            FileItemSelectionGeometry.HasAncestor<ButtonBase>(source) ||
+            DeskBox.Helpers.TransientInputFocusGuard.IsInsideTextInputControl(source))
+        {
+            return;
+        }
+
+        DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+            this,
+            "file-surface-pointer",
+            expectTextInput: false);
+    }
+
+    private bool HasBlockingInlineEditorOpen() =>
+        _itemRenameTarget is not null ||
+        _pendingMenuRenameHandoffDepth > 0 ||
+        _stackPopoverTitleEditing ||
+        IsStackPopoverItemRenameEditing ||
+        DeskBox.Helpers.TransientInputFocusGuard.HasActiveEditorOrShellTitleRename(this);
+
+    internal void EnsureSurfaceKeyboardFocusIfUnfocused(ListViewBase? preferredView = null)
+    {
+        _pendingPostPointerActivationFocusHeal = false;
+        if (_isDisposed || !IsLoaded || HasBlockingInlineEditorOpen())
+        {
+            return;
+        }
+
+        if (preferredView is not null && ReferenceEquals(preferredView, _stackPopoverItemsView))
+        {
+            if (_stackPopoverItemsView.XamlRoot is { } popoverRoot)
+            {
+                DependencyObject? popoverFocused = FocusManager.GetFocusedElement(popoverRoot) as DependencyObject;
+                if (popoverFocused is null ||
+                    !DeskBox.Helpers.TransientInputFocusGuard.IsVisualDescendantOf(
+                        popoverFocused,
+                        _stackPopoverItemsView))
+                {
+                    _stackPopoverItemsView.Focus(FocusState.Programmatic);
+                }
+            }
+
+            return;
+        }
+
+        if (!IsSurfaceWindowKeyboardFocused() || Root.XamlRoot is not { } xamlRoot)
+        {
+            return;
+        }
+
+        DependencyObject? focused = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+        if (focused is not null &&
+            DeskBox.Helpers.TransientInputFocusGuard.IsVisualDescendantOf(focused, Root))
+        {
+            return;
+        }
+
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private void SchedulePostPointerActivationFocusHealIfPending()
+    {
+        if (!_pendingPostPointerActivationFocusHeal)
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_pendingPostPointerActivationFocusHeal &&
+                !_isDisposed &&
+                !Win32Helper.IsAnyMouseButtonDown())
+            {
+                EnsureSurfaceKeyboardFocusIfUnfocused();
+            }
+        });
+    }
+
     internal void OnActivated()
     {
         _hasSurfaceActivationFocus = true;
@@ -572,10 +662,26 @@ public sealed partial class FileSurfaceContent :
             DeskBox.Helpers.TransientInputFocusGuard.HasActiveEditorOrShellTitleRename(this);
         if (IsLoaded && !pointerActivation)
         {
+            _pendingPostPointerActivationFocusHeal = false;
             if (!preserveActiveEditor)
             {
                 Root.Focus(FocusState.Programmatic);
             }
+        }
+        else if (IsLoaded && pointerActivation && !preserveActiveEditor)
+        {
+            _pendingPostPointerActivationFocusHeal = true;
+            DispatcherQueue.TryEnqueue(
+                DispatcherQueuePriority.Low,
+                () =>
+                {
+                    if (_pendingPostPointerActivationFocusHeal &&
+                        !_isDisposed &&
+                        !Win32Helper.IsAnyMouseButtonDown())
+                    {
+                        EnsureSurfaceKeyboardFocusIfUnfocused();
+                    }
+                });
         }
         App.LogVerbose(
             $"[FileStack] Surface activated widget={WidgetId} " +
@@ -619,6 +725,7 @@ public sealed partial class FileSurfaceContent :
     internal void OnDeactivated()
     {
         _hasSurfaceActivationFocus = false;
+        _pendingPostPointerActivationFocusHeal = false;
         CancelPendingSlowClickRename();
         // File hydration and folder watchers follow the actual window visibility,
         // rather than foreground activation. Desktop-layer groups intentionally
@@ -841,8 +948,24 @@ public sealed partial class FileSurfaceContent :
         await Task.Delay(TimeSpan.FromMilliseconds(48), cancellationToken);
     }
 
+    private XamlRoot? _iconXamlRoot;
+
+    private void ObserveIconRoot(XamlRoot? root)
+    {
+        if (ReferenceEquals(root, _iconXamlRoot)) return;
+        if (_iconXamlRoot is not null) _iconXamlRoot.Changed -= OnIconRootChanged;
+        _iconXamlRoot = root;
+        if (root is null) return;
+        root.Changed += OnIconRootChanged;
+        ViewModel.SetIconRasterizationScale(root.RasterizationScale);
+    }
+
+    private void OnIconRootChanged(XamlRoot root, XamlRootChangedEventArgs args) =>
+        ViewModel.SetIconRasterizationScale(root.RasterizationScale);
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        ObserveIconRoot(XamlRoot);
         HideInactiveScrollBars();
         ApplySelectionRectangleAppearance();
         UpdateEmptyState();
@@ -872,6 +995,8 @@ public sealed partial class FileSurfaceContent :
         {
             return;
         }
+
+        ObserveIconRoot(null);
 
         // When a Widget Group switches tabs while an outbound drag is in flight
         // from this surface, the leaf detaches from the visual tree before the
@@ -1147,9 +1272,24 @@ public sealed partial class FileSurfaceContent :
 
         TryStartSlowClickRename(sender, item, controlPressed || shiftPressed);
 
-        if (!_settingsService.Settings.DoubleClickToOpen &&
+        bool opensOnSingleClick =
+            !_settingsService.Settings.DoubleClickToOpen &&
             !controlPressed &&
-            !shiftPressed)
+            !shiftPressed;
+        if (!opensOnSingleClick)
+        {
+            if (!IsFromStackPopover(sender))
+            {
+                DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(
+                    this,
+                    "file-item-select",
+                    expectTextInput: false);
+            }
+
+            EnsureSurfaceKeyboardFocusIfUnfocused(sender as ListViewBase);
+        }
+
+        if (opensOnSingleClick)
         {
             bool fromStackPopover =
                 ReferenceEquals(sender, _stackPopoverItemsView);
@@ -1549,7 +1689,7 @@ public sealed partial class FileSurfaceContent :
         _popoverFlyoutBandPromoter = null;
     }
 
-    private void Items_DragStarting(
+    private async void Items_DragStarting(
         UIElement sender,
         DragStartingEventArgs e)
     {
@@ -1731,35 +1871,65 @@ public sealed partial class FileSurfaceContent :
         _surfaceReorderPathSet = null;
         _surfaceReorderLastView = null;
 
-        if (draggedItem is WidgetStackItem stack)
+        WidgetStackItem? stack = draggedItem as WidgetStackItem;
+        WidgetItem[] selectedItems = stack is null
+            ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
+            : ExpandStackDragMembers(stack);
+        string[] paths = selectedItems.Select(item => item.Path).ToArray();
+        var deferral = e.GetDeferral();
+        string sessionId = _activeDragSessionId;
+        try
         {
-            PrepareCollapsedStackXamlDrag(e, stack, CancelDrag);
-            return;
-        }
+            bool available = await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
+            if (_isDisposed || _activeDragSessionId != sessionId)
+            {
+                e.Cancel = true;
+                return;
+            }
 
-        WidgetItem[] selectedItems = resolvedItems
-            .Where(item =>
-                !string.IsNullOrWhiteSpace(item.Path) &&
-                (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(item.Path) ||
-                 File.Exists(item.Path) ||
-                 Directory.Exists(item.Path)))
-            .ToArray();
+            if (!available)
+            {
+                CancelDrag("network-selection-unavailable");
+                ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.DragSourcesUnavailable"),
+                    WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
+                return;
+            }
+
+            if (stack is not null)
+            {
+                PrepareCollapsedStackXamlDrag(e, stack, selectedItems, CancelDrag);
+            }
+            else
+            {
+                PrepareSelectedFileDrag(sender, e, selectedItems, sessionId, fromStackPopover, CancelDrag);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[DragStart] File package preparation failed: {ex.Message}");
+            CancelDrag("prepare-exception");
+        }
+        finally
+        {
+            deferral?.Complete();
+        }
+    }
+
+    private void PrepareSelectedFileDrag(
+        object? sender,
+        DragStartingEventArgs e,
+        WidgetItem[] selectedItems,
+        string sessionId,
+        bool fromStackPopover,
+        Action<string> cancelDrag)
+    {
         if (TryBlockTransferMutation(selectedItems))
         {
             _activeDragSessionId = null;
-            CancelDrag("transfer-mutation-blocked");
+            cancelDrag("transfer-mutation-blocked");
             return;
         }
 
-        // The StorageItem broker call below is synchronous on the UI STA.
-        // Deep review R18 (item D): the native attach leg (existence probing
-        // + SHParseDisplayName + SHCreateDataObject) runs for EVERY drag and
-        // was never timed — only the rare broker fallback leg was. Both
-        // numbers now ride the protocol log; the closed decision record
-        // (whether to restructure) awaits real samples.
-        // NOTE: DragStartingEventArgs DOES offer GetDeferral since the event
-        // moved to per-item UIElement.DragStarting — the reason not to defer
-        // is "no data yet proving it matters", not "cannot".
         long storageBrokerMs = 0;
         long nativeShellMs = 0;
         var storageBrokerWatch = System.Diagnostics.Stopwatch.StartNew();
@@ -1781,12 +1951,13 @@ public sealed partial class FileSurfaceContent :
                 paths => paths.Count == 1
                     ? Path.GetFileName(paths[0])
                     : paths.Count.ToString(),
-                out FileItemDragPackageResult result);
+                out FileItemDragPackageResult result,
+                allowNativeShellDataObject: true, availabilityVerified: true);
         if (!prepared)
         {
             nativeShellMs = nativeShellWatch.ElapsedMilliseconds;
             _activeDragSessionId = null;
-            CancelDrag($"prepare-failed items={selectedItems.Length}");
+            cancelDrag($"prepare-failed items={selectedItems.Length}");
             return;
         }
         nativeShellMs = nativeShellWatch.ElapsedMilliseconds;
@@ -1797,7 +1968,7 @@ public sealed partial class FileSurfaceContent :
             _activeDragSessionId = null;
             ShowTransferBlockedFeedback(
                 _fileService.TransferSessions.GetState(result.SourcePaths[0]));
-            CancelDrag("active-transfer-source");
+            cancelDrag("active-transfer-source");
             return;
         }
 
@@ -1805,8 +1976,7 @@ public sealed partial class FileSurfaceContent :
         {
             _activeDragSourcePaths = result.SourcePaths.ToArray();
             _activeDragHasStorageItems = result.HasStorageItems;
-            bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result) ||
-                (!WindowsCompatibilityService.IsWindows11OrLater && !result.UsesNativeShellDataObject);
+            bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result);
             bool isDefaultCopySpecialMedia = FileItemDragPackage.IsDefaultCopySpecialMediaSource(result);
             string managedDragOutAction = _settingsService.Settings.FileWidget.ManagedDragOutAction;
             bool isWin10MoveMode = !WindowsCompatibilityService.IsWindows11OrLater &&
@@ -1827,7 +1997,7 @@ public sealed partial class FileSurfaceContent :
                 isDefaultCopySpecialMedia: isDefaultCopySpecialMedia);
             _activeDragAllowedOperations = e.AllowedOperations;
             _activeDragContext = new DragSessionContext(
-                _activeDragSessionId,
+                sessionId,
                 _activeDragSourcePaths,
                 _activeDragHasStorageItems,
                 _activeDragAllowedOperations,
@@ -1840,10 +2010,10 @@ public sealed partial class FileSurfaceContent :
                     isDefaultCopySpecialMedia: isDefaultCopySpecialMedia,
                     controlPressed: win10CtrlCopyOverride,
                     oneShotCopyFallback: win10OneShotCopyFallback);
-            _sourceDragSession.Begin(_activeDragSessionId);
+            _sourceDragSession.Begin(sessionId);
             ArmOutboundModifierTipWatch(e.AllowedOperations, isPlatformDragSession: true);
             ActiveDeskBoxDragRegistry.Begin(
-                _activeDragSessionId,
+                sessionId,
                 WidgetId,
                 result.SourcePaths,
                 fromStackPopover,
@@ -1882,8 +2052,14 @@ public sealed partial class FileSurfaceContent :
             if (_activeDragSessionId is not null)
             {
                 ActiveDeskBoxDragRegistry.End(_activeDragSessionId);
+                // The drag is cancelled below, so DropCompleted never arrives.
+                // Without this the surface keeps reporting an active outbound
+                // drag (stays cached across group switches, unload cleanup
+                // skipped) until the next gesture starts from here.
+                _sourceDragSession.Complete(_activeDragSessionId);
             }
-            CancelDrag("package-setup-exception");
+            _activeDragSessionId = null;
+            cancelDrag("package-setup-exception");
         }
     }
 
@@ -2089,6 +2265,10 @@ public sealed partial class FileSurfaceContent :
             if (!_isDisposed)
             {
                 PersistSurfaceReorder();
+                if (ViewModel.HasActiveInteractiveLayoutUndoBatch)
+                {
+                    ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+                }
             }
 
             if (fromStackPopover)
@@ -4062,10 +4242,11 @@ public sealed partial class FileSurfaceContent :
                     out WidgetStackItem? sourceStack,
                     out WidgetItem[] detachItems))
             {
-                removed = DetachStackItemsToSurfaceIndex(
-                    sourceStack.StackKey,
-                    detachItems,
-                    detachInsertionIndex);
+                removed = CommitLayoutUndoTransaction(() =>
+                    DetachStackItemsToSurfaceIndex(
+                        sourceStack.StackKey,
+                        detachItems,
+                        detachInsertionIndex));
             }
 
             DataPackageOperation internalRequestedOp = !string.IsNullOrWhiteSpace(payload.StackReorderKey)
@@ -4526,6 +4707,10 @@ public sealed partial class FileSurfaceContent :
         ResetExternalDropPreview();
         ApplyDropVisual(FileDropVisualState.None);
         PersistSurfaceReorder();
+        if (ViewModel.HasActiveInteractiveLayoutUndoBatch)
+        {
+            ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+        }
         ResetDragPayloadCache();
     }
 
@@ -6124,7 +6309,6 @@ public sealed partial class FileSurfaceContent :
                 _surfaceReorderLastView = null;
             }
 
-            ViewModel.BeginInteractiveLayoutUndoBatch();
             _isSurfaceReorderDragActive = true;
             HideAllNameExpansions();
             _surfaceReorderStackKey = stackKey;
@@ -6152,7 +6336,6 @@ public sealed partial class FileSurfaceContent :
 
         if (!_isSurfaceReorderDragActive)
         {
-            ViewModel.BeginInteractiveLayoutUndoBatch();
             if (ViewModel.UsesStackProjection)
             {
                 if (!draggedItems.All(ViewModel.PrepareVisibleItemReorder))
@@ -6177,7 +6360,6 @@ public sealed partial class FileSurfaceContent :
     {
         if (!_isSurfaceReorderDragActive)
         {
-            ViewModel.BeginInteractiveLayoutUndoBatch();
             _surfaceReorderPaths = paths.ToArray();
             _isSurfaceReorderDragActive =
                 _surfaceReorderPaths.Length > 0;
@@ -6612,14 +6794,26 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        ApplySurfaceReorder(position);
-        if (string.IsNullOrWhiteSpace(_surfaceReorderStackKey))
+        ViewModel.BeginInteractiveLayoutUndoBatch();
+        try
         {
-            ViewModel.PersistManualOrder();
-        }
+            ApplySurfaceReorder(position);
+            if (string.IsNullOrWhiteSpace(_surfaceReorderStackKey))
+            {
+                ViewModel.PersistManualOrder();
+            }
 
-        ViewModel.CommitInteractiveLayoutUndoBatch();
-        PersistSurfaceReorder();
+            ViewModel.CommitInteractiveLayoutUndoBatch();
+        }
+        catch
+        {
+            ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+            throw;
+        }
+        finally
+        {
+            PersistSurfaceReorder();
+        }
     }
 
     private void ApplyDropVisual(FileDropVisualState state)
@@ -8099,6 +8293,7 @@ public sealed partial class FileSurfaceContent :
         }
         SetItemsViewScrollingSuspended(false);
         CancelPendingSlowClickRename();
+        ObserveIconRoot(null);
         Loaded -= OnLoaded;
         Unloaded -= OnUnloaded;
         WindowsCompatibilityService.TextScaleFactorChanged -=

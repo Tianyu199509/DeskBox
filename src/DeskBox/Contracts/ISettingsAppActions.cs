@@ -91,6 +91,12 @@ public interface ISettingsAppActions
     /// <summary>Snapshot + bundle export; returns the archive path.</summary>
     Task<string> ExportDiagnosticBundleAsync(string destinationDirectory);
 
+    /// <summary>Snapshot + bundle export with explicit Studio context toggle; returns the archive path.</summary>
+    Task<string> ExportDiagnosticBundleAsync(
+        string destinationDirectory,
+        bool includeStudioRecentContext) =>
+        ExportDiagnosticBundleAsync(destinationDirectory);
+
     /// <summary>Snapshot + bundle export + feedback upload.</summary>
     Task<bool> UploadDiagnosticsForFeedbackAsync(long feedbackId, string tempDirectory);
 

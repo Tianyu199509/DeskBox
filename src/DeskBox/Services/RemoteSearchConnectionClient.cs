@@ -23,14 +23,20 @@ public sealed class RemoteSearchConnectionClient : ISearchConnectionClient
 
     public EverythingConnectionSnapshot CurrentSnapshot => _snapshot;
 
+    public Task<EverythingConnectionSnapshot> RefreshConnectionAsync(
+        bool allowIpcProbe,
+        CancellationToken cancellationToken) =>
+        RefreshConnectionAsync(allowIpcProbe, providerOverride: null, cancellationToken);
+
     public async Task<EverythingConnectionSnapshot> RefreshConnectionAsync(
         bool allowIpcProbe,
+        string? providerOverride,
         CancellationToken cancellationToken)
     {
         (bool ok, string? payload, _) = await _client.RequestAsync(
             SettingsIpcMethods.SearchEverythingRefresh,
             SettingsIpcPayload.Encode(
-                new SettingsIpcEverythingRefresh(allowIpcProbe),
+                new SettingsIpcEverythingRefresh(allowIpcProbe, providerOverride),
                 SettingsIpcJsonContext.Default.SettingsIpcEverythingRefresh),
             cancellationToken);
         return UpdateFromPayload(ok, payload);

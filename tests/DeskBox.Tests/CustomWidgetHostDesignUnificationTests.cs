@@ -103,11 +103,13 @@ public sealed class CustomWidgetHostDesignUnificationTests
             Assert.Equal(16.0, renderer.MetricFontSize);
             Assert.Equal(21.0, renderer.HeroFontSize);
 
-            Assert.Equal(10.5, renderer.SnapLegacyFontSizeToHostTier(9.0));
-            Assert.Equal(11.5, renderer.SnapLegacyFontSizeToHostTier(12.0));
-            Assert.Equal(12.5, renderer.SnapLegacyFontSizeToHostTier(14.0));
-            Assert.Equal(16.0, renderer.SnapLegacyFontSizeToHostTier(18.0));
-            Assert.Equal(21.0, renderer.SnapLegacyFontSizeToHostTier(28.0));
+            Assert.Equal(9.0, renderer.SnapLegacyFontSizeToHostTier(9.0));
+            Assert.Equal(12.0, renderer.SnapLegacyFontSizeToHostTier(12.0));
+            Assert.Equal(14.0, renderer.SnapLegacyFontSizeToHostTier(14.0));
+            Assert.Equal(18.0, renderer.SnapLegacyFontSizeToHostTier(18.0));
+            Assert.Equal(28.0, renderer.SnapLegacyFontSizeToHostTier(28.0));
+            Assert.Equal(6.0, renderer.SnapLegacyFontSizeToHostTier(4.0));
+            Assert.Equal(96.0, renderer.SnapLegacyFontSizeToHostTier(120.0));
 
             Assert.Equal("74%", CustomWidgetNativeRenderer.FormatStatValueWithUnit("74", "%"));
             Assert.Equal("74%", CustomWidgetNativeRenderer.FormatStatValueWithUnit("74%", "%"));
@@ -156,7 +158,10 @@ public sealed class CustomWidgetHostDesignUnificationTests
             WifiEnabled = true,
             BluetoothEnabled = false,
             NetworkConnected = true,
-            KeepAwakeActive = true
+            KeepAwakeActive = true,
+            MediaTitle = "Track B",
+            MediaPlaying = true,
+            MediaCoverPath = "cover-b.png"
         };
 
         const string logicJs = """
@@ -170,6 +175,9 @@ public sealed class CustomWidgetHostDesignUnificationTests
           ctx.computed.dev = ctx.env.device.audioDeviceName;
           ctx.computed.wifi = ctx.env.device.wifiEnabled;
           ctx.computed.awake = ctx.env.device.keepAwake;
+          ctx.computed.track = ctx.env.device.mediaTitle;
+          ctx.computed.art = ctx.env.device.mediaCover;
+          ctx.computed.playing = ctx.env.device.mediaPlaying;
         }
         """;
 
@@ -196,6 +204,9 @@ public sealed class CustomWidgetHostDesignUnificationTests
         Assert.Equal("Studio Monitors", res.Computed["dev"].GetString());
         Assert.Equal("true", res.Computed["wifi"].GetString());
         Assert.Equal("true", res.Computed["awake"].GetString());
+        Assert.Equal("Track B", res.Computed["track"].GetString());
+        Assert.Equal("cover-b.png", res.Computed["art"].GetString());
+        Assert.Equal("true", res.Computed["playing"].GetString());
     }
 
     [Fact]

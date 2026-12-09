@@ -14,11 +14,19 @@ using DeskBox.Models;
 /// </summary>
 internal sealed class AppUpdateDownloadProgressThrottle
 {
+    private string? _routeHost;
+    private bool _restarted;
     private long _lastAcceptedBytes = -1;
     private long _lastAcceptedTicks;
 
     public bool ShouldPush(AppUpdateDownloadProgress progress, long nowTicks)
     {
+        if (progress.RouteHost != _routeHost || progress.Restarted != _restarted)
+        {
+            _lastAcceptedBytes = -1;
+            _routeHost = progress.RouteHost;
+            _restarted = progress.Restarted;
+        }
         // A lower byte count than the last accepted report would move the
         // displayed progress backwards — drop it outright.
         if (_lastAcceptedBytes >= 0 && progress.BytesReceived < _lastAcceptedBytes)
@@ -28,7 +36,10 @@ internal sealed class AppUpdateDownloadProgressThrottle
 
         bool first = _lastAcceptedBytes < 0;
         bool final = progress.TotalBytes is { } total && progress.BytesReceived >= total;
+        // A zero total (an empty Content-Length) is "final" by itself and
+        // must never reach the percent division.
         bool percentStep = progress.TotalBytes is { } sameTotal &&
+            sameTotal > 0 &&
             _lastAcceptedBytes >= 0 &&
             progress.BytesReceived * 100 / sameTotal != _lastAcceptedBytes * 100 / sameTotal;
         bool timeElapsed = _lastAcceptedTicks == 0 || nowTicks - _lastAcceptedTicks >= 100;

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
+using DeskBox.Contracts;
 using DeskBox.Services.Lyrics;
 
 namespace DeskBox.Tests;
@@ -291,6 +292,270 @@ public sealed class LocalLyricsMultiFormatTests : IDisposable
         Assert.Equal(TimeSpan.FromMilliseconds(8400), srtDoc.Lines[0].Timestamp);
         Assert.Equal("Stay with me", srtDoc.Lines[0].PrimaryText);
         Assert.Equal("请留在我身边", srtDoc.Lines[0].SecondaryText);
+    }
+
+    [Fact]
+    public async Task TryResolveLocalLyricsAsync_ResolvesNetEaseTempMd5AndLegacyWebdata_FromCacheSubfolderEvenWhenLocked()
+    {
+        LocalFileLyricsProvider.ClearDirectoryIndexCache();
+
+        string cloudMusicRoot = Path.Combine(_tempRoot, "NetEase", "CloudMusic");
+        string cacheSubfolder = Path.Combine(cloudMusicRoot, "Cache");
+        string tempDir = Path.Combine(cloudMusicRoot, "Temp");
+        string webdataFileDir = Path.Combine(cloudMusicRoot, "webdata", "file");
+        string legacyLyricDir = Path.Combine(cloudMusicRoot, "webdata", "lyric");
+
+        Directory.CreateDirectory(Path.Combine(cacheSubfolder, "Cache"));
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(webdataFileDir);
+        Directory.CreateDirectory(legacyLyricDir);
+
+        const string songId1 = "1384450197";
+        string md5Song1 = LocalFileLyricsProvider.ComputeAsciiMd5HexLower(songId1);
+        Assert.Equal("cb2b8e22ddea723c632ccc8be9f597e8", md5Song1);
+
+        const string songIdLegacy = "5242612";
+        const string songIdFmInst = "3312508535";
+        string md5FmInst = LocalFileLyricsProvider.ComputeAsciiMd5HexLower(songIdFmInst);
+        Assert.Equal("35aa752ad043f8bcc3c229583c78f32d", md5FmInst);
+
+        const string playingListJson = """
+            {
+              "list": [
+                {
+                  "id": "1384450197",
+                  "track": {
+                    "id": "1384450197",
+                    "name": "Stay Awake",
+                    "duration": 214400,
+                    "artists": [
+                      { "id": "1001", "name": "Nuowen" },
+                      { "id": "1002", "name": "Qingyang" }
+                    ],
+                    "album": { "id": "9001", "name": "Midnight Tape" }
+                  }
+                },
+                {
+                  "id": "5242612",
+                  "track": {
+                    "id": "5242612",
+                    "name": "旧版缓存曲",
+                    "duration": 198000,
+                    "artists": [
+                      { "id": "2001", "name": "测试歌手" }
+                    ]
+                  }
+                }
+              ]
+            }
+            """;
+
+        const string fmPlayJson = """
+            {
+              "currentIndex": 0,
+              "queue": [
+                {
+                  "id": 3312508535,
+                  "name": "夜色纯音乐",
+                  "duration": 255600,
+                  "artists": [
+                    { "name": "赵海洋" }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        const string tempSong1Payload = """
+            {
+              "code": 200,
+              "noLyric": false,
+              "lrc": {
+                "version": 25,
+                "lyric": "{\"t\":0,\"c\":[{\"tx\":\"作词: \"},{\"tx\":\"Nuowen\"}]}\n[00:02.366]Lately I want to stay awake\n[00:04.866]Before these days fade away\n"
+              },
+              "tlyric": {
+                "version": 10,
+                "lyric": "[00:02.366]最近我想保持清醒\n[00:04.866]趁美好时光尚未散去\n"
+              },
+              "romalrc": {
+                "version": 5,
+                "lyric": "[00:02.366]roma line should be ignored\n"
+              }
+            }
+            """;
+
+        const string tempInstPayload = """
+            {
+              "code": 200,
+              "noLyric": true
+            }
+            """;
+
+        const string legacySongPayload = """
+            {
+              "lyric": "[00:10.28]旧版第一行歌词\n[00:15.40]旧版第二行歌词\n"
+            }
+            """;
+
+        string playingListPath = Path.Combine(webdataFileDir, "playingList");
+        string tempSong1Path = Path.Combine(tempDir, md5Song1);
+
+        await File.WriteAllTextAsync(playingListPath, playingListJson, Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(webdataFileDir, "fmPlay"), fmPlayJson, Encoding.UTF8);
+        await File.WriteAllTextAsync(tempSong1Path, tempSong1Payload, Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(tempDir, md5FmInst), tempInstPayload, Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(legacyLyricDir, songIdLegacy), legacySongPayload, Encoding.UTF8);
+
+        // Hold open write handles with FileShare.ReadWrite to simulate running cloudmusic.exe.
+        await using var lockPlayingList = new FileStream(
+            playingListPath,
+            FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.ReadWrite);
+        await using var lockTempLyric = new FileStream(
+            tempSong1Path,
+            FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.ReadWrite);
+
+        // Pass CloudMusic\Cache (the directory shown in NetEase CloudMusic's settings UI).
+        LrcDocument? doc1 = await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(
+            new LyricsQuery("Stay Awake", "Nuowen / Qingyang", "Midnight Tape", TimeSpan.Zero),
+            cacheSubfolder);
+
+        Assert.NotNull(doc1);
+        Assert.True(doc1.HasSyncedLines);
+        Assert.Equal(TimeSpan.FromSeconds(214), doc1.TrackDuration);
+        Assert.Equal(3, doc1.Lines.Count);
+        Assert.Equal("作词: Nuowen", doc1.Lines[0].PrimaryText);
+        Assert.Equal("Lately I want to stay awake", doc1.Lines[1].PrimaryText);
+        Assert.Equal("最近我想保持清醒", doc1.Lines[1].SecondaryText);
+        Assert.Equal("Before these days fade away", doc1.Lines[2].PrimaryText);
+        Assert.Equal("趁美好时光尚未散去", doc1.Lines[2].SecondaryText);
+
+        // Personal FM camelCase "noLyric": true instrumental detection.
+        LrcDocument? instDoc = await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(
+            new LyricsQuery("夜色纯音乐", "赵海洋", string.Empty, TimeSpan.Zero),
+            cacheSubfolder);
+
+        Assert.NotNull(instDoc);
+        Assert.True(instDoc.IsInstrumental);
+        Assert.Equal(TimeSpan.FromSeconds(256), instDoc.TrackDuration);
+
+        // Legacy NetEase 2.x webdata\lyric\<songId> fallback.
+        LrcDocument? legacyDoc = await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(
+            new LyricsQuery("旧版缓存曲", "测试歌手", string.Empty, TimeSpan.FromSeconds(198)),
+            cacheSubfolder);
+
+        Assert.NotNull(legacyDoc);
+        Assert.Equal(2, legacyDoc.Lines.Count);
+        Assert.Equal("旧版第一行歌词", legacyDoc.Lines[0].PrimaryText);
+    }
+
+    [Fact]
+    public async Task TryResolveLocalLyricsAsync_SupportsSemicolonSeparatedFoldersAndConfiguredPriorityOrder()
+    {
+        LocalFileLyricsProvider.ClearDirectoryIndexCache();
+
+        string folderA = Path.Combine(_tempRoot, "FolderA");
+        string folderB = Path.Combine(_tempRoot, "FolderB");
+        Directory.CreateDirectory(folderA);
+        Directory.CreateDirectory(folderB);
+
+        // Shared song in both folders: FolderA should win when configured first.
+        await File.WriteAllTextAsync(
+            Path.Combine(folderA, "陈奕迅 - 十年 - 205 - 黑白灰_qm.lrc"),
+            "[00:10.00]来自目录A的十年",
+            Encoding.UTF8);
+        await File.WriteAllTextAsync(
+            Path.Combine(folderB, "陈奕迅 - 十年 - 205 - 黑白灰_qm.lrc"),
+            "[00:10.00]来自目录B的十年",
+            Encoding.UTF8);
+
+        // Exclusive song only in FolderB.
+        await File.WriteAllTextAsync(
+            Path.Combine(folderB, "王菲 - 红豆.lrc"),
+            "[00:15.00]还没好好地感受",
+            Encoding.UTF8);
+
+        string combined = LocalFileLyricsProvider.AppendConfiguredFolder($" \"{folderA}\" ； ", folderB);
+        combined = LocalFileLyricsProvider.AppendConfiguredFolder(combined, folderA); // Deduplicated
+        Assert.Equal([folderA, folderB], LocalFileLyricsProvider.SplitConfiguredFolders(combined));
+
+        LrcDocument? sharedDoc = await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(
+            new LyricsQuery("十年", "陈奕迅", "黑白灰", TimeSpan.Zero),
+            combined);
+        Assert.NotNull(sharedDoc);
+        Assert.Equal("来自目录A的十年", sharedDoc.Lines[0].PrimaryText);
+
+        LrcDocument? secondFolderDoc = await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(
+            new LyricsQuery("红豆", "王菲", string.Empty, TimeSpan.Zero),
+            combined);
+        Assert.NotNull(secondFolderDoc);
+        Assert.Equal("还没好好地感受", secondFolderDoc.Lines[0].PrimaryText);
+    }
+
+    [Fact]
+    public void DetectInstalledPlayerCaches_ResolvesQqIni_KuGouIni_FixedDrives_AndNetEaseLayout()
+    {
+        string fakeProfile = Path.Combine(_tempRoot, "Users", "TestUser");
+        string roaming = Path.Combine(fakeProfile, "AppData", "Roaming");
+        string local = Path.Combine(fakeProfile, "AppData", "Local");
+        string driveF = Path.Combine(_tempRoot, "DriveF");
+        string driveD = Path.Combine(_tempRoot, "DriveD");
+
+        // 1. QQMusic WebkitCachePath.ini -> DriveF\QQMusicCache\QQMusicLyricNew
+        string qmLyricDir = Path.Combine(driveF, "QQMusicCache", "QQMusicLyricNew");
+        Directory.CreateDirectory(qmLyricDir);
+        string qmConfigDir = Path.Combine(roaming, "Tencent", "QQMusic");
+        Directory.CreateDirectory(qmConfigDir);
+        File.WriteAllText(
+            Path.Combine(qmConfigDir, "WebkitCachePath.ini"),
+            $"[WebkitCache]\r\nPath={Path.Combine(driveF, "QQMusicCache", "WebkitCache2")}\r\n",
+            Encoding.UTF8);
+
+        // 2. KuGou8 KuGou.ini DownloadPath -> DriveF\KuGou\Lyric + DriveD\KuGouTemp\Lyric fallback
+        string kgLyricDir1 = Path.Combine(driveF, "KuGou", "Lyric");
+        string kgLyricDir2 = Path.Combine(driveD, "KuGouTemp", "Lyric");
+        Directory.CreateDirectory(kgLyricDir1);
+        Directory.CreateDirectory(kgLyricDir2);
+        string kgConfigDir = Path.Combine(roaming, "KuGou8");
+        Directory.CreateDirectory(kgConfigDir);
+        File.WriteAllText(
+            Path.Combine(kgConfigDir, "KuGou.ini"),
+            $"[DownloadConfigSection]\r\nDownloadPath={Path.Combine(driveF, "KuGou")}\r\nTempPath={Path.Combine(driveF, "KuGou", "Temp")}\r\n",
+            Encoding.UTF8);
+
+        // 3. NetEase CloudMusic layout -> AppData\Local\NetEase\CloudMusic\Cache
+        string neRoot = Path.Combine(local, "NetEase", "CloudMusic");
+        string neCache = Path.Combine(neRoot, "Cache");
+        string neWebFile = Path.Combine(neRoot, "webdata", "file");
+        Directory.CreateDirectory(neCache);
+        Directory.CreateDirectory(neWebFile);
+        File.WriteAllText(Path.Combine(neWebFile, "playingList"), "{\"list\":[]}", Encoding.UTF8);
+
+        IReadOnlyList<DetectedPlayerLyricsCache> detected = LocalLyricsCacheAutoDetector.DetectInstalledPlayerCaches(
+            userProfilePath: fakeProfile,
+            roamingAppDataPath: roaming,
+            localAppDataPath: local,
+            fixedDriveRoots: [driveF, driveD]);
+
+        Assert.Equal(4, detected.Count);
+        Assert.Equal(new DetectedPlayerLyricsCache(DetectedLyricsPlayerKind.QqMusic, qmLyricDir), detected[0]);
+        Assert.Equal(new DetectedPlayerLyricsCache(DetectedLyricsPlayerKind.KuGouMusic, kgLyricDir1), detected[1]);
+        Assert.Equal(new DetectedPlayerLyricsCache(DetectedLyricsPlayerKind.KuGouMusic, kgLyricDir2), detected[2]);
+        Assert.Equal(new DetectedPlayerLyricsCache(DetectedLyricsPlayerKind.NetEaseCloudMusic, neCache), detected[3]);
+
+        // Empty profile with no installed players returns empty cleanly.
+        string emptyRoot = Path.Combine(_tempRoot, "EmptyEnv");
+        Directory.CreateDirectory(emptyRoot);
+        IReadOnlyList<DetectedPlayerLyricsCache> none = LocalLyricsCacheAutoDetector.DetectInstalledPlayerCaches(
+            userProfilePath: emptyRoot,
+            roamingAppDataPath: emptyRoot,
+            localAppDataPath: emptyRoot,
+            fixedDriveRoots: [emptyRoot]);
+        Assert.Empty(none);
     }
 
     private static byte[] EncryptKrcBytesForTesting(ReadOnlySpan<byte> utf8PlainBytes)

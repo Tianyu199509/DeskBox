@@ -18,6 +18,7 @@ public partial class WidgetItem : ObservableObject
     /// <summary>Absolute path to the item on disk.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FullPath))]
+    [NotifyPropertyChangedFor(nameof(FallbackGlyph))]
     public partial string Path { get; set; } = string.Empty;
 
     public string FullPath => Path;
@@ -106,6 +107,21 @@ public partial class WidgetItem : ObservableObject
 
     internal DateTime HydratedIconStamp { get; set; }
 
+    internal long LastWriteTimeUtcTicks { get; set; }
+
+    internal bool IsCloudUnhydrated { get; set; }
+
+    internal bool IsSharedTypeIcon { get; set; }
+
+    internal bool IsProvisionalIcon { get; set; }
+
+    internal int HydratedIconRequestSignature { get; set; }
+
+    internal string? ResolvedIconPath { get; set; }
+
+    internal Helpers.FileThumbnailStamp CaptureThumbnailStamp() =>
+        new(FileSize, LastWriteTimeUtcTicks, IsCloudUnhydrated);
+
     /// <summary>
     /// Shortcut-target freshness (internal, never bound): set once the
     /// shell link's stored target has been read; a failed (empty) read
@@ -158,7 +174,9 @@ public partial class WidgetItem : ObservableObject
         ? "\uE8B7"
         : IsShortcut
             ? "\uE71B"
-            : "\uE7C3";
+            : string.Equals(System.IO.Path.GetExtension(Path), ".exe", StringComparison.OrdinalIgnoreCase)
+                ? "\uECAA"
+                : "\uE7C3";
 
     private static string FormatFileSize(long bytes)
     {

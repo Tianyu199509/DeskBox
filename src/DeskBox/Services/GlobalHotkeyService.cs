@@ -35,10 +35,15 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     private readonly Win32Helper.SubclassProc _subclassProc;
     private readonly ReservedHotkeyHookService _reservedHotkeyHook = new();
     private readonly DoubleTapChordGate _doubleTapChordGate = new();
+    private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcherQueue;
+    private Func<Action, bool>? _dispatcherEnqueueOverride;
+    private GlobalHotkeyActivation? _registeredActivation;
     private IntPtr _windowHandle;
+    private bool _initialAttachCompleted;
     private bool _isSubclassInstalled;
     private bool _isRegistered;
     private bool _usesReservedHook;
+    private bool _usesUIAccessRelay;
     private bool _suspendedForRecording;
     private long _receivedSequence;
     private long _invocationSequence;
@@ -53,12 +58,15 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         _localizationService = localizationService;
         _invokeAsync = invokeAsync;
         _subclassProc = CallbackDepth.WrapSubclassProc(WindowSubclassProc);
+        _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     }
 
     public event Action? RegistrationChanged;
 
     public bool IsRegistered => _isRegistered &&
-        (!_usesReservedHook || _reservedHotkeyHook.IsActive);
+        (_usesUIAccessRelay
+            ? UIAccessRelayService.IsRelayActive
+            : (!_usesReservedHook || _reservedHotkeyHook.IsActive));
     public bool UsesReservedHook => _usesReservedHook && IsRegistered;
     public long ReceivedCount => Interlocked.Read(ref _receivedSequence);
     public long InvocationCount => Interlocked.Read(ref _invocationSequence);
@@ -90,6 +98,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         }
 
         Detach();
+        _dispatcherQueue ??= Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         _windowHandle = windowHandle;
         _isSubclassInstalled = Win32Helper.SetWindowSubclass(_windowHandle, _subclassProc, SubclassId, UIntPtr.Zero);
         App.Log($"[GlobalHotkey] Subclass installed={_isSubclassInstalled}");
@@ -100,11 +109,13 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
             return;
         }
 
-        RefreshRegistration();
+        RefreshRegistrationCore(quiet: false, allowWhileSuspended: false);
+        _initialAttachCompleted = true;
     }
 
     public void Detach()
     {
+        _initialAttachCompleted = false;
         Unregister();
         if (_isSubclassInstalled && _windowHandle != IntPtr.Zero)
         {
@@ -117,6 +128,11 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
 
     public void RefreshRegistration()
     {
+        if (_initialAttachCompleted && _windowHandle != IntPtr.Zero && !_suspendedForRecording)
+        {
+            UIAccessRelayService.Current?.OnLifecycleRecoveryRequested();
+        }
+
         RefreshRegistrationCore(quiet: false, allowWhileSuspended: false);
     }
 
@@ -130,11 +146,11 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     /// </summary>
     private void RefreshRegistrationCore(bool quiet, bool allowWhileSuspended = false)
     {
-        Unregister(quiet);
         LastError = null;
 
         if (_suspendedForRecording && !allowWhileSuspended)
         {
+            Unregister(quiet);
             if (!quiet)
             {
                 App.Log("[GlobalHotkey] RefreshRegistration skipped: suspended for recording");
@@ -151,6 +167,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
 
         if (_windowHandle == IntPtr.Zero || !_settingsService.Settings.GlobalHotkeyEnabled)
         {
+            Unregister(quiet);
             App.Log("[GlobalHotkey] RefreshRegistration skipped: handle=0 or disabled");
             if (!quiet)
             {
@@ -163,6 +180,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         GlobalHotkeyActivation activation = CurrentActivation;
         if (!IsValidActivation(activation))
         {
+            Unregister(quiet);
             App.Log("[GlobalHotkey] RefreshRegistration skipped: invalid activation");
             LastError = _localizationService.T("Settings.GlobalHotkey.Status.Invalid");
             if (!quiet)
@@ -175,6 +193,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
 
         if (!_isSubclassInstalled)
         {
+            Unregister(quiet);
             App.Log("[GlobalHotkey] RefreshRegistration skipped: window subclass unavailable");
             LastError = _localizationService.T("Settings.GlobalHotkey.Status.Unavailable");
             if (!quiet)
@@ -189,6 +208,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         {
             if (IsReservedHookDisabledByEnvironment())
             {
+                Unregister(quiet);
                 App.Log("[GlobalHotkey] Reserved hotkey hook disabled by environment");
                 LastError = _localizationService.T("Settings.GlobalHotkey.Status.Unavailable");
                 if (!quiet)
@@ -199,6 +219,55 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
                 return;
             }
 
+            if (UIAccessRelayService.Current is { IsActive: true } reservedRelay)
+            {
+                if (!_usesUIAccessRelay)
+                {
+                    UnregisterLocalOnly(quiet);
+                }
+
+                if (!_isRegistered || _registeredActivation != activation)
+                {
+                    _doubleTapChordGate.Reset();
+                }
+
+                if (reservedRelay.TryRegisterReserved(
+                        UIAccessHotkeySlot.Main,
+                        reservedMode,
+                        OnRelayedHotkeyFired,
+                        out int relayHookError))
+                {
+                    _isRegistered = true;
+                    _usesReservedHook = true;
+                    _usesUIAccessRelay = true;
+                    _registeredActivation = activation;
+                    if (!quiet)
+                    {
+                        App.Log($"[GlobalHotkey] Registered reserved gesture={CurrentGestureText} mode=uiaccess-relay");
+                        NotifyRegistrationChanged();
+                    }
+
+                    return;
+                }
+
+                if (reservedRelay.IsActive)
+                {
+                    _isRegistered = false;
+                    _usesReservedHook = false;
+                    _usesUIAccessRelay = false;
+                    _registeredActivation = null;
+                    App.Log($"[GlobalHotkey] UIAccess reserved hook registration failed gesture={CurrentGestureText} error={relayHookError}");
+                    LastError = _localizationService.T("Settings.GlobalHotkey.Status.Unavailable");
+                    if (!quiet)
+                    {
+                        NotifyRegistrationChanged();
+                    }
+
+                    return;
+                }
+            }
+
+            Unregister(quiet);
             bool hookStarted;
             int hookError;
             try
@@ -220,6 +289,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
             {
                 _isRegistered = true;
                 _usesReservedHook = true;
+                _registeredActivation = activation;
                 if (!quiet)
                 {
                     App.Log(
@@ -243,9 +313,59 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
             return;
         }
 
+        if (UIAccessRelayService.Current is { IsActive: true } chordRelay)
+        {
+            if (!_usesUIAccessRelay)
+            {
+                UnregisterLocalOnly(quiet);
+            }
+
+            if (!_isRegistered || _registeredActivation != activation)
+            {
+                _doubleTapChordGate.Reset();
+            }
+
+            if (chordRelay.TryRegisterChord(
+                    UIAccessHotkeySlot.Main,
+                    activation.Gesture,
+                    OnRelayedHotkeyFired,
+                    out int relayRegisterError))
+            {
+                _isRegistered = true;
+                _usesReservedHook = false;
+                _usesUIAccessRelay = true;
+                _registeredActivation = activation;
+                if (!quiet)
+                {
+                    App.Log($"[GlobalHotkey] Registered gesture={CurrentGestureText} mode=uiaccess-relay");
+                    NotifyRegistrationChanged();
+                }
+
+                return;
+            }
+
+            if (chordRelay.IsActive)
+            {
+                _isRegistered = false;
+                _usesReservedHook = false;
+                _usesUIAccessRelay = false;
+                _registeredActivation = null;
+                App.Log($"[GlobalHotkey] UIAccess RegisterHotKey failed gesture={CurrentGestureText} error={relayRegisterError}");
+                LastError = _localizationService.T("Settings.GlobalHotkey.Status.Conflict");
+                if (!quiet)
+                {
+                    NotifyRegistrationChanged();
+                }
+
+                return;
+            }
+        }
+
+        Unregister(quiet);
         if (Register(_windowHandle, MainHotkeyId, activation.Gesture, out int registerError))
         {
             _isRegistered = true;
+            _registeredActivation = activation;
             if (!quiet)
             {
                 App.Log($"[GlobalHotkey] Registered gesture={CurrentGestureText} hwnd=0x{_windowHandle.ToInt64():X}");
@@ -407,7 +527,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     // the watchdog keeps them alive with a periodic unregister+register
     // round-trip instead (feedback 308/371 showed chord registrations silently
     // dead in the field while the UI believed them registered).
-    bool IHookHealthProbeTarget.HookProbeWanted => _usesReservedHook && _isRegistered;
+    bool IHookHealthProbeTarget.HookProbeWanted => !_usesUIAccessRelay && _usesReservedHook && _isRegistered;
 
     bool IHookHealthProbeTarget.HookConfirmedDead => !_reservedHotkeyHook.IsActive;
 
@@ -421,6 +541,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     string IHookRegistrationMaintenanceTarget.MaintenanceName => "global-hotkey-registration";
 
     bool IHookRegistrationMaintenanceTarget.RegistrationMaintenanceWanted =>
+        !(_usesUIAccessRelay && UIAccessRelayService.IsRelayActive) &&
         !_suspendedForRecording &&
         _windowHandle != IntPtr.Zero &&
         _settingsService.Settings.GlobalHotkeyEnabled &&
@@ -791,6 +912,77 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         return Win32Helper.DefSubclassProc(hWnd, message, wParam, lParam);
     }
 
+    internal void SetDispatcherEnqueueOverrideForTesting(Func<Action, bool>? enqueueOverride) =>
+        _dispatcherEnqueueOverride = enqueueOverride;
+
+    internal void SimulateRelayedHotkeyFiredForTesting(bool isReservedHook, long? tickOverride = null) =>
+        OnRelayedHotkeyFiredCore(isReservedHook, tickOverride ?? Environment.TickCount64);
+
+    private bool TryEnqueueOnUiDispatcher(Action callback)
+    {
+        if (_dispatcherEnqueueOverride is not null)
+        {
+            return _dispatcherEnqueueOverride(callback);
+        }
+
+        Microsoft.UI.Dispatching.DispatcherQueue? dispatcher =
+            _dispatcherQueue ??= Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread() ?? App.UiDispatcherQueue;
+        return dispatcher is not null && dispatcher.TryEnqueue(() => callback());
+    }
+
+    private void OnRelayedHotkeyFired(bool isReservedHook) =>
+        OnRelayedHotkeyFiredCore(isReservedHook, Environment.TickCount64);
+
+    private void OnRelayedHotkeyFiredCore(bool isReservedHook, long pressTick)
+    {
+        string source = isReservedHook ? "uiaccess-reserved-hook" : "uiaccess-registered";
+        bool releaseStandardModifiers = !isReservedHook;
+
+        // Marshal onto _dispatcherQueue BEFORE evaluating _doubleTapChordGate, since
+        // OnRelayedHotkeyFired runs on the background named-pipe reader thread and
+        // DoubleTapChordGate is strictly UI-thread-affine.
+        if (DispatchRelayedHotkeyThroughQueue(
+                TryEnqueueOnUiDispatcher,
+                () => ProcessRelayedHotkeyOnUiThread(source, releaseStandardModifiers, pressTick)))
+        {
+            return;
+        }
+
+        long rejectedId = Interlocked.Increment(ref _receivedSequence);
+        Interlocked.Increment(ref _dispatchFailureSequence);
+        App.Log($"[GlobalHotkey] UI dispatch rejected id={rejectedId} source={source}");
+    }
+
+    internal static bool DispatchRelayedHotkeyThroughQueue(
+        Func<Action, bool> tryEnqueueOnUiDispatcher,
+        Action uiThreadCallback)
+    {
+        ArgumentNullException.ThrowIfNull(tryEnqueueOnUiDispatcher);
+        ArgumentNullException.ThrowIfNull(uiThreadCallback);
+        return tryEnqueueOnUiDispatcher(uiThreadCallback);
+    }
+
+    private void ProcessRelayedHotkeyOnUiThread(string source, bool releaseStandardModifiers, long pressTick)
+    {
+        long receivedId = Interlocked.Increment(ref _receivedSequence);
+        GlobalHotkeyActivation currentActivation = CurrentActivation;
+        App.LogVerbose(
+            $"[GlobalHotkey] Received id={receivedId} source={source} " +
+            $"gesture={CurrentGestureText}");
+
+        if (!ShouldPassDoubleTapChordGate(currentActivation, _doubleTapChordGate, pressTick))
+        {
+            return;
+        }
+
+        if (releaseStandardModifiers)
+        {
+            Win32Helper.ReleaseAllModifiers();
+        }
+
+        _ = InvokeHotkeyAsync(source);
+    }
+
     private void QueueHotkeyInvocation(string source, bool releaseStandardModifiers)
     {
         long receivedId = Interlocked.Increment(ref _receivedSequence);
@@ -799,10 +991,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
             $"[GlobalHotkey] Received id={receivedId} source={source} " +
             $"gesture={CurrentGestureText}");
 
-        if (currentActivation.Kind == HotkeyActivationKind.DoubleTap &&
-            !currentActivation.IsModifierOnlyDoubleTap &&
-            !currentActivation.IsStandaloneSpaceDoubleTap &&
-            !_doubleTapChordGate.RecordPressAndShouldTrigger(currentActivation.Gesture, Environment.TickCount64))
+        if (!ShouldPassDoubleTapChordGate(currentActivation, _doubleTapChordGate, Environment.TickCount64))
         {
             return;
         }
@@ -821,7 +1010,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
             Win32Helper.ReleaseAllModifiers();
         }
 
-        if (App.UiDispatcherQueue.TryEnqueue(() =>
+        if (TryEnqueueOnUiDispatcher(() =>
             {
                 _ = InvokeHotkeyAsync(source);
             }))
@@ -832,6 +1021,22 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         Interlocked.Increment(ref _dispatchFailureSequence);
         App.Log(
             $"[GlobalHotkey] UI dispatch rejected id={receivedId} source={source}");
+    }
+
+    internal static bool ShouldPassDoubleTapChordGate(
+        GlobalHotkeyActivation currentActivation,
+        DoubleTapChordGate gate,
+        long pressTick)
+    {
+        if (currentActivation.Kind == HotkeyActivationKind.DoubleTap &&
+            !currentActivation.IsModifierOnlyDoubleTap &&
+            !currentActivation.IsStandaloneSpaceDoubleTap &&
+            !gate.RecordPressAndShouldTrigger(currentActivation.Gesture, pressTick))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private async Task InvokeHotkeyAsync(string source)
@@ -898,7 +1103,27 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     private void Unregister(bool quiet = false)
     {
         _doubleTapChordGate.Reset();
+        _registeredActivation = null;
 
+        if (_usesUIAccessRelay)
+        {
+            _usesUIAccessRelay = false;
+            UIAccessRelayService.Current?.UnregisterSlot(UIAccessHotkeySlot.Main);
+            _isRegistered = false;
+            _usesReservedHook = false;
+            if (!quiet)
+            {
+                App.Log($"[GlobalHotkey] Unregistered UIAccess relay slot gesture={CurrentGestureText}");
+            }
+
+            return;
+        }
+
+        UnregisterLocalOnly(quiet);
+    }
+
+    private void UnregisterLocalOnly(bool quiet)
+    {
         if (_usesReservedHook || _reservedHotkeyHook.IsActive)
         {
             try

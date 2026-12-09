@@ -78,6 +78,7 @@ public enum EverythingConnectionState
     PermissionMismatch,
     IpcUnavailable,
     SdkUnavailable,
+    LoadingDatabase,
     Connected,
     Error
 }

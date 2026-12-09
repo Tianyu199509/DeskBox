@@ -66,6 +66,14 @@ public sealed partial class SettingsWindow
                     continue;
                 }
 
+                var (isSlotValid, _) = await ValidateNonAppDataSlotAndShowErrorAsync(
+                    StoragePathSlot.FileWidgetStorage,
+                    normalizedPath);
+                if (!isSlotValid)
+                {
+                    continue;
+                }
+
                 if (!_widgetActions.IsHostAvailable) return;
 
                 // Fast path: 0 files and no kept orphan folders → instant switch + concise notice.
@@ -77,6 +85,7 @@ public sealed partial class SettingsWindow
                     {
                         ViewModel.UpdateManagedStorageRootPath(emptySwitch.NewRootPath);
                         RefreshManagedStoragePathWarning();
+                        RefreshStorageOverviewCards();
                         _ = RefreshQuickAccessAndOrphansAfterMigrationAsync();
                         if (SettingsRoot.XamlRoot is not null)
                         {
@@ -131,6 +140,7 @@ public sealed partial class SettingsWindow
                 }
 
                 RefreshManagedStoragePathWarning();
+                RefreshStorageOverviewCards();
                 _ = RefreshQuickAccessAndOrphansAfterMigrationAsync();
                 return;
             }
@@ -328,10 +338,25 @@ public sealed partial class SettingsWindow
             if (!DispatcherQueue.HasThreadAccess)
             {
                 DispatcherQueue.TryEnqueue(SyncManagedStorageQuickAccessToggleState);
-                return;
             }
+            else
+            {
+                SyncManagedStorageQuickAccessToggleState();
+            }
+        }
 
-            SyncManagedStorageQuickAccessToggleState();
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName == nameof(DeskBox.Features.ManagedStorage.ManagedStorageSettingsViewModel.SyncMappedWidgetShortcuts) ||
+            e.PropertyName == nameof(DeskBox.Features.ManagedStorage.ManagedStorageSettingsViewModel.RootPath))
+        {
+            if (!DispatcherQueue.HasThreadAccess)
+            {
+                DispatcherQueue.TryEnqueue(RefreshStorageOverviewCards);
+            }
+            else
+            {
+                RefreshStorageOverviewCards();
+            }
         }
     }
 
@@ -432,24 +457,11 @@ public sealed partial class SettingsWindow
             return;
         }
 
-#if !DESKBOX_STORE
-        if (WechatSupportQrContainer.Child is Image wechatQrImage && wechatQrImage.Source is null)
-        {
-            wechatQrImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-                new Uri("ms-appx:///Assets/Support/support-wechat.png"));
-        }
-
-        if (AlipaySupportQrContainer.Child is Image alipayQrImage && alipayQrImage.Source is null)
-        {
-            alipayQrImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-                new Uri("ms-appx:///Assets/Support/support-alipay.png"));
-        }
-#endif
-
+        string culture = _localizationService.CurrentCultureName;
+        SupportStoreBadge.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
+            new Uri($"ms-appx:///Assets/Support/store-badge-{culture}.png"));
         SupportDeskBoxDialog.XamlRoot = SettingsRoot.XamlRoot;
         SupportDeskBoxDialog.RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(SettingsRoot);
-        SupportDeskBoxDialog.Title = _localizationService.T("Settings.About.StoreSupportTitle");
-        SupportDeskBoxDialog.CloseButtonText = _localizationService.T("Settings.Dialog.SupportClose");
         try
         {
             await SupportDeskBoxDialog.ShowAsync();
@@ -459,16 +471,39 @@ public sealed partial class SettingsWindow
         }
     }
 
-    private async void OpenMicrosoftStoreButton_Click(object sender, RoutedEventArgs e)
+    private void ShowSupportQr_Click(object sender, RoutedEventArgs e)
     {
-        await LaunchMicrosoftStoreAsync();
+#if !DESKBOX_STORE
+        if (sender is not Button anchor || ViewModel.StoreSupportCardVisibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        bool isWechat = anchor == WechatSupportOption;
+        SupportQrHeading.Text = _localizationService.T(isWechat
+            ? "Settings.Dialog.SupportScanWechat"
+            : "Settings.Dialog.SupportScanAlipay");
+        SupportQrImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(isWechat
+            ? "ms-appx:///Assets/Support/support-wechat.png"
+            : "ms-appx:///Assets/Support/support-alipay.png"));
+        SupportQrFlyout.ShowAt(anchor);
+#endif
     }
 
-    private async Task LaunchMicrosoftStoreAsync()
+    private void CloseSupportQr_Click(object sender, RoutedEventArgs e) => SupportQrFlyout.Hide();
+
+    private void CloseSupportDialog_Click(object sender, RoutedEventArgs e) => SupportDeskBoxDialog.Hide();
+
+    private async void OpenMicrosoftStoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        await LaunchMicrosoftStoreAsync(SettingsViewModel.SupportBadgeStoreLinks);
+    }
+
+    private async Task LaunchMicrosoftStoreAsync((string App, string Web) links)
     {
         try
         {
-            bool launched = await Launcher.LaunchUriAsync(new Uri(ViewModel.MicrosoftStoreAppLink));
+            bool launched = await Launcher.LaunchUriAsync(new Uri(links.App));
             if (launched)
             {
                 return;
@@ -479,12 +514,46 @@ public sealed partial class SettingsWindow
             App.Log($"[SettingsWindow] Failed to launch Microsoft Store app: {ex}");
         }
 
-        Services.ShellLaunchService.FireAndForgetOpenPath(ViewModel.MicrosoftStoreLink);
+        Services.ShellLaunchService.FireAndForgetOpenPath(links.Web);
+    }
+
+    private void SwitchUpdateRoute_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button anchor) return;
+        var menu = new MenuFlyout();
+        foreach (Uri route in ViewModel.DownloadRoutes)
+        {
+            var item = new MenuFlyoutItem { Text = route.Host, IsEnabled = route.Host != ViewModel.CurrentDownloadHost };
+            item.Click += async (_, _) =>
+            {
+                try
+                {
+                    if (!await ViewModel.SwitchUpdateRouteAsync(route.Host) && ViewModel.IsDownloadingUpdate)
+                        ViewModel.UpdateDetailText = _localizationService.T("Settings.Update.SwitchUnavailable");
+                }
+                catch (Exception ex)
+                {
+                    App.Log($"[Update] Route switch failed: {ex.Message}");
+                    ViewModel.UpdateDetailText = _localizationService.T("Settings.Update.SwitchUnavailable");
+                }
+            };
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(anchor);
     }
 
     private async void OneClickUpdateButton_Click(object sender, RoutedEventArgs e)
     {
-        await RunOneClickUpdateFlowAsync();
+        try
+        {
+            await RunOneClickUpdateFlowAsync();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[SettingsWindow] One-click update flow failed unexpectedly: {ex}");
+            await ShowInstallStartFailedDialogAsync(
+                _localizationService.T("Settings.Update.InstallStartFailedBody"));
+        }
     }
 
     /// <summary>
@@ -594,7 +663,17 @@ public sealed partial class SettingsWindow
                 DefaultButton = ContentDialogButton.Close
             };
 
-            if (ViewModel.CanOpenManualUpdateDownload)
+            bool canRetryDownload = ViewModel.CanRetryMissingUpdateDownload;
+            if (canRetryDownload)
+            {
+                dialog.PrimaryButtonText = _localizationService.T("Settings.Update.OneClick.Retry");
+                dialog.DefaultButton = ContentDialogButton.Primary;
+                if (ViewModel.CanOpenManualUpdateDownload)
+                {
+                    dialog.SecondaryButtonText = ViewModel.UpdateFallbackActionText;
+                }
+            }
+            else if (ViewModel.CanOpenManualUpdateDownload)
             {
                 dialog.PrimaryButtonText = ViewModel.UpdateFallbackActionText;
                 dialog.DefaultButton = ContentDialogButton.Primary;
@@ -603,7 +682,23 @@ public sealed partial class SettingsWindow
             return dialog;
         });
 
-        if (choice == ContentDialogResult.Primary && ViewModel.CanOpenManualUpdateDownload)
+        if (choice == ContentDialogResult.Primary && ViewModel.CanRetryMissingUpdateDownload)
+        {
+            AppUpdateDownloadResult? retryResult = await ViewModel.DownloadAvailableUpdateAsync();
+            if (retryResult is { Success: true } && ViewModel.IsUpdateDownloaded)
+            {
+                await PromptAndInstallDownloadedUpdateAsync();
+            }
+            else if (retryResult is { Success: false, FailureKind: not AppUpdateDownloadFailureKind.Cancelled })
+            {
+                await ShowDownloadFailureDialogAsync(retryResult);
+            }
+
+            return;
+        }
+
+        if ((choice == ContentDialogResult.Primary || choice == ContentDialogResult.Secondary) &&
+            ViewModel.CanOpenManualUpdateDownload)
         {
             OpenManualUpdateDownload();
         }
@@ -776,7 +871,8 @@ public sealed partial class SettingsWindow
     internal readonly record struct UpdateInstallResultDialogSpec(
         string TitleKey,
         string BodyKey,
-        bool OfferMicrosoftStoreInsteadOfManualDownload);
+        bool OfferManualDownload = true,
+        bool OfferMicrosoftStoreSecondaryAction = false);
 
     internal static UpdateInstallResultDialogSpec ResolveUpdateInstallResultDialog(string? outcome)
     {
@@ -785,7 +881,8 @@ public sealed partial class SettingsWindow
             return new UpdateInstallResultDialogSpec(
                 "Settings.Update.InstallCancelledTitle",
                 "Settings.Update.InstallCancelledBody",
-                OfferMicrosoftStoreInsteadOfManualDownload: false);
+                OfferManualDownload: true,
+                OfferMicrosoftStoreSecondaryAction: false);
         }
 
         if (string.Equals(outcome, "blocked-by-policy", StringComparison.OrdinalIgnoreCase))
@@ -793,7 +890,8 @@ public sealed partial class SettingsWindow
             return new UpdateInstallResultDialogSpec(
                 "Settings.Update.InstallBlockedByPolicyTitle",
                 "Settings.Update.InstallBlockedByPolicyBody",
-                OfferMicrosoftStoreInsteadOfManualDownload: true);
+                OfferManualDownload: true,
+                OfferMicrosoftStoreSecondaryAction: true);
         }
 
         if (string.Equals(outcome, "path-mismatch", StringComparison.OrdinalIgnoreCase))
@@ -801,13 +899,15 @@ public sealed partial class SettingsWindow
             return new UpdateInstallResultDialogSpec(
                 "Settings.Update.InstallFailedTitle",
                 "Settings.Update.InstallPathMismatchBody",
-                OfferMicrosoftStoreInsteadOfManualDownload: false);
+                OfferManualDownload: true,
+                OfferMicrosoftStoreSecondaryAction: false);
         }
 
         return new UpdateInstallResultDialogSpec(
             "Settings.Update.InstallFailedTitle",
             "Settings.Update.InstallFailedBody",
-            OfferMicrosoftStoreInsteadOfManualDownload: false);
+            OfferManualDownload: true,
+            OfferMicrosoftStoreSecondaryAction: false);
     }
 
     private async Task ShowUpdateInstallResultDialogAsync(string outcome)
@@ -818,9 +918,12 @@ public sealed partial class SettingsWindow
         }
 
         UpdateInstallResultDialogSpec spec = ResolveUpdateInstallResultDialog(outcome);
-        string primaryButtonText = spec.OfferMicrosoftStoreInsteadOfManualDownload
+        string primaryButtonText = spec.OfferManualDownload
+            ? ViewModel.UpdateFallbackActionText
+            : string.Empty;
+        string secondaryButtonText = spec.OfferMicrosoftStoreSecondaryAction
             ? _localizationService.T("Settings.Dialog.SupportStoreButton")
-            : ViewModel.UpdateFallbackActionText;
+            : string.Empty;
 
         // Queued from the updater process exit path, so it can land while a
         // user dialog is open; route through the same coordinator as the
@@ -835,20 +938,18 @@ public sealed partial class SettingsWindow
                 TextWrapping = TextWrapping.Wrap
             },
             PrimaryButtonText = primaryButtonText,
+            SecondaryButtonText = secondaryButtonText,
             CloseButtonText = _localizationService.T("Common.Close"),
             DefaultButton = ContentDialogButton.Close
         });
 
-        if (choice == ContentDialogResult.Primary)
+        if (choice == ContentDialogResult.Primary && spec.OfferManualDownload)
         {
-            if (spec.OfferMicrosoftStoreInsteadOfManualDownload)
-            {
-                await LaunchMicrosoftStoreAsync();
-            }
-            else
-            {
-                OpenManualUpdateDownload();
-            }
+            OpenManualUpdateDownload();
+        }
+        else if (choice == ContentDialogResult.Secondary && spec.OfferMicrosoftStoreSecondaryAction)
+        {
+            await LaunchMicrosoftStoreAsync(SettingsViewModel.UpdatePolicyStoreLinks);
         }
     }
 

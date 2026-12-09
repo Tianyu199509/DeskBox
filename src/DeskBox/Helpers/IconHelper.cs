@@ -15,8 +15,8 @@ namespace DeskBox.Helpers;
 /// </summary>
 public static partial class IconHelper
 {
-    private const int BaseMaxIconCacheEntries = 200;
-    private const long BaseMaxIconCacheBytes = 32L * 1024 * 1024;
+    private const int BaseMaxIconCacheEntries = 128;
+    private const long BaseMaxIconCacheBytes = 4L * 1024 * 1024;
     private const int BaseMaxDecodedBitmapCacheEntries = 160;
     private const long BaseMaxDecodedBitmapCacheBytes = 48L * 1024 * 1024;
     private const int BaseMaxThumbnailCacheEntries = 128;
@@ -54,7 +54,6 @@ public static partial class IconHelper
     // Frame sizes of the legacy Shell icons served for file types whose own icon
     // resource is gone. Requesting one of these returns a canvas the artwork
     // actually fills, unlike a Jumbo request that pads it.
-    private static readonly int[] s_shellItemIconNativeFrameSizes = { 48, 32 };
     private const string InternetShortcutIconStrategyVersion = "url-shell-v3";
 
     // Icon bytes cache: path → PNG bytes (for shell icons, not image thumbnails)
@@ -64,7 +63,7 @@ public static partial class IconHelper
     private static long s_totalIconCacheBytes;
 
     // Bitmap cache for shell icons (not image thumbnails)
-    private static readonly ConcurrentDictionary<string, Task<BitmapImage?>> s_bitmapImageCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, Task<ResolvedWidgetIconResult>> s_bitmapImageCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object s_bitmapCacheLock = new();
     private static readonly LinkedList<string> s_bitmapLru = new();
     private static readonly Dictionary<string, LinkedListNode<string>> s_bitmapLruNodes = new(StringComparer.OrdinalIgnoreCase);
@@ -99,7 +98,6 @@ public static partial class IconHelper
     }
 
     private static readonly SemaphoreSlim s_thumbLoadSemaphore = new(2, 2);
-    private static readonly SemaphoreSlim s_shellIconLoadSemaphore = new(8, 8);
     private static readonly BoundedBackgroundWorkScheduler s_iconSourceScheduler =
         BoundedBackgroundWorkScheduler.SharedShell;
     private static readonly ConcurrentDictionary<string, long> s_iconSourceTimeouts =
@@ -112,10 +110,7 @@ public static partial class IconHelper
         int IconIndex = 0,
         bool UsesExplicitIconIndex = false,
         bool UsesShellItemIcon = false);
-    private sealed record ResolvedIconSource(IconSource Source, string CacheKey);
-
-    private const long ShellInvalidateThrottleMs = 500;
-    private static long s_lastShellInvalidateMs;
+    private sealed record ResolvedIconSource(IconSource Source, string CacheKey, bool Retryable = false);
 
     /// <summary>
     /// Asynchronously retrieve the native Windows shell icon for the given path.
@@ -128,11 +123,27 @@ public static partial class IconHelper
         int decodePixelWidth = 0,
         string cacheScope = SharedCacheScope)
     {
+        ResolvedWidgetIconResult resolved = await GetIconDetailedAsync(
+            path,
+            hideShortcutArrowOverlay,
+            showImageFilesAsIcons,
+            decodePixelWidth,
+            cacheScope);
+        return resolved.Icon;
+    }
+
+    internal static async Task<ResolvedWidgetIconResult> GetIconDetailedAsync(
+        string path,
+        bool hideShortcutArrowOverlay = false,
+        bool showImageFilesAsIcons = false,
+        int decodePixelWidth = 0,
+        string cacheScope = SharedCacheScope)
+    {
         using var perfScope = PerformanceLogger.Measure("IconHelper.GetIcon", $"path={path}");
         var dispatcher = App.UiDispatcherQueue;
         if (dispatcher == null || string.IsNullOrWhiteSpace(path))
         {
-            return null;
+            return default;
         }
 
         string normalizedCacheScope = string.IsNullOrWhiteSpace(cacheScope)
@@ -148,10 +159,11 @@ public static partial class IconHelper
                 normalizedCacheScope);
             if (thumbnail is not null)
             {
-                return thumbnail;
+                return new ResolvedWidgetIconResult(thumbnail, IsSharedTypeIcon: false, path);
             }
         }
 
+        IconLoadStatus? thumbnailFallbackStatus = null;
         if (!showImageFilesAsIcons &&
             !IsMediaFile(path) &&
             await ShellThumbnailProxy.HasRegisteredThumbnailProviderAsync(path))
@@ -163,8 +175,12 @@ public static partial class IconHelper
                 normalizedCacheScope);
             if (thumbnail is not null)
             {
-                return thumbnail;
+                return new ResolvedWidgetIconResult(thumbnail, IsSharedTypeIcon: false, path);
             }
+            if (ShellThumbnailProxy.InstalledProxy.Unavailable)
+                thumbnailFallbackStatus = IconLoadStatus.ProxyUnavailable;
+            else if (!ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(path))
+                thumbnailFallbackStatus = IconLoadStatus.RetryLater;
         }
 
         ResolvedIconSource resolvedIconSource =
@@ -174,10 +190,13 @@ public static partial class IconHelper
         IconSource iconSource = resolvedIconSource.Source;
         if (string.IsNullOrWhiteSpace(iconSource.Path))
         {
-            return null;
+            return new ResolvedWidgetIconResult(null, IsSharedTypeIcon: false, path, IconLoadStatus.NoImage);
         }
 
         string cacheKey = resolvedIconSource.CacheKey;
+        bool isSharedExtensionKey = cacheKey.StartsWith(
+            "ext:",
+            StringComparison.OrdinalIgnoreCase);
         bool isShortcutPath = ShortcutHelper.IsShortcutPath(path);
         bool isInternetShortcutPath =
             ShortcutHelper.IsInternetShortcutPath(path);
@@ -190,7 +209,7 @@ public static partial class IconHelper
             IndexIconBytesScopeKey(normalizedCacheScope, iconBytesCacheKey);
         }
         string bitmapCacheKey = $"{normalizedCacheScope}|{cacheKey}:decode={normalizedDecodePixelWidth}";
-        Task<BitmapImage?> bitmapTask;
+        Task<ResolvedWidgetIconResult> bitmapTask;
         if (s_bitmapImageCache.TryGetValue(bitmapCacheKey, out bitmapTask!))
         {
             PerformanceLogger.RecordDecodedBitmapCacheLookup(hit: true);
@@ -214,44 +233,27 @@ public static partial class IconHelper
         TrackDecodedBitmap(
             bitmapCacheKey,
             EstimateDecodedBitmapBytes(normalizedDecodePixelWidth));
-        BitmapImage? decodedBitmap = await bitmapTask;
+        var resolved = await bitmapTask;
+        if (resolved.Icon is null || resolved.Retryable)
+        {
+            lock (s_bitmapCacheLock)
+            {
+                if (s_bitmapImageCache.TryGetValue(bitmapCacheKey, out var current) && ReferenceEquals(current, bitmapTask))
+                    RemoveDecodedBitmapCore(bitmapCacheKey);
+            }
+        }
         if (s_iconBytesCache.ContainsKey(iconBytesCacheKey))
         {
             IndexIconBytesScopeKey(normalizedCacheScope, iconBytesCacheKey);
         }
 
-        return decodedBitmap;
-    }
-
-    public static bool IsImageFile(string path)
-    {
-        string ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tiff" or ".tif" or ".heic" or ".heif";
-    }
-
-    internal static bool IsSolutionFilePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
+        return resolved with
         {
-            return false;
-        }
-
-        string extension = Path.GetExtension(path);
-        return extension.Equals(".sln", StringComparison.OrdinalIgnoreCase) ||
-               extension.Equals(".slnx", StringComparison.OrdinalIgnoreCase);
-    }
-
-    public static bool IsVideoFile(string path)
-    {
-        string ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".mp4" or ".m4v" or ".mov" or ".avi" or ".mkv" or ".wmv" or ".webm"
-            or ".mpeg" or ".mpg" or ".mpe" or ".3gp" or ".3g2" or ".mts" or ".m2ts"
-            or ".ts" or ".vob" or ".flv" or ".ogv";
-    }
-
-    public static bool IsMediaFile(string path)
-    {
-        return IsImageFile(path) || IsVideoFile(path);
+            IsSharedTypeIcon = resolved.Icon is not null && isSharedExtensionKey,
+            ResolvedPath = path,
+            Status = thumbnailFallbackStatus ?? (resolvedIconSource.Retryable && !resolved.Retryable
+                ? IconLoadStatus.RetryLater : resolved.Status)
+        };
     }
 
     // ── Media thumbnail loading with LRU cache ───────────────────
@@ -283,6 +285,12 @@ public static partial class IconHelper
         int decodePixelWidth,
         string cacheScope)
     {
+        if (!WicBuiltInThumbnailDecoder.TryGetBuiltInDecoderId(path, out _) &&
+            ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(path))
+        {
+            return null;
+        }
+
         int normalizedDecodePixelWidth = decodePixelWidth <= 0
             ? 96
             : Math.Clamp(decodePixelWidth, 24, 256);
@@ -419,8 +427,8 @@ public static partial class IconHelper
             RemoveThumbnailCacheEntry(oldest.Value);
         }
 
-        PerformanceLogger.ThumbnailEstimatedBytes =
-            Math.Max(0, s_totalThumbnailEstimatedBytes);
+        PerformanceLogger.ThumbnailEstimatedBytes = Math.Max(0, s_totalThumbnailEstimatedBytes);
+        NotifyWarmBudgetExceededIfNeeded();
     }
 
     private static async Task<BitmapImage?> CreateMediaThumbnailAsync(
@@ -484,13 +492,20 @@ public static partial class IconHelper
         string path,
         int decodePixelWidth)
     {
-        await s_thumbLoadSemaphore.WaitAsync();
+        if (!WicBuiltInThumbnailDecoder.TryGetBuiltInDecoderId(path, out _) &&
+            ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(path))
+        {
+            return null;
+        }
+
         try
         {
-            byte[]? bytes = await ShellThumbnailProxy.TryLoadAsync(
-                path,
-                decodePixelWidth);
-            if (bytes is not { Length: > 0 })
+            var extraction = await ShellThumbnailProxy.LoadThumbnailForDisplayAsync(path, decodePixelWidth);
+            if (extraction.Deferred) return null;
+            byte[]? bytes = extraction.Bytes;
+
+            if (bytes is not { Length: > 0 } &&
+                WicBuiltInThumbnailDecoder.TryGetBuiltInDecoderId(path, out _))
             {
                 // The proxy failed, or the path sits in its 30 s failure
                 // blacklist (feedback 226/452/495: the proxy process could
@@ -498,9 +513,17 @@ public static partial class IconHelper
                 // Containers a built-in WIC decoder can read are still
                 // decodable in-process; the decoder is pinned by GUID so no
                 // third-party codec loads into DeskBox.
-                bytes = await WicBuiltInThumbnailDecoder.DecodeAsync(
-                    path,
-                    decodePixelWidth);
+                await s_thumbLoadSemaphore.WaitAsync();
+                try
+                {
+                    bytes = await WicBuiltInThumbnailDecoder.DecodeAsync(
+                        path,
+                        decodePixelWidth);
+                }
+                finally
+                {
+                    s_thumbLoadSemaphore.Release();
+                }
             }
 
             return bytes is { Length: > 0 }
@@ -516,10 +539,6 @@ public static partial class IconHelper
                 $"[IconHelper] Failed to load isolated Shell thumbnail for " +
                 $"{path}: {ex.Message}");
             return null;
-        }
-        finally
-        {
-            s_thumbLoadSemaphore.Release();
         }
     }
 
@@ -546,8 +565,8 @@ public static partial class IconHelper
             s_totalThumbnailEstimatedBytes -= estimatedBytes;
         }
 
-        PerformanceLogger.ThumbnailEstimatedBytes =
-            Math.Max(0, s_totalThumbnailEstimatedBytes);
+        PerformanceLogger.ThumbnailEstimatedBytes = Math.Max(0, s_totalThumbnailEstimatedBytes);
+        NotifyWarmBudgetExceededIfNeeded();
     }
 
     private static void TouchThumbnailLruLocked(string cacheKey)
@@ -700,6 +719,7 @@ public static partial class IconHelper
             }
             PerformanceLogger.ThumbnailCacheCount = s_thumbCache.Count;
         }
+        ShellNoThumbnailLedger.Current.Invalidate(path);
         if (resetTransientFailures)
         {
             ShellThumbnailProxy.Invalidate(path);
@@ -729,7 +749,6 @@ public static partial class IconHelper
         string normalizedSourcePath = NormalizeSourcePath(path);
         string sourceCachePrefix = BuildSourceCachePrefix(normalizedSourcePath);
         string bitmapCacheMarker = $"|{sourceCachePrefix}";
-        bool invalidatedDirectoryIcon = false;
         foreach (string bitmapKey in s_bitmapImageCache.Keys.Where(
                      key => key.Contains(bitmapCacheMarker, StringComparison.OrdinalIgnoreCase)))
         {
@@ -739,9 +758,6 @@ public static partial class IconHelper
         foreach (string cacheKey in s_iconBytesCache.Keys.Where(
                      key => key.StartsWith(sourceCachePrefix, StringComparison.OrdinalIgnoreCase)))
         {
-            invalidatedDirectoryIcon |= cacheKey.Contains(
-                "|dir:",
-                StringComparison.OrdinalIgnoreCase);
             RemoveCachedIconBytes(cacheKey, out _);
         }
 
@@ -760,34 +776,6 @@ public static partial class IconHelper
         }
         PerformanceLogger.IconCacheCount = s_iconBytesCache.Count;
 
-        // For directories, also invalidate the Windows shell icon cache.
-        // Tools like Folder Painter modify desktop.ini to change folder icons,
-        // but ShellIconNativeMethods.SHGetFileInfo/ShellIconNativeMethods.SHGetImageList return stale icons from the shell's
-        // internal cache unless ShellIconNativeMethods.SHChangeNotify is called.
-        if (invalidatedDirectoryIcon)
-        {
-            InvalidateShellIconCache();
-        }
-    }
-
-    /// <summary>
-    /// Notifies the shell that file associations (and therefore folder icons)
-    /// have changed, forcing it to discard its cached icons and re-read
-    /// desktop.ini on the next ShellIconNativeMethods.SHGetFileInfo call.
-    /// Throttled: tools like Folder Painter often rewrite several folders in
-    /// quick succession, and each broadcast makes Explorer flush its icon cache.
-    /// </summary>
-    private static void InvalidateShellIconCache()
-    {
-        long now = Environment.TickCount64;
-        long last = Interlocked.Read(ref s_lastShellInvalidateMs);
-        if (now - last < ShellInvalidateThrottleMs ||
-            Interlocked.CompareExchange(ref s_lastShellInvalidateMs, now, last) != last)
-        {
-            return;
-        }
-
-        ShellIconNativeMethods.SHChangeNotify(ShellIconNativeMethods.SHCNE_ASSOCCHANGED, ShellIconNativeMethods.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>
@@ -810,6 +798,7 @@ public static partial class IconHelper
         }
 
         ShellThumbnailProxy.ClearTransientFailures();
+        ShellNoThumbnailLedger.Current.Clear();
         WicBuiltInThumbnailDecoder.ClearTransientFailures();
     }
 
@@ -1150,7 +1139,7 @@ public static partial class IconHelper
         return PreferredShellItemIconSize;
     }
 
-    private static async Task<BitmapImage?> LoadBitmapImageAsync(
+    private static async Task<ResolvedWidgetIconResult> LoadBitmapImageAsync(
         Microsoft.UI.Dispatching.DispatcherQueue dispatcher,
         IconSource iconSource,
         string iconBytesCacheKey,
@@ -1162,6 +1151,15 @@ public static partial class IconHelper
         int decodePixelWidth)
     {
         int requestedIconSize = QuantizeShellIconRequestSize(decodePixelWidth);
+        IconLoadStatus status = IconLoadStatus.Ready;
+        async Task<byte[]?> LoadShellIconAsync(string path, bool includeOverlays = false)
+        {
+            var result = await ShellThumbnailProxy.TryLoadIconAsync(path, requestedIconSize, includeOverlays);
+            if (result.Transient)
+                status = ShellThumbnailProxy.InstalledProxy.Unavailable ? IconLoadStatus.ProxyUnavailable : IconLoadStatus.RetryLater;
+            return result.Bytes;
+        }
+
         if (!TryGetCachedIconBytes(iconBytesCacheKey, out var bytes))
         {
             bool shortcutProxyAttempted = false;
@@ -1178,20 +1176,9 @@ public static partial class IconHelper
                     // missing IconFile / broken Steam game icon, preserving web
                     // favicons (:favicon:$DATA), custom protocol icons and overlays.
                     shortcutProxyAttempted = true;
-                    bytes = await TryLoadHighResolutionShellItemIconAsync(
+                    bytes = await LoadShellIconAsync(
                         originalSourcePath,
-                        includeOverlays: !hideShortcutArrowOverlay,
-                        requestedSize: requestedIconSize);
-                    if (bytes is { Length: > 0 } &&
-                        !hideShortcutArrowOverlay &&
-                        requestedIconSize > 48 &&
-                        ShellThumbnailProxy.IsLikelyPaddedIconPayload(bytes))
-                    {
-                        bytes = await RecoverPaddedShellItemIconAsync(
-                            originalSourcePath,
-                            bytes);
-                    }
-
+                        includeOverlays: !hideShortcutArrowOverlay);
                     if (bytes is { Length: > 0 })
                     {
                         App.LogVerbose(
@@ -1222,7 +1209,8 @@ public static partial class IconHelper
             // item pipeline ignores that index and answers with the file's
             // default frame, so those sources must keep going to the indexed
             // extraction below instead of taking this branch.
-            if (!ShortcutHelper.IsShortcutPath(loadIconSource.Path) &&
+            if (bytes is not { Length: > 0 } &&
+                !ShortcutHelper.IsShortcutPath(loadIconSource.Path) &&
                 !loadIconSource.UsesExplicitIconIndex)
             {
                 if (IsImageFile(loadIconSource.Path))
@@ -1244,9 +1232,7 @@ public static partial class IconHelper
                     // source that still is the .lnk itself keeps the image-list
                     // path so the arrow-overlay rendering the user chose is
                     // preserved.
-                    bytes = await TryLoadFileShellItemIconAsync(
-                        loadIconSource.Path,
-                        requestedIconSize);
+                    bytes = await LoadShellIconAsync(loadIconSource.Path);
                 }
 
                 if (bytes is { Length: > 0 })
@@ -1267,15 +1253,9 @@ public static partial class IconHelper
                 // proxy (system image list, up to 256 px). The in-process
                 // image-list fallback below caps this at pre-scaled 32/48 px,
                 // which rendered every arrow shortcut as a blurry tile.
-                bytes = await TryLoadHighResolutionShellItemIconAsync(
+                bytes = await LoadShellIconAsync(
                     originalSourcePath,
-                    includeOverlays: true,
-                    requestedSize: requestedIconSize);
-                if (bytes is { Length: > 0 })
-                {
-                    bytes = ShellThumbnailProxy.NormalizeIconPayload(bytes) ?? bytes;
-                }
-
+                    includeOverlays: true);
                 if (bytes is { Length: > 0 })
                 {
                     App.LogVerbose(
@@ -1299,17 +1279,12 @@ public static partial class IconHelper
                 // direct extraction path below remains the compatibility
                 // fallback if the handler is unavailable.
                 shortcutProxyAttempted = true;
-                bytes = await TryLoadHighResolutionShellItemIconAsync(
+                byte[]? solutionIcon = await LoadShellIconAsync(
                     originalSourcePath,
-                    includeOverlays: false,
-                    requestedSize: requestedIconSize);
-                if (bytes is { Length: > 0 })
+                    includeOverlays: false);
+                if (solutionIcon is { Length: > 0 })
                 {
-                    bytes = ShellThumbnailProxy.NormalizeIconPayload(bytes);
-                }
-
-                if (bytes is { Length: > 0 })
-                {
+                    bytes = solutionIcon;
                     App.LogVerbose(
                         $"[IconHelper] Loaded solution shortcut icon through " +
                         $"Shell proxy path={originalSourcePath}");
@@ -1325,25 +1300,9 @@ public static partial class IconHelper
                 // in the isolated proxy so the main DeskBox process never loads
                 // third-party Shell code.
                 shortcutProxyAttempted = true;
-                bytes = await TryLoadHighResolutionShellItemIconAsync(
+                bytes = await LoadShellIconAsync(
                     loadIconSource.Path,
-                    includeOverlays: false,
-                    requestedSize: requestedIconSize);
-
-                if (isShortcutPath && bytes is { Length: > 0 })
-                {
-                    // Normalize a sparse Shell-item canvas before it reaches
-                    // either the byte cache or BitmapImage. The proxy performs
-                    // the same operation, while this defensive pass also
-                    // protects alternate proxy builds and test doubles.
-                    bytes = ShellThumbnailProxy.NormalizeIconPayload(bytes);
-                    if (bytes is null)
-                    {
-                        App.LogVerbose(
-                            $"[IconHelper] Invalid shortcut icon payload " +
-                            $"path={loadIconSource.Path}");
-                    }
-                }
+                    includeOverlays: false);
             }
 
             bool rejectPaddedShortcutIcon =
@@ -1363,7 +1322,7 @@ public static partial class IconHelper
                             : LoadIconBytes(
                                 loadIconSource,
                                 rejectPaddedShortcutIcon,
-                                allowGenericPerInstanceFallback: false),
+                                allowGenericPerInstanceFallback: false, requestedSize: requestedIconSize),
                         IconBytesLoadTimeout);
                 if (loadResult.Status == BoundedBackgroundWorkStatus.Completed)
                 {
@@ -1372,6 +1331,7 @@ public static partial class IconHelper
                 }
                 else if (loadResult.Status == BoundedBackgroundWorkStatus.ExecutionTimedOut)
                 {
+                    status = IconLoadStatus.RetryLater;
                     RecordTimeout(s_iconBytesTimeouts, iconBytesCacheKey);
                     App.Log(
                         $"[IconHelper] Icon byte load timed out " +
@@ -1380,6 +1340,7 @@ public static partial class IconHelper
                 }
                 else if (loadResult.Status == BoundedBackgroundWorkStatus.QueueTimedOut)
                 {
+                    status = IconLoadStatus.RetryLater;
                     App.LogVerbose(
                         $"[IconHelper] Icon byte load queue timed out " +
                         $"timeoutMs={IconBytesLoadTimeout.TotalMilliseconds:0} " +
@@ -1393,12 +1354,6 @@ public static partial class IconHelper
                 }
             }
 
-            if (bytes is { Length: > 0 })
-            {
-                bytes = CompressBmpPayloadToPngIfPossible(bytes);
-                StoreCachedIconBytes(iconBytesCacheKey, bytes);
-                EvictIconCachesIfNeeded();
-            }
 
             if (bytes is not { Length: > 0 } &&
                 loadIconSource.UsesExplicitIconIndex)
@@ -1411,12 +1366,9 @@ public static partial class IconHelper
                 // Shell item still resolves a default frame for such a file;
                 // a default icon beats a permanently blank tile, and only a
                 // successful recovery is cached.
-                bytes = await TryLoadFileShellItemIconAsync(loadIconSource.Path);
+                bytes = await LoadShellIconAsync(loadIconSource.Path);
                 if (bytes is { Length: > 0 })
                 {
-                    bytes = CompressBmpPayloadToPngIfPossible(bytes);
-                    StoreCachedIconBytes(iconBytesCacheKey, bytes);
-                    EvictIconCachesIfNeeded();
                     App.LogVerbose(
                         $"[IconHelper] Recovered explicit index icon through " +
                         $"Shell item path={loadIconSource.Path}");
@@ -1434,22 +1386,32 @@ public static partial class IconHelper
                 // in-process image-list APIs. Retry from the original .lnk in
                 // the isolated Shell proxy so a handler failure cannot leave
                 // the tile permanently blank.
-                bytes = await TryLoadHighResolutionShellItemIconAsync(
-                    originalSourcePath);
+                bytes = await LoadShellIconAsync(originalSourcePath);
                 if (bytes is { Length: > 0 })
                 {
-                    bytes = ShellThumbnailProxy.NormalizeIconPayload(bytes);
-                }
-
-                if (bytes is { Length: > 0 })
-                {
-                    bytes = CompressBmpPayloadToPngIfPossible(bytes);
-                    StoreCachedIconBytes(iconBytesCacheKey, bytes);
-                    EvictIconCachesIfNeeded();
                     App.LogVerbose(
                         $"[IconHelper] Recovered shortcut icon through Shell proxy " +
                         $"path={originalSourcePath}");
                 }
+            }
+            if (bytes is not { Length: > 0 } && status == IconLoadStatus.ProxyUnavailable &&
+                ShortcutHelper.IsShellLinkPath(originalSourcePath))
+            {
+                // Keep a real target/resource icon visible until the Shell can supply the overlay.
+                var fallback = await BoundedBackgroundWorkScheduler.SharedShell.RunAsync(() =>
+                {
+                    var target = ResolveIconSource(originalSourcePath, hideShortcutArrowOverlay: true);
+                    if (ShortcutHelper.IsShortcutPath(target.Path)) return null;
+                    return LoadIconBytes(target, false, allowGenericPerInstanceFallback: false, requestedSize: requestedIconSize);
+                }, IconBytesLoadTimeout);
+                bytes = fallback.Value;
+            }
+
+            if (status == IconLoadStatus.Ready && bytes is { Length: > 0 })
+            {
+                bytes = CompressBmpPayloadToPngIfPossible(bytes);
+                StoreCachedIconBytes(iconBytesCacheKey, bytes);
+                EvictIconCachesIfNeeded();
             }
         }
 
@@ -1468,96 +1430,11 @@ public static partial class IconHelper
         var image = await CreateBitmapImageAsync(dispatcher, bytes, decodePixelWidth);
         if (image is null)
         {
-            RemoveDecodedBitmap(bitmapCacheKey);
+            if (status == IconLoadStatus.Ready) status = IconLoadStatus.NoImage;
             RemoveCachedIconBytes(iconBytesCacheKey, out _);
         }
 
-        return image;
-    }
-
-    private static async Task<byte[]?> TryLoadHighResolutionShellItemIconAsync(
-        string path,
-        bool includeOverlays = false,
-        int requestedSize = PreferredShellItemIconSize)
-    {
-        await s_shellIconLoadSemaphore.WaitAsync();
-        try
-        {
-            return await ShellThumbnailProxy.TryLoadIconAsync(
-                path,
-                requestedSize: requestedSize > 0
-                    ? requestedSize
-                    : PreferredShellItemIconSize,
-                includeOverlays: includeOverlays);
-        }
-        finally
-        {
-            s_shellIconLoadSemaphore.Release();
-        }
-    }
-
-    /// <summary>
-    /// Loads the Shell-item icon of a file or folder and recovers from a canvas
-    /// that only holds a small icon frame. A file type whose registered icon
-    /// resource no longer exists (an uninstalled app that left its file
-    /// association behind) resolves to an icon whose largest frame is 32/48 px;
-    /// asking for Jumbo then returns the requested canvas with that artwork
-    /// centered, which the fixed file tile renders as a tiny glyph. Re-request
-    /// the frame sizes such an icon can fill so it keeps the same framing as
-    /// every other tile. Failing that, fall back to the cropped artwork.
-    /// </summary>
-    private static async Task<byte[]?> TryLoadFileShellItemIconAsync(
-        string path,
-        int requestedSize = PreferredShellItemIconSize)
-    {
-        int effectiveSize = requestedSize > 0
-            ? requestedSize
-            : PreferredShellItemIconSize;
-        byte[]? bytes = await TryLoadRawShellItemIconAsync(
-            path,
-            effectiveSize);
-        if (bytes is not { Length: > 0 } ||
-            effectiveSize <= 48 ||
-            !ShellThumbnailProxy.IsLikelyPaddedIconPayload(bytes))
-        {
-            return bytes;
-        }
-
-        foreach (int frameSize in s_shellItemIconNativeFrameSizes)
-        {
-            byte[]? nativeFrame = await TryLoadRawShellItemIconAsync(
-                path,
-                frameSize);
-            if (nativeFrame is { Length: > 0 } &&
-                !ShellThumbnailProxy.IsLikelyPaddedIconPayload(nativeFrame))
-            {
-                App.Log(
-                    $"[IconHelper] Recovered padded Shell item icon at its " +
-                    $"native frame size={frameSize} path={path}");
-                return nativeFrame;
-            }
-        }
-
-        return ShellThumbnailProxy.NormalizeIconPayload(bytes) ?? bytes;
-    }
-
-    private static async Task<byte[]> RecoverPaddedShellItemIconAsync(
-        string path,
-        byte[] paddedBytes)
-    {
-        foreach (int frameSize in s_shellItemIconNativeFrameSizes)
-        {
-            byte[]? nativeFrame = await TryLoadRawShellItemIconAsync(
-                path,
-                frameSize);
-            if (nativeFrame is { Length: > 0 } &&
-                !ShellThumbnailProxy.IsLikelyPaddedIconPayload(nativeFrame))
-            {
-                return nativeFrame;
-            }
-        }
-
-        return ShellThumbnailProxy.NormalizeIconPayload(paddedBytes) ?? paddedBytes;
+        return new(image, false, Status: status);
     }
 
     private static byte[]? TryReadDirectImageIconBytes(string imagePath)
@@ -1584,24 +1461,7 @@ public static partial class IconHelper
         }
     }
 
-    private static async Task<byte[]?> TryLoadRawShellItemIconAsync(
-        string path,
-        int requestedSize)
-    {
-        await s_shellIconLoadSemaphore.WaitAsync();
-        try
-        {
-            return await ShellThumbnailProxy.TryLoadIconPayloadAsync(
-                path,
-                requestedSize);
-        }
-        finally
-        {
-            s_shellIconLoadSemaphore.Release();
-        }
-    }
-
-    private static async Task<BitmapImage?> LoadBitmapImageWithDiagnosticsAsync(
+    private static async Task<ResolvedWidgetIconResult> LoadBitmapImageWithDiagnosticsAsync(
         Microsoft.UI.Dispatching.DispatcherQueue dispatcher,
         IconSource iconSource,
         string iconBytesCacheKey,
@@ -1617,7 +1477,7 @@ public static partial class IconHelper
         bool succeeded = false;
         try
         {
-            BitmapImage? image = await LoadBitmapImageAsync(
+            var result = await LoadBitmapImageAsync(
                 dispatcher,
                 iconSource,
                 iconBytesCacheKey,
@@ -1627,8 +1487,8 @@ public static partial class IconHelper
                 isShortcutPath,
                 isInternetShortcutPath,
                 decodePixelWidth);
-            succeeded = image is not null;
-            return image;
+            succeeded = result.Icon is not null;
+            return result;
         }
         finally
         {
@@ -1707,7 +1567,11 @@ public static partial class IconHelper
     private static byte[]? LoadIconBytes(
         IconSource iconSource,
         bool rejectPaddedShortcutIcon,
-        bool allowGenericPerInstanceFallback)
+        bool allowGenericPerInstanceFallback) =>
+        LoadIconBytes(iconSource, rejectPaddedShortcutIcon, allowGenericPerInstanceFallback, PreferredShellItemIconSize);
+
+    private static byte[]? LoadIconBytes(
+        IconSource iconSource, bool rejectPaddedShortcutIcon, bool allowGenericPerInstanceFallback, int requestedSize)
     {
         using var perfScope = PerformanceLogger.Measure("IconHelper.LoadIconBytes", $"path={iconSource.Path}");
         try
@@ -1716,7 +1580,7 @@ public static partial class IconHelper
             {
                 var indexedBytes = LoadIndexedIconBytes(
                     iconSource,
-                    rejectPaddedShortcutIcon);
+                    rejectPaddedShortcutIcon, requestedSize);
                 if (indexedBytes is not null)
                 {
                     return indexedBytes;
@@ -1743,7 +1607,7 @@ public static partial class IconHelper
                     : 0;
                 byte[]? executableBytes = LoadIndexedIconBytes(
                     iconSource with { IconIndex = resourceIndex },
-                    rejectPaddedShortcutIcon);
+                    rejectPaddedShortcutIcon, requestedSize);
                 if (executableBytes is not null)
                 {
                     return executableBytes;
@@ -1986,7 +1850,7 @@ public static partial class IconHelper
 
     private static byte[]? LoadIndexedIconBytes(
         IconSource iconSource,
-        bool rejectPaddedShortcutIcon = false)
+        bool rejectPaddedShortcutIcon = false, int requestedSize = PreferredShellItemIconSize)
     {
         if (DeskBox.Platform.DriveMediaInterop.HasUnhydratedCloudAttributesOnDisk(iconSource.Path))
         {
@@ -1997,22 +1861,16 @@ public static partial class IconHelper
         byte[]? hiResBytes = TryExtractHighResIndexedIcon(
             iconSource.Path,
             iconSource.IconIndex,
-            256,
-            rejectPaddedShortcutIcon);
+            requestedSize);
         if (hiResBytes is not null)
         {
             return hiResBytes;
         }
 
-        // Fallback: 48×48
-        hiResBytes = TryExtractHighResIndexedIcon(
-            iconSource.Path,
-            iconSource.IconIndex,
-            48,
-            rejectPaddedShortcutIcon);
-        if (hiResBytes is not null)
+        if (requestedSize != 48)
         {
-            return hiResBytes;
+            hiResBytes = TryExtractHighResIndexedIcon(iconSource.Path, iconSource.IconIndex, 48);
+            if (hiResBytes is not null) return hiResBytes;
         }
 
         // Final fallback: ShellIconNativeMethods.ExtractIconEx (32×32 large / 16×16 small)
@@ -2052,36 +1910,47 @@ public static partial class IconHelper
         }
     }
 
-    private static unsafe byte[]? TryExtractHighResIndexedIcon(
-        string filePath,
-        int iconIndex,
-        int size,
-        bool rejectPaddedShortcutIcon = false)
+    private static byte[]? TryExtractHighResIndexedIcon(
+        string filePath, int iconIndex, int size)
     {
-        IntPtr hLarge = IntPtr.Zero;
+        if (!TryReadIndexedBitmap(filePath, iconIndex, size, out var original)) return null;
+        using (original)
+        {
+            if (!IconPngEncoder.TryGetVisibleBounds(original, out int x, out int y, out int w, out int h))
+                return null;
+            if (IconBitmapQuality.IsLikelyPadded(original.Width, original.Height, w, h))
+            {
+                foreach (int frameSize in IconBitmapQuality.NativeFrameSizes)
+                {
+                    if (frameSize >= size || !TryReadIndexedBitmap(filePath, iconIndex, frameSize, out var frame)) continue;
+                    using (frame)
+                    {
+                        if (frame.Width >= original.Width || frame.Height >= original.Height ||
+                            !IconPngEncoder.TryGetVisibleBounds(frame, out _, out _, out int fw, out int fh) ||
+                            !IconBitmapQuality.HasStableArtwork(w, h, fw, fh)) continue;
+                        return IconBitmapQuality.HasExcessMargins(frame.Width, frame.Height, fw, fh)
+                            ? IconPngEncoder.EncodeRegionAsPng(original, x, y, w, h)
+                            : EncodeVisibleBitmapAsPng(frame);
+                    }
+                }
+            }
+            return EncodeVisibleBitmapAsPng(original);
+        }
+    }
 
+    private static unsafe bool TryReadIndexedBitmap(
+        string filePath, int iconIndex, int size, out IconPngEncoder.IconPixelBuffer bitmap)
+    {
+        bitmap = default;
+        IntPtr icon = IntPtr.Zero;
         try
         {
-            // SHDefExtractIconW nIconSize = MAKELPARAM(cxLarge, cxSmall): low word = large icon size.
-            uint nIconSize = (ushort)size;
-            int hr = ShellIconNativeMethods.SHDefExtractIcon(filePath, iconIndex, 0, out hLarge, null, nIconSize);
-            if (hr != 0 || hLarge == IntPtr.Zero)
-            {
-                return null;
-            }
-
-            return EncodeIconHandleAsPng(hLarge, rejectPaddedShortcutIcon);
-        }
-        catch
-        {
-            return null;
+            return ShellIconNativeMethods.SHDefExtractIcon(filePath, iconIndex, 0, out icon, null, (ushort)size) == 0 &&
+                IconPngEncoder.TryExtractIconBitmap(icon, out bitmap);
         }
         finally
         {
-            if (hLarge != IntPtr.Zero)
-            {
-                ShellIconNativeMethods.DestroyIcon(hLarge);
-            }
+            if (icon != IntPtr.Zero) ShellIconNativeMethods.DestroyIcon(icon);
         }
     }
 
@@ -2361,9 +2230,10 @@ public static partial class IconHelper
             // When shortcut arrows are hidden, extracting directly from the
             // verified .ico/.exe/.dll avoids spawning ThumbnailProxy, eliminates
             // url.dll batch contention, and avoids Shell item canvas padding on
-            // 32/48 px Steam game icons inside a 96/256 px canvas.
+            // 32/48 px Steam game icons inside a 96/256 px canvas. Also skip the
+            // url.dll shell proxy for non-ASCII IconFile paths (FB#1347).
             return new InternetShortcutLoadDecision(
-                UseShellProxyFirst: !hideShortcutArrowOverlay,
+                UseShellProxyFirst: !hideShortcutArrowOverlay && !ContainsNonAscii(iconLocation!),
                 FallbackSource: directSource);
         }
 
@@ -2485,7 +2355,7 @@ public static partial class IconHelper
             $"{BuildSourceCachePrefix(normalizedSourcePath)}fallback:" +
             (ShortcutHelper.IsShortcutPath(normalizedSourcePath)
                 ? "shell-item"
-                : "direct"));
+                : "direct"), Retryable: true);
 
     private static string NormalizeSourcePath(string path)
     {
@@ -3263,6 +3133,7 @@ public static partial class IconHelper
     {
         PerformanceLogger.DecodedBitmapCacheCount = s_bitmapImageCache.Count;
         PerformanceLogger.DecodedBitmapEstimatedBytes = Math.Max(0, s_totalBitmapEstimatedBytes);
+        NotifyWarmBudgetExceededIfNeeded();
     }
 
     private static LinkedListNode<string>? FindOldestEvictableDecodedBitmapNode(
@@ -3276,7 +3147,7 @@ public static partial class IconHelper
         {
             if (!s_bitmapImageCache.TryGetValue(
                     node.Value,
-                    out Task<BitmapImage?>? task))
+                    out var task))
             {
                 return node;
             }
@@ -3310,8 +3181,8 @@ public static partial class IconHelper
                 Math.Max(1, MaxIconCacheBytes / 2));
         }
 
-        // Update diagnostics
         PerformanceLogger.IconCacheCount = s_iconBytesCache.Count;
+        NotifyWarmBudgetExceededIfNeeded();
     }
 
     private static void TrimIconByteCacheTo(
@@ -3425,15 +3296,6 @@ public static partial class IconHelper
 
         s_iconBytesLastAccess[cacheKey] = Stopwatch.GetTimestamp();
     }
-
-    internal static byte[]? GetCachedIconBytesForTest(string cacheKey) =>
-        s_iconBytesCache.TryGetValue(cacheKey, out byte[]? bytes) ? bytes : null;
-
-    internal static bool HasCachedIconBytesForTest(string cacheKey) =>
-        s_iconBytesCache.ContainsKey(cacheKey);
-
-    internal static void RemoveCachedIconBytesForTest(string cacheKey) =>
-        RemoveCachedIconBytes(cacheKey, out _);
 
     private static bool RemoveCachedIconBytes(
         string cacheKey,

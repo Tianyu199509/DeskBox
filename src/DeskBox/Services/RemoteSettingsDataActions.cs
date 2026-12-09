@@ -87,6 +87,49 @@ public sealed class RemoteSettingsDataActions : ISettingsDataActions
                 : [];
     }
 
+    public async Task<AppDataStorageOverviewSnapshot?> GetAppDataStorageOverviewAsync()
+    {
+        (bool ok, string? payload, _) = await _client.RequestAsync(SettingsIpcMethods.DataAppDataOverview);
+        return ok
+            ? SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppDataStorageOverviewSnapshot)
+            : null;
+    }
+
+    public async Task<AppDataRootTargetPreview?> PreviewAppDataRootChangeAsync(
+        string? candidatePath,
+        bool isResetToDefault = false)
+    {
+        string req = SettingsIpcPayload.Encode(
+            new SettingsIpcAppDataPreviewRequest(candidatePath, isResetToDefault),
+            SettingsIpcJsonContext.Default.SettingsIpcAppDataPreviewRequest);
+        (bool ok, string? payload, _) = await _client.RequestAsync(SettingsIpcMethods.DataAppDataPreview, req);
+        return ok
+            ? SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppDataRootTargetPreview)
+            : null;
+    }
+
+    public async Task<AppDataRootCommitResult> CommitAppDataRootChangeAsync(AppDataRootCommitRequest request)
+    {
+        string req = SettingsIpcPayload.Encode(
+            request,
+            SettingsIpcJsonContext.Default.AppDataRootCommitRequest);
+        (bool ok, string? payload, string? error) = await _client.RequestAsync(SettingsIpcMethods.DataAppDataCommit, req);
+        if (ok && SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppDataRootCommitResult) is { } res)
+        {
+            return res;
+        }
+
+        return new AppDataRootCommitResult(false, request.TargetRootPath, 0, 0, "IpcFailed", error);
+    }
+
+    public async Task<AppDataLegacyCopyCleanupResult> CleanupLegacyAppDataCopyAsync()
+    {
+        (bool ok, string? payload, _) = await _client.RequestAsync(SettingsIpcMethods.DataAppDataCleanupLegacy);
+        return ok && SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppDataLegacyCopyCleanupResult) is { } res
+            ? res
+            : new AppDataLegacyCopyCleanupResult(false, 0L, 0);
+    }
+
     private Task RequestVoidAsync(string method) =>
         SettingsIpcShell.RequestVoidAsync(_client, method);
 }

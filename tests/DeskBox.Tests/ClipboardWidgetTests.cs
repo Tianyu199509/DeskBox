@@ -306,6 +306,7 @@ public sealed class ClipboardWidgetTests
         try
         {
             var settingsService = new SettingsService();
+            settingsService.Settings.Clipboard.ClipboardRecordingEnabled = true;
             var localization = TestServices.CreateLocalizationService();
             var store = new ClipboardStore(tempRoot);
             using var service = new ClipboardHistoryService(store, settingsService);
@@ -603,6 +604,7 @@ public sealed class ClipboardWidgetTests
 
             // 3. Unattached ViewModel skips rebuilding VisibleItems on Ctrl+C while still updating capsule summary.
             var settingsService = new SettingsService();
+            settingsService.Settings.Clipboard.ClipboardRecordingEnabled = true;
             var localization = TestServices.CreateLocalizationService();
             var store = new ClipboardStore(tempRoot);
             using var service = new ClipboardHistoryService(store, settingsService);
@@ -718,6 +720,7 @@ public sealed class ClipboardWidgetTests
         {
             Directory.CreateDirectory(tempRoot);
             var settingsService = new SettingsService();
+            settingsService.Settings.Clipboard.ClipboardRecordingEnabled = true;
             var localization = TestServices.CreateLocalizationService();
 
             // Seed persisted clipboard.json before creating a fresh cold service + adapter.
@@ -1731,18 +1734,29 @@ public sealed class ClipboardWidgetTests
         var tinyRect = new DeskBox.Platform.Win32Helper.RECT { Left = 10, Top = 10, Right = 11, Bottom = 12 };
         Assert.False(ClipboardPlatformInterop.IsMeaningfulGuiCaret(guiFlags: 0x00000001, tinyRect));
 
-        // 5. ClipboardHotkeyService & ClipboardRuntimePolicy decouple Quick-Paste mode from WidgetKind.Clipboard.
+        // 5. Quick-Paste hotkey, the Clipboard widget and the recording switch are three
+        //    independent gates: the hotkey only opens the popup, the widget implies
+        //    recording, and nothing is captured while the recording switch is off.
         var settingsService = new SettingsService();
         FeatureWidgetSettings.SetEnabled(settingsService.Settings, WidgetKind.Clipboard, false);
         settingsService.Settings.Clipboard.ClipboardHotkeyEnabled = true;
-        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(settingsService.Settings));
+        Assert.False(settingsService.Settings.Clipboard.ClipboardRecordingEnabled);
+        Assert.False(ClipboardRuntimePolicy.IsMonitoringActive(settingsService.Settings));
+        Assert.True(ClipboardRuntimePolicy.IsRuntimeNeeded(settingsService.Settings));
+        Assert.False(ClipboardRuntimePolicy.IsHistoryInUse(settingsService.Settings));
         Assert.True(ClipboardRuntimePolicy.IsQuickPasteHotkeyActive(settingsService.Settings));
-        Assert.True(SearchSettingsSlice.IsCategoryFeatureEnabled(settingsService.Settings, SearchSettingsSlice.CategoryClipboard));
+        Assert.False(SearchSettingsSlice.IsCategoryFeatureEnabled(settingsService.Settings, SearchSettingsSlice.CategoryClipboard));
 
         var localization = TestServices.CreateLocalizationService();
         using var hotkeyService = new ClipboardHotkeyService(settingsService, localization, static () => Task.CompletedTask);
         hotkeyService.RefreshRegistration();
         Assert.False(hotkeyService.IsRegistered); // windowHandle is IntPtr.Zero in unit test host
+
+        // The switch alone (no widget) is what serves the standalone quick-paste popup.
+        ClipboardRecordingPolicy.SetRecordingByUser(settingsService.Settings.Clipboard, true);
+        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(settingsService.Settings));
+        Assert.True(ClipboardRuntimePolicy.IsHistoryInUse(settingsService.Settings));
+        Assert.True(SearchSettingsSlice.IsCategoryFeatureEnabled(settingsService.Settings, SearchSettingsSlice.CategoryClipboard));
 
         FeatureWidgetSettings.SetEnabled(settingsService.Settings, WidgetKind.Clipboard, true);
         settingsService.Settings.Clipboard.ClipboardHotkeyEnabled = false;
@@ -1752,10 +1766,144 @@ public sealed class ClipboardWidgetTests
 
         FeatureWidgetSettings.SetEnabled(settingsService.Settings, WidgetKind.Clipboard, false);
         settingsService.Settings.Clipboard.ClipboardHotkeyEnabled = false;
+        Assert.True(settingsService.Settings.Clipboard.ClipboardRecordingEnabled); // set by hand: the widget cannot switch it off
         Assert.False(ClipboardRuntimePolicy.IsMonitoringActive(settingsService.Settings));
+        Assert.False(ClipboardRuntimePolicy.IsRuntimeNeeded(settingsService.Settings));
         Assert.False(ClipboardRuntimePolicy.IsQuickPasteHotkeyActive(settingsService.Settings));
         Assert.False(hotkeyService.IsRegistered);
         Assert.False(((IHookRegistrationMaintenanceTarget)hotkeyService).RegistrationMaintenanceWanted);
+    }
+
+    [Fact]
+    public void RecordingSwitch_WidgetLinkage_FollowsTheHandSetRule()
+    {
+        var settings = new AppSettings();
+        ClipboardSettingsSlice clipboard = settings.Clipboard;
+        Assert.False(clipboard.ClipboardRecordingEnabled);
+        Assert.False(clipboard.ClipboardRecordingPinnedByUser);
+
+        // Fresh profile: turning the widget on turns recording on and reports no auto-off.
+        Assert.False(ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(clipboard, widgetEnabled: true));
+        Assert.True(clipboard.ClipboardRecordingEnabled);
+        Assert.False(clipboard.ClipboardRecordingPinnedByUser);
+        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(settings));
+
+        // Turning the widget off again turns recording off (the caller shows the notice).
+        Assert.True(ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(clipboard, widgetEnabled: false));
+        Assert.False(clipboard.ClipboardRecordingEnabled);
+        Assert.False(ClipboardRuntimePolicy.IsMonitoringActive(settings));
+
+        // Re-enabling while already recording keeps the user's hand-set flag.
+        ClipboardRecordingPolicy.SetRecordingByUser(clipboard, true);
+        Assert.True(clipboard.ClipboardRecordingEnabled);
+        Assert.True(clipboard.ClipboardRecordingPinnedByUser);
+        Assert.False(ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(clipboard, widgetEnabled: true));
+        Assert.True(clipboard.ClipboardRecordingPinnedByUser);
+
+        // Hand-set recording survives closing the widget, and so does an explicit off.
+        Assert.False(ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(clipboard, widgetEnabled: false));
+        Assert.True(clipboard.ClipboardRecordingEnabled);
+        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(settings));
+        ClipboardRecordingPolicy.SetRecordingByUser(clipboard, false);
+        Assert.False(ClipboardRecordingPolicy.ApplyClipboardWidgetEnabledState(clipboard, widgetEnabled: false));
+        Assert.False(clipboard.ClipboardRecordingEnabled);
+
+        // SetEnabled is the lowest-level writer every entry point shares, so the
+        // onboarding card, settings page and remote actions get the same linkage.
+        ClipboardRecordingPolicy.SetRecordingByUser(clipboard, false);
+        FeatureWidgetSettings.SetEnabled(settings, WidgetKind.Clipboard, true);
+        Assert.True(clipboard.ClipboardRecordingEnabled);
+        Assert.False(clipboard.ClipboardRecordingPinnedByUser);
+        FeatureWidgetSettings.SetEnabled(settings, WidgetKind.Clipboard, false);
+        Assert.False(clipboard.ClipboardRecordingEnabled);
+
+        // Repair: a profile with the widget on but recording off and no hand-set
+        // choice (an old backup) gets recording back; a hand-set off is respected.
+        var stale = new AppSettings();
+        FeatureWidgetSettings.SetEnabled(stale, WidgetKind.Clipboard, true);
+        stale.Clipboard.ClipboardRecordingEnabled = false;
+        Assert.True(ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(stale));
+        Assert.True(stale.Clipboard.ClipboardRecordingEnabled);
+        Assert.False(ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(stale));
+
+        stale.Clipboard.ClipboardRecordingEnabled = false;
+        stale.Clipboard.ClipboardRecordingPinnedByUser = true;
+        Assert.False(ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(stale));
+        Assert.False(stale.Clipboard.ClipboardRecordingEnabled);
+        FeatureWidgetSettings.SetEnabled(stale, WidgetKind.Clipboard, false);
+        Assert.False(ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(stale));
+
+        // Restoring defaults keeps an enabled widget recording; without the widget
+        // the switch returns to its default.
+        var reset = new AppSettings();
+        ClipboardRecordingPolicy.SetRecordingByUser(reset.Clipboard, true);
+        FeatureWidgetSettings.SetEnabled(reset, WidgetKind.Clipboard, true);
+        ClipboardRecordingPolicy.ApplyDefaultClipboardPreferences(reset);
+        Assert.True(reset.Clipboard.ClipboardRecordingEnabled);
+        Assert.False(reset.Clipboard.ClipboardRecordingPinnedByUser);
+
+        FeatureWidgetSettings.SetEnabled(reset, WidgetKind.Clipboard, false);
+        ClipboardRecordingPolicy.ApplyDefaultClipboardPreferences(reset);
+        Assert.False(reset.Clipboard.ClipboardRecordingEnabled);
+    }
+
+    [Fact]
+    public async Task PauseButton_FlipsThePersistedRecordingSwitch_NotASessionFlag()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", "ClipboardPauseSwitch", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            var settingsService = new SettingsService();
+            settingsService.Settings.Clipboard.ClipboardRecordingEnabled = true;
+            var localization = TestServices.CreateLocalizationService();
+            using var service = new ClipboardHistoryService(new ClipboardStore(tempRoot), settingsService);
+            var config = new WidgetConfig { Id = "clipboard-pause", WidgetKind = WidgetKind.Clipboard };
+            using var vm = new ClipboardWidgetViewModel(
+                config,
+                service,
+                settingsService,
+                localization,
+                uiDispatch: static action => action());
+            await vm.InitializeAsync();
+
+            Assert.False(vm.IsPaused);
+            Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, vm.PausedBannerVisibility);
+
+            // Paused with an empty history reads as "turn on", not "resume".
+            vm.TogglePause();
+            Assert.False(settingsService.Settings.Clipboard.ClipboardRecordingEnabled);
+            Assert.True(settingsService.Settings.Clipboard.ClipboardRecordingPinnedByUser);
+            Assert.True(vm.IsPaused);
+            Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.PausedBannerVisibility);
+            Assert.Equal(localization.T("Clipboard.Banner.RecordingOff"), vm.PausedBannerText);
+            Assert.Equal(localization.T("Clipboard.Action.TurnOnRecording"), vm.ResumeActionText);
+
+            // Once history exists the same switch reads as the familiar pause/resume.
+            await service.IngestItemAsync(new ClipboardHistoryItem
+            {
+                Id = "pause-1",
+                Kind = ClipboardItemKind.Text,
+                ContentHash = "hash-pause-1",
+                TextContent = "copied before pausing",
+                Summary = "copied before pausing"
+            });
+            Assert.Equal(localization.T("Clipboard.Banner.Paused"), vm.PausedBannerText);
+            Assert.Equal(localization.T("Clipboard.Action.Resume"), vm.ResumeActionText);
+            Assert.Equal(localization.T("Clipboard.Capsule.Paused"), vm.BuildCapsuleSummary(hideSensitiveContent: false).PrimaryText);
+
+            vm.ResumeMonitoring();
+            Assert.True(settingsService.Settings.Clipboard.ClipboardRecordingEnabled);
+            Assert.True(settingsService.Settings.Clipboard.ClipboardRecordingPinnedByUser);
+            Assert.False(vm.IsPaused);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -2443,13 +2591,16 @@ public sealed class ClipboardWidgetTests
         Assert.DoesNotContain("bool featureEnabled = EnableClipboardToggle.IsOn;", settingsSectionCode, StringComparison.Ordinal);
         Assert.Contains("bool hotkeyAvailable = _hotkeyActions is not null;", settingsSectionCode, StringComparison.Ordinal);
         Assert.Contains("ClipboardHotkeyToggle.IsOn = hotkeyEnabled;", settingsSectionCode, StringComparison.Ordinal);
+        Assert.Contains("CaptureTypesCard.IsEnabled = RecordingToggle.IsOn;", settingsSectionCode, StringComparison.Ordinal);
+        Assert.Contains("ClipboardRecordingPolicy.SetRecordingByUser(clipboard, desired)", settingsSectionCode, StringComparison.Ordinal);
 
         string settingsSectionXaml = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Views/SettingsSections/ClipboardSettingsSection.xaml"));
+        int recordingIdx = settingsSectionXaml.IndexOf("x:Name=\"RecordingCard\"", StringComparison.Ordinal);
         int enableIdx = settingsSectionXaml.IndexOf("x:Name=\"EnableClipboardCard\"", StringComparison.Ordinal);
         int quickPasteIdx = settingsSectionXaml.IndexOf("x:Name=\"QuickPastePopupExpander\"", StringComparison.Ordinal);
         int bodyIdx = settingsSectionXaml.IndexOf("x:Name=\"ClipboardSettingsBodyPanel\"", StringComparison.Ordinal);
-        Assert.True(enableIdx >= 0 && quickPasteIdx > enableIdx && bodyIdx > quickPasteIdx);
+        Assert.True(recordingIdx >= 0 && enableIdx > recordingIdx && quickPasteIdx > enableIdx && bodyIdx > quickPasteIdx);
 
         string quickPasteXaml = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Views/ClipboardQuickPasteWindow.xaml"));

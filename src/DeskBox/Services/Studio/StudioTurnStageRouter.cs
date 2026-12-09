@@ -53,6 +53,8 @@ public static class StudioTurnStageRouter
         "trending", "news", "stock", "market", "crypto", "weather", "dashboard", "monitor", "feed"
     ];
 
+    internal static bool MentionsOpenScopeDomain(string prompt) => ContainsAny(prompt, ExternalOrOpenScopeDomainKeywords);
+
     public static bool IsDiagnosticComplaintOnly(string? prompt)
     {
         if (string.IsNullOrWhiteSpace(prompt))
@@ -157,8 +159,21 @@ public static class StudioTurnStageRouter
         bool thinkingExhaustedOnRoute = false)
     {
         _ = targetNodePath;
-        if (AiProviderCatalog.IsReasoningOnlyModel(baseInvocation.Model) || thinkingParamsUnsupportedOnRoute)
+        if (thinkingParamsUnsupportedOnRoute)
         {
+            return AiThinkingMode.Auto;
+        }
+
+        if (AiProviderCatalog.IsReasoningOnlyModel(baseInvocation.Model))
+        {
+            if (!isPostMutationRound &&
+                !thinkingExhaustedOnRoute &&
+                baseInvocation.Preset.ThinkingProtocol == AiThinkingProtocol.DeepSeekModelSwap &&
+                baseInvocation.ThinkingMode == AiThinkingMode.Enabled)
+            {
+                return AiThinkingMode.Enabled;
+            }
+
             return AiThinkingMode.Auto;
         }
 

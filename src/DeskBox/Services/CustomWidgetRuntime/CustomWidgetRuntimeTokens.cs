@@ -129,7 +129,7 @@ public static partial class CustomWidgetRuntimeTokens
         [
             "aiStatus", "aiError", "aiUpdatedAt",
             "networkStatus", "networkError",
-            "sourceStatus", "sourceError", "sourceUpdatedAt", "lastUpdated",
+            "sourceStatus", "sourceError", "sourceUpdatedAt", "sourceLastSuccessAt", "lastUpdated",
             "feedTitle", "feedCount", "topHeadline",
             "transformStatus", "transformOutput", "transformError",
             "httpStatus", "httpOk", "httpError", "httpStatusCode", "httpUpdatedAt",
@@ -143,6 +143,7 @@ public static partial class CustomWidgetRuntimeTokens
         !string.IsNullOrWhiteSpace(key) &&
         (EphemeralStateKeys.Contains(key) ||
          key.StartsWith("sourceStatus.", StringComparison.OrdinalIgnoreCase) ||
+         key.StartsWith("sourceLastSuccessAt.", StringComparison.OrdinalIgnoreCase) ||
          key.StartsWith("sourceError.", StringComparison.OrdinalIgnoreCase) ||
          key.StartsWith("fileText.", StringComparison.OrdinalIgnoreCase) ||
          key.StartsWith("fileLineCount.", StringComparison.OrdinalIgnoreCase) ||

@@ -60,6 +60,7 @@ public abstract partial class WidgetWindowBase : Window
     private BackdropSignature? _lastAppliedBackdropSignature;
     private SolidTintSystemBackdrop? _solidColorBackdrop;
     private ElementBackdropTargetBridge? _materialBackdropBridge;
+    private WindowWheelAndFocusGuard? _wheelAndFocusGuard;
     protected SystemBackdropConfiguration? BackdropConfiguration;
     protected ICompositionSupportsSystemBackdrop? BackdropTarget;
     protected bool IsSolidColorBackdropActive { get; private set; }
@@ -73,7 +74,8 @@ public abstract partial class WidgetWindowBase : Window
     // ── Protected state: drag & resize ─────────────────────────
     protected bool IsDragging;
     protected bool HasMovedTitleBarDrag;
-    protected bool IsResizing;
+    private readonly WidgetResizeGesture _resizeGesture = new();
+    protected bool IsResizing => _resizeGesture.IsActive;
     protected bool IsApplyingBounds;
     protected string ResizeDirection = string.Empty;
     protected Win32Helper.POINT InitialPointerPt;
@@ -92,6 +94,10 @@ public abstract partial class WidgetWindowBase : Window
     private IDisposable? _interactiveResizeClockBoostLease;
     private BoundsInteractionFrameMetrics? _interactiveResizeFrameMetrics;
     private SizeInt32 _interactiveResizeMinimumSize;
+    // A resize keeps the bounds math of the state it started in: an expansion
+    // landing mid-gesture must not switch a capsule resize onto the expanded
+    // commit path while the window still carries capsule bounds.
+    private bool _resizeStartedInCompactBoundsState;
     private bool _isDisplayTopologyTransitionActive;
     private long _displayTopologyTransitionGeneration;
     private XamlRoot? _observedXamlRoot;
@@ -211,6 +217,13 @@ public abstract partial class WidgetWindowBase : Window
         // auto-collapses while the user browses a menu that extends past the
         // expanded bounds (the pointer reads as outside the window).
         if (ShellContextMenuProxy.IsMenuRoundInFlight)
+        {
+            return true;
+        }
+
+        if (HWnd != IntPtr.Zero &&
+            (Services.FileOpenPickerService.IsPickInFlightForOwner(HWnd) ||
+             Services.FolderPickerService.IsPickInFlightForOwner(HWnd)))
         {
             return true;
         }
@@ -336,9 +349,11 @@ public abstract partial class WidgetWindowBase : Window
             Math.Max(1, size.Height));
     }
 
-    public Task WaitForFirstPresentedFrameAsync(CancellationToken cancellationToken)
+    public Task WaitForFirstPresentedFrameAsync(
+        CancellationToken cancellationToken,
+        int requiredFrames = 2)
     {
-        return TrayAnimation.WaitForContentReadyAsync(cancellationToken);
+        return TrayAnimation.WaitForContentReadyAsync(cancellationToken, requiredFrames);
     }
 
     /// <summary>Called during ConfigureWindow to install subclass-specific hooks (e.g. file drop subclass).</summary>
@@ -374,6 +389,8 @@ public abstract partial class WidgetWindowBase : Window
         RootElement.ActualThemeChanged -= WidgetRootElement_ActualThemeChanged;
         WidgetShellControl.HostedContentChanged -= WidgetShellControl_HostedContentChanged;
         CleanupWidgetGrouping();
+        _wheelAndFocusGuard?.Dispose();
+        _wheelAndFocusGuard = null;
         CleanupWidgetCollapse();
         try { TrayAnimation?.Dispose(); }
         catch (Exception ex) { App.LogVerbose($"[Composition] Tray cleanup failed: {ex.Message}"); }
@@ -405,7 +422,7 @@ public abstract partial class WidgetWindowBase : Window
         // The owning display sets the cadence for this direct manipulation;
         // intermediate mouse reports never trigger extra layout or snap work.
         _interactiveResizeFrameRegistration ??=
-            WidgetCompactAnimationCoordinator.Register(ApplyPendingInteractiveResizeBounds, HWnd, paceToDisplay: true);
+            WidgetCompactAnimationCoordinator.Register(ApplyPendingInteractiveResizeBounds, HWnd, paceToDisplay: true, onFault: CancelPendingInteractiveResizeFrame);
     }
 
     private void ApplyPendingInteractiveResizeBounds()
@@ -444,8 +461,14 @@ public abstract partial class WidgetWindowBase : Window
 
     private void FlushPendingInteractiveResizeBounds()
     {
-        ApplyPendingInteractiveResizeBounds();
-        CancelPendingInteractiveResizeFrame();
+        try
+        {
+            ApplyPendingInteractiveResizeBounds();
+        }
+        finally
+        {
+            CancelPendingInteractiveResizeFrame();
+        }
     }
 
     private void CancelPendingInteractiveResizeFrame()

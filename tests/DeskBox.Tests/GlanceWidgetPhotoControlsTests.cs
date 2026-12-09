@@ -120,9 +120,9 @@ public sealed class GlanceWidgetPhotoControlsTests
             widgetCode,
             StringComparison.Ordinal);
         Assert.Contains("ClearBackgroundImage();", widgetCode, StringComparison.Ordinal);
-        Assert.Contains("_transitionStoryboard?.Stop();", widgetCode, StringComparison.Ordinal);
+        Assert.Contains("StopAndClearTransitionAnimation();", widgetCode, StringComparison.Ordinal);
         Assert.Contains("background.Background = null;", widgetCode, StringComparison.Ordinal);
-        Assert.Contains("background.Opacity = 0;", widgetCode, StringComparison.Ordinal);
+        Assert.Contains("PhotoSlot(background).Opacity = 0;", widgetCode, StringComparison.Ordinal);
         Assert.Contains("_isAActive = false;", widgetCode, StringComparison.Ordinal);
     }
 

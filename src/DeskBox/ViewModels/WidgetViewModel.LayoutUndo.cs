@@ -14,6 +14,8 @@ public partial class WidgetViewModel
 
     public bool HasLayoutUndoHistory => _layoutUndoStack.Count > 0;
 
+    public bool HasActiveInteractiveLayoutUndoBatch => _interactiveLayoutUndoBeforeState is not null;
+
     /// <summary>
     /// Returns the UTC timestamp of the most recent layout snapshot available
     /// for unified Ctrl+Z ordering against organizer move history.
@@ -579,5 +581,87 @@ public partial class WidgetViewModel
 
             return true;
         }
+    }
+
+    public bool DetachStackItemsToVisibleIndex(
+        string sourceStackKey,
+        IReadOnlyList<WidgetItem> detachItems,
+        int preDetachVisibleInsertionIndex)
+    {
+        if (!UsesStackProjection ||
+            string.IsNullOrWhiteSpace(sourceStackKey) ||
+            detachItems is null ||
+            detachItems.Count == 0)
+        {
+            return false;
+        }
+
+        if (preDetachVisibleInsertionIndex < 0)
+        {
+            return RemoveItemsFromStack(sourceStackKey, detachItems);
+        }
+
+        using var _ = BeginInlineLayoutUndoScope();
+        if (!_stackItems.TryGetValue(sourceStackKey, out WidgetStackItem? stack))
+        {
+            return false;
+        }
+
+        HashSet<string> stackMemberPaths = stack.Members
+            .Select(member => Path.GetFullPath(member.Path))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        List<WidgetItem> validItems = detachItems
+            .Where(item => item is { Path.Length: > 0 } and not WidgetStackItem &&
+                           stackMemberPaths.Contains(Path.GetFullPath(item.Path)))
+            .Distinct()
+            .ToList();
+        if (validItems.Count == 0)
+        {
+            return false;
+        }
+
+        int cappedIndex = Math.Clamp(preDetachVisibleInsertionIndex, 0, _stackDisplayItems.Count);
+        HashSet<string> movingKeys = validItems
+            .Select(GetLooseItemOrderKey)
+            .ToHashSet(StringComparer.Ordinal);
+        int targetTopLevelPosition = 0;
+        for (int index = 0; index < cappedIndex; index++)
+        {
+            if (WillTopLevelDisplayUnitRemainAfterDetach(_stackDisplayItems[index], movingKeys))
+            {
+                targetTopLevelPosition++;
+            }
+        }
+
+        bool membershipChanged = DetachStackMembersForBlockReorder(validItems);
+        if (!membershipChanged)
+        {
+            return false;
+        }
+
+        if (IsAtMappedRoot && Config.SortMode != WidgetSortMode.Manual)
+        {
+            SetSortMode(WidgetSortMode.Manual);
+        }
+
+        RebuildStackDisplayItems();
+        List<string> currentOrder = GetCurrentDisplayUnitOrder();
+        List<string> orderedMovingKeys = validItems
+            .Select(GetLooseItemOrderKey)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        bool orderChanged = TryMoveDisplayUnitOverrides(
+            currentOrder,
+            orderedMovingKeys,
+            targetTopLevelPosition);
+        if (orderChanged)
+        {
+            EnsureSubfolderManualSortOverrideOnLooseReorder();
+            SetActiveFolderDisplayOrder(
+                MergeWithRetainedNonVisibleOrderKeys(currentOrder));
+        }
+
+        PersistStackCustomizations();
+        return true;
     }
 }
