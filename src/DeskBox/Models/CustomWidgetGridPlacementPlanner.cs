@@ -31,15 +31,19 @@ public readonly record struct CustomWidgetGridTrack(CustomWidgetGridTrackUnit Un
         if (token.EndsWith('*'))
         {
             string numPart = token[..^1];
+            // double.TryParse also accepts "NaN" / "Infinity" / "1e400". The static validator rejects those, but
+            // runtime-interpolated track strings reach this parser unsanitized and would hand a non-finite
+            // value to GridLength, so they take the same fallback as any unparsable token.
             double weight = string.IsNullOrWhiteSpace(numPart)
                 ? 1
-                : double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out double w)
+                : double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out double w) && double.IsFinite(w)
                     ? w
                     : 1;
             return new CustomWidgetGridTrack(CustomWidgetGridTrackUnit.Star, Math.Max(0.1, weight));
         }
 
-        if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double px))
+        if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double px) &&
+            double.IsFinite(px))
         {
             return new CustomWidgetGridTrack(CustomWidgetGridTrackUnit.Pixel, Math.Max(0, px));
         }

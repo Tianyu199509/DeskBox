@@ -135,14 +135,6 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             rawPrompt = rawPrompt[..DeskBoxAiService.MaxPromptChars];
         }
 
-        if (Interlocked.CompareExchange(ref _aiActionInFlight, 1, 0) != 0)
-        {
-            _vm.RaiseFeedback(
-                _vm.LocalizationServiceInternal.T("CustomWidget.AiRun.Busy"),
-                WidgetFeedbackSeverity.Info);
-            return (false, false, null);
-        }
-
         string aiId = !string.IsNullOrWhiteSpace(action.Id)
             ? CustomWidgetExpressionEvaluator.Interpolate(action.Id, evalContext).Trim()
             : (action.Key ?? "ai");
@@ -162,6 +154,16 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         string effectiveJobId = aiId;
         string effectiveJobKey = aiJobKey;
         long startedTimestamp = Stopwatch.GetTimestamp();
+
+        // Claim the in-flight slot only after the pure argument preparation above: everything
+        // from here on runs inside the try/finally that releases the slot again.
+        if (Interlocked.CompareExchange(ref _aiActionInFlight, 1, 0) != 0)
+        {
+            _vm.RaiseFeedback(
+                _vm.LocalizationServiceInternal.T("CustomWidget.AiRun.Busy"),
+                WidgetFeedbackSeverity.Info);
+            return (false, false, null);
+        }
 
         try
         {

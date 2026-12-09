@@ -59,7 +59,14 @@ public static class WidgetPathRebaseHelper
         bool itemsChanged = false;
         for (int index = 0; index < currentItems.Count; index++)
         {
-            string currentItemPath = currentItems[index].Path;
+            // A null element from a malformed store is left exactly as found.
+            if (currentItems[index] is not { } currentItem)
+            {
+                rebasedItemPaths[index] = string.Empty;
+                continue;
+            }
+
+            string currentItemPath = currentItem.Path;
             string rebasedItemPath = RebasePath(currentItemPath, oldRoot, newRoot);
             rebasedItemPaths[index] = rebasedItemPath;
             if (!string.Equals(currentItemPath, rebasedItemPath, StringComparison.Ordinal))
@@ -82,7 +89,10 @@ public static class WidgetPathRebaseHelper
         {
             for (int index = 0; index < currentItems.Count; index++)
             {
-                currentItems[index].Path = rebasedItemPaths[index];
+                if (currentItems[index] is { } rebasedItem)
+                {
+                    rebasedItem.Path = rebasedItemPaths[index];
+                }
             }
         }
 

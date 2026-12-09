@@ -1855,6 +1855,8 @@ public partial class App : Application
                 });
             }
 
+            // Shutdown may start while asynchronous startup work yields.
+            if (IsShuttingDown) return;
             try
             {
                 await widgetManager.RestoreWidgetsAsync();
@@ -1876,6 +1878,7 @@ public partial class App : Application
                 }
             }
 
+            if (IsShuttingDown) return;
             if (startupDesktopLayerReadinessTask is not null)
             {
                 SafeFireAndForget(
@@ -5218,7 +5221,7 @@ public partial class App : Application
                 _recoveryOfferWindow.Activate();
                 Log($"[RecoveryOffer] Offer shown for snapshot '{candidate.Path}'.");
 
-                RecoveryOfferDecision decision = await _recoveryOfferWindow.Completion;
+                RecoveryOfferDecision decision = await AwaitKeepingStartupWatchdogAliveAsync(_recoveryOfferWindow.Completion);
                 outcome = decision switch
                 {
                     RecoveryOfferDecision.FreshStart => RecoveryOfferOutcome.FreshStart,
@@ -5535,7 +5538,7 @@ public partial class App : Application
             "Tray.FullyElevatedNotice.Title",
             "Tray.FullyElevatedNotice.Message",
             TrayBalloonIconKind.Info,
-            "Maintenance");
+            "CompatibilityDiagnosticsSettings");
         if (shown)
         {
             MarkFullyElevatedNoticeAcknowledged();

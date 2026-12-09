@@ -208,7 +208,23 @@ public sealed class SettingsIpcServer : IAsyncDisposable
             return true;
         }
 
-        (uint expected, DateTime? expectedStart) = provider() ?? (0, null);
+        // PR-4 review: the provider reads the coordinator's live Process
+        // objects on the accept thread, and AcceptLoopAsync calls this
+        // gate outside its try block — one escaping exception faulted the
+        // accept loop and no settings host could ever connect again for
+        // the rest of the session. A failing probe fails closed instead.
+        (uint Pid, DateTime? StartTime)? expectedIdentity;
+        try
+        {
+            expectedIdentity = provider();
+        }
+        catch (Exception providerEx)
+        {
+            App.Log($"[SettingsIpc] Client identity provider failed; dropping connection: {providerEx.Message}");
+            return false;
+        }
+
+        (uint expected, DateTime? expectedStart) = expectedIdentity ?? (0, null);
         if (expected == 0)
         {
             // Self-review (batch R12): "no host known" is the boot window

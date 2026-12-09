@@ -14,7 +14,16 @@ namespace DeskBox.Services;
 /// </summary>
 internal sealed class WebDavBackupTransport : ICloudBackupTransport
 {
-    internal sealed record Options(Uri ServerUri, string Username, string? Password);
+    internal sealed record Options(Uri ServerUri, string Username, string? Password)
+    {
+        /// <summary>
+        /// The compiler-synthesized record ToString spells out every
+        /// positional property — including the provider secret. Diagnostics
+        /// that ever interpolate this record must not become a log leak.
+        /// </summary>
+        public override string ToString() =>
+            $"WebDavBackupTransport.Options({ServerUri}, {Username}, {nameof(Password)}=***)";
+    }
 
     private enum CollectionProbeState
     {

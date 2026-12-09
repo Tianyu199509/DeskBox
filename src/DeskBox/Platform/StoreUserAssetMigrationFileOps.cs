@@ -920,6 +920,19 @@ internal static class StoreUserAssetMigrationFileOps
         }
     }
 
+    // Throw-preserving primitives for the data-root bootstrap pointer and the
+    // verified relocation copy, so that Services code carries no raw file
+    // mutation: the temp-file-then-replace publish, an overwriting file copy
+    // and a recursive directory delete.
+    internal static void MoveFileOverwrite(string sourcePath, string destinationPath) =>
+        File.Move(sourcePath, destinationPath, overwrite: true);
+
+    internal static void CopyFileOverwrite(string sourcePath, string destinationPath) =>
+        File.Copy(sourcePath, destinationPath, overwrite: true);
+
+    internal static void DeleteDirectoryTree(string directoryPath) =>
+        Directory.Delete(directoryPath, recursive: true);
+
     internal static bool TryMirrorShortcutFileQuietly(string sourcePath, string destinationPath)
     {
         try

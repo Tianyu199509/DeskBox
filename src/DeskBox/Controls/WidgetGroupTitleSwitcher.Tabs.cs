@@ -2728,6 +2728,38 @@ public sealed partial class WidgetGroupTitleSwitcher
         return ResolveNextGroupMemberId(memberIds, presentation.ActiveMemberId);
     }
 
+    /// <summary>
+    /// Whether <paramref name="point"/> (in <paramref name="coordinateSpace"/>)
+    /// lies inside the tab strip's scroll viewport. The drag hit tests below
+    /// receive window-level coordinates and a plain geometric test would
+    /// otherwise match tabs the ScrollViewer has scrolled out of view.
+    /// </summary>
+    private bool IsPointInsideTabStripViewport(
+        FrameworkElement coordinateSpace,
+        Windows.Foundation.Point point)
+    {
+        try
+        {
+            if (TabsScrollViewer is null)
+            {
+                return false;
+            }
+
+            Windows.Foundation.Point pointInViewport = coordinateSpace
+                .TransformToVisual(TabsScrollViewer)
+                .TransformPoint(point);
+            return WidgetGroupTabMotion.IsPointInsideStripViewport(
+                pointInViewport.X,
+                pointInViewport.Y,
+                TabsScrollViewer.ActualWidth,
+                TabsScrollViewer.ActualHeight);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     internal string? HitTestDropTargetMemberId(
         FrameworkElement coordinateSpace,
         Windows.Foundation.Point point)
@@ -2736,6 +2768,15 @@ public sealed partial class WidgetGroupTitleSwitcher
         {
             if (UsesTabs)
             {
+                // Callers hit-test from window coordinates, which bypasses the
+                // strip's ScrollViewer clip: a tab scrolled out of view still
+                // reports a layout rect under the neighbouring title-bar
+                // controls and must not be reported as the drop target.
+                if (!IsPointInsideTabStripViewport(coordinateSpace, point))
+                {
+                    return null;
+                }
+
                 foreach (GroupTab row in _tabs.Values)
                 {
                     if (row.Tab.ActualWidth <= 0 || row.Tab.ActualHeight <= 0)
@@ -2788,6 +2829,14 @@ public sealed partial class WidgetGroupTitleSwitcher
         {
             if (UsesTabs)
             {
+                // Same clip guard as the drop-target hit test: a drag resting
+                // outside the scroll viewport must not dwell-switch to a tab
+                // that is scrolled out of the strip.
+                if (!IsPointInsideTabStripViewport(coordinateSpace, point))
+                {
+                    return null;
+                }
+
                 foreach (GroupTab row in _tabs.Values)
                 {
                     if (row.Tab.ActualWidth <= 0 || row.Tab.ActualHeight <= 0)
@@ -2910,6 +2959,14 @@ public sealed partial class WidgetGroupTitleSwitcher
 
     private void ObserveDragHoverSwitch(string? targetId, bool native)
     {
+        // A member recorded by an earlier Drop only exists so the host's own
+        // Drop handler can fall back to it inside that same drop (the strip's
+        // handler runs first and the routed event bubbles on synchronously).
+        // Every new drag-over tick belongs to a live drag, so anything still
+        // recorded here is left over from a previous drag and must not be
+        // consumed as the fallback target of this one.
+        _lastDroppedTabMemberId = null;
+
         if (targetId is null ||
             _presentation is null ||
             string.Equals(_presentation.ActiveMemberId, targetId, StringComparison.Ordinal))

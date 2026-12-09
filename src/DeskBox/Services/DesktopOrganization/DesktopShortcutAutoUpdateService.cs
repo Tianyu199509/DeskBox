@@ -256,6 +256,10 @@ public sealed partial class DesktopShortcutAutoUpdateService
         };
 
         var overwrittenTargets = new List<(string WidgetShortcutPath, string BackupPath)>(matches.Count);
+        // Set once the desktop source is handed to the irreversible delete
+        // below: from that point its staged copy is the only place the
+        // shortcut still exists, so a later failure must put it back.
+        bool desktopDeletionAttempted = false;
         try
         {
             await Task.Run(() =>
@@ -298,6 +302,7 @@ public sealed partial class DesktopShortcutAutoUpdateService
             }
 
             bool accessDenied = false;
+            desktopDeletionAttempted = true;
             bool desktopRemoved = await Task.Run(
                 () => ShortcutAutoUpdateFileOps.TryDeleteDesktopShortcutSilent(fullDesktopPath, out accessDenied),
                 CancellationToken.None);
@@ -383,7 +388,49 @@ public sealed partial class DesktopShortcutAutoUpdateService
                 }
             }
 
-            ShortcutAutoUpdateFileOps.TryDeleteBackupDirectory(entryBackupDir, _backupRootDirectory);
+            // The desktop source may already be deleted by now (a manifest
+            // write or the history commit failed afterwards). The rollbacks
+            // above put the pre-update shortcuts back, so its staged copy is
+            // then the last one anywhere: restore it before the staging
+            // directory goes away, and keep that directory when it cannot be
+            // put back instead of discarding the only remaining copy.
+            bool desktopSourcePreserved = true;
+            if (desktopDeletionAttempted && !File.Exists(fullDesktopPath))
+            {
+                try
+                {
+                    desktopSourcePreserved =
+                        File.Exists(desktopBackupPath) &&
+                        ShortcutAutoUpdateFileOps.TryRestoreShortcutToPath(
+                            desktopBackupPath,
+                            fullDesktopPath,
+                            out _);
+                }
+                catch (Exception ex)
+                {
+                    desktopSourcePreserved = false;
+                    App.Log(
+                        $"[DesktopShortcutAutoUpdate] Could not restore the deleted desktop " +
+                        $"shortcut '{fullDesktopPath}' while rolling back: {ex.Message}");
+                }
+
+                if (desktopSourcePreserved)
+                {
+                    InvalidateShortcutCaches(fullDesktopPath);
+                }
+            }
+
+            if (desktopSourcePreserved)
+            {
+                ShortcutAutoUpdateFileOps.TryDeleteBackupDirectory(entryBackupDir, _backupRootDirectory);
+            }
+            else
+            {
+                App.Log(
+                    $"[DesktopShortcutAutoUpdate] Keeping rollback staging '{entryBackupDir}' " +
+                    $"because the deleted desktop shortcut could not be restored.");
+            }
+
             throw;
         }
     }

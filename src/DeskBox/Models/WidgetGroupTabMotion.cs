@@ -135,4 +135,31 @@ internal static class WidgetGroupTabMotion
             pointerY <= windowHeight - inset;
         return !insideReturnRegion;
     }
+
+    /// <summary>
+    /// Whether a point expressed in the tab strip's scroll-viewport space is
+    /// inside that viewport. Tabs scrolled out of the strip keep their layout
+    /// rect (it slides under the neighbouring title-bar controls), so a purely
+    /// geometric hit against the tab's bounds would target a tab the user
+    /// cannot see. An empty or unlaid-out viewport never contains a point.
+    /// </summary>
+    public static bool IsPointInsideStripViewport(
+        double x,
+        double y,
+        double viewportWidth,
+        double viewportHeight)
+    {
+        if (!(viewportWidth > 0) ||
+            !(viewportHeight > 0) ||
+            !double.IsFinite(x) ||
+            !double.IsFinite(y))
+        {
+            return false;
+        }
+
+        return x >= 0 &&
+               y >= 0 &&
+               x <= viewportWidth &&
+               y <= viewportHeight;
+    }
 }

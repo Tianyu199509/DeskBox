@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFortyOneFilesAndNinetySixCalls()
+    public void ProductionInventory_IsFrozenAtFortySevenFilesAndOneHundredFiftyTwoCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -23,7 +23,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/AppUpdateService.cs"] = 3,
             ["src/DeskBox/Services/CitySearchService.cs"] = 1,
             ["src/DeskBox/Services/ClipboardStore.cs"] = 2,
-            ["src/DeskBox/Services/CustomWidgets/CustomWidgetDataStore.cs"] = 4,
+            ["src/DeskBox/Services/CustomWidgets/CustomWidgetDataStore.cs"] = 3,
             ["src/DeskBox/Services/CustomWidgets/CustomWidgetNetworkSourceEngine.cs"] = 2,
             ["src/DeskBox/Services/CustomWidgets/CustomWidgetRemoteCatalogService.cs"] = 5,
             ["src/DeskBox/Services/Ai/CustomWidgetRemotePromptService.cs"] = 4,
@@ -100,7 +100,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         }
 
         Assert.Equal(47, actual.Count);
-        Assert.Equal(153, actual.Values.Sum());
+        Assert.Equal(152, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [

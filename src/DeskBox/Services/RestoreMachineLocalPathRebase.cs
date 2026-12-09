@@ -166,8 +166,15 @@ internal static class RestoreMachineLocalPathRebase
         }
 
         int widgetCount = 0;
-        foreach (WidgetConfig widget in settings.WidgetLayout.Widgets)
+        // Null elements (a malformed restored store) are skipped, not fatal:
+        // one of them used to abort the whole pass and leave every other path dangling.
+        foreach (WidgetConfig widget in settings.WidgetLayout.Widgets ?? [])
         {
+            if (widget is null)
+            {
+                continue;
+            }
+
             if (widget.WidgetKind == WidgetKind.File)
             {
                 // Object IDs (VolumeSerialNumber + FILE_ID_128) are bound to the

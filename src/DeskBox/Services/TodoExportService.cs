@@ -80,6 +80,10 @@ public static class TodoExportService
     private const string PackageRelationshipsNamespace = "http://schemas.openxmlformats.org/package/2006/relationships";
     private const string ContentTypesNamespace = "http://schemas.openxmlformats.org/package/2006/content-types";
 
+    // Excel's per-cell text limit; a longer inline string makes it report the
+    // workbook as damaged and strip the cell during its repair pass.
+    private const int MaxCellCharacters = 32_767;
+
     private static readonly UTF8Encoding s_utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly UTF8Encoding s_utf8WithBom = new(encoderShouldEmitUTF8Identifier: true);
 
@@ -1298,6 +1302,15 @@ public static class TodoExportService
     private static void WriteStringCell(XmlWriter writer, string cellRef, string? value, int styleIndex)
     {
         string sanitized = SanitizeXmlText(value);
+        if (sanitized.Length > MaxCellCharacters)
+        {
+            // Never leave a lone high surrogate at the cut.
+            int cut = char.IsLowSurrogate(sanitized[MaxCellCharacters])
+                ? MaxCellCharacters - 1
+                : MaxCellCharacters;
+            sanitized = sanitized[..cut];
+        }
+
         writer.WriteStartElement("c", SpreadsheetNamespace);
         writer.WriteAttributeString("r", cellRef);
         writer.WriteAttributeString("s", styleIndex.ToString(CultureInfo.InvariantCulture));

@@ -1148,7 +1148,11 @@ settings.FocusClickedWidgetOnRaise = false;
         try
         {
             var json = await File.ReadAllTextAsync(legacyPath);
-            await File.WriteAllTextAsync(_settingsPath, json);
+            // Same commit protocol as every later save (unique temp file,
+            // then move into place): a write interrupted here must leave no
+            // primary file at all, so the next launch retries the migration
+            // instead of loading - and then quarantining - a torn copy.
+            await ResilientJsonStore.SaveAsync(_settingsPath, json);
         }
         catch (Exception ex)
         {

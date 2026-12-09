@@ -149,6 +149,18 @@ public sealed partial class FileSurfaceContent
             }
         }
 
+        // Restore unconditionally: a directory refresh during the exit
+        // delay can already have changed the stack state, in which case the
+        // projection block below is skipped and the faded member visuals
+        // would otherwise stay at opacity zero after the tracking set is
+        // cleared. Restore the recycled element before removing it from the
+        // projection. Otherwise WinUI can reuse an opacity-zero visual for
+        // an unrelated file on the next layout pass.
+        if (playedExitAnimation)
+        {
+            StopAndRestoreStackAnimations();
+        }
+
         if (stack.IsExpanded != expanded ||
             expanded &&
             expandedStack is not null &&
@@ -157,13 +169,6 @@ public sealed partial class FileSurfaceContent
                 stack.StackKey,
                 StringComparison.Ordinal))
         {
-            if (playedExitAnimation)
-            {
-                // Restore the recycled element before removing it from the
-                // projection. Otherwise WinUI can reuse an opacity-zero visual
-                // for an unrelated file on the next layout pass.
-                StopAndRestoreStackAnimations();
-            }
             ApplyStackProjectionChange(() =>
                 ViewModel.SetStackExpanded(stack, expanded));
         }

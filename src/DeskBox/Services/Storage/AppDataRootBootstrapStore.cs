@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DeskBox.Platform;
 using Microsoft.Win32;
 
 namespace DeskBox.Services;
@@ -240,20 +241,11 @@ internal static class AppDataRootBootstrapStore
         try
         {
             File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tempPath, bootstrapPath, overwrite: true);
+            StoreUserAssetMigrationFileOps.MoveFileOverwrite(tempPath, bootstrapPath);
         }
         finally
         {
-            try
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-            }
-            catch
-            {
-            }
+            StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(tempPath);
         }
 
         if (writeRegistryMirror)
@@ -540,27 +532,23 @@ internal static class AppDataRootBootstrapStore
                 doc,
                 AppDataRootBootstrapJsonContext.Default.AppDataRootBootstrapDocument);
             string tempPath = $"{bootstrapPath}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(tempPath, json, new UTF8Encoding(false));
-            File.Move(tempPath, bootstrapPath, overwrite: true);
-        }
-        catch
-        {
-        }
-    }
-
-    private static void TryDeleteBootstrapFileQuietly(string bootstrapPath)
-    {
-        try
-        {
-            if (File.Exists(bootstrapPath))
+            try
             {
-                File.Delete(bootstrapPath);
+                File.WriteAllText(tempPath, json, new UTF8Encoding(false));
+                StoreUserAssetMigrationFileOps.MoveFileOverwrite(tempPath, bootstrapPath);
+            }
+            finally
+            {
+                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(tempPath);
             }
         }
         catch
         {
         }
     }
+
+    private static void TryDeleteBootstrapFileQuietly(string bootstrapPath) =>
+        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(bootstrapPath);
 
     private static AppDataRootBootstrapDocument? TryReadRegistryMirror(bool isMicrosoftStore)
     {
