@@ -16,7 +16,7 @@ public sealed class ToggleSwitchAccessibleNameContractTests
 {
     public static TheoryData<string, int> ToggleSwitchHostFiles => new()
     {
-        { "src/DeskBox/Views/SettingsWindow.xaml", 38 },
+        { "src/DeskBox/Views/SettingsWindow.xaml", 39 },
         { "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml", 15 },
         { "src/DeskBox/Views/SettingsSections/GlanceWidgetSettingsSection.xaml", 7 },
         { "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 2 },
