@@ -529,6 +529,10 @@ public sealed partial class NativeDropTarget : IDisposable
         {
             return OnDragEnterCore(dataObject, keyState, point, ref effect);
         }
+        catch (Exception ex)
+        {
+            return FailCallback("DragEnter", ex, ref effect);
+        }
         finally
         {
             CallbackDepth.Exit();
@@ -642,6 +646,10 @@ public sealed partial class NativeDropTarget : IDisposable
         {
             return OnDragOverCore(keyState, point, ref effect);
         }
+        catch (Exception ex)
+        {
+            return FailCallback("DragOver", ex, ref effect);
+        }
         finally
         {
             CallbackDepth.Exit();
@@ -693,6 +701,10 @@ public sealed partial class NativeDropTarget : IDisposable
         {
             return OnDragLeaveCore();
         }
+        catch (Exception ex)
+        {
+            return FailCallback("DragLeave", ex);
+        }
         finally
         {
             CallbackDepth.Exit();
@@ -719,10 +731,55 @@ public sealed partial class NativeDropTarget : IDisposable
         {
             return OnDropCore(dataObject, keyState, point, ref effect);
         }
+        catch (Exception ex)
+        {
+            // The source reads this receipt after Drop returns; a stale or
+            // missing one must never be mistaken for a performed transfer.
+            WritePerformedDropEffect(dataObject, NativeDropEffectPolicy.None);
+            WriteLogicalPerformedDropEffect(dataObject, NativeDropEffectPolicy.None);
+            return FailCallback("Drop", ex, ref effect);
+        }
         finally
         {
             CallbackDepth.Exit();
         }
+    }
+
+    /// <summary>
+    /// Last-resort guard for the four IDropTarget entry points. The
+    /// PreserveSig vtable stubs perform no HRESULT translation, so a managed
+    /// exception that leaves this class unwinds through the ole32/combase
+    /// frames that invoked the target, and the caller's effect slot keeps the
+    /// allowed-effects mask it arrived with — the Move bit included, which a
+    /// drag source may read as permission to delete its originals. The failed
+    /// gesture is reported as refused instead, and the retained data object
+    /// plus the drag visual are released so a failed callback cannot pin the
+    /// source or keep this target counted as an active shell drag window.
+    /// </summary>
+    private int FailCallback(string callback, Exception ex, ref uint effect)
+    {
+        effect = NativeDropEffectPolicy.None;
+        return FailCallback(callback, ex);
+    }
+
+    private int FailCallback(string callback, Exception ex)
+    {
+        App.Log(
+            $"[DropTarget] Unhandled exception in IDropTarget::{callback}; " +
+            $"gesture refused. {ex}");
+        try
+        {
+            EndNativeDragVisual();
+        }
+        catch
+        {
+            // The shell's drag-image helper is already unusable; nothing to
+            // recover, and the gesture is refused either way.
+        }
+
+        ResetDragDataState();
+        _rightButtonDragActive = false;
+        return S_OK;
     }
 
     private int OnDropCore(

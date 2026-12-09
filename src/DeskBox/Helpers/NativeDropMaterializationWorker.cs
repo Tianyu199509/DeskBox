@@ -145,14 +145,27 @@ internal static class NativeDropMaterializationWorker
         {
             foreach (Job job in PendingJobs.GetConsumingEnumerable())
             {
-                RunJob(job);
+                try
+                {
+                    RunJob(job);
+                }
+                catch (Exception ex)
+                {
+                    // RunJob is expected to contain every job failure, but a
+                    // loop-level escape must never end the loop: _worker
+                    // stays assigned, so every later job would queue forever
+                    // behind a dead thread while its drop had already been
+                    // optimistically receipted to the source.
+                    App.Log(
+                        $"[DropTarget] Deferred-drop job escaped its handler: " +
+                        $"{ex.Message}");
+                }
             }
         }
         catch
         {
             // The consuming enumerable only ends if the collection is marked
-            // complete, which never happens before process exit; any job
-            // exception is caught inside RunJob.
+            // complete, which never happens before process exit.
         }
         finally
         {

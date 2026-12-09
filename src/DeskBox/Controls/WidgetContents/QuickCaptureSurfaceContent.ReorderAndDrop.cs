@@ -337,10 +337,8 @@ public sealed partial class QuickCaptureSurfaceContent
             int added = 0;
             foreach (DroppedFilePath file in files)
             {
-                if (!_pendingInlineAttachments.Any(existing =>
-                        string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
+                if (await TryAddPendingDropAttachmentAsync(_pendingInlineAttachments, file))
                 {
-                    _pendingInlineAttachments.Add(file);
                     added++;
                 }
             }
@@ -376,10 +374,8 @@ public sealed partial class QuickCaptureSurfaceContent
             int staged = 0;
             foreach (DroppedFilePath file in files)
             {
-                if (!_pendingDetailAttachments.Any(existing =>
-                        string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
+                if (await TryAddPendingDropAttachmentAsync(_pendingDetailAttachments, file))
                 {
-                    _pendingDetailAttachments.Add(file);
                     staged++;
                 }
             }
@@ -414,6 +410,60 @@ public sealed partial class QuickCaptureSurfaceContent
             WidgetFeedbackSeverity.Success,
             "quick-detail-attach");
         return true;
+    }
+
+    private static async Task<bool> TryAddPendingDropAttachmentAsync(
+        List<DroppedFilePath> pending,
+        DroppedFilePath file)
+    {
+        DroppedFilePath staged = await StageDropFileForPendingAttachmentAsync(file);
+        if (pending.Any(existing =>
+                string.Equals(existing.Path, staged.Path, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        pending.Add(staged);
+        return true;
+    }
+
+    /// <summary>
+    /// A drop batch owns the staging directory behind provider-temporary files
+    /// (materialized streams, archive/cache staging) and deletes it as soon as
+    /// the batch is disposed. A file that is only staged for a later save must be
+    /// re-staged into the Quick Capture paste temp directory first: pending
+    /// attachments live there until the view model copies them into managed
+    /// storage and removes them on save.
+    /// </summary>
+    internal static async Task<DroppedFilePath> StageDropFileForPendingAttachmentAsync(
+        DroppedFilePath file)
+    {
+        if (!file.IsProviderTemporary ||
+            string.IsNullOrWhiteSpace(file.Path))
+        {
+            return file;
+        }
+
+        try
+        {
+            string stagedPath = await Task.Run(() =>
+            {
+                string destination = FileService.GetAvailablePath(
+                    Path.Combine(
+                        QuickCaptureWidgetViewModel.GetQuickCapturePasteTempDirectory(),
+                        Path.GetFileName(file.Path)));
+                ClipboardStorageFileOps.CopyFileOverwrite(file.Path, destination);
+                return destination;
+            });
+            return new DroppedFilePath(stagedPath, file.DisplayName, ForceManagedCopy: true);
+        }
+        catch (Exception ex)
+        {
+            // Staging failed: hand on the original entry so the save path sees
+            // the same input it would have seen without re-staging.
+            App.Log($"[WidgetSurface] Quick Capture pending attachment staging failed: {ex.Message}");
+            return file;
+        }
     }
 
     private void RefreshOpenDetailIfMatchingTarget(QuickCaptureItemViewModel? updatedItem)

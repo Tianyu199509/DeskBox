@@ -2242,20 +2242,30 @@ public sealed partial class FileSurfaceContent
         _elevatedDragSession = null;
         StopElevatedDragWatchTimer();
         _elevatedDragGhostWindow?.Hide();
-        ClearHoveredOtherStackPopover(session);
-        ClearHoveredOtherWindow(session);
-        ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
-        ClearSameSurfaceHoverVisuals(keepStackPopoverIndicator: false);
-        if (session.FromStackPopover)
+        // The session is already detached above. If a leave callback or the
+        // hover cleanup throws, the pointer-drag lock, registry entry, widget
+        // interaction and ItemClick restore must still be released; otherwise
+        // the process keeps reporting a drag in flight until the next gesture.
+        try
         {
-            CompleteStackPopoverDrag();
+            ClearHoveredOtherStackPopover(session);
+            ClearHoveredOtherWindow(session);
+            ViewModel.RevertAndClearInteractiveLayoutUndoBatch();
+            ClearSameSurfaceHoverVisuals(keepStackPopoverIndicator: false);
+            if (session.FromStackPopover)
+            {
+                CompleteStackPopoverDrag();
+            }
+            else if (_stackPopoverOpenedBySpringLoad && _stackPopoverPopupOpen)
+            {
+                HideStackPopoverForReuse(restoreOwnerForeground: false);
+            }
         }
-        else if (_stackPopoverOpenedBySpringLoad && _stackPopoverPopupOpen)
+        finally
         {
-            HideStackPopoverForReuse(restoreOwnerForeground: false);
+            ReleaseElevatedSessionResources(session, releasePointer: null);
         }
 
-        ReleaseElevatedSessionResources(session, releasePointer: null);
         DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");
 
         App.Log(
@@ -2786,11 +2796,18 @@ public sealed partial class FileSurfaceContent
                 }
                 finally
                 {
+                    // Also clear a cross-widget stack popover hover: the
+                    // OtherWidgetStackPopover commit consumes it only once it
+                    // runs, so an early return (source disposed, empty
+                    // payload) or a throw before it would otherwise leave the
+                    // target popover's drop highlight armed.
+                    ClearHoveredOtherStackPopover(session);
                     ClearHoveredOtherWindow(session);
                     ReleaseElevatedSessionResources(session, releasePointer: null);
                 }
             }))
         {
+            ClearHoveredOtherStackPopover(session);
             ClearHoveredOtherWindow(session);
             ReleaseElevatedSessionResources(session, releasePointer: null);
         }
@@ -3321,10 +3338,20 @@ public sealed partial class FileSurfaceContent
 
             case ElevatedOutboundTargetKind.RecycleBin:
             {
+                // Mirror ExecuteElevatedRecycleBinDropAsync's refusals so the
+                // ghost never advertises a recycle the release path rejects:
+                // a collapsed stack tile is blocked, and a system/shared
+                // protected source is never recycled (the snapshot flag also
+                // covers AppExecutionAlias stubs).
+                if (!string.IsNullOrWhiteSpace(session.StackReorderKey))
+                {
+                    return string.Empty;
+                }
+
                 if (FileItemDragPackage.IsProtectedCopyOnlySource(sourcePaths) ||
                     PathOriginClassifier.ClassifySources(
                         sourcePaths,
-                        TimeSpan.FromMilliseconds(80)).HasAppExecutionAliasSource)
+                        TimeSpan.FromMilliseconds(80)).IsMoveProtectedSystemOrSharedSource)
                 {
                     return T("Widget.CannotMoveToFolder");
                 }
