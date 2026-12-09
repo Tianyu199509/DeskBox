@@ -85,7 +85,7 @@ public sealed class ElevatedPointerDragSessionTeardownTests
             "Controls/WidgetContents/FileSurfaceContent.xaml.cs"));
         string starting = Section(
             surface,
-            "private void Items_DragStarting(",
+            "private void PrepareSelectedFileDrag(",
             "private bool IsManagedShortcutDrag(");
 
         int failed = starting.IndexOf("stage=PackageSetupFailed", StringComparison.Ordinal);
@@ -100,7 +100,7 @@ public sealed class ElevatedPointerDragSessionTeardownTests
             handler,
             "_sourceDragSession.Complete(_activeDragSessionId);",
             "_activeDragSessionId = null;");
-        AssertBefore(handler, "_activeDragSessionId = null;", "CancelDrag(\"package-setup-exception\");");
+        AssertBefore(handler, "_activeDragSessionId = null;", "cancelDrag(\"package-setup-exception\");");
     }
 
     [Fact]

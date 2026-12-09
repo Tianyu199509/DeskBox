@@ -37,7 +37,7 @@ public sealed class CustomWidgetCapabilityBoundaryRegressionTests
     [Fact]
     public async Task CommandRunner_DescendantHoldingStdout_NoOutputCallbackAfterOutcomeReturned()
     {
-        string cmdExe = Environment.GetEnvironmentVariable("ComSpec");
+        string? cmdExe = Environment.GetEnvironmentVariable("ComSpec");
         if (string.IsNullOrWhiteSpace(cmdExe) || !File.Exists(cmdExe))
         {
             cmdExe = "cmd.exe";
