@@ -1876,36 +1876,32 @@ public sealed partial class FileSurfaceContent :
             ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
             : ExpandStackDragMembers(stack);
         string[] paths = selectedItems.Select(item => item.Path).ToArray();
-        bool touchesNetwork = paths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath);
-        var deferral = touchesNetwork ? e.GetDeferral() : null;
+        var deferral = e.GetDeferral();
         string sessionId = _activeDragSessionId;
         try
         {
-            if (touchesNetwork)
+            bool available = await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
+            if (_isDisposed || _activeDragSessionId != sessionId)
             {
-                bool available = await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
-                if (_isDisposed || _activeDragSessionId != sessionId)
-                {
-                    e.Cancel = true;
-                    return;
-                }
+                e.Cancel = true;
+                return;
+            }
 
-                if (!available)
-                {
-                    CancelDrag("network-selection-unavailable");
-                    ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.OperationIncomplete"),
-                        WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
-                    return;
-                }
+            if (!available)
+            {
+                CancelDrag("network-selection-unavailable");
+                ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.DragSourcesUnavailable"),
+                    WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
+                return;
             }
 
             if (stack is not null)
             {
-                PrepareCollapsedStackXamlDrag(e, stack, selectedItems, CancelDrag, touchesNetwork);
+                PrepareCollapsedStackXamlDrag(e, stack, selectedItems, CancelDrag);
             }
             else
             {
-                PrepareSelectedFileDrag(sender, e, selectedItems, sessionId, fromStackPopover, touchesNetwork, CancelDrag);
+                PrepareSelectedFileDrag(sender, e, selectedItems, sessionId, fromStackPopover, CancelDrag);
             }
         }
         catch (Exception ex)
@@ -1925,7 +1921,6 @@ public sealed partial class FileSurfaceContent :
         WidgetItem[] selectedItems,
         string sessionId,
         bool fromStackPopover,
-        bool networkReachabilityVerified,
         Action<string> cancelDrag)
     {
         if (TryBlockTransferMutation(selectedItems))
@@ -1957,8 +1952,7 @@ public sealed partial class FileSurfaceContent :
                     ? Path.GetFileName(paths[0])
                     : paths.Count.ToString(),
                 out FileItemDragPackageResult result,
-                allowNativeShellDataObject: true,
-                networkReachabilityVerified: networkReachabilityVerified);
+                allowNativeShellDataObject: true, availabilityVerified: true);
         if (!prepared)
         {
             nativeShellMs = nativeShellWatch.ElapsedMilliseconds;

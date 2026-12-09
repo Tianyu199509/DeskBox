@@ -624,12 +624,6 @@ public sealed partial class FileSurfaceContent
                 return false;
             }
 
-            if (stack.Members.Any(item => item is not WidgetStackItem &&
-                !FileItemDragPackage.ExistsFileOrDirectoryCached(item.Path)))
-            {
-                return false;
-            }
-
             var seenStackPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             draggedItems = stack.Members
                 .Where(item =>
@@ -673,12 +667,6 @@ public sealed partial class FileSurfaceContent
                 WidgetItem busyMember = expandedCandidates.First(member =>
                     GetTransferState(member).BlocksMutation);
                 ShowTransferBlockedFeedback(GetTransferState(busyMember));
-                return false;
-            }
-
-            if (expandedCandidates.Any(item => item is not WidgetStackItem &&
-                !FileItemDragPackage.ExistsFileOrDirectoryCached(item.Path)))
-            {
                 return false;
             }
 
@@ -3501,11 +3489,15 @@ public sealed partial class FileSurfaceContent
         int screenY)
     {
         string[] validPaths = session.SourcePaths;
-        if (session.LastOutboundRootHwnd == IntPtr.Zero ||
-            !await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(validPaths))
+        if (session.LastOutboundRootHwnd == IntPtr.Zero)
         {
             DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");
-            ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.OperationIncomplete"),
+            return false;
+        }
+        if (!await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(validPaths))
+        {
+            DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");
+            ShowFeedback(new WidgetFeedbackRequest(T("Widget.Error.DragSourcesUnavailable"),
                 WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
             return false;
         }
@@ -3648,9 +3640,7 @@ public sealed partial class FileSurfaceContent
     {
         string destinationFolder = target.DestinationFolderPath;
         bool destinationReachable = !string.IsNullOrWhiteSpace(destinationFolder) &&
-            (DesktopOutboundDropCoordinator.MightTouchNetworkPath(destinationFolder)
-                ? await DesktopOutboundDropCoordinator.IsDestinationDirectoryReachableAsync(destinationFolder, 800)
-                : Directory.Exists(destinationFolder));
+            await DesktopOutboundDropCoordinator.IsDestinationDirectoryReachableAsync(destinationFolder, 800);
         if (!destinationReachable)
         {
             DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");

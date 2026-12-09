@@ -46,6 +46,76 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
             MapCurrentFolderAsWidget: "Map current folder as widget",
             OpenSettings: "Open DeskBox Settings");
 
+    [Theory]
+    [InlineData("Partial")]
+    [InlineData("Unknown")]
+    public async Task IncompleteImportsAreRetainedAndNeverReplayedAsABatch(string outcomeName)
+    {
+        var outcome = Enum.Parse<ShellCommandResult>(outcomeName);
+        string dir = Directory.CreateDirectory(Path.Combine(_tempRoot, "incomplete", ShellContextMenuConstants.PendingImportsSubdirectoryName)).FullName;
+        var command = new ShellContextMenuCommandEnvelope(1, "send_to_widget", "target", ["one", "two"])
+            { RequestId = Guid.NewGuid() };
+        string json = JsonSerializer.Serialize(command, ShellContextMenuJsonContext.Default.ShellContextMenuCommandEnvelope);
+        await File.WriteAllTextAsync(Path.Combine(dir, "first.json"), json);
+        int calls = 0;
+        await using var server = new ShellContextMenuCommandServer("test", (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(outcome);
+        });
+        Assert.Equal(0, await server.DrainPendingQueueDirectoriesAsync([dir]));
+        await File.WriteAllTextAsync(Path.Combine(dir, "duplicate.json"), json);
+        Assert.Equal(0, await server.DrainPendingQueueDirectoriesAsync([dir]));
+        Assert.Equal(1, calls);
+        Assert.Equal(2, Directory.GetFiles(dir, "*.processing." + outcomeName).Length);
+    }
+
+    [Fact]
+    public async Task OnlyUnstartedTransientImportRetriesOnce()
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(_tempRoot, "retry", ShellContextMenuConstants.PendingImportsSubdirectoryName)).FullName;
+        var command = new ShellContextMenuCommandEnvelope(1, "send_to_widget", "target", ["one"])
+            { RequestId = Guid.NewGuid() };
+        await File.WriteAllTextAsync(Path.Combine(dir, "work.json"),
+            JsonSerializer.Serialize(command, ShellContextMenuJsonContext.Default.ShellContextMenuCommandEnvelope));
+        int calls = 0;
+        await using var server = new ShellContextMenuCommandServer("test", (_, _) =>
+            Task.FromResult(++calls == 1 ? ShellCommandResult.NotStartedTransient : ShellCommandResult.Completed));
+        Assert.Equal(1, await server.DrainPendingQueueDirectoriesAsync([dir]));
+        Assert.Equal(2, calls);
+        Assert.Empty(Directory.GetFiles(dir));
+    }
+
+    [Fact]
+    public async Task DrainLeavesFilesOutsideTheShellQueueUntouched()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempRoot, "other"));
+        string file = Path.Combine(dir.FullName, "work.json");
+        const string payload = """{"schemaVersion":1,"action":"organize_desktop","paths":[]}""";
+        await File.WriteAllTextAsync(file, payload);
+        int calls = 0;
+        await using var server = new ShellContextMenuCommandServer("test", (_, _) =>
+        {
+            calls++;
+            return Task.CompletedTask;
+        });
+        Assert.Equal(0, await server.DrainPendingQueueDirectoriesAsync([dir.FullName]));
+        Assert.Equal(0, calls);
+        Assert.Equal(payload, await File.ReadAllTextAsync(file));
+    }
+
+    [Fact]
+    public void ShellImportCompletionMatchesTheRequestedSourceSet()
+    {
+        string a = Path.Combine(_tempRoot, "a");
+        string b = Path.Combine(_tempRoot, "b");
+        string other = Path.Combine(_tempRoot, "other");
+        Assert.Equal(ShellCommandResult.Completed, WidgetManager.ClassifyShellImport([a, b], [b, a, a]));
+        Assert.Equal(ShellCommandResult.Rejected, WidgetManager.ClassifyShellImport([a, b], []));
+        Assert.Equal(ShellCommandResult.Partial, WidgetManager.ClassifyShellImport([a, b], [a]));
+        Assert.Equal(ShellCommandResult.Partial, WidgetManager.ClassifyShellImport([a, b], [a, other]));
+    }
+
     [Fact]
     public void StateWriter_WritesAtomically_DeduplicatesIdenticalSnapshots_AndSupportsForceRefresh()
     {

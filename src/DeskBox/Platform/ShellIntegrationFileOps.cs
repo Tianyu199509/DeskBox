@@ -68,7 +68,8 @@ internal static class ShellIntegrationFileOps
         string? parentName = Path.GetFileName(Path.GetDirectoryName(fullPath));
         if (!string.Equals(parentName, "pending-shell-imports", StringComparison.OrdinalIgnoreCase) ||
             (!fullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
-             !fullPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)))
+             !fullPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
+             !fullPath.EndsWith(".json.processing", StringComparison.OrdinalIgnoreCase)))
         {
             return;
         }

@@ -397,6 +397,9 @@ begin
       Result := MigrationError;
       Exit;
     end;
+    if PendingPerUserMigrationAutoStart and not IsOtherUserProfileInstallPath(PendingPerUserMigrationSourcePath) then
+      if not RegWriteStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'PendingStartupRepairDir', NormalizeDirPath(WizardDirValue)) then
+        Log('Unable to persist migrated startup preference for a repair install.');
     CleanupInstallAppCompatFlags(PendingPerUserMigrationSourcePath);
   end;
 

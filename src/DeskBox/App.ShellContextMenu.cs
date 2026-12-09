@@ -270,11 +270,32 @@ public partial class App
         return drained > 0;
     }
 
-    private async Task HandleShellContextMenuCommandAsync(ShellContextMenuCommandEnvelope command)
+    private async Task<ShellCommandResult> HandleShellContextMenuCommandAsync(ShellContextMenuCommandEnvelope command)
+    {
+        ShellCommandResult result;
+        try
+        {
+            result = await DispatchShellCommandAsync(command);
+        }
+        catch (Exception ex)
+        {
+            result = ex is FileService.IFileTransferWithCompletedResults partial && partial.CompletedResults.Count > 0
+                ? ShellCommandResult.Partial : ShellCommandResult.Unknown;
+            Log($"[ShellMenu] action={command.Action} outcome={result}: {ex.Message}");
+        }
+
+        if (result is ShellCommandResult.Partial or ShellCommandResult.Unknown)
+            DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+                "shell-import-incomplete", LocalizationService.T("Widget.Error.OperationIncomplete"),
+                DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), SettingsService);
+        return result;
+    }
+
+    private async Task<ShellCommandResult> DispatchShellCommandAsync(ShellContextMenuCommandEnvelope command)
     {
         if (IsShuttingDown || command is null || string.IsNullOrWhiteSpace(command.Action))
         {
-            return;
+            return ShellCommandResult.Rejected;
         }
 
         string action = command.Action.Trim();
@@ -294,20 +315,25 @@ public partial class App
                 ShowElevatedShellCommandRejectionNoticeOnce();
             }
 
-            return;
+            return ShellCommandResult.Rejected;
         }
 
-        Log($"[ShellMenu] Handled action={action} items={paths.Length} hasTarget={!string.IsNullOrWhiteSpace(command.TargetWidgetId)}");
+        if ((ShellContextMenuCommandGate.IsFileMutatingAction(action) || action == ShellContextMenuConstants.ActionCreateManagedWidget) && WidgetManager is null)
+            return ShellCommandResult.NotStartedTransient;
+
+        ShellCommandResult result = ShellCommandResult.Completed;
+        Log($"[ShellMenu] Dispatching action={action} items={paths.Length} hasTarget={!string.IsNullOrWhiteSpace(command.TargetWidgetId)}");
 
         switch (action)
         {
             case ShellContextMenuConstants.ActionSendToWidget:
             {
+                result = ShellCommandResult.Rejected;
                 if (WidgetManager is { } wm &&
                     !string.IsNullOrWhiteSpace(command.TargetWidgetId) &&
                     paths.Length > 0)
                 {
-                    await wm.ImportPathsToFileWidgetFromShellAsync(command.TargetWidgetId, paths);
+                    result = await wm.ImportShellSelectionAsync(command.TargetWidgetId, paths);
                     _shellMenuStateWriter?.WriteSnapshot();
                 }
                 break;
@@ -315,12 +341,13 @@ public partial class App
 
             case ShellContextMenuConstants.ActionMoreWidgets:
             {
+                result = ShellCommandResult.Rejected;
                 if (WidgetManager is { } wm && paths.Length > 0)
                 {
                     string? selectedWidgetId = await PromptMoreWidgetsTargetSelectionAsync(wm);
                     if (!string.IsNullOrWhiteSpace(selectedWidgetId))
                     {
-                        await wm.ImportPathsToFileWidgetFromShellAsync(selectedWidgetId, paths);
+                        result = await wm.ImportShellSelectionAsync(selectedWidgetId, paths);
                         _shellMenuStateWriter?.WriteSnapshot();
                     }
                 }
@@ -331,7 +358,7 @@ public partial class App
             {
                 if (WidgetManager is { } wm)
                 {
-                    await wm.CreateManagedWidgetAndImportFromShellAsync(paths);
+                    (_, result) = await wm.CreateAndImportShellSelectionAsync(paths);
                     _shellMenuStateWriter?.WriteSnapshot();
                 }
                 break;
@@ -357,10 +384,13 @@ public partial class App
                     string trimmed = rawPath.Trim();
                     if (seen.Add(trimmed) && Directory.Exists(trimmed))
                     {
-                        await TryCreateFolderWidgetAsync(trimmed);
-                        mappedCount++;
+                        if (await TryCreateFolderWidgetCoreAsync(trimmed) == FolderMappingOutcome.Completed) mappedCount++;
                     }
                 }
+                int requested = paths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                result = mappedCount == 0 ? ShellCommandResult.Rejected :
+                    mappedCount == requested ? ShellCommandResult.Completed : ShellCommandResult.Partial;
                 _shellMenuStateWriter?.WriteSnapshot();
                 break;
             }
@@ -393,7 +423,15 @@ public partial class App
                 ShowSettingsViaHost(null, null);
                 break;
             }
+            default:
+                return ShellCommandResult.Rejected;
         }
+
+        if (result == ShellCommandResult.Rejected && action == ShellContextMenuConstants.ActionSendToWidget)
+            DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+                HintId: "shell-import-incomplete", Message: LocalizationService.T("Widget.Error.OperationIncomplete"),
+                Severity: DesktopToastSeverity.Warning, Priority: DesktopToastPriority.ContextualGuide), SettingsService);
+        return result;
     }
 
     // The gate would otherwise be log-only: a queued command's file is removed before

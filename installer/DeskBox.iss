@@ -378,6 +378,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     VerifyInstalledThumbnailProxy;
-    RestoreMigratedPerUserAutoStart(WizardDirValue);
+    if not InstalledProxyCheckFailed then
+      RestoreMigratedPerUserAutoStart(WizardDirValue);
   end;
 end;

@@ -1,6 +1,7 @@
 // Copyright (c) DeskBox. All rights reserved.
 
 using DeskBox.Models;
+using DeskBox.Services.ShellIntegration;
 using DeskBox.Helpers;
 using DeskBox.Controls.WidgetContents;
 using DeskBox.Platform;
@@ -1731,7 +1732,10 @@ public sealed partial class WidgetManager
 
     public async Task<bool> ImportPathsToFileWidgetFromShellAsync(
         string targetWidgetId,
-        IReadOnlyList<string> sourcePaths)
+        IReadOnlyList<string> sourcePaths) =>
+        (await ImportShellSelectionAsync(targetWidgetId, sourcePaths)) is ShellCommandResult.Completed or ShellCommandResult.Partial;
+
+    internal async Task<ShellCommandResult> ImportShellSelectionAsync(string targetWidgetId, IReadOnlyList<string> sourcePaths)
     {
         if (string.IsNullOrWhiteSpace(targetWidgetId) ||
             sourcePaths is null ||
@@ -1742,7 +1746,7 @@ public sealed partial class WidgetManager
             IsDeleted(targetWidgetId) ||
             !TryGetFileWidgetFolderPath(targetConfig, out string targetFolderPath))
         {
-            return false;
+            return ShellCommandResult.Rejected;
         }
 
         string[] normalized = sourcePaths
@@ -1751,7 +1755,7 @@ public sealed partial class WidgetManager
             .ToArray();
         if (normalized.Length == 0)
         {
-            return false;
+            return ShellCommandResult.Rejected;
         }
 
         Directory.CreateDirectory(targetFolderPath);
@@ -1768,10 +1772,9 @@ public sealed partial class WidgetManager
             {
                 RememberLastQuickCaptureFileWidgetTarget(targetWidgetId);
                 targetSession.RevealSavedItem(destinations[^1]);
-                return true;
             }
 
-            return importedSources.Count > 0;
+            return ClassifyShellImport(normalized, importedSources);
         }
 
         ContentWidgetWindow? contentWindow = _contentWidgets.Values
@@ -1791,10 +1794,9 @@ public sealed partial class WidgetManager
             {
                 RememberLastQuickCaptureFileWidgetTarget(targetWidgetId);
                 fileSurface.RevealSavedItem(destinations[^1]);
-                return true;
             }
 
-            return importedSources.Count > 0;
+            return ClassifyShellImport(normalized, importedSources);
         }
 
         OrganizerOperationResult operation = await _organizerService.OrganizeDropAsync(
@@ -1807,13 +1809,24 @@ public sealed partial class WidgetManager
         if (operation.CompletedItems.Count > 0)
         {
             RememberLastQuickCaptureFileWidgetTarget(targetWidgetId);
-            return true;
         }
 
-        return false;
+        return ClassifyShellImport(normalized, operation.CompletedItems.Select(item => item.SourcePath));
+    }
+
+    internal static ShellCommandResult ClassifyShellImport(IReadOnlyList<string> requested, IEnumerable<string> completed)
+    {
+        var actual = completed.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (actual.Count == 0) return ShellCommandResult.Rejected;
+        return actual.SetEquals(requested.Select(Path.GetFullPath)) ? ShellCommandResult.Completed : ShellCommandResult.Partial;
     }
 
     public async Task<string?> CreateManagedWidgetAndImportFromShellAsync(IReadOnlyList<string> sourcePaths)
+    {
+        return (await CreateAndImportShellSelectionAsync(sourcePaths)).WidgetId;
+    }
+
+    internal async Task<(string? WidgetId, ShellCommandResult Result)> CreateAndImportShellSelectionAsync(IReadOnlyList<string> sourcePaths)
     {
         HashSet<string> beforeIds = _settingsService.Settings.WidgetLayout.Widgets
             .Select(static w => w.Id)
@@ -1824,15 +1837,16 @@ public sealed partial class WidgetManager
             .LastOrDefault(w => w.WidgetKind == WidgetKind.File && !beforeIds.Contains(w.Id));
         if (created is null)
         {
-            return null;
+            return (null, ShellCommandResult.Unknown);
         }
 
         if (sourcePaths is { Count: > 0 })
         {
-            await ImportPathsToFileWidgetFromShellAsync(created.Id, sourcePaths);
+            var result = await ImportShellSelectionAsync(created.Id, sourcePaths);
+            return (created.Id, result == ShellCommandResult.Completed ? result : ShellCommandResult.Partial);
         }
 
-        return created.Id;
+        return (created.Id, ShellCommandResult.Completed);
     }
 
     private async Task<string?> SaveQuickCaptureImageToFolderAsync(

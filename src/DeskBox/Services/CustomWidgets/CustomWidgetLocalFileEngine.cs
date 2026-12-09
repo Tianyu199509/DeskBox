@@ -493,14 +493,14 @@ public static class CustomWidgetLocalFileEngine
     }
 
     internal static async Task<CustomWidgetFileReadOutcome> ReadSnapshotSourceAsync(
-        string rawPath, int tailLines, CancellationToken ct)
+        string rawPath, CancellationToken ct)
     {
-        var result = await ReadTextSourceAsync(rawPath, tailLines, ct).ConfigureAwait(false);
+        var result = await ReadTextSourceAsync(rawPath, 0, ct).ConfigureAwait(false);
         for (int delayMs = 40; delayMs <= 160; delayMs *= 2)
         {
             if (!result.SharingViolation && !(result.Succeeded && result.Content.Length == 0)) break;
             await Task.Delay(delayMs, ct).ConfigureAwait(false);
-            result = await ReadTextSourceAsync(rawPath, tailLines, ct).ConfigureAwait(false);
+            result = await ReadTextSourceAsync(rawPath, 0, ct).ConfigureAwait(false);
         }
         return result;
     }
@@ -548,7 +548,7 @@ public static class CustomWidgetLocalFileEngine
                 {
                     return new CustomWidgetFileReadOutcome(
                         false,
-                        $"File exceeds {MaxFileBytes / 1024} KB limit ({length} bytes). Set 'tailLines' to tail large log files.",
+                        $"File exceeds {MaxFileBytes / 1024} KB limit ({length} bytes).",
                         fullPath,
                         string.Empty,
                         0,

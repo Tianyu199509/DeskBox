@@ -22,6 +22,7 @@ type
 
 var
   InstalledProxyCheckFailed: Boolean;
+  InstalledProxyFailure: string;
   DirectInstallUpgrade: Boolean;
   ExistingInstallPath: string;
   ExistingInstallCount: Integer;
@@ -1301,12 +1302,14 @@ begin
   Result := True;
 end;
 
-procedure RestoreMigratedPerUserAutoStart(TargetDir: string);
+procedure RestoreMigratedStartupFromState(TargetDir, StateKey, RunKey: string; AllUsers: Boolean);
 var
-  ExePath: string;
+  ExePath, PendingDir: string;
 begin
+  if InstalledProxyCheckFailed or not AllUsers then Exit;
   if not PendingPerUserMigrationAutoStart then
-    Exit;
+    if not RegQueryStringValue(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir', PendingDir)
+       or not SameInstallPath(PendingDir, TargetDir) then Exit;
   if (PendingPerUserMigrationSourcePath <> '') and
      IsOtherUserProfileInstallPath(PendingPerUserMigrationSourcePath) then
     Exit;
@@ -1318,12 +1321,20 @@ begin
 
   if RegWriteStringValue(
        HKEY_CURRENT_USER,
-       DeskBoxInstallStartupRunKey,
+       RunKey,
        'DeskBox',
        '"' + ExePath + '" --startup') then
-    Log('DeskBox restored autostart Run entry after per-user migration: ' + ExePath)
+  begin
+    RegDeleteValue(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir');
+    Log('DeskBox restored autostart Run entry after per-user migration: ' + ExePath);
+  end
   else
     Log('DeskBox could not write autostart Run entry after per-user migration.');
+end;
+
+procedure RestoreMigratedPerUserAutoStart(TargetDir: string);
+begin
+  RestoreMigratedStartupFromState(TargetDir, DeskBoxInstallStateKey, DeskBoxInstallStartupRunKey, IsAdminInstallMode);
 end;
 
 const
@@ -1380,27 +1391,41 @@ begin
   end;
 end;
 
+#include "DeskBox.ProxySelfTest.iss"
+
 procedure VerifyInstalledThumbnailProxy;
 var
-  ProxyPath: string;
+  ProxyPath, Failure: string;
   Machine: Integer;
-  ResultCode: Integer;
-  Output: TExecOutput;
 begin
   InstalledProxyCheckFailed := True;
   ProxyPath := ExpandConstant('{app}\DeskBox.ThumbnailProxy.exe');
   if not TryReadPeMachine(ProxyPath, Machine) or (Machine <> ExpectedInstallerPeMachine) then
-    RaiseException('Missing or incompatible installed DeskBox.ThumbnailProxy.exe: ' + ProxyPath);
-  // The self-test writes a tiny BMP to stdout and requires a redirected pipe.
-  if not ExecAndCaptureOutput(ProxyPath, '--self-test', ExpandConstant('{app}'),
-    SW_HIDE, ewWaitUntilTerminated, ResultCode, Output) or (ResultCode <> 0) then
-    RaiseException(Format('DeskBox.ThumbnailProxy.exe self-test failed (%d): %s', [ResultCode, ProxyPath]));
+    Failure := 'Missing or incompatible thumbnail proxy'
+  else
+    Failure := RunDeskBoxProxySelfTest(ProxyPath, 15000);
+  if Failure <> '' then
+  begin
+    Log('Post-install verification failed: ' + Failure + '. Repair by rerunning Setup in the same directory: ' + WizardDirValue);
+    InstalledProxyFailure := Failure + '. ' + ExpandConstant('{cm:ProxyRepairHint}');
+    if not WizardSilent then SuppressibleMsgBox(InstalledProxyFailure, mbError, MB_OK, IDOK);
+    Exit;
+  end;
   InstalledProxyCheckFailed := False;
 end;
 
 function CanLaunchVerifiedDeskBox: Boolean;
 begin
   Result := not InstalledProxyCheckFailed;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and InstalledProxyCheckFailed then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := SetupMessage(msgErrorTitle);
+    WizardForm.FinishedLabel.Caption := InstalledProxyFailure;
+  end;
 end;
 
 function GetCustomSetupExitCode: Integer;

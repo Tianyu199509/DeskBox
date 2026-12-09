@@ -41,175 +41,76 @@ internal static class DesktopOutboundDropCoordinator
         }
     }
 
-    internal static bool MightTouchNetworkPath(string? path)
+    // Called only by bounded background probes. Inspect from the root outwards:
+    // never issue an existence query through a junction just to decide whether it is local.
+    internal static bool IsConfirmedLocalSource(string path)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        string full = Path.GetFullPath(path);
+        string? root = Path.GetPathRoot(full);
+        if (root is null || root.Length != 3 || root[1] != ':' ||
+            new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram)) return false;
+        string current = root;
+        foreach (string part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
-            return false;
+            current = Path.Combine(current, part);
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
         }
-
-        if (IsFastNetworkCandidatePath(path))
-        {
-            return true;
-        }
-
-        try
-        {
-            string fullPath = Path.GetFullPath(path);
-
-            // Inspect only local reparse buffers so symlinks/junctions pointing to an
-            // offline SMB/WebDAV share are pre-probed asynchronously before Shell COM.
-            string? current = Path.TrimEndingDirectorySeparator(fullPath);
-            while (!string.IsNullOrWhiteSpace(current))
-            {
-                if (File.Exists(current) || Directory.Exists(current))
-                {
-                    FileAttributes attrs = File.GetAttributes(current);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0)
-                    {
-                        FileSystemInfo info = Directory.Exists(current)
-                            ? new DirectoryInfo(current)
-                            : new FileInfo(current);
-                        if (info.ResolveLinkTarget(returnFinalTarget: false) is { FullName: { } targetPath } &&
-                            IsFastNetworkCandidatePath(targetPath))
-                        {
-                            return true;
-                        }
-                    }
-                }
-
-                string? parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrWhiteSpace(parent) ||
-                    string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-        }
-        catch
-        {
-        }
-
-        return false;
+        return true;
     }
 
     private static readonly OutboundSourceAvailabilityProbe s_sourceAvailability =
-        new(path => File.Exists(path) || Directory.Exists(path));
+        new(path => File.Exists(path) || Directory.Exists(path), IsConfirmedLocalSource);
 
     internal static Task<bool> AreAllSourcesAvailableAsync(
         IReadOnlyList<string> sourcePaths, int timeoutMs = 3000) =>
         s_sourceAvailability.CheckAsync(sourcePaths, timeoutMs);
 
-    internal static nint TryCreateShellDataObjectWithTimeout(
-        IReadOnlyList<string> sourcePaths,
-        int timeoutMs) =>
-        TryCreateShellDataObjectWithTimeout(sourcePaths, timeoutMs, out _);
-
-    internal static nint TryCreateShellDataObjectWithTimeout(
-        IReadOnlyList<string> sourcePaths,
-        int timeoutMs,
-        out string[] resolvedPhysicalPaths,
-        bool networkReachabilityVerified = false)
+    internal static bool CanPrepareSynchronously(IReadOnlyList<string> paths)
     {
-        resolvedPhysicalPaths = [];
-        if (networkReachabilityVerified)
-        {
-            return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
-        }
-
-        bool touchesNetwork = false;
-        for (int i = 0; i < sourcePaths.Count; i++)
-        {
-            string? path = sourcePaths[i];
-            if (!string.IsNullOrWhiteSpace(path) && MightTouchNetworkPath(path))
-            {
-                touchesNetwork = true;
-                break;
-            }
-        }
-
-        if (!touchesNetwork)
-        {
-            return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
-        }
-
-        if (!AreAllSourcesAvailableAsync(sourcePaths, timeoutMs).GetAwaiter().GetResult())
-        {
-            return 0;
-        }
-
-        return TryCreateShellDataObjectSafe(sourcePaths, out resolvedPhysicalPaths);
+        var check = AreAllSourcesAvailableAsync(paths, 650);
+        // Interactive callers preflight before the synchronous WinRT event. A legacy
+        // synchronous caller may wait only on a thread without a UI dispatcher.
+        if (!check.IsCompleted && Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread() is not null) return false;
+        return check.GetAwaiter().GetResult();
     }
 
-    private static nint TryCreateShellDataObjectSafe(
-        IReadOnlyList<string> sourcePaths,
-        out string[] resolvedPhysicalPaths)
+    private static readonly OutboundSourceAvailabilityProbe s_localMissing = new(path =>
     {
-        resolvedPhysicalPaths = [];
+        string? parent = Path.GetDirectoryName(path);
+        if (parent is null || !IsConfirmedLocalSource(parent)) return false;
         try
         {
-            return NativeShellFileDragProvider.CreateShellDataObject(
-                sourcePaths,
-                out resolvedPhysicalPaths);
+            _ = File.GetAttributes(path);
+            return false;
         }
-        catch (Exception ex)
+        catch (FileNotFoundException)
         {
-            App.Log($"[DragProtocol] CreateShellDataObject failed: {ex.Message}");
-            return 0;
+            return true;
         }
-    }
+    });
 
-    private static bool RunBoundedStaProbe(string threadName, int timeoutMs, Func<bool> probe)
+    // Explorer can return None after moving a file. Treat only a confirmed absence
+    // under a reachable local parent as evidence for hiding the search popup.
+    internal static async Task<bool> HasLocalSourceDisappearedAsync(IReadOnlyList<string> paths)
     {
-        bool result = false;
-        using var done = new ManualResetEventSlim(false);
-        var probeThread = new Thread(() =>
+        long deadline = Environment.TickCount64 + 300;
+        foreach (string path in paths)
         {
-            bool succeeded = false;
-            try
-            {
-                succeeded = probe();
-            }
-            catch
-            {
-                succeeded = false;
-            }
-
-            Volatile.Write(ref result, succeeded);
-            try
-            {
-                done.Set();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        })
-        {
-            IsBackground = true,
-            Name = threadName,
-        };
-        probeThread.SetApartmentState(ApartmentState.STA);
-        probeThread.Start();
-
-        return done.Wait(timeoutMs) && Volatile.Read(ref result);
-    }
-
-    internal static Task<bool> IsDestinationDirectoryReachableAsync(
-        string? destinationFolder,
-        int timeoutMs = 450)
-    {
-        if (string.IsNullOrWhiteSpace(destinationFolder))
-        {
-            return Task.FromResult(false);
+            int remainingMs = (int)(deadline - Environment.TickCount64);
+            if (remainingMs <= 0) break;
+            if (await s_localMissing.CheckAsync([path], remainingMs).ConfigureAwait(false)) return true;
         }
-
-        return Task.Run(() => RunBoundedStaProbe(
-            "DeskBox.DestinationReachabilityProbe",
-            timeoutMs,
-            () => Directory.Exists(destinationFolder)));
+        return false;
     }
+
+    private static readonly OutboundSourceAvailabilityProbe s_destinationAvailability =
+        new(Directory.Exists, path => IsConfirmedLocalSource(path) && Directory.Exists(path));
+
+    internal static Task<bool> IsDestinationDirectoryReachableAsync(string destinationFolder, int timeoutMs) =>
+        !string.IsNullOrWhiteSpace(destinationFolder)
+            ? s_destinationAvailability.CheckAsync([destinationFolder], timeoutMs)
+            : Task.FromResult(false);
 
     internal static bool IsUserDesktopPath(string? folderPath)
     {

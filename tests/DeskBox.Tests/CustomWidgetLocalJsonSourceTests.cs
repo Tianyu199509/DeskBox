@@ -8,6 +8,75 @@ namespace DeskBox.Tests;
 
 public sealed class CustomWidgetLocalJsonSourceTests
 {
+    [Fact]
+    public async Task StructuredFilePathAndMappingChangesDiscardOnlyPreviousOutputs()
+    {
+        using var fixture = new Fixture("fileText");
+        using var vm = await fixture.OpenAsync(structured: true);
+        var original = vm.ManifestInternal.Sources.Single();
+        const string good = "{\n \"version\":1,\n \"devices\":[]\n}";
+        await File.WriteAllTextAsync(fixture.InputPath, good);
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [original with { TailLines = 1 }] };
+        Assert.True(await fixture.Refresh(vm));
+        Assert.Equal(1, vm.StateJson["revision"].GetInt32());
+        vm.StateInternal["unrelated"] = "keep";
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [original with { Path = fixture.InputPath + ".missing" }] };
+        Assert.False(await fixture.Refresh(vm));
+        Assert.Equal("error", vm.State["sourceStatus.device"]);
+        Assert.False(vm.StateJson.ContainsKey("revision"));
+        Assert.False(vm.State.ContainsKey("fileText.device"));
+        Assert.False(vm.State.ContainsKey("sourceLastSuccessAt.device"));
+        Assert.True(!vm.Collections.TryGetValue("devices", out var oldRows) || oldRows.Count == 0);
+        Assert.Equal("keep", vm.State["unrelated"]);
+
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [original] };
+        Assert.True(await fixture.Refresh(vm));
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [original with
+        {
+            StateMap = new Dictionary<string,string> { ["newRevision"] = "$.other" }, TargetCollection = "newRows"
+        }] };
+        Assert.False(await fixture.Refresh(vm));
+        Assert.Equal("error", vm.State["sourceStatus.device"]);
+        Assert.False(vm.StateJson.ContainsKey("revision"));
+    }
+
+    [Fact]
+    public async Task ChangingFileSourceClearsOnlyTheLastWritersSharedOutput()
+    {
+        using var fixture = new Fixture("fileText");
+        using var vm = await fixture.OpenAsync(structured: true);
+        var first = vm.ManifestInternal.Sources.Single();
+        var other = first with { Id = "other", Path = fixture.InputPath + ".other.json" };
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [first, other] };
+        await File.WriteAllTextAsync(fixture.InputPath, """{"version":1,"devices":[]}""");
+        Assert.True(await fixture.Refresh(vm));
+        var missing = first with { Path = fixture.InputPath + ".missing" };
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [missing, other] };
+        Assert.False(await fixture.Refresh(vm));
+        Assert.False(vm.StateJson.ContainsKey("revision"));
+
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [first, other] };
+        Assert.True(await fixture.Refresh(vm));
+        await File.WriteAllTextAsync(other.Path!, """{"version":2,"devices":[]}""");
+        Assert.True(await vm.RefreshFileTextSourcesNowAsync("other"));
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [missing, other] };
+        Assert.False(await fixture.Refresh(vm));
+        Assert.Equal(2, vm.StateJson["revision"].GetInt32());
+    }
+
+    [Fact]
+    public async Task StructuredJsonOverSizeLimitFailsWithoutTailAdvice()
+    {
+        using var fixture = new Fixture("fileText");
+        using var vm = await fixture.OpenAsync(structured: true);
+        var spec = vm.ManifestInternal.Sources.Single();
+        vm.ManifestInternal = vm.ManifestInternal with { Sources = [spec with { TailLines = 1 }] };
+        await File.WriteAllTextAsync(fixture.InputPath, new string(' ', CustomWidgetLocalFileEngine.MaxFileBytes) + "{}");
+        Assert.False(await fixture.Refresh(vm));
+        Assert.Contains("512 KB", vm.State["sourceError.device"]);
+        Assert.DoesNotContain("tailLines", vm.State["sourceError.device"]);
+    }
+
     [Theory]
     [InlineData("fileText")]
     [InlineData("command")]
@@ -101,7 +170,7 @@ public sealed class CustomWidgetLocalJsonSourceTests
         Task<CustomWidgetFileReadOutcome> pending;
         using (File.Open(fixture.InputPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            pending = CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(fixture.InputPath, 0, default);
+            pending = CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(fixture.InputPath, default);
             Assert.False(pending.IsCompleted);
         }
         var result = await pending;
@@ -110,7 +179,7 @@ public sealed class CustomWidgetLocalJsonSourceTests
 
         await File.WriteAllTextAsync(fixture.InputPath, "");
         using var cts = new CancellationTokenSource();
-        var empty = CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(fixture.InputPath, 0, cts.Token);
+        var empty = CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(fixture.InputPath, cts.Token);
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => empty);
     }
