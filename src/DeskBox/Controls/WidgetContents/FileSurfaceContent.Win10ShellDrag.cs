@@ -258,14 +258,13 @@ public sealed partial class FileSurfaceContent
                     fromStackPopover: false,
                     physicalPaths: result.PhysicalPaths,
                     stackReorderKey: stack.StackKey);
-                e.DragUI.SetContentFromDataPackage();
                 FileDragSourceGuardDataObject.ConfigureActiveWin10MoveTargetGate(
                     !WindowsCompatibilityService.IsWindows11OrLater &&
                     e.AllowedOperations == DataPackageOperation.Move);
             }
             catch (Exception ex)
             {
-                App.Log($"[DragProtocol] stage=StackPackageSetupFailed widget={WidgetId}: {ex.Message}");
+                App.Log($"[DragProtocol] stage=StackPackageSetupFailed widget={WidgetId} hr=0x{ex.HResult:X8}: {ex.Message}");
                 FileDragSourceGuardDataObject.ClearActiveManagedRoot();
                 if (_activeDragSessionId is not null)
                 {

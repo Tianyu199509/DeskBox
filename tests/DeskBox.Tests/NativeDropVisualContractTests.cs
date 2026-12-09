@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Views;
 
 namespace DeskBox.Tests;
@@ -34,10 +36,6 @@ public sealed class NativeDropVisualContractTests
 
         Assert.Contains(
             "e.DragUIOverride.IsContentVisible = false;",
-            surface,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "e.DragUI.SetContentFromDataPackage();",
             surface,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -348,6 +346,55 @@ public sealed class NativeDropVisualContractTests
         Assert.Contains("GroupFileDrop_DragLeave", source, StringComparison.Ordinal);
         Assert.Contains("IsPointerOverContentWindow()", source, StringComparison.Ordinal);
         Assert.Contains("Group drag leave cleared tracking", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FileAndStackDrag_SelectPreviewBeforeFirstAwaitAndValidateSourcesBeforePreparation()
+    {
+        string surface = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs");
+        string stack = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Win10ShellDrag.cs");
+        string handler = MethodBody(surface, "private async void Items_DragStarting(");
+
+        const string preview = "TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage())";
+        int setup = handler.IndexOf(preview, StringComparison.Ordinal);
+        int firstAwait = handler.IndexOf("await ", StringComparison.Ordinal);
+        Assert.InRange(setup, 0, firstAwait - 1);
+        Assert.StartsWith("await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths)", handler[firstAwait..]);
+        int unavailable = handler.IndexOf("CancelDrag(\"network-selection-unavailable\")", firstAwait, StringComparison.Ordinal);
+        Assert.True(unavailable > firstAwait);
+        int earlyReturn = handler.IndexOf("return;", unavailable, StringComparison.Ordinal);
+        Assert.InRange(earlyReturn, unavailable, handler.IndexOf("PrepareCollapsedStackXamlDrag(", StringComparison.Ordinal) - 1);
+        Assert.True(earlyReturn < handler.IndexOf("PrepareSelectedFileDrag(", StringComparison.Ordinal));
+
+        // Neither continuation may put the preview setter back after suspension.
+        Assert.DoesNotContain(".DragUI.", handler[firstAwait..], StringComparison.Ordinal);
+        Assert.DoesNotContain(".DragUI.", MethodBody(surface, "private void PrepareSelectedFileDrag("), StringComparison.Ordinal);
+        Assert.DoesNotContain(".DragUI.", MethodBody(stack, "private void PrepareCollapsedStackXamlDrag("), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileDragPreview_ContinuesWhenWinUIRejectsTheVisual(bool rejectPreview)
+    {
+        int calls = 0;
+        FileSurfaceContent.TrySetFileDragPreview(() =>
+        {
+            calls++;
+            if (rejectPreview)
+                throw new COMException("Drag already started", unchecked((int)0x800710DD));
+        });
+
+        Assert.Equal(1, calls);
+    }
+
+    private static string MethodBody(string source, string declaration)
+    {
+        int start = source.IndexOf(declaration, StringComparison.Ordinal);
+        Assert.True(start >= 0, declaration);
+        int end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+        Assert.True(end > start, declaration);
+        return source[start..end];
     }
 
     private static string ReadRepositoryFile(string relativePath)

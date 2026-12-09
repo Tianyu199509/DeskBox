@@ -7,6 +7,19 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
+    internal static void TrySetFileDragPreview(Action setPreview)
+    {
+        try
+        {
+            setPreview();
+        }
+        catch (Exception ex)
+        {
+            // A rejected preview can use the platform default and still transfer the files.
+            App.Log($"[DragProtocol] stage=PreviewUnavailable hr=0x{ex.HResult:X8}: {ex.Message}");
+        }
+    }
+
     internal static DesktopToastRequest CreateDragOutModifierTipRequest(
         string message,
         string actionButtonText,

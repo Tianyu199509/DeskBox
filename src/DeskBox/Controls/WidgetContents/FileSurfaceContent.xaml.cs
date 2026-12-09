@@ -1876,6 +1876,8 @@ public sealed partial class FileSurfaceContent :
             ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
             : ExpandStackDragMembers(stack);
         string[] paths = selectedItems.Select(item => item.Path).ToArray();
+        // WinUI can lock DragUI as soon as DragStarting yields, even with a deferral.
+        TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
         var deferral = e.GetDeferral();
         string sessionId = _activeDragSessionId;
         try
@@ -1906,7 +1908,7 @@ public sealed partial class FileSurfaceContent :
         }
         catch (Exception ex)
         {
-            App.Log($"[DragStart] File package preparation failed: {ex.Message}");
+            App.Log($"[DragStart] File package preparation failed hr=0x{ex.HResult:X8}: {ex.Message}");
             CancelDrag("prepare-exception");
         }
         finally
@@ -2026,7 +2028,6 @@ public sealed partial class FileSurfaceContent :
                     _stackPopoverKey;
             }
 
-            e.DragUI.SetContentFromDataPackage();
             FileDragSourceGuardDataObject.ConfigureActiveWin10MoveTargetGate(
                 !WindowsCompatibilityService.IsWindows11OrLater &&
                 e.AllowedOperations == DataPackageOperation.Move);
@@ -2047,7 +2048,7 @@ public sealed partial class FileSurfaceContent :
         }
         catch (Exception ex)
         {
-            App.Log($"[DragProtocol] stage=PackageSetupFailed widget={WidgetId}: {ex.Message}");
+            App.Log($"[DragProtocol] stage=PackageSetupFailed widget={WidgetId} hr=0x{ex.HResult:X8}: {ex.Message}");
             FileDragSourceGuardDataObject.ClearActiveManagedRoot();
             if (_activeDragSessionId is not null)
             {
