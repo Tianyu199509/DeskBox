@@ -1303,6 +1303,10 @@ public sealed class SettingsIpcMethodRouter
                     checkResult,
                     SettingsIpcJsonContext.Default.AppUpdateCheckResult), null);
 
+            case SettingsIpcMethods.UpdateSwitchRoute:
+                if (_appUpdate is null || string.IsNullOrEmpty(payload)) return unavailable(method);
+                return (await _appUpdate.SwitchDownloadRouteAsync(payload), null, null);
+
             case SettingsIpcMethods.UpdateDownload:
                 if (_appUpdate is null) return unavailable(method);
                 if (SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.AppUpdateManifest)

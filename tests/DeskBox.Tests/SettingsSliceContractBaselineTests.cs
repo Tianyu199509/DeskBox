@@ -41,6 +41,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.True(s.ShowReleaseNotesAfterUpdate);
         Assert.Null(s.LastRunVersion);
         Assert.True(s.AutoDownloadUpdates);
+        Assert.True(s.AutoSwitchUpdateRoute);
         Assert.True(s.ShowUpdateToastNotification);
         Assert.False(s.QuickCaptureEnabled);
         Assert.False(s.TodoEnabled);
@@ -356,6 +357,7 @@ public sealed class SettingsSliceContractBaselineTests
         "showReleaseNotesAfterUpdate",
         "lastRunVersion",
         "autoDownloadUpdates",
+        "autoSwitchUpdateRoute",
         "showUpdateToastNotification",
         "quickCaptureEnabled",
         "todoEnabled",

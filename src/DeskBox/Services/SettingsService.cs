@@ -454,6 +454,7 @@ public const int DefaultSearchMaxResults = 100;
                 [nameof(AppSettings.ShowReleaseNotesAfterUpdate)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.LastRunVersion)] = DefaultPreferencePreservationReason.RuntimeState,
                 [nameof(AppSettings.AutoDownloadUpdates)] = DefaultPreferencePreservationReason.UserChoice,
+                [nameof(AppSettings.AutoSwitchUpdateRoute)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.ShowUpdateToastNotification)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.SchemaVersion)] = DefaultPreferencePreservationReason.RuntimeState
             };

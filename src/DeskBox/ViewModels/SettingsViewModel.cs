@@ -158,6 +158,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool AutoCheckForUpdates { get; set; } = true;
     [ObservableProperty] public partial bool ShowReleaseNotesAfterUpdate { get; set; } = true;
     [ObservableProperty] public partial bool AutoDownloadUpdates { get; set; } = true;
+    [ObservableProperty] public partial bool AutoSwitchUpdateRoute { get; set; } = true;
     [ObservableProperty] public partial bool ShowUpdateToastNotification { get; set; } = true;
     [ObservableProperty] public partial bool SilentStartup { get; set; }
     [ObservableProperty] public partial bool ShowHoverButtons { get; set; } = true;
@@ -223,7 +224,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         _themeService = themeService;
         _localizationService = localizationService ?? new LocalizationService(settingsService);
         _widgetContentFactory = new WidgetContentFactory(_localizationService);
-        _appUpdateService = appUpdateService ?? AppUpdateServiceFactory.Create(AppDistributionService.Current);
+        _appUpdateService = appUpdateService ?? AppUpdateServiceFactory.Create(AppDistributionService.Current, () => settingsService.Settings.Core.AutoSwitchUpdateRoute);
         // The service owns download state so a background auto-download is
         // visible here too; the mirror skips results this VM initiated.
         _appUpdateService.DownloadProgressChanged += OnServiceDownloadProgress;
@@ -252,6 +253,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         AutoCheckForUpdates = settings.AutoCheckForUpdates;
         ShowReleaseNotesAfterUpdate = settings.ShowReleaseNotesAfterUpdate;
         AutoDownloadUpdates = settings.AutoDownloadUpdates;
+        AutoSwitchUpdateRoute = settings.Core.AutoSwitchUpdateRoute;
         ShowUpdateToastNotification = settings.ShowUpdateToastNotification;
         SilentStartup = settings.SilentStartup;
         ShowHoverButtons = settings.ShowHoverButtons;

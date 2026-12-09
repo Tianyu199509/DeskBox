@@ -103,6 +103,15 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
         _settings.SaveDebounced();
     }
 
+    public void SetAutoSwitchUpdateRoute(bool value)
+    {
+        ThrowIfStopped();
+        CoreSettingsSlice core = _settings.Settings.Core;
+        if (core.AutoSwitchUpdateRoute == value) return;
+        core.AutoSwitchUpdateRoute = value;
+        _settings.SaveDebounced();
+    }
+
     public void SetShowUpdateToastNotification(bool value)
     {
         ThrowIfStopped();

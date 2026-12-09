@@ -27,6 +27,8 @@ public interface IAppUpdateService
     /// <summary>True while any caller's download is transferring.</summary>
     bool IsDownloadInProgress { get; }
 
+    Task<bool> SwitchDownloadRouteAsync(string host) => Task.FromResult(false);
+
     /// <summary>Progress of whichever download is in flight (any initiator).</summary>
     event Action<AppUpdateDownloadProgress>? DownloadProgressChanged;
 

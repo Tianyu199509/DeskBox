@@ -238,6 +238,7 @@ public static class SettingsIpcMethods
     // R13-2: no host caller ever existed — dead wires, D19 audit.)
     public const string UpdateStartInstaller = "update.start-installer";
     public const string UpdateCheckCompleted = "update.check-completed";
+    public const string UpdateSwitchRoute = "update.switch-route";
     public const string UpdateDownloadProgress = "update.download-progress";
     public const string UpdateDownloadCompleted = "update.download-completed";
 

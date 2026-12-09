@@ -98,6 +98,17 @@ After `Verify-DeskBoxSignedReleaseAssets.ps1` passes for a new release:
    ```
    `New-DeskBoxWingetManifest.ps1` verifies `Get-AuthenticodeSignature` on both installers before writing `Tianyu199509.DeskBox*.yaml` (and `.artifacts\scoop\deskbox.json`), refusing unsigned or self-signed builds.
 
+### Download routes for mainland China
+
+For Direct clients with the Windows home region set to `CN`, the stable feed can supply optional routes for the same signed GitHub Release asset. The client checks the architecture-specific SHA-256 and publisher before marking the installer ready.
+
+| Optional field in `stable.json` | Meaning |
+| --- | --- |
+| `chinaMirrorHosts` | Ordered subset of `gh-proxy.org`, `ghfast.top`, and `v4.gh-proxy.org`. Omitting it uses that default order. An empty list disables public mirrors for this manifest. |
+| `chinaDownloadUrl` and `arm64ChinaDownloadUrl` | HTTPS URLs for DeskBox-hosted x64 and ARM64 copies. Use a `deskbox.fun` host and the original installer filename. A configured copy is the first fallback after GitHub. |
+
+Automatic downloads and user-initiated downloads start at the original URL. Each download can switch automatically twice. Users can also select an available route from the download progress panel. To retire a public route for a release, omit its hostname from an explicit list. Verify both architectures with a full-file hash and a nonzero byte range before enabling a new route.
+
 ## Windows 11 Smart App Control (SAC) Considerations
 
 On Windows 11 systems where **Smart App Control (SAC)** is in enforcement mode:

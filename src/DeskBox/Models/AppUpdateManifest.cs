@@ -25,6 +25,10 @@ public sealed class AppUpdateManifest
     /// </summary>
     public string Arm64DownloadUrl { get; set; } = string.Empty;
     public string ManualDownloadUrl { get; set; } = string.Empty;
+    // Omitted in legacy feeds. An empty list disables all public routes for this release.
+    public List<string>? ChinaMirrorHosts { get; set; }
+    public string? ChinaDownloadUrl { get; set; }
+    public string? Arm64ChinaDownloadUrl { get; set; }
     public string MirrorUrl { get; set; } = string.Empty;
     public string Sha256 { get; set; } = string.Empty;
     public string Arm64Sha256 { get; set; } = string.Empty;
@@ -259,11 +263,21 @@ public sealed class AppUpdateCheckResult
 public sealed class AppUpdateDownloadProgress
 {
     public AppUpdateDownloadProgress(long bytesReceived, long? totalBytes)
+        : this(bytesReceived, totalBytes, null)
     {
+    }
+
+    [System.Text.Json.Serialization.JsonConstructor]
+    public AppUpdateDownloadProgress(long bytesReceived, long? totalBytes, string? routeHost, bool restarted = false)
+    {
+        RouteHost = routeHost;
+        Restarted = restarted;
         BytesReceived = bytesReceived;
         TotalBytes = totalBytes;
     }
 
+    public string? RouteHost { get; }
+    public bool Restarted { get; }
     public long BytesReceived { get; }
     public long? TotalBytes { get; }
     public double Percent =>

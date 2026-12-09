@@ -35,13 +35,17 @@ public sealed partial class AppUpdateService : IAppUpdateService
     private static readonly HttpClient s_contentHttpClient = CreateContentHttpClient();
     private static readonly Lazy<HttpClient> s_defaultHttpClient = new(CreateDefaultHttpClient);
 
-    private static HttpClient CreateDefaultHttpClient()
+    private static HttpClient CreateDefaultHttpClient() => CreateUpdateHttpClient(isMirror: false);
+
+    private static HttpClient CreateUpdateHttpClient(bool isMirror)
     {
         var client = new HttpClient(new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
-            AutomaticDecompression = System.Net.DecompressionMethods.All
+            AllowAutoRedirect = !isMirror,
+            UseCookies = !isMirror,
+            AutomaticDecompression = isMirror ? System.Net.DecompressionMethods.None : System.Net.DecompressionMethods.All
         })
         {
             Timeout = TimeSpan.FromSeconds(20)
@@ -79,7 +83,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
         string? manifestUrl,
         string? updateRootPath,
         string? githubLatestReleaseApiUrl,
-        Func<string, AuthenticodeVerificationResult>? installerSignatureVerifier)
+        Func<string, AuthenticodeVerificationResult>? installerSignatureVerifier,
+        Func<bool>? isChinaRegion = null)
     {
         if (httpClient is null)
         {
@@ -100,6 +105,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
             }
         }
 
+        _mirrorHttpClient = httpClient;
+        _isChinaRegion = isChinaRegion ?? UpdateDownloadRoutes.IsChinaRegion;
         _manifestUrl = string.IsNullOrWhiteSpace(manifestUrl)
             ? DefaultManifestUrl
             : manifestUrl;
@@ -536,64 +543,15 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 File.Delete(tempPath);
             }
 
-            using var response = await _httpClient.GetAsync(
-                downloadUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-
-            long? totalBytes = response.Content.Headers.ContentLength;
-            if (totalBytes is null && manifest.Size > 0)
-            {
-                totalBytes = manifest.Size;
-            }
-
-            long bytesReceived = 0;
-            string actualSha256;
-            await using (var remoteStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
-            await using (var fileStream = new FileStream(
-                tempPath,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 1024 * 128,
-                useAsync: true))
-            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            {
-                byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(1024 * 64);
-                try
-                {
-                    while (true)
-                    {
-                        using var chunkTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                        chunkTimeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-                        int bytesRead = await remoteStream.ReadAsync(buffer.AsMemory(), chunkTimeoutCts.Token).ConfigureAwait(false);
-                        if (bytesRead <= 0)
-                        {
-                            break;
-                        }
-
-                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
-                        hash.AppendData(buffer, 0, bytesRead);
-                        bytesReceived += bytesRead;
-                        progress?.Report(new AppUpdateDownloadProgress(bytesReceived, totalBytes));
-                    }
-                }
-                finally
-                {
-                    System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
-                }
-
-                await fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                actualSha256 = Convert.ToHexString(hash.GetHashAndReset());
-            }
-
-            if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            var transfer = await DownloadInstallerBytesAsync(manifest, downloadUri, tempPath, expectedSha256,
+                progress, cancellationToken).ConfigureAwait(false);
+            if (!transfer.Success)
             {
                 TryDelete(tempPath);
-                return AppUpdateDownloadResult.Failed(AppUpdateDownloadFailureKind.HashMismatch);
+                return transfer;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             AuthenticodeVerificationResult sigResult = _installerSignatureVerifier(tempPath);
             if (!sigResult.IsTrustedOfficialRelease)
             {
@@ -609,7 +567,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
             }
 
             File.Move(tempPath, targetPath, overwrite: true);
-            progress?.Report(new AppUpdateDownloadProgress(bytesReceived, totalBytes ?? bytesReceived));
+            long verifiedSize = new FileInfo(targetPath).Length;
+            progress?.Report(new AppUpdateDownloadProgress(verifiedSize, verifiedSize));
             return AppUpdateDownloadResult.Completed(targetPath);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

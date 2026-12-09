@@ -134,6 +134,7 @@ public interface IInteractionSettings
     void SetAutoCheckForUpdates(bool value);
     void SetShowReleaseNotesAfterUpdate(bool value);
     void SetAutoDownloadUpdates(bool value);
+    void SetAutoSwitchUpdateRoute(bool value);
     void SetShowUpdateToastNotification(bool value);
     void SetSilentStartup(bool value);
 
