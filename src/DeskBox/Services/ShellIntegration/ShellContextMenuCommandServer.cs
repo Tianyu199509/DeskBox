@@ -7,6 +7,11 @@ using DeskBox.Platform;
 
 namespace DeskBox.Services.ShellIntegration;
 
+internal enum ShellCommandResult
+{
+    Completed, AlreadyCompleted, Rejected, NotStartedTransient, Partial, Unknown
+}
+
 /// <summary>
 /// Receives Explorer context-menu commands over the session-scoped current-user named pipe
 /// (<c>\\.\pipe\DeskBox_Shell_Ipc_{InstanceScope}_S{sessionId}</c>) and drains cold-start
@@ -20,13 +25,13 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
     private static readonly byte[] AckBytes = "ok\n"u8.ToArray();
 
     private readonly string _pipeName;
-    private readonly Func<ShellContextMenuCommandEnvelope, CancellationToken, Task> _commandHandler;
+    private readonly Func<ShellContextMenuCommandEnvelope, CancellationToken, Task<ShellCommandResult>> _commandHandler;
     private readonly Action<string>? _log;
     private readonly SemaphoreSlim _drainGate = new(1, 1);
     // Only the command reader accesses this recent delivery history.
     private readonly Queue<Guid> _recentRequests = new();
-    private readonly HashSet<Guid> _seenRequests = [];
-    private sealed record Command(ShellContextMenuCommandEnvelope Envelope, TaskCompletionSource<bool>? Receipt = null);
+    private readonly Dictionary<Guid, ShellCommandResult> _seenRequests = [];
+    private sealed record Command(ShellContextMenuCommandEnvelope Envelope, TaskCompletionSource<ShellCommandResult>? Receipt = null);
     private readonly Channel<Command> _commandChannel =
         Channel.CreateBounded<Command>(new BoundedChannelOptions(64)
         {
@@ -44,6 +49,23 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
     public ShellContextMenuCommandServer(
         string pipeName,
         Func<ShellContextMenuCommandEnvelope, CancellationToken, Task> commandHandler,
+        Action<string>? log = null)
+        : this(pipeName, AdaptHandler(commandHandler), log) { }
+
+    private static Func<ShellContextMenuCommandEnvelope, CancellationToken, Task<ShellCommandResult>> AdaptHandler(
+        Func<ShellContextMenuCommandEnvelope, CancellationToken, Task> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return async (envelope, ct) =>
+        {
+            await handler(envelope, ct).ConfigureAwait(false);
+            return ShellCommandResult.Completed;
+        };
+    }
+
+    internal ShellContextMenuCommandServer(
+        string pipeName,
+        Func<ShellContextMenuCommandEnvelope, CancellationToken, Task<ShellCommandResult>> commandHandler,
         Action<string>? log = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
@@ -152,6 +174,12 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
             try
             {
                 var directoryInfo = new DirectoryInfo(dir);
+                if (!string.Equals(directoryInfo.Name, ShellContextMenuConstants.PendingImportsSubdirectoryName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 foreach (FileInfo file in directoryInfo.EnumerateFiles("*.json", SearchOption.TopDirectoryOnly))
                 {
                     if (seenPaths.Add(file.FullName))
@@ -220,10 +248,27 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
 
             try
             {
-                var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                await _commandChannel.Writer.WriteAsync(new Command(envelope, receipt), cancellationToken).ConfigureAwait(false);
-                if (await receipt.Task.WaitAsync(_cts.Token).ConfigureAwait(false)) processed++;
-                ShellIntegrationFileOps.TryDeletePendingQueueFile(file.FullName);
+                // Claim before dispatch. A crash after file movement leaves a diagnostic
+                // record outside the *.json input set rather than replaying the selection.
+                string claimed = file.FullName + ".processing";
+                ShellIntegrationFileOps.RenamePendingQueueFile(file.FullName, claimed);
+                var receipt = new TaskCompletionSource<ShellCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                try
+                {
+                    await _commandChannel.Writer.WriteAsync(new Command(envelope, receipt), cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Admission failed before the command could have touched any files.
+                    ShellIntegrationFileOps.RenamePendingQueueFile(claimed, file.FullName);
+                    throw;
+                }
+                var outcome = await receipt.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                if (outcome == ShellCommandResult.Completed) processed++;
+                if (outcome is ShellCommandResult.Completed or ShellCommandResult.AlreadyCompleted or ShellCommandResult.Rejected)
+                    ShellIntegrationFileOps.TryDeletePendingQueueFile(claimed);
+                else
+                    ShellIntegrationFileOps.RenamePendingQueueFile(claimed, claimed + "." + outcome);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -381,27 +426,39 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
             await foreach (Command command in _commandChannel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
                 var envelope = command.Envelope;
-                if (envelope.RequestId is Guid id)
+                if (envelope.RequestId is Guid seen && _seenRequests.TryGetValue(seen, out var previous))
                 {
-                    if (!_seenRequests.Add(id))
-                    {
-                        Interlocked.Increment(ref BackgroundWorkDiagnostics.DuplicateShellCommands);
-                        command.Receipt?.TrySetResult(false);
-                        continue;
-                    }
-                    _recentRequests.Enqueue(id);
-                    if (_recentRequests.Count > 4096) _seenRequests.Remove(_recentRequests.Dequeue());
+                    Interlocked.Increment(ref BackgroundWorkDiagnostics.DuplicateShellCommands);
+                    command.Receipt?.TrySetResult(previous == ShellCommandResult.Completed
+                        ? ShellCommandResult.AlreadyCompleted : previous);
+                    continue;
                 }
+
+                ShellCommandResult result;
                 try
                 {
-                    await _commandHandler(envelope, cancellationToken).ConfigureAwait(false);
-                    command.Receipt?.TrySetResult(true);
+                    result = await _commandHandler(envelope, cancellationToken).ConfigureAwait(false);
+                    if (result == ShellCommandResult.NotStartedTransient && !cancellationToken.IsCancellationRequested)
+                    {
+                        await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                        result = await _commandHandler(envelope, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    command.Receipt?.TrySetResult(false);
+                    result = ShellCommandResult.Unknown;
                     _log?.Invoke($"[ShellMenu] Command '{envelope.Action}' failed: {ex.Message}");
                 }
+
+                if (envelope.RequestId is Guid id)
+                {
+                    _seenRequests[id] = result;
+                    _recentRequests.Enqueue(id);
+                    if (_recentRequests.Count > 4096) _seenRequests.Remove(_recentRequests.Dequeue());
+                }
+                if (result != ShellCommandResult.Completed)
+                    _log?.Invoke($"[ShellMenu] action={envelope.Action} request={envelope.RequestId} outcome={result}");
+                command.Receipt?.TrySetResult(result);
             }
         }
         catch (OperationCanceledException)

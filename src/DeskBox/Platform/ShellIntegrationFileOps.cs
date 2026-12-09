@@ -57,6 +57,23 @@ internal static class ShellIntegrationFileOps
         }
     }
 
+    internal static void RenamePendingQueueFile(string sourcePath, string destinationPath)
+    {
+        string source = Path.GetFullPath(sourcePath);
+        string destination = Path.GetFullPath(destinationPath);
+        string? directory = Path.GetDirectoryName(source);
+        if (!IsPendingQueueDirectory(directory) ||
+            !string.Equals(directory, Path.GetDirectoryName(destination), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Pending shell imports must be renamed within their queue directory.");
+        }
+
+        File.Move(source, destination);
+    }
+
+    private static bool IsPendingQueueDirectory(string? directory) =>
+        string.Equals(Path.GetFileName(directory), "pending-shell-imports", StringComparison.OrdinalIgnoreCase);
+
     internal static void TryDeletePendingQueueFile(string queueFilePath)
     {
         if (string.IsNullOrWhiteSpace(queueFilePath))
@@ -65,10 +82,10 @@ internal static class ShellIntegrationFileOps
         }
 
         string fullPath = Path.GetFullPath(queueFilePath);
-        string? parentName = Path.GetFileName(Path.GetDirectoryName(fullPath));
-        if (!string.Equals(parentName, "pending-shell-imports", StringComparison.OrdinalIgnoreCase) ||
+        if (!IsPendingQueueDirectory(Path.GetDirectoryName(fullPath)) ||
             (!fullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
-             !fullPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)))
+             !fullPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
+             !fullPath.EndsWith(".json.processing", StringComparison.OrdinalIgnoreCase)))
         {
             return;
         }

@@ -30,17 +30,16 @@ internal static partial class NativeShellFileDragProvider
     internal static bool TryAttach(
         DataPackage dataPackage,
         IReadOnlyList<string> sourcePaths) =>
-        TryAttach(dataPackage, sourcePaths, out _);
+        TryAttach(dataPackage, sourcePaths, out _, availabilityVerified: false);
 
     internal static bool TryAttach(
         DataPackage dataPackage,
         IReadOnlyList<string> sourcePaths,
-        out string[] attachedPhysicalPaths,
-        bool networkReachabilityVerified = false)
+        out string[] attachedPhysicalPaths, bool availabilityVerified = false)
     {
         attachedPhysicalPaths = [];
         ArgumentNullException.ThrowIfNull(dataPackage);
-        if (!CanAttachPaths(sourcePaths))
+        if (!CanAttachPaths(sourcePaths, availabilityVerified ? static _ => true : null))
         {
             return false;
         }
@@ -50,11 +49,7 @@ internal static partial class NativeShellFileDragProvider
         bool attachedToDataPackage = false;
         try
         {
-            shellDataObject = DesktopOutboundDropCoordinator.TryCreateShellDataObjectWithTimeout(
-                sourcePaths,
-                timeoutMs: 650,
-                out string[] resolvedPhysicalPaths,
-                networkReachabilityVerified);
+            shellDataObject = CreateShellDataObject(sourcePaths, out string[] resolvedPhysicalPaths);
             if (shellDataObject == 0 ||
                 !HasFileDropFormat(shellDataObject))
             {

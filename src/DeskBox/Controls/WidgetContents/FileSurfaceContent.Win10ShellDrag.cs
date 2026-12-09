@@ -176,8 +176,7 @@ public sealed partial class FileSurfaceContent
         DragStartingEventArgs e,
         WidgetStackItem stack,
         WidgetItem[] memberItems,
-        Action<string> cancelDrag,
-        bool networkReachabilityVerified)
+        Action<string> cancelDrag)
     {
         string[] memberPaths = memberItems
             .Select(static item => Path.GetFullPath(item.Path))
@@ -209,8 +208,7 @@ public sealed partial class FileSurfaceContent
                 paths => _fileService.GetStorageItems(paths),
                 paths => paths.Count == 1 ? Path.GetFileName(paths[0]) : stack.Name,
                 out result,
-                allowNativeShellDataObject: true,
-                networkReachabilityVerified: networkReachabilityVerified);
+                allowNativeShellDataObject: true, availabilityVerified: true);
 
         if (preparedFiles)
         {

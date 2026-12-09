@@ -36,6 +36,72 @@ public sealed partial class ClipboardWidgetContent
             : [draggedItem];
     }
 
+    private string[] _clipboardProbePaths = [];
+    private Task<bool>? _clipboardProbe;
+    private long _clipboardProbeStarted;
+
+    private void PreflightClipboardFiles(ClipboardItemViewModel item)
+    {
+        var entries = ResolveMultiSelectDragBatch(item, ViewModel.IsMultiSelectMode, ViewModel.GetSelectedItemsInOrder());
+        var paths = entries.Where(entry => entry.Kind == ClipboardItemKind.Files)
+            .SelectMany(entry => entry.Model.FilePaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        _clipboardProbePaths = paths;
+        _clipboardProbeStarted = Environment.TickCount64;
+        _clipboardProbe = paths.Length == 0 ? null : DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
+    }
+
+    private bool TryPrepareClipboardFiles(DataPackage package, string[] paths, string origin, out bool linkOnly)
+    {
+        linkOnly = false;
+        var probe = _clipboardProbe is not null && Environment.TickCount64 - _clipboardProbeStarted < 2000 &&
+            paths.SequenceEqual(_clipboardProbePaths, StringComparer.OrdinalIgnoreCase)
+            ? _clipboardProbe : DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
+        if (probe.IsCompletedSuccessfully)
+        {
+            if (!probe.Result || !FileItemDragPackage.TryPreparePaths(package, paths, _fileService.GetStorageItems,
+                    items => items.Count == 1 ? Path.GetFileName(items[0]) : items.Count.ToString(), origin,
+                    out var result, allowNativeShellDataObject: true, availabilityVerified: true))
+            {
+                RaiseFeedback(_localizationService.T("Widget.Error.DragSourcesUnavailable"), WidgetFeedbackSeverity.Warning, "drag-source-unavailable");
+                return false;
+            }
+            linkOnly = FileItemDragPackage.ContainsAppExecutionAliasSource(result.SourcePaths);
+            return true;
+        }
+
+        // ListView.DragItemsStarting has no deferral. Resolve the entire selection
+        // in a data-provider deferral if the pointer-down probe is still in flight.
+        package.SetDataProvider(StandardDataFormats.StorageItems, async request =>
+        {
+            var deferral = request.GetDeferral();
+            bool delivered = false;
+            try
+            {
+                if (await probe)
+                {
+                    var items = await Task.Run(() => _fileService.GetStorageItems(paths));
+                    if (items.Count == paths.Length)
+                    {
+                        request.SetData(items);
+                        delivered = true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[ClipboardWidgetContent] Deferred file drag failed: {ex.Message}");
+            }
+            finally
+            {
+                deferral.Complete();
+                if (!delivered)
+                    DispatcherQueue?.TryEnqueue(() => RaiseFeedback(_localizationService.T("Widget.Error.DragSourcesUnavailable"),
+                        WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
+            }
+        });
+        return true;
+    }
+
     private void ItemsList_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
     {
         _isInternalClipboardDragActive = false;
@@ -64,34 +130,33 @@ public sealed partial class ClipboardWidgetContent
                 {
                     if (entry.Kind == ClipboardItemKind.Files)
                     {
-                        batchPaths.AddRange(entry.Model.FilePaths.Where(static p =>
-                            !string.IsNullOrWhiteSpace(p) &&
-                            (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(p) ||
-                             File.Exists(p) ||
-                             Directory.Exists(p))));
+                        batchPaths.AddRange(entry.Model.FilePaths.Where(static p => !string.IsNullOrWhiteSpace(p)));
                     }
                     else if (entry.Kind == ClipboardItemKind.Image && !entry.Model.IsSensitive)
                     {
                         string? imgPath = ViewModel.ResolveOriginalImagePath(entry.Model);
-                        if (!string.IsNullOrWhiteSpace(imgPath) && File.Exists(imgPath))
+                        if (string.IsNullOrWhiteSpace(imgPath) || !File.Exists(imgPath))
                         {
-                            string dragImagePath = imgPath;
-                            if (AppDistributionService.Current.IsPackaged ||
-                                AppDistributionService.Current.IsMicrosoftStore)
-                            {
-                                try
-                                {
-                                    dragImagePath = StoreUserAssetMigrationFileOps
-                                        .StageTemporaryDragExportCopy(imgPath, "ClipboardDragExports");
-                                }
-                                catch
-                                {
-                                    dragImagePath = imgPath;
-                                }
-                            }
-
-                            batchPaths.Add(dragImagePath);
+                            e.Cancel = true;
+                            RaiseFeedback(_localizationService.T("Widget.Error.DragSourcesUnavailable"), WidgetFeedbackSeverity.Warning, "drag-source-unavailable");
+                            return;
                         }
+                        string dragImagePath = imgPath;
+                        if (AppDistributionService.Current.IsPackaged ||
+                            AppDistributionService.Current.IsMicrosoftStore)
+                        {
+                            try
+                            {
+                                dragImagePath = StoreUserAssetMigrationFileOps
+                                    .StageTemporaryDragExportCopy(imgPath, "ClipboardDragExports");
+                            }
+                            catch
+                            {
+                                dragImagePath = imgPath;
+                            }
+                        }
+
+                        batchPaths.Add(dragImagePath);
                     }
                 }
 
@@ -100,19 +165,13 @@ public sealed partial class ClipboardWidgetContent
                     .ToArray();
                 if (distinctBatchPaths.Length > 0)
                 {
-                    if (!FileItemDragPackage.TryPreparePaths(
-                            e.Data,
-                            distinctBatchPaths,
-                            _fileService.GetStorageItems,
-                            paths => paths.Count == 1 ? Path.GetFileName(paths[0]) : paths.Count.ToString(),
-                            "clipboard-multiselect",
-                            out FileItemDragPackageResult multiDragResult))
+                    if (!TryPrepareClipboardFiles(e.Data, distinctBatchPaths, "clipboard-multiselect", out bool linkOnly))
                     {
                         e.Cancel = true;
                         return;
                     }
 
-                    e.Data.RequestedOperation = FileItemDragPackage.ContainsAppExecutionAliasSource(multiDragResult.SourcePaths)
+                    e.Data.RequestedOperation = linkOnly
                         ? DataPackageOperation.Link
                         : DataPackageOperation.Copy;
                     _isInternalClipboardDragActive = true;
@@ -149,11 +208,7 @@ public sealed partial class ClipboardWidgetContent
                 case ClipboardItemKind.Files:
                 {
                     string[] existing = item.Model.FilePaths
-                        .Where(static p =>
-                            !string.IsNullOrWhiteSpace(p) &&
-                            (DesktopOutboundDropCoordinator.IsFastNetworkCandidatePath(p) ||
-                             File.Exists(p) ||
-                             Directory.Exists(p)))
+                        .Where(static p => !string.IsNullOrWhiteSpace(p))
                         .ToArray();
                     if (existing.Length == 0)
                     {
@@ -161,21 +216,13 @@ public sealed partial class ClipboardWidgetContent
                         return;
                     }
 
-                    if (!FileItemDragPackage.TryPreparePaths(
-                            e.Data,
-                            existing,
-                            _fileService.GetStorageItems,
-                            paths => paths.Count == 1
-                                ? Path.GetFileName(paths[0])
-                                : paths.Count.ToString(),
-                            "clipboard",
-                            out FileItemDragPackageResult singleDragResult))
+                    if (!TryPrepareClipboardFiles(e.Data, existing, "clipboard", out bool linkOnly))
                     {
                         e.Cancel = true;
                         return;
                     }
 
-                    e.Data.RequestedOperation = FileItemDragPackage.ContainsAppExecutionAliasSource(singleDragResult.SourcePaths)
+                    e.Data.RequestedOperation = linkOnly
                         ? DataPackageOperation.Link
                         : DataPackageOperation.Copy;
                     break;
@@ -207,13 +254,7 @@ public sealed partial class ClipboardWidgetContent
                             }
                         }
 
-                        _ = FileItemDragPackage.TryPreparePaths(
-                            e.Data,
-                            [dragImagePath],
-                            _fileService.GetStorageItems,
-                            static paths => Path.GetFileName(paths[0]),
-                            "clipboard-image",
-                            out _);
+                        _ = TryPrepareClipboardFiles(e.Data, [dragImagePath], "clipboard-image", out _);
                     }
 
                     e.Data.RequestedOperation = DataPackageOperation.Copy;

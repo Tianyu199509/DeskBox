@@ -51,6 +51,18 @@ public partial class SettingsViewModel
         IsDirectInstallerUpdateDelivery ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UpdateToastNotificationVisibility =>
         IsDirectInstallerUpdateDelivery ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility UpdateRouteSettingsVisibility =>
+        IsDirectInstallerUpdateDelivery && UpdateDownloadRoutes.IsChinaRegion() ? Visibility.Visible : Visibility.Collapsed;
+    public IReadOnlyList<Uri> DownloadRoutes =>
+        _availableUpdateManifest is { } manifest && Uri.TryCreate(manifest.DownloadUrl, UriKind.Absolute, out var origin)
+            ? UpdateDownloadRoutes.ForInstaller(manifest, origin, UpdateRouteSettingsVisibility == Visibility.Visible,
+                AppUpdateService.CurrentInstallerArchitectureSuffix)
+            : [];
+    public Visibility SwitchUpdateRouteVisibility =>
+        IsDownloadingUpdate && DownloadRoutes.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+    internal Task<bool> SwitchUpdateRouteAsync(string host) => _appUpdateService.SwitchDownloadRouteAsync(host);
+    internal string? CurrentDownloadHost { get; private set; }
+    private bool _routeRestarted;
     private bool _isOnAboutPage;
     private readonly ServiceDownloadEventOrderGate _serviceDownloadEventGate = new();
 
@@ -149,11 +161,13 @@ public partial class SettingsViewModel
 
     private void ApplyServiceDownloadProgress(AppUpdateDownloadProgress progress, long generation)
     {
-        if (_isVmDownloadInFlight || !_serviceDownloadEventGate.IsCurrent(generation))
+        if ((_isVmDownloadInFlight && _appUpdateService is not RemoteAppUpdateService) || !_serviceDownloadEventGate.IsCurrent(generation))
         {
             return;
         }
 
+        CurrentDownloadHost = progress.RouteHost;
+        _routeRestarted = progress.Restarted;
         _updateBytesReceived = progress.BytesReceived;
         _updateTotalBytes = progress.TotalBytes;
         UpdateProgressValue = progress.Percent;
@@ -273,7 +287,10 @@ public partial class SettingsViewModel
         : "Settings.Update.Download");
     public string UpdateFallbackActionText => _localizationService.T("Settings.Update.ManualDownload");
     public bool UpdateProgressIsIndeterminate => IsDownloadingUpdate && _updateTotalBytes is not > 0;
-    public string UpdateProgressText => _updateTotalBytes is > 0
+    public string UpdateProgressText => CurrentDownloadHost is { } host
+        ? $"{host} · {(_routeRestarted ? _localizationService.T("Settings.Update.RouteRestarted") + " · " : string.Empty)}{DownloadByteProgress}"
+        : DownloadByteProgress;
+    private string DownloadByteProgress => _updateTotalBytes is > 0
         ? $"{FormatByteSize(_updateBytesReceived)} / {FormatByteSize(_updateTotalBytes.Value)} · {Math.Clamp(UpdateProgressValue, 0, 100):0}%"
         : FormatByteSize(_updateBytesReceived);
 
@@ -503,6 +520,8 @@ public partial class SettingsViewModel
             : _localizationService.T("Settings.Update.Detail.Downloading");
         NotifyUpdateActionPropertiesChanged();
 
+        CurrentDownloadHost = null;
+        _routeRestarted = false;
         bool downloadActive = true;
         var progress = new Progress<AppUpdateDownloadProgress>(downloadProgress =>
         {
@@ -511,6 +530,8 @@ public partial class SettingsViewModel
                 return;
             }
 
+            CurrentDownloadHost = downloadProgress.RouteHost;
+            _routeRestarted = downloadProgress.Restarted;
             _updateBytesReceived = downloadProgress.BytesReceived;
             _updateTotalBytes = downloadProgress.TotalBytes;
             UpdateProgressValue = downloadProgress.Percent;
@@ -882,6 +903,7 @@ public partial class SettingsViewModel
         OnPropertyChanged(nameof(InstallUpdateButtonVisibility));
         OnPropertyChanged(nameof(UpdateDownloadActionText));
         OnPropertyChanged(nameof(UpdateProgressVisibility));
+        OnPropertyChanged(nameof(SwitchUpdateRouteVisibility));
         OnPropertyChanged(nameof(UpdateProgressTextVisibility));
         OnPropertyChanged(nameof(UpdateProgressIsIndeterminate));
         OnPropertyChanged(nameof(UpdateReleaseNotesVisibility));

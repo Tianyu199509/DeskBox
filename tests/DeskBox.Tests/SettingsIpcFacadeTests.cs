@@ -1499,6 +1499,13 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public string? CheckVersionArg;
         public DeskBox.Models.AppUpdateManifest? DownloadManifestArg;
         public string? InstallerPathArg;
+        public string? RouteHostArg;
+        public Task<bool> SwitchDownloadRouteAsync(string host)
+        {
+            RouteHostArg = host;
+            return Task.FromResult(host == "ghfast.top");
+        }
+
         public string InstallerUrlResult = "https://update/next";
 
         public event Action<DeskBox.Models.AppUpdateCheckResult>? CheckCompleted { add { } remove { } }
@@ -1652,6 +1659,19 @@ public sealed class SettingsIpcFacadeTests : IDisposable
                 await remote.DownloadUpdateAsync(new DeskBox.Models.AppUpdateManifest());
             Assert.NotNull(download);
             Assert.NotNull(loop.UpdateService.DownloadManifestArg);
+            Assert.True(await remote.SwitchDownloadRouteAsync("ghfast.top"));
+            Assert.Equal("ghfast.top", loop.UpdateService.RouteHostArg);
+            Assert.False(await remote.SwitchDownloadRouteAsync("unlisted.example"));
+
+            var received = new TaskCompletionSource<AppUpdateDownloadProgress>(TaskCreationOptions.RunContinuationsAsynchronously);
+            remote.DownloadProgressChanged += p => received.TrySetResult(p);
+            await loop.Server.SendEventAsync(SettingsIpcMethods.UpdateDownloadProgress,
+                SettingsIpcPayload.Encode(new AppUpdateDownloadProgress(2, 5, "ghfast.top", true),
+                    SettingsIpcJsonContext.Default.AppUpdateDownloadProgress));
+            var progress = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("ghfast.top", progress.RouteHost);
+            Assert.True(progress.Restarted);
+            Assert.Equal(2, progress.BytesReceived);
 
             AppUpdateInstallResult install = remote.StartInstallerHelper("C:\\downloads\\setup.exe");
             Assert.Equal("C:\\downloads\\setup.exe", loop.UpdateService.InstallerPathArg);

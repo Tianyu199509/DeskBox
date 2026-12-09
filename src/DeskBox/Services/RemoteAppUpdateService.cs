@@ -204,6 +204,13 @@ public sealed class RemoteAppUpdateService : IAppUpdateService, IDisposable
         return result;
     }
 
+    public async Task<bool> SwitchDownloadRouteAsync(string host)
+    {
+        if (_useInProcessStoreService) return false;
+        var result = await _client.RequestAsync(SettingsIpcMethods.UpdateSwitchRoute, host);
+        return result.Ok;
+    }
+
     public async Task<AppUpdateDownloadResult> DownloadUpdateAsync(
         AppUpdateManifest manifest,
         IProgress<AppUpdateDownloadProgress>? progress = null,

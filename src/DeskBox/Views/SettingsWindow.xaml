@@ -3278,6 +3278,15 @@
 
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Update.AutoSwitchRoute"
+                                            Visibility="{Binding UpdateRouteSettingsVisibility}">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Update.AutoSwitchRoute"
+                                                OnContent="" OffContent="" MinWidth="0"
+                                                IsOn="{Binding AutoSwitchUpdateRoute, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
                                             svc:Localized.DescriptionKey="Settings.Update.AutoDownloadDescription"
                                             svc:Localized.HeaderKey="Settings.Update.AutoDownload"
                                             Visibility="{Binding UpdateAutoDownloadVisibility}">
@@ -3337,6 +3346,11 @@
                                                     TextWrapping="Wrap" />
 
                                                 <StackPanel Spacing="6" Visibility="{Binding UpdateProgressVisibility}">
+                                                    <Button HorizontalAlignment="Right"
+                                                        Visibility="{Binding SwitchUpdateRouteVisibility}"
+                                                        Click="SwitchUpdateRoute_Click">
+                                                        <TextBlock svc:Localized.Key="Settings.Update.SwitchRoute" />
+                                                    </Button>
                                                     <ProgressBar
                                                         Height="4"
                                                         Minimum="0"

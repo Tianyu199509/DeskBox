@@ -78,6 +78,7 @@ public sealed class CoreSettingsSlice
     /// connections are skipped by the download trigger.
     /// </summary>
     public bool AutoDownloadUpdates { get; set; } = true;
+    public bool AutoSwitchUpdateRoute { get; set; } = true;
 
     /// <summary>Whether the update-available toast notifications are shown.</summary>
     public bool ShowUpdateToastNotification { get; set; } = true;

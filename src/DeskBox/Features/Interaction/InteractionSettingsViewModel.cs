@@ -469,6 +469,7 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     public void SetAutoCheckForUpdates(bool value) => _settings.SetAutoCheckForUpdates(value);
     public void SetShowReleaseNotesAfterUpdate(bool value) => _settings.SetShowReleaseNotesAfterUpdate(value);
     public void SetAutoDownloadUpdates(bool value) => _settings.SetAutoDownloadUpdates(value);
+    public void SetAutoSwitchUpdateRoute(bool value) => _settings.SetAutoSwitchUpdateRoute(value);
     public void SetShowUpdateToastNotification(bool value) => _settings.SetShowUpdateToastNotification(value);
     public void SetSilentStartup(bool value) => _settings.SetSilentStartup(value);
 

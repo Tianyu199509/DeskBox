@@ -165,7 +165,8 @@ internal static class LocalSourcePayloadHelper
         string payloadText,
         string? errorMessage,
         CancellationToken ct,
-        Action? extraMetaSetter = null)
+        Action? extraMetaSetter = null,
+        FileSnapshotBinding? binding = null)
     {
         bool structured = RequiresJsonMapping(spec);
         (Dictionary<string, JsonElement> StateUpdates, List<CustomWidgetRecord> Items)? mapped = null;
@@ -201,7 +202,8 @@ internal static class LocalSourcePayloadHelper
         bool Apply()
         {
             if (vm.IsDisposedInternal || ct.IsCancellationRequested) return false;
-            string successKey = $"sourceLastSuccessAt.{spec.Id ?? spec.Type}";
+            string successKey = $"sourceLastSuccessAt.{spec.Id ?? binding?.Slot ?? spec.Type}";
+            binding?.InvalidateChangedSource(vm, spec, successKey);
             if (!succeeded)
             {
                 string err = string.IsNullOrWhiteSpace(errorMessage) ? "Source failed." : errorMessage.Trim();
@@ -231,6 +233,7 @@ internal static class LocalSourcePayloadHelper
             extraMetaSetter?.Invoke();
 
             ApplySourceMappings(vm, spec, payloadText, mapped);
+            binding?.Remember(vm, spec);
             if (structured)
             {
                 string acceptedAt = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
@@ -522,7 +525,7 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
 {
     private readonly CustomWidgetViewModel _vm;
     private readonly Dictionary<string, FileSystemWatcher> _fileTextWatchers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, long> _fileTextSourceLastFetchUtcTicks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Configuration, long Started)> _fileTextAttempts = new(StringComparer.Ordinal);
     private readonly object _fileTextWatchDebounceGate = new();
     private DispatcherQueueTimer? _fileTextSourceTimer;
     private CancellationTokenSource? _fileTextFetchCts;
@@ -536,7 +539,7 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
     public string ProviderId => "fileText";
     public IReadOnlyList<string> CapabilityIds => ["fileText", CustomWidgetSourceTypes.LocalFolder];
 
-    internal void ClearFetchTimestamps() => _fileTextSourceLastFetchUtcTicks.Clear();
+    internal void ClearFetchTimestamps() => _fileTextAttempts.Clear();
 
     public void UpdateSubscription() => UpdateFileTextSourcesSubscription();
 
@@ -844,23 +847,20 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
         Interlocked.Exchange(ref _fileTextFetchCts, cts);
         try
         {
-            CustomWidgetSourceSpec[] specs = _vm.ManifestInternal.Sources
-                .Where(s =>
-                    (string.Equals(s.Type, "fileText", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(s.Type, CustomWidgetSourceTypes.LocalFolder, StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrWhiteSpace(targetSourceId) ||
-                     string.Equals(s.Id, targetSourceId, StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
-            if (specs.Length == 0)
-            {
-                return false;
-            }
-
+            var sources = _vm.ManifestInternal.Sources;
             bool anyUpdated = false;
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             CustomWidgetEvaluationContext evalCtx = _vm.CreateEvaluationContext();
-            foreach (CustomWidgetSourceSpec spec in specs)
+            for (int index = 0; index < sources.Count; index++)
             {
+                var spec = sources[index];
+                bool isLocalFolder = string.Equals(spec.Type, CustomWidgetSourceTypes.LocalFolder, StringComparison.OrdinalIgnoreCase);
+                if ((!isLocalFolder && !string.Equals(spec.Type, "fileText", StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(targetSourceId) && !string.Equals(spec.Id, targetSourceId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
                 if (_vm.IsDisposedInternal || cts.IsCancellationRequested)
                 {
                     break;
@@ -868,7 +868,6 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
 
                 string rawPath = CustomWidgetExpressionEvaluator.Interpolate(spec.Path ?? spec.Url, evalCtx).Trim();
                 rawPath = CustomWidgetOnboardingHelper.ExpandUserProfilePlaceholder(rawPath);
-                bool isLocalFolder = string.Equals(spec.Type, CustomWidgetSourceTypes.LocalFolder, StringComparison.OrdinalIgnoreCase);
                 string effectiveSort = isLocalFolder
                     ? CustomWidgetExpressionEvaluator.Interpolate(spec.Sort, evalCtx).Trim()
                     : string.Empty;
@@ -876,18 +875,20 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
                 {
                     effectiveSort = "nameAsc";
                 }
+                var binding = isLocalFolder ? null : FileSnapshotBinding.Create(spec, rawPath, index);
                 string cacheKey = isLocalFolder
                     ? $"folder|{spec.Id}|{rawPath}|{spec.Recursive}|{spec.MaxItems}|{effectiveSort}|{string.Join(',', spec.Extensions ?? [])}"
-                    : $"{spec.Id}|{rawPath}|{spec.TailLines}";
+                    : $"{binding!.Slot}|{binding.Fingerprint}|{spec.TailLines}";
                 int minMs = Math.Clamp(spec.IntervalMs is > 0 ? spec.IntervalMs : 15_000, 2_000, 3_600_000);
-                if (respectMinInterval &&
-                    _fileTextSourceLastFetchUtcTicks.TryGetValue(cacheKey, out long lastTicks) &&
-                    nowTicks - lastTicks < TimeSpan.FromMilliseconds(minMs * 0.85).Ticks)
+                string slot = binding?.Slot ?? $"folder:{spec.Id ?? rawPath}";
+                if (respectMinInterval && _fileTextAttempts.TryGetValue(slot, out var previousAttempt) &&
+                    previousAttempt.Configuration == cacheKey && nowTicks - previousAttempt.Started < TimeSpan.FromMilliseconds(minMs * 0.85).Ticks)
                 {
                     continue;
                 }
 
-                LocalSourcePayloadHelper.RecordBoundedTimestamp(_fileTextSourceLastFetchUtcTicks, cacheKey, nowTicks);
+                if (_fileTextAttempts.Count >= 256 && !_fileTextAttempts.ContainsKey(slot)) _fileTextAttempts.Clear();
+                _fileTextAttempts[slot] = (cacheKey, nowTicks);
                 if (isLocalFolder)
                 {
                     string? globPattern = LocalSourcePayloadHelper.BuildGlobPatternFromExtensions(spec.Extensions);
@@ -912,7 +913,7 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
                 }
 
                 CustomWidgetFileReadOutcome outcome = LocalSourcePayloadHelper.RequiresJsonMapping(spec)
-                    ? await CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(rawPath, spec.TailLines, cts.Token)
+                    ? await CustomWidgetLocalFileEngine.ReadSnapshotSourceAsync(rawPath, cts.Token)
                     : await CustomWidgetLocalFileEngine.ReadTextSourceAsync(rawPath, spec.TailLines, cts.Token);
                 if (_vm.IsDisposedInternal || cts.IsCancellationRequested)
                 {
@@ -921,6 +922,7 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
 
                 anyUpdated |= await LocalSourcePayloadHelper.ApplyTextOrCommandPayloadAsync(_vm,
                     spec,
+                    binding: binding,
                     primaryStatePrefix: "fileText",
                     succeeded: outcome.Succeeded,
                     payloadText: outcome.Content,

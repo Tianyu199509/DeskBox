@@ -1423,6 +1423,7 @@ public sealed partial class ClipboardWidgetContent : UserControl, IDisposable
                 return;
             }
 
+            PreflightClipboardFiles(item);
             PointerPoint point = e.GetCurrentPoint(card);
             if (DesktopPinnedActivationPolicy.ShouldActivateClipboardCardForKeyboardCommand(
                     point.Properties.IsLeftButtonPressed,

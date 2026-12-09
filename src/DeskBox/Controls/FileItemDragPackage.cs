@@ -74,8 +74,7 @@ public static class FileItemDragPackage
         for (int i = 0; i < candidateItems.Count && paths.Count < 32; i++)
         {
             string path = candidateItems[i].Path;
-            if (!string.IsNullOrWhiteSpace(path) &&
-                !DesktopOutboundDropCoordinator.MightTouchNetworkPath(path))
+            if (!string.IsNullOrWhiteSpace(path))
             {
                 paths.Add(path);
             }
@@ -91,7 +90,14 @@ public static class FileItemDragPackage
             {
                 foreach (string path in state)
                 {
-                    _ = GetOrProbePath(path);
+                    try
+                    {
+                        if (DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path)) _ = GetOrProbePath(path);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        // A stale prewarm hint never prevents the drag-start preflight.
+                    }
                 }
             },
             paths,
@@ -507,7 +513,7 @@ public static class FileItemDragPackage
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
         bool allowNativeShellDataObject = true) =>
-        TryPrepare(dataPackage, draggedItems, sourceWidgetId, getStorageItems, getTitle, out result, allowNativeShellDataObject, networkReachabilityVerified: false);
+        TryPrepare(dataPackage, draggedItems, sourceWidgetId, getStorageItems, getTitle, out result, allowNativeShellDataObject, false);
 
     internal static bool TryPrepare(
         DataPackage dataPackage,
@@ -516,8 +522,7 @@ public static class FileItemDragPackage
         Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject,
-        bool networkReachabilityVerified)
+        bool allowNativeShellDataObject, bool availabilityVerified)
     {
         result = default;
         if (draggedItems.Count == 0)
@@ -532,8 +537,7 @@ public static class FileItemDragPackage
                 getTitle,
                 "widget",
                 out result,
-                allowNativeShellDataObject,
-                networkReachabilityVerified))
+                allowNativeShellDataObject, availabilityVerified))
         {
             return false;
         }
@@ -566,17 +570,16 @@ public static class FileItemDragPackage
         string logSource,
         out FileItemDragPackageResult result,
         bool allowNativeShellDataObject = true) =>
-        TryPreparePaths(dataPackage, paths, getStorageItems, getTitle, logSource, out result, allowNativeShellDataObject, networkReachabilityVerified: false);
+        TryPreparePaths(dataPackage, paths, getStorageItems, getTitle, logSource, out result, allowNativeShellDataObject, false);
 
-    private static bool TryPreparePaths(
+    internal static bool TryPreparePaths(
         DataPackage dataPackage,
         IEnumerable<string> paths,
         Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
         Func<IReadOnlyList<string>, string> getTitle,
         string logSource,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject,
-        bool networkReachabilityVerified)
+        bool allowNativeShellDataObject, bool availabilityVerified)
     {
         result = default;
         string[] sourcePaths = paths
@@ -589,15 +592,8 @@ public static class FileItemDragPackage
             return false;
         }
 
-        if (!networkReachabilityVerified && sourcePaths.Any(DesktopOutboundDropCoordinator.MightTouchNetworkPath))
-        {
-            if (!DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(sourcePaths, 650).GetAwaiter().GetResult())
-            {
-                App.Log($"[DragStart] Network selection unavailable paths={sourcePaths.Length} source={logSource}");
-                return false;
-            }
-            networkReachabilityVerified = true;
-        }
+        if (!availabilityVerified && !DesktopOutboundDropCoordinator.CanPrepareSynchronously(sourcePaths))
+            return false;
 
         // Prefer a native Shell IDataObject for every file drag. It is what
         // Explorer itself produces, so external targets see the same formats
@@ -612,13 +608,12 @@ public static class FileItemDragPackage
             allowNativeShellDataObject && NativeShellFileDragProvider.TryAttach(
                 dataPackage,
                 sourcePaths,
-                out attachedPhysicalPaths,
-                networkReachabilityVerified);
+                out attachedPhysicalPaths, availabilityVerified: true);
         IReadOnlyList<IStorageItem> storageItems = [];
         if (!usesNativeShellDataObject)
         {
             if (NativeShellFileDragProvider.RequiresStorageBrokerBypass(
-                    sourcePaths))
+                    sourcePaths, static _ => true))
             {
                 App.Log(
                     $"[DragStart] Canceled broker-blocked file drag because " +

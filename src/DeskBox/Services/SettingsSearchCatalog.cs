@@ -321,6 +321,7 @@ internal static class SettingsSearchCatalog
         new("Maintenance", "Settings.CloudBackup.Snapshots.Title", "Settings.CloudBackup.Snapshots.Description"),
         new("About", "Settings.Update.Title", null),
         new("About", "Settings.Update.AutoCheck", "Settings.Update.AutoCheckDescription"),
+        new("About", "Settings.Update.AutoSwitchRoute", null),
         new("About", "Settings.Update.AutoDownload", "Settings.Update.AutoDownloadDescription"),
         new("About", "Settings.Update.ShowUpdateToast", "Settings.Update.ShowUpdateToastDescription"),
         new("About", "Settings.Update.ShowReleaseNotesAfterUpdate", "Settings.Update.ShowReleaseNotesAfterUpdateDescription"),

@@ -54,6 +54,7 @@ public sealed class InstallerUninstallContractTests
 
     private static readonly string[] PerUserMigrationMessages =
     [
+        "ProxyRepairHint",
         "PerUserMigrateTitle",
         "PerUserMigratePrompt",
         "PerUserMigrateToAllUsersButton",

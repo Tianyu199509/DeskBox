@@ -1016,8 +1016,8 @@ public partial class App
                     return;
                 }
 
-                bool repick = await TryCreateFolderWidgetCoreAsync(pick.Folder);
-                if (!repick)
+                var outcome = await TryCreateFolderWidgetCoreAsync(pick.Folder);
+                if (outcome != FolderMappingOutcome.Repick)
                 {
                     return;
                 }
@@ -1034,11 +1034,13 @@ public partial class App
         _ = await TryCreateFolderWidgetCoreAsync(folderPath);
     }
 
-    private async Task<bool> TryCreateFolderWidgetCoreAsync(string folderPath)
+    private enum FolderMappingOutcome { Completed, Dismissed, Repick }
+
+    private async Task<FolderMappingOutcome> TryCreateFolderWidgetCoreAsync(string folderPath)
     {
         if (WidgetManager is not { } widgetManager)
         {
-            return false;
+            return FolderMappingOutcome.Dismissed;
         }
 
         (FileWidgetPathConflict? conflict, FileWidgetPathRelation relation, string storageRoot) =
@@ -1057,16 +1059,17 @@ public partial class App
             await widgetManager.CreateFolderWidgetCoreAsync(
                 folderPath,
                 skipConflictCheck: true);
+            return FolderMappingOutcome.Completed;
         }
         catch (Exception ex)
         {
             ShowFolderMappingFailure(ex.Message);
         }
 
-        return false;
+        return FolderMappingOutcome.Dismissed;
     }
 
-    private async Task<bool> HandleFolderMappingConflictAsync(
+    private async Task<FolderMappingOutcome> HandleFolderMappingConflictAsync(
         string folderPath,
         FileWidgetPathConflict conflict,
         FileWidgetPathRelation relation,
@@ -1074,7 +1077,7 @@ public partial class App
     {
         if (WidgetManager is not { } widgetManager)
         {
-            return false;
+            return FolderMappingOutcome.Dismissed;
         }
 
         string kindToken;
@@ -1119,35 +1122,37 @@ public partial class App
                 try
                 {
                     await widgetManager.ShowWidgetAsync(conflictingWidgetId, reveal: true);
+                    return FolderMappingOutcome.Completed;
                 }
                 catch (Exception ex)
                 {
                     Log($"[WidgetMapping] Could not reveal the conflicting widget: {ex.Message}");
                 }
 
-                return false;
+                return FolderMappingOutcome.Dismissed;
 
             case FolderMappingConflictResult.RestoreManagedWidget:
                 try
                 {
                     await widgetManager.AdoptUnclaimedManagedSubfolderAsync(folderPath);
+                    return FolderMappingOutcome.Completed;
                 }
                 catch (Exception ex)
                 {
                     ShowFolderMappingFailure(ex.Message);
                 }
 
-                return false;
+                return FolderMappingOutcome.Dismissed;
 
             case FolderMappingConflictResult.ChangeStorage:
                 ShowSettings("FileStorageSettings");
-                return false;
+                return FolderMappingOutcome.Dismissed;
 
             case FolderMappingConflictResult.Repick:
-                return true;
+                return FolderMappingOutcome.Repick;
 
             default:
-                return false;
+                return FolderMappingOutcome.Dismissed;
         }
     }
 

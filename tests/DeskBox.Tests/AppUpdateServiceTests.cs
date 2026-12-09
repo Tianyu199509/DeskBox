@@ -1252,6 +1252,219 @@ public sealed class AppUpdateServiceTests : IDisposable
         Assert.NotEqual(AppUpdateCheckStatus.UpdateAvailable, check.Status);
     }
 
+    [Theory]
+    [InlineData(19, 50, 300, false)]
+    [InlineData(20, 150, 300, false)]
+    [InlineData(20, 149, 60, false)]
+    [InlineData(20, 149, 61, true)]
+    public void SlowRouteRequiresSustainedLowRateAndEnoughTimeRemaining(
+        int seconds, int kibPerSecond, int secondsRemaining, bool expected)
+    {
+        long rate = kibPerSecond * 1024;
+        Assert.Equal(expected, UpdateDownloadRoutes.IsSlow(rate * seconds, TimeSpan.FromSeconds(seconds), rate * secondsRemaining));
+    }
+
+    private static AppUpdateManifest CreateRoutedManifest(byte[] bytes)
+    {
+        string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
+        return new AppUpdateManifest
+        {
+            Version = "1.6.2",
+            DownloadUrl = $"https://github.com/Tianyu199509/DeskBox/releases/download/v1.6.2/DeskBox_Setup_1.6.2_{arch}.exe",
+            Size = bytes.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(bytes))
+        };
+    }
+
+    [Theory]
+    [InlineData(false, true, 1)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 3)]
+    public async Task UnavailableRoutesRespectRegionPreferenceAndAttemptLimit(bool china, bool enable, int expected)
+    {
+        List<string> hosts = [];
+        using var http = CreateHttpClient(req =>
+        {
+            hosts.Add(req.RequestUri!.Host);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => china)
+            { AutoSwitchDownloadRoute = () => enable };
+        var result = await service.DownloadUpdateAsync(CreateRoutedManifest([1]));
+        Assert.Equal(AppUpdateDownloadFailureKind.Network, result.FailureKind);
+        Assert.Equal(new[] { "github.com", "gh-proxy.org", "ghfast.top" }.Take(expected), hosts);
+        Assert.Empty(Directory.GetFiles(_tempRoot, "*.tmp", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.PartialContent, false)]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.PartialContent, true)]
+    public async Task MirrorResumesOrRestartsAndRejectsMismatchedRanges(HttpStatusCode reply, bool wrongOffset)
+    {
+        byte[] bytes = [10, 20, 30, 40, 50];
+        var manifest = CreateRoutedManifest(bytes);
+        manifest.ChinaMirrorHosts = ["gh-proxy.org"];
+        List<string> hosts = [];
+        using var http = CreateHttpClient(req =>
+        {
+            string host = req.RequestUri!.Host;
+            hosts.Add(host);
+            if (host == "github.com")
+            {
+                // The connection closes after the first two bytes.
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new ByteArrayContent(bytes[..2]) { Headers = { ContentLength = bytes.Length } } };
+            }
+
+            Assert.Equal(2L, req.Headers.Range!.Ranges.Single().From);
+            var response = new HttpResponseMessage(reply)
+                { Content = new ByteArrayContent(reply == HttpStatusCode.OK ? bytes : bytes[2..]) };
+            if (reply == HttpStatusCode.PartialContent)
+                response.Content.Headers.ContentRange = new(wrongOffset ? 1 : 2, 4, 5);
+            return response;
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => true);
+        List<AppUpdateDownloadProgress> progress = [];
+        service.DownloadProgressChanged += progress.Add;
+        var result = await service.DownloadUpdateAsync(manifest);
+        Assert.Equal(new[] { "github.com", "gh-proxy.org" }, hosts);
+        if (wrongOffset)
+        {
+            Assert.Equal(AppUpdateDownloadFailureKind.Network, result.FailureKind);
+            Assert.Null(service.LastDownloadedInstallerPath);
+            return;
+        }
+        Assert.True(result.Success);
+        Assert.Equal(bytes, File.ReadAllBytes(result.FilePath!));
+        Assert.Equal(reply == HttpStatusCode.OK, progress.Any(p => p.Restarted && p.BytesReceived == 0));
+    }
+
+    [Fact]
+    public async Task ManualSelectionInterruptsOnlyTheActiveDownloadWithAutomaticSwitchingOff()
+    {
+        byte[] bytes = [1, 2, 3, 4];
+        List<string> hosts = [];
+        using var http = CreateHttpClient(req =>
+        {
+            hosts.Add(req.RequestUri!.Host);
+            if (req.RequestUri.Host == "github.com")
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StreamContent(new ChunkedAsyncStream(bytes, 1)) };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => true)
+            { AutoSwitchDownloadRoute = () => false };
+        Task<bool>? switched = null;
+        service.DownloadProgressChanged += progress =>
+        {
+            if (progress.RouteHost == "github.com" && progress.BytesReceived == 1)
+                switched = service.SwitchDownloadRouteAsync("ghfast.top");
+        };
+        Assert.False(await service.SwitchDownloadRouteAsync("ghfast.top"));
+        Assert.True((await service.DownloadUpdateAsync(CreateRoutedManifest(bytes))).Success);
+        Assert.True(await switched!);
+        Assert.Equal(new[] { "github.com", "ghfast.top" }, hosts);
+        Assert.False(await service.SwitchDownloadRouteAsync("ghfast.top"));
+    }
+
+    [Fact]
+    public void FeedCanOrderOrDisablePublicRoutesAndDeclareAnArchitectureSpecificOfficialCopy()
+    {
+        var manifest = CreateRoutedManifest([1]);
+        var origin = new Uri(manifest.DownloadUrl);
+        manifest.Arm64ChinaDownloadUrl = "https://cn.deskbox.fun/releases/" + origin.Segments.Last();
+        manifest.ChinaMirrorHosts = ["unknown.example", "ghfast.top", "ghfast.top", "gh-proxy.org"];
+        Assert.Equal(new[] { "github.com", "cn.deskbox.fun", "ghfast.top", "gh-proxy.org" },
+            UpdateDownloadRoutes.ForInstaller(manifest, origin, true, "arm64").Select(route => route.Host));
+        manifest.ChinaMirrorHosts.Clear();
+        Assert.Equal(new[] { origin }, UpdateDownloadRoutes.ForInstaller(manifest, origin, true, "x64"));
+        Assert.Equal(new[] { origin }, UpdateDownloadRoutes.ForInstaller(manifest, origin, false, "arm64"));
+    }
+
+    [Fact]
+    public async Task CallerCancellationStopsBeforeAnyMirrorIsContacted()
+    {
+        byte[] bytes = [12, 34, 56];
+        List<string> hosts = [];
+        using var stop = new CancellationTokenSource();
+        using var http = CreateHttpClient(req =>
+        {
+            hosts.Add(req.RequestUri!.Host);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StreamContent(new ChunkedAsyncStream(bytes, 1)) };
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => true);
+        service.DownloadProgressChanged += p => { if (p.BytesReceived == 1) stop.Cancel(); };
+        var result = await service.DownloadUpdateAsync(CreateRoutedManifest(bytes), cancellationToken: stop.Token);
+        Assert.Equal(AppUpdateDownloadFailureKind.Cancelled, result.FailureKind);
+        Assert.Equal(new[] { "github.com" }, hosts);
+        Assert.Empty(Directory.GetFiles(_tempRoot, "*", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RedirectOrCorruptMirrorIsSkippedBeforeUsingTheNextRoute(bool redirect)
+    {
+        byte[] bytes = [42];
+        var hosts = new List<string>();
+        using var http = CreateHttpClient(req =>
+        {
+            string host = req.RequestUri!.Host;
+            hosts.Add(host);
+            return host switch
+            {
+                "github.com" => new HttpResponseMessage(HttpStatusCode.BadGateway),
+                "gh-proxy.org" when redirect => new HttpResponseMessage(HttpStatusCode.Redirect)
+                    { Headers = { Location = new Uri("https://unknown.example/file.exe") } },
+                "gh-proxy.org" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([99]) },
+                _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }
+            };
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => true);
+        var result = await service.DownloadUpdateAsync(CreateRoutedManifest(bytes));
+        Assert.True(result.Success);
+        Assert.Equal(new[] { "github.com", "gh-proxy.org", "ghfast.top" }, hosts);
+        Assert.Equal(bytes, File.ReadAllBytes(result.FilePath!));
+    }
+
+    private sealed class RouteTestClock : TimeProvider
+    {
+        public long Seconds { get; set; }
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Seconds;
+    }
+
+    [Theory]
+    [InlineData(19, false)]
+    [InlineData(20, true)]
+    public async Task ASlowButLiveOriginSwitchesAtTheWindowBoundaryAndKeepsItsBytes(int seconds, bool shouldSwitch)
+    {
+        byte[] bytes = Enumerable.Range(0, 100).Select(i => (byte)i).ToArray();
+        var clock = new RouteTestClock();
+        List<string> hosts = [];
+        using var http = CreateHttpClient(req =>
+        {
+            string host = req.RequestUri!.Host;
+            hosts.Add(host);
+            if (host == "github.com")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new ChunkedAsyncStream(bytes, 4)) };
+            Assert.Equal(4L, req.Headers.Range!.Ranges.Single().From);
+            return new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent(bytes[4..]) { Headers = { ContentRange = new(4, 99, 100) } }
+            };
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => true)
+            { DownloadClock = clock };
+        service.DownloadProgressChanged += p => { if (p.BytesReceived == 4) clock.Seconds = seconds; };
+        var result = await service.DownloadUpdateAsync(CreateRoutedManifest(bytes));
+        Assert.True(result.Success);
+        Assert.Equal(shouldSwitch ? new[] { "github.com", "gh-proxy.org" } : new[] { "github.com" }, hosts);
+        Assert.Equal(bytes, File.ReadAllBytes(result.FilePath!));
+    }
+
     private sealed class ChunkedAsyncStream(byte[] data, int chunkSize) : Stream
     {
         private int _offset;

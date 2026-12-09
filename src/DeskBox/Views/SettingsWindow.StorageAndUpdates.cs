@@ -517,6 +517,31 @@ public sealed partial class SettingsWindow
         Services.ShellLaunchService.FireAndForgetOpenPath(links.Web);
     }
 
+    private void SwitchUpdateRoute_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button anchor) return;
+        var menu = new MenuFlyout();
+        foreach (Uri route in ViewModel.DownloadRoutes)
+        {
+            var item = new MenuFlyoutItem { Text = route.Host, IsEnabled = route.Host != ViewModel.CurrentDownloadHost };
+            item.Click += async (_, _) =>
+            {
+                try
+                {
+                    if (!await ViewModel.SwitchUpdateRouteAsync(route.Host) && ViewModel.IsDownloadingUpdate)
+                        ViewModel.UpdateDetailText = _localizationService.T("Settings.Update.SwitchUnavailable");
+                }
+                catch (Exception ex)
+                {
+                    App.Log($"[Update] Route switch failed: {ex.Message}");
+                    ViewModel.UpdateDetailText = _localizationService.T("Settings.Update.SwitchUnavailable");
+                }
+            };
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(anchor);
+    }
+
     private async void OneClickUpdateButton_Click(object sender, RoutedEventArgs e)
     {
         try

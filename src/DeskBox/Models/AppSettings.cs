@@ -162,6 +162,7 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="CoreSettingsSlice.AutoDownloadUpdates"/>
     public bool AutoDownloadUpdates { get => Core.AutoDownloadUpdates; set => Core.AutoDownloadUpdates = value; }
+    public bool AutoSwitchUpdateRoute { get => Core.AutoSwitchUpdateRoute; set => Core.AutoSwitchUpdateRoute = value; }
 
     /// <inheritdoc cref="CoreSettingsSlice.ShowUpdateToastNotification"/>
     public bool ShowUpdateToastNotification { get => Core.ShowUpdateToastNotification; set => Core.ShowUpdateToastNotification = value; }
