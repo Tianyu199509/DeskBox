@@ -28,7 +28,10 @@ internal sealed class AppUpdateDownloadProgressThrottle
 
         bool first = _lastAcceptedBytes < 0;
         bool final = progress.TotalBytes is { } total && progress.BytesReceived >= total;
+        // A zero total (an empty Content-Length) is "final" by itself and
+        // must never reach the percent division.
         bool percentStep = progress.TotalBytes is { } sameTotal &&
+            sameTotal > 0 &&
             _lastAcceptedBytes >= 0 &&
             progress.BytesReceived * 100 / sameTotal != _lastAcceptedBytes * 100 / sameTotal;
         bool timeElapsed = _lastAcceptedTicks == 0 || nowTicks - _lastAcceptedTicks >= 100;

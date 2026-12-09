@@ -44,8 +44,26 @@ public partial class App
     private bool _useInProcessSettingsFallback;
     private (string? SectionTag, string? GlanceWidgetId, bool OneClickUpdate, string? InstallResult) _lastSettingsHostSpawnIntent;
 
-    internal bool IsSettingsHostRunning =>
-        _settingsHostProcess is { } host && !host.HasExited;
+    internal bool IsSettingsHostRunning
+    {
+        get
+        {
+            try
+            {
+                return _settingsHostProcess is { } host && !host.HasExited;
+            }
+            catch (InvalidOperationException)
+            {
+                // PR-4 review: the host's exit handler disposes its Process
+                // object right after clearing the field, so a reader that
+                // already loaded the reference can hit HasExited on a
+                // disposed object. That host is by definition not running;
+                // callers are not all on the UI thread (memory-cleanup
+                // gating), where an unhandled throw is fatal.
+                return false;
+            }
+        }
+    }
 
     internal bool HasInProcessFallbackSettingsWindow =>
         _inProcessFallbackSettingsWindow is not null;

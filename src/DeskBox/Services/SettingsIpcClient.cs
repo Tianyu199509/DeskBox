@@ -30,6 +30,12 @@ public sealed class SettingsIpcClient : IAsyncDisposable
     private sealed record PendingCall(string Method, TaskCompletionSource<SettingsIpcEnvelope> Completion);
     private long _nextRequestId;
     private volatile bool _disposed;
+    // Set once the read loop has ended (PR-4 review): it is the only thing
+    // that can complete a request, so a call registered after the loop's
+    // FailPending sweep must fail fast instead of waiting out its ceiling —
+    // forever for the unbounded widget.migrate-* methods — on a pipe that
+    // may still accept the write (oversized-envelope exit keeps the pipe open).
+    private volatile bool _readerExited;
     // Serializes request writes: the appearance-preview forwarder fires from
     // a pool thread while UI-thread facades call synchronously and the
     // background Everything warmup primes — concurrent Writes on one
@@ -143,6 +149,29 @@ public sealed class SettingsIpcClient : IAsyncDisposable
             [SettingsIpcMethods.DataQuickCaptureClear] = TimeSpan.FromMinutes(2),
             [SettingsIpcMethods.DataQuickCaptureClearRecent] = TimeSpan.FromMinutes(2),
             [SettingsIpcMethods.AppForceExternalRecovery] = TimeSpan.FromSeconds(60),
+            // App-data root family (PR-4 review): these walk or copy the
+            // whole data tree (AppDataRootMigrationService: the commit
+            // copies data/ + backups/ with verification, then persists the
+            // new root pointer; the overview enumerates data/ five times;
+            // cleanup deletes the legacy copy). A 15s default reported
+            // "failed" while the main process kept copying and committed the
+            // root behind the user's back — the same split-brain R9 removed
+            // for the storage migration family above. The running main
+            // process keeps writing to the OLD root until the relaunch the
+            // host never schedules, so every write in that window is stranded.
+            [SettingsIpcMethods.DataAppDataOverview] = TimeSpan.FromMinutes(2),
+            [SettingsIpcMethods.DataAppDataPreview] = TimeSpan.FromMinutes(10),
+            [SettingsIpcMethods.DataAppDataCommit] = TimeSpan.FromMinutes(30),
+            [SettingsIpcMethods.DataAppDataCleanupLegacy] = TimeSpan.FromMinutes(10),
+            // PR-4 review: confirm/cancel only rewrite the pending-restore
+            // marker, but they queue on the backup service gate that a
+            // running snapshot/upload/export holds for minutes. The 15s
+            // default made a contended confirm throw inside the host's
+            // restore flow: the catch block's own cancel timed out too, so
+            // the "failed" dialog never showed and the confirmed restore
+            // silently did nothing. Same family ceiling as restore.prepare.
+            [SettingsIpcMethods.RestoreConfirm] = TimeSpan.FromMinutes(10),
+            [SettingsIpcMethods.RestoreCancel] = TimeSpan.FromMinutes(10),
             [Studio.StudioIpcMethods.CreateWidget] = TimeSpan.FromSeconds(60),
             [Studio.StudioIpcMethods.UpdateWidgetManifest] = TimeSpan.FromSeconds(60),
             [Studio.StudioIpcMethods.CommitAgentStage] = TimeSpan.FromSeconds(60),
@@ -224,6 +253,7 @@ public sealed class SettingsIpcClient : IAsyncDisposable
             {
             }
 
+            _readerExited = true;
             FailPending("pipe disconnected");
             Disconnected?.Invoke();
         });
@@ -253,6 +283,11 @@ public sealed class SettingsIpcClient : IAsyncDisposable
         var completion = new TaskCompletionSource<SettingsIpcEnvelope>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = new PendingCall(method, completion);
+        if (_readerExited)
+        {
+            _pending.TryRemove(id, out _);
+            throw new IOException("pipe disconnected");
+        }
 
         var envelope = new SettingsIpcEnvelope(
             id,
@@ -297,12 +332,15 @@ public sealed class SettingsIpcClient : IAsyncDisposable
 
     private void FailPending(string reason)
     {
-        foreach ((_, PendingCall call) in _pending)
+        // Remove-then-complete per key: a sweep followed by Clear() dropped
+        // any request registered in between without ever completing it.
+        foreach (long id in _pending.Keys)
         {
-            call.Completion.TrySetException(new IOException(reason));
+            if (_pending.TryRemove(id, out PendingCall? call))
+            {
+                call.Completion.TrySetException(new IOException(reason));
+            }
         }
-
-        _pending.Clear();
     }
 
     public async ValueTask DisposeAsync()

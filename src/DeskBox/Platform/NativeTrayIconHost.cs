@@ -197,6 +197,17 @@ internal sealed class NativeTrayIconHost : IDisposable
         set => _desiredVisible = value;
     }
 
+    /// <summary>
+    /// Optional owner-supplied recovery for the re-registration that follows
+    /// a taskbar restart. Runs on the UI dispatcher, outside the WndProc
+    /// callback frame, and returns true when the icon is registered now.
+    /// When null the host makes a single <see cref="TryCreateIcon"/> attempt,
+    /// which loses the icon for the rest of the session when the freshly
+    /// started taskbar is not ready to accept it yet (the same early-shell
+    /// race the startup retry loop exists for).
+    /// </summary>
+    internal Func<bool>? TaskbarRestartRecovery { get; set; }
+
     public event Action? LeftClickRequested;
 
     public event Action? RightClickRequested;
@@ -1061,12 +1072,27 @@ internal sealed class NativeTrayIconHost : IDisposable
 
         UiDispatch.PostAfterCallback(() =>
         {
-            if (!_disposed && _desiredVisible && !_isCreated)
+            if (_disposed || !_desiredVisible || _isCreated)
             {
-                if (TryCreateIcon())
-                {
-                    global::DeskBox.App.Log("[Tray] Re-registered native tray icon after taskbar restart");
-                }
+                return;
+            }
+
+            bool created;
+            try
+            {
+                created = TaskbarRestartRecovery is { } recover ? recover() : TryCreateIcon();
+            }
+            catch (Exception ex)
+            {
+                global::DeskBox.App.Log(
+                    "[Tray] Tray icon re-registration after taskbar restart threw: " +
+                    $"{ex.Message}");
+                created = false;
+            }
+
+            if (created)
+            {
+                global::DeskBox.App.Log("[Tray] Re-registered native tray icon after taskbar restart");
             }
         });
     }
