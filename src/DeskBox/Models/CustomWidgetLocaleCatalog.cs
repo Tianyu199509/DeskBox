@@ -442,8 +442,18 @@ public sealed class CustomWidgetLocaleCatalog
                     break;
                 }
 
-                string raw = File.ReadAllText(file, Encoding.UTF8);
-                Dictionary<string, string> parsed = ParseSingleLocaleDictionary(raw);
+                Dictionary<string, string> parsed;
+                try
+                {
+                    parsed = ParseSingleLocaleDictionary(File.ReadAllText(file, Encoding.UTF8));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    // One unreadable or syntactically broken locale file must not discard the
+                    // other locales: skip it so key lookups still fall back to the remaining ones.
+                    continue;
+                }
+
                 if (parsed.Count > 0)
                 {
                     string code = NormalizeLocaleFileCode(Path.GetFileNameWithoutExtension(fileName));
@@ -516,7 +526,7 @@ public sealed class CustomWidgetLocaleCatalog
                     continue;
                 }
 
-                Dictionary<string, string> entries = ParseSingleLocaleDictionary(raw);
+                Dictionary<string, string> entries = TryParseSingleLocaleDictionary(raw);
                 if (entries.Count > 0)
                 {
                     loaded[code] = entries;
@@ -542,7 +552,7 @@ public sealed class CustomWidgetLocaleCatalog
                         string? raw = TryReadBoundedFile(file, MaxSingleLocaleBytes);
                         if (!string.IsNullOrWhiteSpace(raw))
                         {
-                            Dictionary<string, string> entries = ParseSingleLocaleDictionary(raw);
+                            Dictionary<string, string> entries = TryParseSingleLocaleDictionary(raw);
                             if (entries.Count > 0)
                             {
                                 loaded[NormalizeLocaleFileCode(name)] = entries;
@@ -778,6 +788,22 @@ public sealed class CustomWidgetLocaleCatalog
 
         FlattenLocaleObject(doc.RootElement, string.Empty, entries, depth: 0);
         return entries;
+    }
+
+    /// <summary>
+    /// Runtime counterpart of <see cref="ParseSingleLocaleDictionary"/> that treats a syntactically broken
+    /// file as "no translation" instead of throwing, so one bad file cannot take down the fallback chain.
+    /// </summary>
+    private static Dictionary<string, string> TryParseSingleLocaleDictionary(string? rawLocaleJson)
+    {
+        try
+        {
+            return ParseSingleLocaleDictionary(rawLocaleJson);
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 
     public static CustomWidgetLocaleMeta? TryParseMetaJson(string? rawMetaJson)

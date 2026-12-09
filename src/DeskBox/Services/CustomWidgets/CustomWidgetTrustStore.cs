@@ -115,6 +115,7 @@ public sealed class CustomWidgetTrustStore
         {
             _cache = null;
             _transientLoadFailed = false;
+            _loadCorrupted = false;
             _lastLoadedWriteUtcTicks = -1;
             _lastLoadedLength = -1;
         }
@@ -321,7 +322,9 @@ public sealed class CustomWidgetTrustStore
             string candidateTemplateId = !string.IsNullOrWhiteSpace(manifestTemplateId)
                 ? manifestTemplateId.Trim()
                 : key;
-            bool defaultTrusted =
+            // After a corrupted load every stored entry is gone, so the manifest-reported
+            // origin must not grant baseline trust: fail closed until the file is rebuilt.
+            bool defaultTrusted = !_loadCorrupted &&
                 string.Equals(trimmedOrigin, CustomWidgetOriginKinds.Official, StringComparison.OrdinalIgnoreCase) &&
                 CustomWidgetTemplates.IsKnownBuiltInTemplate(candidateTemplateId);
 
@@ -1011,12 +1014,14 @@ public sealed class CustomWidgetTrustStore
     }
 
     private bool _transientLoadFailed;
+    private bool _loadCorrupted;
 
     private void EnsureLoadedNoLock()
     {
         if (!File.Exists(_filePath))
         {
             _transientLoadFailed = false;
+            _loadCorrupted = false;
             if (_cache is null || _lastLoadedWriteUtcTicks != 0)
             {
                 _cache = new Dictionary<string, StoredTrustEntry>(StringComparer.Ordinal);
@@ -1090,15 +1095,43 @@ public sealed class CustomWidgetTrustStore
                     };
                 }
             }
+
+            _loadCorrupted = false;
         }
         catch
         {
-            // Corrupted JSON file falls back safely without crashing host.
+            // Corrupted JSON file must not crash the host. Remember the failure so no
+            // entry-less widget gains baseline trust, and keep a copy of the damaged file
+            // because the next PersistNoLock() overwrites it with the partially loaded set.
+            _loadCorrupted = true;
+            TryPreserveCorruptedFileNoLock();
         }
 
         _cache = loaded;
         _lastLoadedWriteUtcTicks = info.LastWriteTimeUtc.Ticks;
         _lastLoadedLength = info.Length;
+    }
+
+    private void TryPreserveCorruptedFileNoLock()
+    {
+        try
+        {
+            var info = new FileInfo(_filePath);
+            if (!info.Exists || info.Length == 0)
+            {
+                return;
+            }
+
+            string backupPath = _filePath + ".corrupt.bak";
+            if (!File.Exists(backupPath) || new FileInfo(backupPath).Length != info.Length)
+            {
+                DeskBox.Platform.CustomWidgetStorageFileOps.CopyFileOverwrite(_filePath, backupPath);
+            }
+        }
+        catch
+        {
+            // Best effort only: preserving the damaged file must never block the fallback.
+        }
     }
 
     private static byte[]? TryReadSharedFileBytesWithRetry(string path)

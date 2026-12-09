@@ -365,7 +365,10 @@ public sealed class CustomWidgetSystemControlService
         {
             case "volume.set":
             {
-                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
+                // IsFinite: "NaN"/"Infinity" parse successfully with NumberStyles.Float and would
+                // otherwise be forwarded to the native volume API unclamped.
+                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct) &&
+                    double.IsFinite(pct))
                 {
                     double clamped = Math.Clamp(pct, 0, 100) / 100.0;
                     bool ok = await _volumeService.TrySetSystemMasterVolumeAsync(clamped).ConfigureAwait(false);
@@ -378,7 +381,8 @@ public sealed class CustomWidgetSystemControlService
 
             case "volume.step":
             {
-                double deltaPct = double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
+                double deltaPct = double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) &&
+                                  double.IsFinite(d)
                     ? d
                     : 10;
                 double cur = await _volumeService.GetSystemMasterVolumeAsync().ConfigureAwait(false);
@@ -405,7 +409,10 @@ public sealed class CustomWidgetSystemControlService
 
             case "brightness.set":
             {
-                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
+                // IsFinite: Math.Clamp(NaN) stays NaN and (int)NaN becomes Int32.MinValue, which
+                // the interop then clamps to 0 and drives the panel to its darkest level.
+                if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct) &&
+                    double.IsFinite(pct))
                 {
                     int target = (int)Math.Clamp(Math.Round(pct), 0, 100);
                     bool applied = await Task.Run(() => CustomWidgetSystemControlInterop.TrySetDisplayBrightnessPercent(target)).ConfigureAwait(false);

@@ -257,6 +257,15 @@ public static class CustomWidgetCommandRunner
             await SafeAwaitOutputAsync(stderrTask).ConfigureAwait(false);
             sw.Stop();
 
+            // A descendant that inherited the redirected pipe handles keeps EOF from ever
+            // arriving, so the readers can outlive the exited process. Stop them now: no
+            // thread pool thread may stay blocked and no onOutputLine callback may fire
+            // after the final outcome below is returned to the caller.
+            if (!stdoutTask.IsCompleted || !stderrTask.IsCompleted)
+            {
+                try { readerCts.Cancel(); } catch { }
+            }
+
             string stdout;
             string stderr;
             lock (stdoutBuf) { stdout = stdoutBuf.ToString(); }
@@ -353,7 +362,7 @@ public static class CustomWidgetCommandRunner
             while (!ct.IsCancellationRequested)
             {
                 int read = await reader.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
-                if (read <= 0)
+                if (read <= 0 || ct.IsCancellationRequested)
                 {
                     break;
                 }
@@ -401,7 +410,9 @@ public static class CustomWidgetCommandRunner
                 }
             }
 
-            if (lineAcc is { Length: > 0 } && onOutputLine is not null)
+            if (!ct.IsCancellationRequested &&
+                lineAcc is { Length: > 0 } &&
+                onOutputLine is not null)
             {
                 string trailing = lineAcc.ToString().Trim();
                 lineAcc.Clear();

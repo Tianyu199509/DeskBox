@@ -151,7 +151,7 @@ internal sealed class CustomWidgetRecycleBinService
 
         if (snapshotToDeliver is not null)
         {
-            sub.Deliver(snapshotToDeliver);
+            DeliverSafely(sub, snapshotToDeliver);
         }
 
         if (shouldQueryInitial)
@@ -215,7 +215,21 @@ internal sealed class CustomWidgetRecycleBinService
 
         foreach (Subscription sub in targets)
         {
-            sub.Deliver(next);
+            DeliverSafely(sub, next);
+        }
+    }
+
+    private static void DeliverSafely(Subscription sub, CustomWidgetRecycleBinState state)
+    {
+        try
+        {
+            sub.Deliver(state);
+        }
+        catch (Exception ex)
+        {
+            // A subscriber must never break notification of the others, nor the caller
+            // that is in the middle of recycling files or emptying the bin.
+            App.Log($"[CustomWidget.RecycleBin] Subscriber notification failed: {ex.Message}");
         }
     }
 
@@ -553,9 +567,15 @@ internal sealed class CustomWidgetRecycleBinService
             {
                 foreach (Subscription sub in targets)
                 {
-                    sub.Deliver(nextState);
+                    DeliverSafely(sub, nextState);
                 }
             }
+        }
+        catch (Exception ex)
+        {
+            // Reached from a System.Threading.Timer callback (NotifyShellChanged); an
+            // exception escaping here would take the whole process down.
+            App.Log($"[CustomWidget.RecycleBin] Background query failed: {ex.Message}");
         }
         finally
         {

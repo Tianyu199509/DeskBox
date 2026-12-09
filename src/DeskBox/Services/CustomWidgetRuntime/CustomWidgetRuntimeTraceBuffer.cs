@@ -114,7 +114,24 @@ public sealed class CustomWidgetRuntimeTraceBuffer
 
         if (entry.Outcome is "error" or "denied")
         {
-            ErrorRecorded?.Invoke(entry);
+            // Diagnostics only: a failing observer must not interrupt the code path that is
+            // recording the error (which may itself be an error handler on a background thread),
+            // nor stop the remaining observers from being told.
+            Action<CustomWidgetRuntimeTraceEntry>? observers = ErrorRecorded;
+            if (observers is not null)
+            {
+                foreach (Delegate d in observers.GetInvocationList())
+                {
+                    try
+                    {
+                        ((Action<CustomWidgetRuntimeTraceEntry>)d)(entry);
+                    }
+                    catch (Exception ex)
+                    {
+                        App.Log($"[CustomWidget] Runtime trace error observer failed: {ex.Message}");
+                    }
+                }
+            }
         }
     }
 

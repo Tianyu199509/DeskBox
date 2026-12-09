@@ -248,6 +248,34 @@ public sealed class StudioLongConversationTests(Xunit.Abstractions.ITestOutputHe
     }
 
     [Fact]
+    public void DiscardWidgetDraft_PreservesCommittedAttachmentsWhenArchivedPageIsUnreadable()
+    {
+        string dir = Directory.CreateTempSubdirectory("studio-unreadable-history-").FullName;
+        try
+        {
+            var store = new CustomWidgetStudioSessionStore(dir);
+            var imageDir = store.GetCreateDraftAttachmentsDirectory();
+            Directory.CreateDirectory(imageDir);
+            const string name = "reference.png";
+            File.WriteAllBytes(Path.Combine(imageDir, name), [1, 2, 3]);
+            var pageId = store.ArchiveChatPage(null, [new StudioChatMessage
+            {
+                Id = "u1", Role = "user", Kind = "prompt", Text = "original",
+                ReferenceImages = [new StudioReferenceImageAttachment("one", name, "image/png", 1, 1, 3)]
+            }]);
+            var tail = new StudioChatMessage { Id = "u2", Role = "user", Kind = "prompt", Text = "follow-up", EarlierPageId = pageId };
+            store.PromoteCreateSessionToWidget("saved", null, [], [tail]);
+            var page = Assert.Single(store.ReadHistoryPage("saved", pageId));
+            var file = Assert.Single(page.ReferenceImages).FullFilePath!;
+            string archive = Assert.Single(Directory.GetFiles(dir, pageId + ".json", SearchOption.AllDirectories));
+            File.WriteAllText(archive, "{");
+            store.DiscardWidgetDraft("saved");
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(file));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public async Task PressureCompactsBeforeFirstRequestAndKeepsCurrentPromptAndPinnedRule()
     {
         string dir = Directory.CreateTempSubdirectory("studio-pressure-").FullName;

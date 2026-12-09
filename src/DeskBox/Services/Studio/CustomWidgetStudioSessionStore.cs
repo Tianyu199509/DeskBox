@@ -971,32 +971,70 @@ public sealed partial class CustomWidgetStudioSessionStore
         if (Directory.Exists(attachmentsDir))
         {
             string chatPath = Path.Combine(dir, ChatFileName);
-            List<StudioChatMessage> committedChat = File.Exists(chatPath)
-                ? ParseChatMessagesJson(SafeReadAllText(chatPath), attachmentsDir)
-                : [];
             var keepFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (StudioChatMessage msg in committedChat)
+
+            // An empty keep-set means "delete every attachment", so it must only be
+            // used when the committed chat is known to reference nothing. A chat file
+            // that is locked, unreadable or corrupt still points at attachments the
+            // user has not discarded; sweeping them would break committed history.
+            bool committedChatIsReadable = true;
+            string? previousPage = null;
+            if (File.Exists(chatPath))
             {
-                foreach (StudioReferenceImageAttachment att in msg.ReferenceImages)
+                try
                 {
-                    if (!string.IsNullOrWhiteSpace(att.FileName))
+                    string rawChat = File.ReadAllText(chatPath, Encoding.UTF8);
+                    List<StudioChatMessage> committedChat = ParseChatMessagesJson(rawChat, attachmentsDir);
+                    if (committedChat.Count == 0 && !string.IsNullOrWhiteSpace(rawChat))
                     {
-                        keepFileNames.Add(Path.GetFileName(att.FileName));
+                        committedChatIsReadable = false;
                     }
+
+                    previousPage = committedChat.FirstOrDefault()?.EarlierPageId;
+                    foreach (StudioChatMessage msg in committedChat)
+                    {
+                        foreach (StudioReferenceImageAttachment att in msg.ReferenceImages)
+                        {
+                            if (!string.IsNullOrWhiteSpace(att.FileName))
+                            {
+                                keepFileNames.Add(Path.GetFileName(att.FileName));
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    committedChatIsReadable = false;
                 }
             }
 
-            string? previousPage = committedChat.FirstOrDefault()?.EarlierPageId;
             var visited = new HashSet<string>(StringComparer.Ordinal);
-            while (previousPage is not null && visited.Add(previousPage))
+            while (committedChatIsReadable && previousPage is not null)
             {
+                if (!visited.Add(previousPage))
+                {
+                    committedChatIsReadable = false;
+                    break;
+                }
+
                 var page = ReadHistoryPage(widgetId, previousPage);
+                if (page.Count == 0)
+                {
+                    committedChatIsReadable = false;
+                    break;
+                }
+
                 foreach (var msg in page)
                     foreach (var attachment in msg.ReferenceImages)
                         keepFileNames.Add(Path.GetFileName(attachment.FileName));
-                previousPage = page.FirstOrDefault()?.EarlierPageId;
+                previousPage = page[0].EarlierPageId;
             }
-            ClipboardStorageFileOps.DeleteOrphanedFiles(attachmentsDir, keepFileNames);
+
+            if (committedChatIsReadable)
+            {
+                ClipboardStorageFileOps.DeleteOrphanedFiles(attachmentsDir, keepFileNames);
+            }
+
             try
             {
                 CustomWidgetStorageFileOps.DeleteEmptyDirectoryIfExists(attachmentsDir);
