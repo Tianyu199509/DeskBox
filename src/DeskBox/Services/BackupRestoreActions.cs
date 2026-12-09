@@ -116,12 +116,35 @@ public sealed class BackupRestoreActions : IBackupRestoreActions
 
     public void DeleteTemporaryDownload(string? directory)
     {
-        if (directory is null) return;
-        CloudBackupService.TryDeleteDirectory(directory);
-        if (!Directory.Exists(directory))
+        // Only a directory this instance handed to DownloadSnapshotAsync is
+        // ever deleted. The request travels over IPC: an unvalidated path
+        // would turn it into a recursive delete of any folder the caller
+        // names, so an unknown path — never registered, or already drained
+        // by StopAsync — is ignored instead.
+        string fullPath;
+        try
         {
-            lock (_operationGate) _temporaryDownloads.Remove(Path.GetFullPath(directory));
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                return;
+            }
+
+            fullPath = Path.GetFullPath(directory);
         }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return;
+        }
+
+        lock (_operationGate)
+        {
+            if (!_temporaryDownloads.Remove(fullPath))
+            {
+                return;
+            }
+        }
+
+        CloudBackupService.TryDeleteDirectory(fullPath);
     }
 
     public Task StopAsync()

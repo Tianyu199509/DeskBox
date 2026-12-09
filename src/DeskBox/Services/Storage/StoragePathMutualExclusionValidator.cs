@@ -211,6 +211,20 @@ internal static class StoragePathMutualExclusionValidator
                         cloudRoot);
                 }
             }
+
+            // Relocation copies <current>\data and <current>\backups into the new root. A
+            // candidate nested inside the running root would copy the tree into itself (the
+            // destination then is a source subdirectory), so it is refused like any other
+            // overlap. Equality stays valid: the caller treats it as a no-op change.
+            if (TryNormalizeSlot(activePaths.AppDataRoot, out string activeAppDataRoot) &&
+                !string.Equals(normalized, activeAppDataRoot, StringComparison.OrdinalIgnoreCase) &&
+                ManagedStoragePathService.IsSameOrDescendant(normalized, activeAppDataRoot))
+            {
+                return new StoragePathValidationResult(
+                    StoragePathValidationProblem.OverlapsAppDataRoot,
+                    normalized,
+                    activeAppDataRoot);
+            }
         }
 
         // Four-way mutual exclusion against all other active slots.
