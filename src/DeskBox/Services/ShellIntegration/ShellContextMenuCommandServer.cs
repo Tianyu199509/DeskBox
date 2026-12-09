@@ -251,7 +251,7 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
                 // Claim before dispatch. A crash after file movement leaves a diagnostic
                 // record outside the *.json input set rather than replaying the selection.
                 string claimed = file.FullName + ".processing";
-                File.Move(file.FullName, claimed);
+                ShellIntegrationFileOps.RenamePendingQueueFile(file.FullName, claimed);
                 var receipt = new TaskCompletionSource<ShellCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 try
                 {
@@ -260,7 +260,7 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
                 catch
                 {
                     // Admission failed before the command could have touched any files.
-                    File.Move(claimed, file.FullName);
+                    ShellIntegrationFileOps.RenamePendingQueueFile(claimed, file.FullName);
                     throw;
                 }
                 var outcome = await receipt.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
@@ -268,7 +268,7 @@ public sealed class ShellContextMenuCommandServer : IAsyncDisposable
                 if (outcome is ShellCommandResult.Completed or ShellCommandResult.AlreadyCompleted or ShellCommandResult.Rejected)
                     ShellIntegrationFileOps.TryDeletePendingQueueFile(claimed);
                 else
-                    File.Move(claimed, claimed + "." + outcome);
+                    ShellIntegrationFileOps.RenamePendingQueueFile(claimed, claimed + "." + outcome);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
