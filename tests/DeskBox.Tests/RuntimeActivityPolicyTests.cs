@@ -4,20 +4,29 @@ namespace DeskBox.Tests;
 
 public sealed class RuntimeActivityPolicyTests
 {
-    [Fact]
-    public void VisibleIdleMemoryTracker_TriggersAfterThirtySecondsAndRespectsCooldown()
+    [Theory]
+    [InlineData(10)]
+    [InlineData(30)]
+    public void VisibleIdleMaintenance_UsesSelectedDelayAndRespectsCooldown(int seconds)
     {
-        var tracker = new VisibleIdleMemoryTracker(
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromSeconds(60));
+        var settings = new DeskBox.Models.AppSettings
+        {
+            PerformanceMode = PerformanceSettingsPolicy.ModeCustom,
+            VisibleIdleCacheCleanupDelaySeconds = seconds
+        };
+        var performance = PerformanceSettingsPolicy.Resolve(settings);
+        TimeSpan delay = App.GetVisibleIdleMaintenanceScheduleDelay(performance);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), delay);
+        var tracker = new VisibleIdleMemoryTracker(delay, TimeSpan.FromSeconds(60));
         DateTimeOffset start = new(2026, 8, 11, 10, 0, 0, TimeSpan.Zero);
+        DateTimeOffset due = start + delay;
 
         Assert.False(tracker.Observe(start, isEligible: true));
-        Assert.False(tracker.Observe(start.AddSeconds(29), isEligible: true));
-        Assert.True(tracker.Observe(start.AddSeconds(30), isEligible: true));
-        tracker.CommitMaintenance(start.AddSeconds(30));
-        Assert.False(tracker.Observe(start.AddSeconds(89), isEligible: true));
-        Assert.True(tracker.Observe(start.AddSeconds(90), isEligible: true));
+        Assert.False(tracker.Observe(due.AddSeconds(-1), isEligible: true));
+        Assert.True(tracker.Observe(due, isEligible: true));
+        tracker.CommitMaintenance(due);
+        Assert.False(tracker.Observe(due.AddSeconds(59), isEligible: true));
+        Assert.True(tracker.Observe(due.AddSeconds(60), isEligible: true));
     }
 
     [Fact]

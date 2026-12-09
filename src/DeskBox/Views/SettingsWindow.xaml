@@ -3938,11 +3938,10 @@
             svc:Localized.AutomationNameKey="Settings.Dialog.SupportTitle">
             <ScrollViewer MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="SupportDialogContent" HorizontalAlignment="Stretch" MaxWidth="480" Spacing="16">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                        <Image Source="ms-appx:///Assets/Store/Square44x44Logo.png" Width="30" Height="30" />
-                        <TextBlock Grid.Column="1" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <TextBlock FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"
                             TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" svc:Localized.Key="Settings.Dialog.SupportTitle" />
-                        <Button Grid.Column="2" Click="CloseSupportDialog_Click" VerticalAlignment="Top"
+                        <Button Grid.Column="1" Click="CloseSupportDialog_Click" VerticalAlignment="Top"
                             Style="{ThemeResource SubtleButtonStyle}" Padding="8"
                             svc:Localized.AutomationNameKey="Settings.Dialog.SupportClose" svc:Localized.ToolTipKey="Settings.Dialog.SupportClose">
                             <FontIcon FontSize="14" Glyph="&#xE711;" />

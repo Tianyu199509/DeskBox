@@ -41,6 +41,7 @@
   "Settings.Performance.HiddenCleanup.10Minutes": "10 Minuten",
   "Settings.Performance.HiddenCleanup.15Minutes": "15 Minuten",
   "Settings.Performance.HiddenCleanup.Never": "Nie",
+  "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 Sekunden",
   "Settings.Performance.VisibleIdleCleanup.Title": "Cache-Bereinigung im Leerlauf",
   "Settings.Performance.VisibleIdleCleanup.Description": "Wartezeit, bevor veraltete Verweise bei sichtbaren, inaktiven Widgets bereinigt werden",
   "Settings.Performance.TransientRelease.Title": "Ausgeblendete temporäre Fenster freigeben",

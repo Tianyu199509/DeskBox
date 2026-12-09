@@ -41,6 +41,7 @@
   "Settings.Performance.HiddenCleanup.10Minutes": "10 دقائق",
   "Settings.Performance.HiddenCleanup.15Minutes": "15 دقيقة",
   "Settings.Performance.HiddenCleanup.Never": "أبدًا",
+  "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 ثوانٍ",
   "Settings.Performance.VisibleIdleCleanup.Title": "تنظيف ذاكرة التخزين المؤقت عند الخمول",
   "Settings.Performance.VisibleIdleCleanup.Description": "مدة الانتظار قبل تنظيف المراجع القديمة والأدوات مرئية لكن غير مستخدمة",
   "Settings.Performance.TransientRelease.Title": "تحرير النوافذ المؤقتة المخفية",

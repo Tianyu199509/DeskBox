@@ -41,6 +41,7 @@
   "Settings.Performance.HiddenCleanup.10Minutes": "10 minutes",
   "Settings.Performance.HiddenCleanup.15Minutes": "15 minutes",
   "Settings.Performance.HiddenCleanup.Never": "Jamais",
+  "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 secondes",
   "Settings.Performance.VisibleIdleCleanup.Title": "Nettoyage du cache en veille",
   "Settings.Performance.VisibleIdleCleanup.Description": "Délai avant le nettoyage des références obsolètes pendant que les widgets restent visibles mais inactifs",
   "Settings.Performance.TransientRelease.Title": "Libérer les fenêtres temporaires masquées",

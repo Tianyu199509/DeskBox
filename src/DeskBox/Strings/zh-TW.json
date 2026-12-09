@@ -41,6 +41,7 @@
   "Settings.Performance.HiddenCleanup.10Minutes": "10 分鐘",
   "Settings.Performance.HiddenCleanup.15Minutes": "15 分鐘",
   "Settings.Performance.HiddenCleanup.Never": "永不",
+  "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 秒",
   "Settings.Performance.VisibleIdleCleanup.Title": "閒置快取回收",
   "Settings.Performance.VisibleIdleCleanup.Description": "格子長時間無操作時，自動釋放背景暫存快取",
   "Settings.Performance.TransientRelease.Title": "隱藏後釋放暫時性視窗",

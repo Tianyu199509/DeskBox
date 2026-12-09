@@ -41,6 +41,7 @@
   "Settings.Performance.HiddenCleanup.10Minutes": "10 分",
   "Settings.Performance.HiddenCleanup.15Minutes": "15 分",
   "Settings.Performance.HiddenCleanup.Never": "しない",
+  "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 秒",
   "Settings.Performance.VisibleIdleCleanup.Title": "アイドル時のキャッシュ整理",
   "Settings.Performance.VisibleIdleCleanup.Description": "格子を表示中のまま操作がないとき、無効な参照を掃除するまでの待機時間",
   "Settings.Performance.TransientRelease.Title": "非表示の一時ウィンドウを解放",

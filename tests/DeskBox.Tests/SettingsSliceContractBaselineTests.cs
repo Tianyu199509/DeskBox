@@ -24,7 +24,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Equal("ResourceSaver", s.PerformanceMode);
         Assert.Equal(30, s.HiddenCacheCleanupDelaySeconds);
         Assert.Equal("Warm", s.HiddenCacheCleanupScope);
-        Assert.Equal(5 * 60, s.VisibleIdleCacheCleanupDelaySeconds);
+        Assert.Equal(10, s.VisibleIdleCacheCleanupDelaySeconds);
         Assert.True(s.IdleWorkingSetTrimEnabled);
         Assert.True(s.ImmediateHiddenWorkingSetTrimEnabled);
         Assert.True(s.QuiescenceWorkingSetTrimEnabled);

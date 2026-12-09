@@ -30,7 +30,7 @@ public sealed partial class PerformanceSettingsViewModel : ObservableObject
     private int _selectedHiddenCacheCleanupDelaySeconds =
         PerformanceOptionKinds.CleanupAfter30Seconds;
     private int _selectedVisibleIdleCacheCleanupDelaySeconds =
-        PerformanceOptionKinds.CleanupAfter5Minutes;
+        PerformanceOptionKinds.CleanupAfter10Seconds;
     private string _selectedPerformanceCacheBudget = PerformanceOptionKinds.CacheBudgetSmall;
     private string _selectedHiddenCacheCleanupScope =
         PerformanceOptionKinds.HiddenCacheCleanupScopeAllRecreatable;
@@ -103,6 +103,9 @@ public sealed partial class PerformanceSettingsViewModel : ObservableObject
     public IReadOnlyList<SettingsOption> AvailableVisibleIdleCacheCleanupDelayOptions =>
         WrapOptions(
         [
+            CreateCleanupDelayOption(
+                PerformanceOptionKinds.CleanupAfter10Seconds,
+                "Settings.Performance.VisibleIdleCleanup.10Seconds"),
             CreateCleanupDelayOption(
                 PerformanceOptionKinds.CleanupAfter30Seconds,
                 "Settings.Performance.HiddenCleanup.30Seconds"),

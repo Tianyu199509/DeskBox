@@ -18,7 +18,7 @@ public sealed class PerformanceSettingsPolicyTests
             effective.Mode);
         Assert.Equal(30, effective.HiddenCacheCleanupDelaySeconds);
         Assert.Equal(60, effective.HiddenDeepCleanupDelaySeconds);
-        Assert.Equal(5 * 60, effective.VisibleIdleCacheCleanupDelaySeconds);
+        Assert.Equal(10, effective.VisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(2 * 60, effective.TransientWindowReleaseDelaySeconds);
         Assert.Equal(
             PerformanceSettingsPolicy.CacheBudgetSmall,
@@ -60,7 +60,7 @@ public sealed class PerformanceSettingsPolicyTests
 
         Assert.Equal(30, effective.HiddenCacheCleanupDelaySeconds);
         Assert.Equal(60, effective.HiddenDeepCleanupDelaySeconds);
-        Assert.Equal(5 * 60, effective.VisibleIdleCacheCleanupDelaySeconds);
+        Assert.Equal(10, effective.VisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(2 * 60, effective.TransientWindowReleaseDelaySeconds);
         Assert.Equal(
             PerformanceSettingsPolicy.CacheBudgetSmall,

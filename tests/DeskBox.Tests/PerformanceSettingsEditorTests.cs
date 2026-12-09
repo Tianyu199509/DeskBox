@@ -65,7 +65,7 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
             PerformanceOptionKinds.CleanupAfter30Seconds,
             editor.SelectedHiddenCacheCleanupDelaySeconds);
         Assert.Equal(
-            PerformanceOptionKinds.CleanupAfter5Minutes,
+            PerformanceOptionKinds.CleanupAfter10Seconds,
             editor.SelectedVisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(PerformanceOptionKinds.CacheBudgetSmall, editor.SelectedPerformanceCacheBudget);
         Assert.Equal(
@@ -153,6 +153,22 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
         Assert.Equal(
             PerformanceOptionKinds.CleanupAfter15Minutes,
             settings.Settings.Performance.VisibleIdleCacheCleanupDelaySeconds);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(30)]
+    public async Task VisibleIdleDelay_PersistsCustomSelection(int seconds)
+    {
+        (SettingsService settings, _, _, PerformanceSettingsViewModel editor) = CreateEditor(
+            _root, service => service.Settings.PerformanceMode = PerformanceOptionKinds.ModeBalanced);
+
+        editor.SelectedVisibleIdleCacheCleanupDelaySeconds = seconds;
+        await settings.SaveAsync();
+        var reloaded = new SettingsService(_root);
+        await reloaded.LoadAsync();
+        Assert.Equal(PerformanceOptionKinds.ModeCustom, reloaded.Settings.PerformanceMode);
+        Assert.Equal(seconds, reloaded.Settings.VisibleIdleCacheCleanupDelaySeconds);
     }
 
     [Fact]
@@ -290,8 +306,8 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
 
         SettingsOption[] visibleDelays =
             [.. editor.AvailableVisibleIdleCacheCleanupDelayOptions];
-        Assert.Equal(5, visibleDelays.Length);
-        Assert.Equal(PerformanceOptionKinds.CleanupAfter15Minutes, visibleDelays[4].Value);
+        Assert.Equal(new object[] { 10, 30, 60, 300, 600, 900 }, visibleDelays.Select(option => option.Value));
+        Assert.Equal("Settings.Performance.VisibleIdleCleanup.10Seconds", visibleDelays[0].DisplayName);
 
         SettingsOption[] budgets = [.. editor.AvailablePerformanceCacheBudgetOptions];
         Assert.Equal(3, budgets.Length);

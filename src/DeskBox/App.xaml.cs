@@ -5731,10 +5731,9 @@ public partial class App : Application
         }
     }
 
-    private static TimeSpan GetVisibleIdleMaintenanceScheduleDelay(
+    internal static TimeSpan GetVisibleIdleMaintenanceScheduleDelay(
         EffectivePerformanceSettings performance) =>
-        TimeSpan.FromSeconds(
-            Math.Max(15, performance.VisibleIdleCacheCleanupDelaySeconds));
+        TimeSpan.FromSeconds(performance.VisibleIdleCacheCleanupDelaySeconds);
 
     private void ScheduleVisibleIdleMemoryMaintenance(TimeSpan delay)
     {

@@ -41,6 +41,7 @@
   "Settings.Performance.HiddenCleanup.10Minutes": "10 dakika",
   "Settings.Performance.HiddenCleanup.15Minutes": "15 dakika",
   "Settings.Performance.HiddenCleanup.Never": "Hiçbir zaman",
+  "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 saniye",
   "Settings.Performance.VisibleIdleCleanup.Title": "Boştayken önbelleği temizle",
   "Settings.Performance.VisibleIdleCleanup.Description": "Paneller bir süre kullanılmadığında geçici arka plan önbelleklerini boşaltır",
   "Settings.Performance.TransientRelease.Title": "Gizli geçici pencereleri kapat",
