@@ -262,9 +262,7 @@ internal sealed partial class StackPopoverHostWindow : Window
                 Visibility = Visibility.Collapsed
             };
             _hostRoot = new Grid();
-            Win10ExternalDragVisualController.Attach(
-                _hostRoot,
-                () => _nativeDropBridge?.HasActiveShellDragWindow == true);
+            Win10ExternalDragVisualController.Attach(_hostRoot);
             WidgetTextShadow.SetScope(_hostRoot, true);
             _hostRoot.Children.Add(_backdropElement);
             _hostRoot.Children.Add(content);
@@ -497,7 +495,6 @@ internal sealed partial class StackPopoverHostWindow : Window
         }
 
         SetExternalDragPassthrough(false);
-        Win10ExternalDragVisualController.Reset(_hostRoot);
 
         ++_showSessionId;
         _isShown = false;

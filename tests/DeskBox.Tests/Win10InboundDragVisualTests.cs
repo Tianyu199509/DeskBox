@@ -1,21 +1,16 @@
-using System.Diagnostics;
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using DeskBox.Helpers;
-using DeskBox.Platform.DragDrop;
-using Windows.ApplicationModel.DataTransfer;
+using DeskBox.Platform;
+using DeskBox.Services.DragDrop;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 
 namespace DeskBox.Tests;
 
-public sealed class Win10InboundDragVisualTests : IDisposable
+public sealed class Win10InboundDragVisualTests
 {
-    private readonly string _tempRoot = Path.Combine(
-        Path.GetTempPath(),
-        "DeskBoxTests",
-        nameof(Win10InboundDragVisualTests),
-        Guid.NewGuid().ToString("N"));
-
     [Theory]
     [InlineData(false, false, false, false, true, true)]
     [InlineData(true, false, false, false, true, false)]
@@ -23,267 +18,353 @@ public sealed class Win10InboundDragVisualTests : IDisposable
     [InlineData(false, false, true, false, true, false)]
     [InlineData(false, false, false, true, true, false)]
     [InlineData(false, false, false, false, false, false)]
-    public void ShouldSynthesizeExternalDragVisual_OnlyActivatesForWin10ExternalStorageItemDrags(
+    public void IsExternalShellFileDrag_OnlyMatchesWin10ExternalFileDragsWithoutNativeShellVisual(
         bool isWindows11OrLater,
-        bool hasActiveNativeShellDragWindow,
+        bool hasNativeShellDragVisual,
         bool hasActiveDeskBoxDrag,
-        bool isInternalFileDrag,
+        bool isDeskBoxPackage,
         bool containsStorageItems,
         bool expected)
     {
         Assert.Equal(
             expected,
-            Win10ExternalDragVisualController.ShouldSynthesizeExternalDragVisual(
+            Win10ExternalDragVisualController.IsExternalShellFileDrag(
                 isWindows11OrLater,
-                hasActiveNativeShellDragWindow,
+                hasNativeShellDragVisual,
                 hasActiveDeskBoxDrag,
-                isInternalFileDrag,
+                isDeskBoxPackage,
                 containsStorageItems));
     }
 
-    [Fact]
-    public void ShouldReapplyCachedBitmap_ReappliesOnEnterFirstOverSourceChangeOrOperationChange()
-    {
-        object sourceA = new();
-        object sourceB = new();
-
-        // DragEnter always applies.
-        Assert.True(Win10ExternalDragVisualController.ShouldReapplyCachedBitmap(
-            isDragOver: false,
-            appliedDuringDragOver: true,
-            lastAppliedDragOverSource: sourceA,
-            currentSource: sourceA,
-            lastAppliedDragOverOperation: DataPackageOperation.Move,
-            currentOperation: DataPackageOperation.Move));
-
-        // First DragOver after DragEnter applies even when OriginalSource matches.
-        Assert.True(Win10ExternalDragVisualController.ShouldReapplyCachedBitmap(
-            isDragOver: true,
-            appliedDuringDragOver: false,
-            lastAppliedDragOverSource: null,
-            currentSource: sourceA,
-            lastAppliedDragOverOperation: DataPackageOperation.None,
-            currentOperation: DataPackageOperation.Move));
-
-        // Steady DragOver over the same element with the same operation skips redundant updates.
-        Assert.False(Win10ExternalDragVisualController.ShouldReapplyCachedBitmap(
-            isDragOver: true,
-            appliedDuringDragOver: true,
-            lastAppliedDragOverSource: sourceA,
-            currentSource: sourceA,
-            lastAppliedDragOverOperation: DataPackageOperation.Move,
-            currentOperation: DataPackageOperation.Move));
-
-        // Moving onto a different child element reapplies.
-        Assert.True(Win10ExternalDragVisualController.ShouldReapplyCachedBitmap(
-            isDragOver: true,
-            appliedDuringDragOver: true,
-            lastAppliedDragOverSource: sourceA,
-            currentSource: sourceB,
-            lastAppliedDragOverOperation: DataPackageOperation.Move,
-            currentOperation: DataPackageOperation.Move));
-
-        // Changing modifier / drop operation (e.g. Move -> Copy) reapplies.
-        Assert.True(Win10ExternalDragVisualController.ShouldReapplyCachedBitmap(
-            isDragOver: true,
-            appliedDuringDragOver: true,
-            lastAppliedDragOverSource: sourceA,
-            currentSource: sourceA,
-            lastAppliedDragOverOperation: DataPackageOperation.Move,
-            currentOperation: DataPackageOperation.Copy));
-    }
-
     [Theory]
-    [InlineData(64, 64, 1.0, 32.0, 35.2)]
-    [InlineData(80, 80, 1.25, 32.0, 35.2)]
-    [InlineData(96, 96, 1.5, 32.0, 35.2)]
-    [InlineData(128, 128, 2.0, 32.0, 35.2)]
-    [InlineData(64, 64, double.NaN, 32.0, 35.2)]
-    public void ComputeAnchorPointDip_ScalesPixelDimensionsBackToDips(
-        int widthPx,
-        int heightPx,
-        double dpiScale,
+    [InlineData(38, 38, 1.0, 38.0, 38.0)]
+    [InlineData(57, 57, 1.5, 38.0, 38.0)]
+    [InlineData(76, 40, 2.0, 38.0, 20.0)]
+    [InlineData(38, 38, double.NaN, 38.0, 38.0)]
+    public void ComputeAnchorDip_ConvertsSourcePixelOffsetToDips(
+        int offsetX,
+        int offsetY,
+        double scale,
         double expectedX,
         double expectedY)
     {
-        Point anchor = Win10ExternalDragVisualController.ComputeAnchorPointDip(widthPx, heightPx, dpiScale);
-        Assert.InRange(anchor.X, expectedX - 0.05, expectedX + 0.05);
-        Assert.InRange(anchor.Y, expectedY - 0.05, expectedY + 0.05);
+        Point anchor = Win10ExternalDragVisualController.ComputeAnchorDip(offsetX, offsetY, scale);
+        Assert.Equal(expectedX, anchor.X, 3);
+        Assert.Equal(expectedY, anchor.Y, 3);
+    }
+
+    [Theory]
+    [InlineData(24)]
+    [InlineData(32)]
+    public void TryParse_FlipsBottomUpRowsAndReadsOffset(int headerBytes)
+    {
+        // 2x2 image; stored bottom-up: first stored row is the visual bottom row.
+        byte[] payload = BuildPayload(
+            headerBytes,
+            width: 2,
+            height: 2,
+            offsetX: 1,
+            offsetY: 2,
+            storedRows:
+            [
+                [0, 0, 0, 0, 0, 0, 0, 0],                     // bottom row: transparent
+                [0, 0, 255, 255, 0, 0, 128, 128],             // top row: opaque red, half red
+            ]);
+
+        Assert.True(ShellDragImageBits.TryParse(payload, out ShellDragImage image));
+        Assert.Equal(2, image.Width);
+        Assert.Equal(2, image.Height);
+        Assert.Equal(1, image.OffsetX);
+        Assert.Equal(2, image.OffsetY);
+        Assert.Equal(new byte[] { 0, 0, 255, 255, 0, 0, 128, 128 }, image.Pixels[..8]);
+        Assert.Equal(new byte[8], image.Pixels[8..]);
     }
 
     [Fact]
-    public void NormalizeToPremultipliedBgra_PremultipliesStraightAlphaAndPreservesPremultipliedData()
+    public void TryParse_PremultipliesStraightAlphaAndClampsOffset()
     {
-        // Straight alpha sample: semi-transparent bright pixel + transparent garbage + opaque pixel.
-        byte[] straight =
-        [
-            255, 128, 64, 128,   // straight alpha (channel > alpha)
-            200, 150, 100, 0,    // transparent with non-zero RGB
-            10, 20, 30, 255,     // opaque
-        ];
+        byte[] payload = BuildPayload(
+            24,
+            width: 1,
+            height: 1,
+            offsetX: 50,
+            offsetY: -3,
+            storedRows: [[255, 128, 64, 128]]);
 
-        Win10DragImageHelper.NormalizeToPremultipliedBgra(straight);
-
-        Assert.Equal((byte)128, straight[0]);
-        Assert.Equal((byte)64, straight[1]);
-        Assert.Equal((byte)32, straight[2]);
-        Assert.Equal((byte)128, straight[3]);
-
-        Assert.Equal((byte)0, straight[4]);
-        Assert.Equal((byte)0, straight[5]);
-        Assert.Equal((byte)0, straight[6]);
-        Assert.Equal((byte)0, straight[7]);
-
-        Assert.Equal((byte)10, straight[8]);
-        Assert.Equal((byte)20, straight[9]);
-        Assert.Equal((byte)30, straight[10]);
-        Assert.Equal((byte)255, straight[11]);
-
-        // Already premultiplied buffer must remain identical (idempotent).
-        byte[] snapshot = straight.ToArray();
-        Win10DragImageHelper.NormalizeToPremultipliedBgra(straight);
-        Assert.Equal(snapshot, straight);
+        Assert.True(ShellDragImageBits.TryParse(payload, out ShellDragImage image));
+        Assert.Equal(new byte[] { 128, 64, 32, 128 }, image.Pixels);
+        Assert.Equal(1, image.OffsetX);
+        Assert.Equal(0, image.OffsetY);
     }
 
     [Fact]
-    public async Task TryRenderInboundDragIconBgra_RendersLocalFileDirectoryMultiBadgeAndSoftwareBitmap()
+    public void TryParse_RejectsMalformedOrInvisiblePayloads()
     {
-        Directory.CreateDirectory(_tempRoot);
-        string sampleFile = Path.Combine(_tempRoot, "sample.txt");
-        File.WriteAllText(sampleFile, "win10-inbound-drag");
+        Assert.False(ShellDragImageBits.TryParse(new byte[23], out _));
+        Assert.False(ShellDragImageBits.TryParse(BuildPayload(24, 0, 1, 0, 0, []), out _));
+        Assert.False(ShellDragImageBits.TryParse(BuildPayload(24, -1, 1, 0, 0, []), out _));
 
-        // Run on a ThreadPool thread to exercise COM initialization in TryRenderInboundDragIconBgra.
-        InboundDragIconBgra single = await Task.Run(() =>
+        byte[] oversize = new byte[24];
+        BinaryPrimitives.WriteInt32LittleEndian(oversize, ShellDragImageBits.MaxDimension + 1);
+        BinaryPrimitives.WriteInt32LittleEndian(oversize.AsSpan(4), 1);
+        Assert.False(ShellDragImageBits.TryParse(oversize, out _));
+
+        // Header length that matches neither known SHDRAGIMAGE layout.
+        Assert.False(ShellDragImageBits.TryParse(
+            BuildPayload(28, 1, 1, 0, 0, [[0, 0, 255, 255]]),
+            out _));
+
+        // Fully transparent (color-key-only) images are not shown.
+        Assert.False(ShellDragImageBits.TryParse(
+            BuildPayload(24, 1, 1, 0, 0, [[10, 20, 30, 0]]),
+            out _));
+    }
+
+    [Fact]
+    public void ShellSerializedDragImageBits_RoundTripThroughParserAndSoftwareBitmap()
+    {
+        // Ground truth from the real Shell drag-image manager: a known top-down
+        // image (top half opaque red, bottom half transparent) goes in through
+        // IDragSourceHelper::InitializeFromBitmap and is read back from the data
+        // object's "DragImageBits" format exactly as a drop target receives it.
+        const int width = 40;
+        const int height = 24;
+        byte[]? payload = null;
+        Exception? error = null;
+        var thread = new Thread(() =>
         {
-            Assert.True(Win10DragImageHelper.TryRenderInboundDragIconBgra(
-                sampleFile,
-                isDirectoryHint: false,
-                useFileAttributesOnly: false,
-                itemCount: 1,
-                dpiScale: 1.5,
-                out InboundDragIconBgra rendered));
-            return rendered;
-        });
-
-        Assert.Equal(96, single.Width);
-        Assert.Equal(96, single.Height);
-        Assert.Equal(96 * 96 * 4, single.Pixels.Length);
-        Assert.True(Win10DragImageHelper.HasAnyVisibleAlpha(single.Pixels));
-        AssertValidPremultipliedBgra(single.Pixels);
-
-        // Verify WinRT SoftwareBitmap construction + DPI tagging succeeds cleanly.
-        using (SoftwareBitmap bitmap = SoftwareBitmap.CreateCopyFromBuffer(
-            single.Pixels.AsBuffer(),
-            BitmapPixelFormat.Bgra8,
-            single.Width,
-            single.Height,
-            BitmapAlphaMode.Premultiplied))
-        {
-            bitmap.DpiX = 96.0 * 1.5;
-            bitmap.DpiY = 96.0 * 1.5;
-            Assert.Equal(96, bitmap.PixelWidth);
-            Assert.Equal(96, bitmap.PixelHeight);
-            Assert.Equal(BitmapAlphaMode.Premultiplied, bitmap.BitmapAlphaMode);
-            Assert.Equal(144.0, bitmap.DpiX);
-            Assert.Equal(144.0, bitmap.DpiY);
-        }
-
-        // Multi-file badge must alter the pixels and remain valid premultiplied BGRA.
-        Assert.True(Win10DragImageHelper.TryRenderInboundDragIconBgra(
-            sampleFile,
-            isDirectoryHint: false,
-            useFileAttributesOnly: false,
-            itemCount: 3,
-            dpiScale: 1.5,
-            out InboundDragIconBgra multi));
-        Assert.Equal(single.Width, multi.Width);
-        Assert.Equal(single.Height, multi.Height);
-        Assert.NotEqual(single.Pixels, multi.Pixels);
-        AssertValidPremultipliedBgra(multi.Pixels);
-
-        // Real directory renders cleanly as well.
-        Assert.True(Win10DragImageHelper.TryRenderInboundDragIconBgra(
-            _tempRoot,
-            isDirectoryHint: true,
-            useFileAttributesOnly: false,
-            itemCount: 1,
-            dpiScale: 1.0,
-            out InboundDragIconBgra folder));
-        Assert.Equal(64, folder.Width);
-        Assert.Equal(64, folder.Height);
-        Assert.True(Win10DragImageHelper.HasAnyVisibleAlpha(folder.Pixels));
-        AssertValidPremultipliedBgra(folder.Pixels);
-    }
-
-    [Fact]
-    public void TryRenderInboundDragIconBgra_AttributeOnlyUncPathCompletesWithoutNetworkIo()
-    {
-        var sw = Stopwatch.StartNew();
-        bool ok = Win10DragImageHelper.TryRenderInboundDragIconBgra(
-            @"\\nonexistent-deskbox-host.invalid\share\quarterly-report.pdf",
-            isDirectoryHint: false,
-            useFileAttributesOnly: true,
-            itemCount: 2,
-            dpiScale: 1.0,
-            out InboundDragIconBgra rendered);
-        sw.Stop();
-
-        Assert.True(ok);
-        Assert.Equal("shgfi-attributes", rendered.Source);
-        Assert.Equal(64, rendered.Width);
-        Assert.Equal(64, rendered.Height);
-        Assert.True(Win10DragImageHelper.HasAnyVisibleAlpha(rendered.Pixels));
-        AssertValidPremultipliedBgra(rendered.Pixels);
-        Assert.True(
-            sw.Elapsed < TimeSpan.FromSeconds(2),
-            $"Attribute-only icon render should not hit the network, took {sw.ElapsedMilliseconds} ms.");
-    }
-
-    [Fact]
-    public void Win10InboundVisualController_IsWiredIntoContentWidgetWindowAndStackPopoverHost()
-    {
-        string contentDragDrop = File.ReadAllText(
-            TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.NativeDragDrop.cs"));
-        string popoverHost = File.ReadAllText(
-            TestPaths.FromRepository("src/DeskBox/Views/StackPopoverHostWindow.cs"));
-
-        Assert.Contains("Win10ExternalDragVisualController.OnDragEnter(", contentDragDrop, StringComparison.Ordinal);
-        Assert.Contains("Win10ExternalDragVisualController.OnDragOver(", contentDragDrop, StringComparison.Ordinal);
-        Assert.Contains("Win10ExternalDragVisualController.OnDragLeave(RootGrid);", contentDragDrop, StringComparison.Ordinal);
-        Assert.Contains("Win10ExternalDragVisualController.Reset(RootGrid);", contentDragDrop, StringComparison.Ordinal);
-
-        Assert.Contains("Win10ExternalDragVisualController.Attach(", popoverHost, StringComparison.Ordinal);
-        Assert.Contains("Win10ExternalDragVisualController.Reset(_hostRoot);", popoverHost, StringComparison.Ordinal);
-        Assert.Contains("Win10ExternalDragVisualController.Detach(_hostRoot);", popoverHost, StringComparison.Ordinal);
-    }
-
-    public void Dispose()
-    {
-        try
-        {
-            if (Directory.Exists(_tempRoot))
+            try
             {
-                Directory.Delete(_tempRoot, recursive: true);
+                payload = ShellRoundTrip(width, height, offsetX: 5, offsetY: 7);
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(15)));
+        Assert.Null(error);
+        Assert.NotNull(payload);
+
+        Assert.True(ShellDragImageBits.TryParse(payload, out ShellDragImage image));
+        Assert.Equal(width, image.Width);
+        Assert.Equal(height, image.Height);
+        Assert.Equal(5, image.OffsetX);
+        Assert.Equal(7, image.OffsetY);
+
+        // The Shell bakes its standard ghost opacity (~75%) into the serialized
+        // bits, so assert orientation, not an exact alpha: the visual top half is
+        // translucent red and the bottom half fully transparent.
+        int stride = width * 4;
+        for (int y = 0; y < height; y++)
+        {
+            int center = (y * stride) + ((width / 2) * 4);
+            byte alpha = image.Pixels[center + 3];
+            if (y < height / 2)
+            {
+                Assert.True(
+                    alpha >= 128 && image.Pixels[center + 2] == alpha,
+                    $"Row {y}: alpha {alpha}, red {image.Pixels[center + 2]}; top rows must hold the red half.");
+            }
+            else
+            {
+                Assert.True(alpha == 0, $"Row {y}: alpha {alpha}; bottom rows must be transparent.");
             }
         }
-        catch
+
+        using SoftwareBitmap bitmap = SoftwareBitmap.CreateCopyFromBuffer(
+            image.Pixels.AsBuffer(),
+            BitmapPixelFormat.Bgra8,
+            image.Width,
+            image.Height,
+            BitmapAlphaMode.Premultiplied);
+        Assert.Equal(width, bitmap.PixelWidth);
+        Assert.Equal(height, bitmap.PixelHeight);
+    }
+
+    private static byte[] BuildPayload(
+        int headerBytes,
+        int width,
+        int height,
+        int offsetX,
+        int offsetY,
+        byte[][] storedRows)
+    {
+        int pixelBytes = storedRows.Sum(static row => row.Length);
+        byte[] payload = new byte[headerBytes + pixelBytes];
+        BinaryPrimitives.WriteInt32LittleEndian(payload, width);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(4), height);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(8), offsetX);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(12), offsetY);
+        int cursor = headerBytes;
+        foreach (byte[] row in storedRows)
         {
-            // Best-effort temp cleanup.
+            row.CopyTo(payload, cursor);
+            cursor += row.Length;
+        }
+
+        return payload;
+    }
+
+    private static byte[] ShellRoundTrip(int width, int height, int offsetX, int offsetY)
+    {
+        var header = new BitmapInfoHeader
+        {
+            Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+            Width = width,
+            Height = -height, // top-down
+            Planes = 1,
+            BitCount = 32,
+        };
+        nint bitmap = CreateDIBSection(0, ref header, 0, out nint bits, 0, 0);
+        Assert.NotEqual(0, bitmap);
+        bool bitmapOwned = true;
+        nint dataObject = 0;
+        nint helper = 0;
+        try
+        {
+            byte[] pixels = new byte[width * height * 4];
+            for (int y = 0; y < height / 2; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int i = ((y * width) + x) * 4;
+                    pixels[i + 2] = 255; // premultiplied opaque red
+                    pixels[i + 3] = 255;
+                }
+            }
+
+            Marshal.Copy(pixels, 0, bits, pixels.Length);
+
+            Guid dataObjectIid = new("0000010e-0000-0000-C000-000000000046");
+            Assert.Equal(0, SHCreateDataObject(0, 0, 0, 0, in dataObjectIid, out dataObject));
+
+            Guid helperClsid = new("4657278A-411B-11D2-839A-00C04FD918D0");
+            Guid sourceHelperIid = new("DE5BF786-477A-11D2-839D-00C04FD918D0");
+            Assert.Equal(0, CoCreateInstance(in helperClsid, 0, 1, in sourceHelperIid, out helper));
+
+            // IDragSourceHelper vtable slot 3 = InitializeFromBitmap.
+            nint slot = Marshal.ReadIntPtr(Marshal.ReadIntPtr(helper), 3 * IntPtr.Size);
+            var initializeFromBitmap = Marshal.GetDelegateForFunctionPointer<InitializeFromBitmapFn>(slot);
+            var dragImage = new ShDragImage
+            {
+                Width = width,
+                Height = height,
+                OffsetX = offsetX,
+                OffsetY = offsetY,
+                Bitmap = bitmap,
+                ColorKey = 0xFFFFFFFF,
+            };
+            Assert.Equal(0, initializeFromBitmap(helper, ref dragImage, dataObject));
+            bitmapOwned = false; // the helper owns the HBITMAP on success
+
+            var reader = new NativeOleDataObject(dataObject);
+            var format = new NativeFormatEtc
+            {
+                ClipboardFormat = Win32Helper.GetRegisteredClipboardFormat(ShellDragImageBits.FormatId),
+                Aspect = 1,
+                Index = -1,
+                MediumType = 1,
+            };
+            Assert.Equal(0, reader.GetData(ref format, out NativeStorageMedium medium));
+            try
+            {
+                int size = checked((int)OleDropTargetNativeMethods.GlobalSize(medium.Content));
+                nint locked = OleDropTargetNativeMethods.GlobalLock(medium.Content);
+                Assert.NotEqual(0, locked);
+                try
+                {
+                    byte[] payload = new byte[size];
+                    Marshal.Copy(locked, payload, 0, size);
+                    return payload;
+                }
+                finally
+                {
+                    OleDropTargetNativeMethods.GlobalUnlock(medium.Content);
+                }
+            }
+            finally
+            {
+                Win32Helper.ReleaseStorageMedium(ref medium);
+            }
+        }
+        finally
+        {
+            if (helper != 0)
+            {
+                Marshal.Release(helper);
+            }
+
+            if (dataObject != 0)
+            {
+                Marshal.Release(dataObject);
+            }
+
+            if (bitmapOwned)
+            {
+                _ = DeleteObject(bitmap);
+            }
         }
     }
 
-    private static void AssertValidPremultipliedBgra(ReadOnlySpan<byte> pixels)
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int InitializeFromBitmapFn(nint self, ref ShDragImage dragImage, nint dataObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShDragImage
     {
-        Assert.Equal(0, pixels.Length % 4);
-        for (int i = 0; i < pixels.Length; i += 4)
-        {
-            byte b = pixels[i];
-            byte g = pixels[i + 1];
-            byte r = pixels[i + 2];
-            byte a = pixels[i + 3];
-            Assert.True(
-                b <= a && g <= a && r <= a,
-                $"Pixel {i / 4} violated premultiplied BGRA invariant: B={b}, G={g}, R={r}, A={a}.");
-        }
+        public int Width;
+        public int Height;
+        public int OffsetX;
+        public int OffsetY;
+        public nint Bitmap;
+        public uint ColorKey;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint Size;
+        public int Width;
+        public int Height;
+        public ushort Planes;
+        public ushort BitCount;
+        public uint Compression;
+        public uint SizeImage;
+        public int XPelsPerMeter;
+        public int YPelsPerMeter;
+        public uint ClrUsed;
+        public uint ClrImportant;
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateDIBSection(
+        nint hdc,
+        ref BitmapInfoHeader header,
+        uint usage,
+        out nint bits,
+        nint section,
+        uint offset);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(nint handle);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHCreateDataObject(
+        nint folder,
+        uint count,
+        nint children,
+        nint inner,
+        in Guid iid,
+        out nint dataObject);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoCreateInstance(
+        in Guid clsid,
+        nint outer,
+        uint context,
+        in Guid iid,
+        out nint instance);
 }
