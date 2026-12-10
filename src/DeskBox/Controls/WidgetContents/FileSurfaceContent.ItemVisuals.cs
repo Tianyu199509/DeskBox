@@ -706,9 +706,7 @@ public sealed partial class FileSurfaceContent
 
         if (!payload.IsDeskBoxFileDrag && payload.HasSurfacePathData)
         {
-            SuppressExternalDragOperationBadge(e, hostedInPopover
-                ? HasActivePopoverShellDragWindow()
-                : HasActiveHostShellDragWindow());
+            SuppressExternalDragOperationBadge(e, ShellDragWindowActiveFor(hostedInPopover));
         }
 
         IReadOnlyList<string> hoverPaths = GetEffectiveHoverPaths(payload);
@@ -2194,9 +2192,7 @@ public sealed partial class FileSurfaceContent
         }
 
         ClearExternalDropPreviewPlacement();
-        SuppressExternalDragOperationBadge(e, IsHostedInStackPopover(sender)
-            ? HasActivePopoverShellDragWindow()
-            : HasActiveHostShellDragWindow());
+        SuppressExternalDragOperationBadge(e, ShellDragWindowActiveFor(IsHostedInStackPopover(sender)));
         // A launch is not a file transfer, so an external drag advertises a
         // link when supported. A current internal file source allows Copy;
         // the pointer being over the icon is what
@@ -3006,9 +3002,7 @@ public sealed partial class FileSurfaceContent
         }
         if (!payload.IsDeskBoxFileDrag && payload.HasSurfacePathData)
         {
-            SuppressExternalDragOperationBadge(e, ReferenceEquals(border, _stackPopoverSurface)
-                ? HasActivePopoverShellDragWindow()
-                : HasActiveHostShellDragWindow());
+            SuppressExternalDragOperationBadge(e, ShellDragWindowActiveFor(ReferenceEquals(border, _stackPopoverSurface)));
         }
 
         if (payload.IsStackPopoverMemberDrag &&

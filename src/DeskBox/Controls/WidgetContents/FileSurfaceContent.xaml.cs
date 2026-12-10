@@ -3463,6 +3463,9 @@ public sealed partial class FileSurfaceContent :
     private bool HasActiveHostShellDragWindow() =>
         HostHasActiveShellDragWindowProbe?.Invoke() == true;
 
+    private bool ShellDragWindowActiveFor(bool stackPopover) =>
+        stackPopover ? HasActivePopoverShellDragWindow() : HasActiveHostShellDragWindow();
+
     private static void SuppressExternalDragOperationBadge(DragEventArgs e, bool hasShellVisual)
     {
         // When the native OLE target's Shell drag image manager is drawing,
