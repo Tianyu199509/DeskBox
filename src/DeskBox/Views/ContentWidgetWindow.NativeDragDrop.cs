@@ -541,6 +541,7 @@ public sealed partial class ContentWidgetWindow
 
     private void RemoveGroupFileDropFallbackHandlers()
     {
+        Win10ExternalDragVisualController.Reset(RootGrid);
         StopGroupFileDropTracking(disposeCachedBatch: true);
         if (_groupFileDropDragEnterHandler is null)
         {
@@ -573,6 +574,11 @@ public sealed partial class ContentWidgetWindow
             _inboundGestureEpoch++;
         }
 
+        Win10ExternalDragVisualController.OnDragEnter(
+            RootGrid,
+            e,
+            HasActiveNativeShellDragWindow,
+            _inboundGestureEpoch);
         BeginGroupFileDropTracking(e.DataView, e.AllowedOperations);
     }
 
@@ -584,11 +590,18 @@ public sealed partial class ContentWidgetWindow
             _inboundGestureEpoch++;
         }
 
+        Win10ExternalDragVisualController.OnDragOver(
+            RootGrid,
+            e,
+            HasActiveNativeShellDragWindow,
+            _inboundGestureEpoch);
         BeginGroupFileDropTracking(e.DataView, e.AllowedOperations);
     }
 
     private void GroupFileDrop_DragLeave(object sender, DragEventArgs e)
     {
+        Win10ExternalDragVisualController.OnDragLeave(RootGrid);
+
         // DragLeave is routed from nested elements too. Defer one dispatcher
         // turn and inspect the real pointer HWND so moving between children in
         // the same group does not cancel a valid drop target.
@@ -603,6 +616,7 @@ public sealed partial class ContentWidgetWindow
             }
 
             _isXamlRoutedDragActive = false;
+            Win10ExternalDragVisualController.Reset(RootGrid);
             StopGroupFileDropTracking(disposeCachedBatch: true);
             App.Log(
                 $"[DropDiagnostic] Group drag leave cleared tracking " +
@@ -612,6 +626,8 @@ public sealed partial class ContentWidgetWindow
 
     private void GroupFileDrop_Drop(object sender, DragEventArgs e)
     {
+        Win10ExternalDragVisualController.Reset(RootGrid);
+
         // Only mark the drop gesture as claimed by XAML when a real XAML drop
         // handler actually accepted it (e.Handled == true). Unhandled routed
         // Drop notifications over margins/dead zones let NativeDropTarget complete.
