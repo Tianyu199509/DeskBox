@@ -42,6 +42,7 @@
   "Settings.Performance.HiddenCleanup.15Minutes": "15 минут",
   "Settings.Performance.HiddenCleanup.Never": "Никогда",
   "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 секунд",
+  "Settings.Performance.IdleDelay.Off": "Выкл.",
   "Settings.Performance.VisibleIdleCleanup.Title": "Очистка кэша при простое",
   "Settings.Performance.VisibleIdleCleanup.Description": "Задержка перед очисткой устаревших ссылок при видимых, но неактивных виджетах",
   "Settings.Performance.TransientRelease.Title": "Освобождать скрытые временные окна",

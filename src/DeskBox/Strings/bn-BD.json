@@ -42,6 +42,7 @@
   "Settings.Performance.HiddenCleanup.15Minutes": "১৫ মিনিট",
   "Settings.Performance.HiddenCleanup.Never": "কখনও নয়",
   "Settings.Performance.VisibleIdleCleanup.10Seconds": "১০ সেকেন্ড",
+  "Settings.Performance.IdleDelay.Off": "বন্ধ",
   "Settings.Performance.VisibleIdleCleanup.Title": "নিষ্ক্রিয় ক্যাশ পরিষ্কার",
   "Settings.Performance.VisibleIdleCleanup.Description": "উইজেট দৃশ্যমান কিন্তু নিষ্ক্রিয় থাকলে পুরোনো রেফারেন্স পরিষ্কারের আগের অপেক্ষার সময়",
   "Settings.Performance.TransientRelease.Title": "লুকানো অস্থায়ী উইন্ডো ছেড়ে দিন",

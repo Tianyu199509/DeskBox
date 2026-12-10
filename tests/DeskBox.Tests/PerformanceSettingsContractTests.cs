@@ -100,7 +100,7 @@ public sealed class PerformanceSettingsContractTests
         Assert.Contains("KeepWarmCacheWhenHidden", perfExpanderSlice, StringComparison.Ordinal);
         Assert.Contains("SelectedPerformanceCacheBudget", perfExpanderSlice, StringComparison.Ordinal);
         Assert.Contains("SelectedVisibleIdleCacheCleanupDelaySeconds", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("IdleWorkingSetTrimEnabled", perfExpanderSlice, StringComparison.Ordinal);
+        Assert.Contains("SelectedIdleWorkingSetTrimDelaySeconds", perfExpanderSlice, StringComparison.Ordinal);
         Assert.Contains("AllowTextMarquee", perfExpanderSlice, StringComparison.Ordinal);
         Assert.Contains("AllowVinylRotation", perfExpanderSlice, StringComparison.Ordinal);
         Assert.Contains("AllowGlanceRotation", perfExpanderSlice, StringComparison.Ordinal);

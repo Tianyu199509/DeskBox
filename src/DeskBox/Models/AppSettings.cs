@@ -118,6 +118,9 @@ public sealed class AppSettings
     /// <inheritdoc cref="PerformanceSettingsSlice.IdleWorkingSetTrimEnabled"/>
     public bool IdleWorkingSetTrimEnabled { get => Performance.IdleWorkingSetTrimEnabled; set => Performance.IdleWorkingSetTrimEnabled = value; }
 
+    /// <inheritdoc cref="PerformanceSettingsSlice.IdleWorkingSetTrimDelaySeconds"/>
+    public int IdleWorkingSetTrimDelaySeconds { get => Performance.IdleWorkingSetTrimDelaySeconds; set => Performance.IdleWorkingSetTrimDelaySeconds = value; }
+
     /// <inheritdoc cref="PerformanceSettingsSlice.ImmediateHiddenWorkingSetTrimEnabled"/>
     public bool ImmediateHiddenWorkingSetTrimEnabled { get => Performance.ImmediateHiddenWorkingSetTrimEnabled; set => Performance.ImmediateHiddenWorkingSetTrimEnabled = value; }
 

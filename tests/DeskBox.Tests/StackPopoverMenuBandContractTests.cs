@@ -64,7 +64,7 @@ public sealed class StackPopoverMenuBandContractTests
     {
         string source = Read("src/DeskBox/App.ImmediateHiddenWorkingSetTrim.cs");
         Assert.Contains(
-            "ImmediateHiddenWorkingSetTrimGracePeriodMs = 30000",
+            "await Task.Delay(GetIdleWorkingSetTrimDelay());",
             source,
             StringComparison.Ordinal);
         Assert.Contains(

@@ -24,8 +24,9 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Equal("ResourceSaver", s.PerformanceMode);
         Assert.Equal(30, s.HiddenCacheCleanupDelaySeconds);
         Assert.Equal("Warm", s.HiddenCacheCleanupScope);
-        Assert.Equal(10, s.VisibleIdleCacheCleanupDelaySeconds);
+        Assert.Equal(15 * 60, s.VisibleIdleCacheCleanupDelaySeconds);
         Assert.True(s.IdleWorkingSetTrimEnabled);
+        Assert.Equal(10, s.IdleWorkingSetTrimDelaySeconds);
         Assert.True(s.ImmediateHiddenWorkingSetTrimEnabled);
         Assert.True(s.QuiescenceWorkingSetTrimEnabled);
         Assert.Equal(2 * 60, s.TransientWindowReleaseDelaySeconds);
@@ -342,6 +343,7 @@ public sealed class SettingsSliceContractBaselineTests
         "hiddenCacheCleanupScope",
         "visibleIdleCacheCleanupDelaySeconds",
         "idleWorkingSetTrimEnabled",
+        "idleWorkingSetTrimDelaySeconds",
         "immediateHiddenWorkingSetTrimEnabled",
         "quiescenceWorkingSetTrimEnabled",
         "transientWindowReleaseDelaySeconds",

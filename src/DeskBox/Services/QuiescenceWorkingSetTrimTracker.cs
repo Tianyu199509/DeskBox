@@ -68,6 +68,9 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     internal static readonly TimeSpan SteadyStatePollInterval = TimeSpan.FromSeconds(60);
 
     private readonly object _gate = new();
+    // Null keeps the built-in 30 s / 30 s / 60 s quiet windows and the
+    // 10-minute visible re-arm (unit tests and pre-configuration startup).
+    private TimeSpan? _configuredQuietDuration;
     private DateTimeOffset? _quietSince;
     private QuiescenceTrimTier? _quietTier;
     private DateTimeOffset? _lastTrimAt;
@@ -88,6 +91,27 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             }
         }
     }
+
+    /// <summary>
+    /// Applies the user-selected idle delay: it replaces every tier's quiet
+    /// window and the visible re-arm cooldown (never below
+    /// <see cref="MinimumTrimInterval"/>). The 80 MB floor, the 20 s minimum
+    /// interval and the growth backstop are unchanged.
+    /// </summary>
+    internal void ConfigureQuietDuration(TimeSpan? quietDuration)
+    {
+        lock (_gate)
+        {
+            _configuredQuietDuration = quietDuration is { } value && value > TimeSpan.Zero
+                ? value
+                : null;
+        }
+    }
+
+    private TimeSpan RequiredEpisodeRearmInterval =>
+        _configuredQuietDuration is { } configured
+            ? (configured > MinimumTrimInterval ? configured : MinimumTrimInterval)
+            : VisibleEpisodeRearmInterval;
 
     internal void NoteActivity()
     {
@@ -197,7 +221,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             {
                 TimeSpan requiredEpisodeCooldown =
                     tier != QuiescenceTrimTier.Hidden && _episodeRearmedSinceLastTrim
-                        ? VisibleEpisodeRearmInterval
+                        ? RequiredEpisodeRearmInterval
                         : MinimumTrimInterval;
                 if (_lastTrimAt is DateTimeOffset lastEpisodeTrimAt &&
                     now - lastEpisodeTrimAt < requiredEpisodeCooldown)
@@ -325,7 +349,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                     : requiredQuiet;
                 TimeSpan requiredEpisodeCooldown =
                     tier != QuiescenceTrimTier.Hidden && _episodeRearmedSinceLastTrim
-                        ? VisibleEpisodeRearmInterval
+                        ? RequiredEpisodeRearmInterval
                         : MinimumTrimInterval;
                 TimeSpan remainingCooldown = _lastTrimAt is DateTimeOffset lastTrimAt
                     ? requiredEpisodeCooldown - (now - lastTrimAt)
@@ -407,12 +431,14 @@ internal sealed class QuiescenceWorkingSetTrimTracker
         _ => VisibleBackgroundQuietDuration
     };
 
-    private static TimeSpan GetEffectiveRequiredQuietDuration(
+    private TimeSpan GetEffectiveRequiredQuietDuration(
         QuiescenceTrimTier tier,
         QuiescenceTrimActivitySnapshot activity) =>
-        tier == QuiescenceTrimTier.VisibleBackground && activity.HasAmbientVisualWork
-            ? VisibleForegroundQuietDuration
-            : GetRequiredQuietDuration(tier);
+        _configuredQuietDuration is { } configured
+            ? configured
+            : tier == QuiescenceTrimTier.VisibleBackground && activity.HasAmbientVisualWork
+                ? VisibleForegroundQuietDuration
+                : GetRequiredQuietDuration(tier);
 
     private static QuiescenceTrimTier ResolveTier(QuiescenceTrimActivitySnapshot activity)
     {

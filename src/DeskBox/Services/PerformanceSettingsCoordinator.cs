@@ -44,7 +44,9 @@ public sealed class PerformanceSettingsCoordinator : IPerformanceSettings
             performance.IdleWorkingSetTrimEnabled,
             performance.ImmediateHiddenWorkingSetTrimEnabled,
             performance.QuiescenceWorkingSetTrimEnabled,
-            effective.KeepCapsuleContentWarm);
+            effective.KeepCapsuleContentWarm,
+            PerformanceSettingsPolicy.NormalizeIdleWorkingSetTrimDelaySeconds(
+                performance.IdleWorkingSetTrimDelaySeconds));
     }
 
     public void SetPerformanceMode(string? mode)
@@ -209,6 +211,22 @@ public sealed class PerformanceSettingsCoordinator : IPerformanceSettings
         }
 
         performance.QuiescenceWorkingSetTrimEnabled = enabled;
+        _settings.SaveDebounced();
+    }
+
+    public void SetIdleWorkingSetTrimDelaySeconds(int delaySeconds)
+    {
+        ThrowIfStopped();
+        int normalized =
+            PerformanceSettingsPolicy.NormalizeIdleWorkingSetTrimDelaySeconds(delaySeconds);
+        PerformanceSettingsSlice performance = _settings.Settings.Performance;
+        if (performance.IdleWorkingSetTrimDelaySeconds == normalized)
+        {
+            return;
+        }
+
+        // Not part of any preset, so the edit keeps the current mode.
+        performance.IdleWorkingSetTrimDelaySeconds = normalized;
         _settings.SaveDebounced();
     }
 

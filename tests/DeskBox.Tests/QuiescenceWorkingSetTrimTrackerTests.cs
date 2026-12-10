@@ -355,4 +355,42 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
         Assert.Contains("IsSearchPopupVisible: _searchPopupWindow?.IsBlockingMemoryCleanup == true", appSource, StringComparison.Ordinal);
         Assert.Contains("if (_searchPopupWindow?.IsBlockingMemoryCleanup == true)", appSource, StringComparison.Ordinal);
     }
-}
+
+    [Fact]
+    public void ConfiguredQuietDuration_ReplacesTierWindowsAndVisibleRearm()
+    {
+        var tracker = new QuiescenceWorkingSetTrimTracker();
+        tracker.ConfigureQuietDuration(TimeSpan.FromSeconds(10));
+
+        Assert.False(Observe(tracker, T0, VisibleForeground).ShouldTrim);
+        Assert.Equal(TimeSpan.FromSeconds(10), tracker.GetNextEvaluationDelay(T0, VisibleForeground));
+        var due = Observe(tracker, T0 + TimeSpan.FromSeconds(10), VisibleForeground);
+        Assert.True(due.ShouldTrim);
+        tracker.CommitTrim(T0 + TimeSpan.FromSeconds(10));
+
+        // Activity re-arms the episode; the visible re-arm follows the setting
+        // (floored at the 20 s minimum interval) instead of 10 minutes.
+        tracker.NoteActivity();
+        DateTimeOffset quietAgain = T0 + TimeSpan.FromSeconds(15);
+        Assert.False(Observe(tracker, quietAgain, VisibleBackground).ShouldTrim);
+        var held = Observe(tracker, quietAgain + TimeSpan.FromSeconds(10), VisibleBackground);
+        Assert.False(held.ShouldTrim);
+        Assert.Equal("trim-cooldown", held.Reason);
+        var rearmed = Observe(
+            tracker,
+            T0 + TimeSpan.FromSeconds(10) + QuiescenceWorkingSetTrimTracker.MinimumTrimInterval,
+            VisibleBackground);
+        Assert.True(rearmed.ShouldTrim);
+    }
+
+    [Fact]
+    public void ConfiguredQuietDuration_KeepsTheEpisodeFloor()
+    {
+        var tracker = new QuiescenceWorkingSetTrimTracker();
+        tracker.ConfigureQuietDuration(TimeSpan.FromSeconds(10));
+
+        Observe(tracker, T0, Hidden, workingSet: 40 * MB);
+        var below = Observe(tracker, T0 + TimeSpan.FromSeconds(10), Hidden, workingSet: 40 * MB);
+        Assert.False(below.ShouldTrim);
+        Assert.Equal("below-episode-floor", below.Reason);
+    }}

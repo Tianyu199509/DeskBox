@@ -38,6 +38,10 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
         Action<SettingsService>? arrange = null)
     {
         var settings = new SettingsService(root);
+        // Runtime SettingsService always runs LoadAsync before the editor binds,
+        // stamping SchemaVersion to CurrentSchemaVersion; keep the helper aligned
+        // so round-trip Save/Load tests don't trigger legacy v7->v8 migration.
+        settings.Settings.SchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion;
         arrange?.Invoke(settings);
         var coordinator = new PerformanceSettingsCoordinator(settings);
         var interaction = new InteractionSettingsCoordinator(settings);
@@ -65,7 +69,7 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
             PerformanceOptionKinds.CleanupAfter30Seconds,
             editor.SelectedHiddenCacheCleanupDelaySeconds);
         Assert.Equal(
-            PerformanceOptionKinds.CleanupAfter10Seconds,
+            PerformanceOptionKinds.CleanupAfter15Minutes,
             editor.SelectedVisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(PerformanceOptionKinds.CacheBudgetSmall, editor.SelectedPerformanceCacheBudget);
         Assert.Equal(
@@ -156,6 +160,7 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
     }
 
     [Theory]
+    [InlineData(-1)]
     [InlineData(10)]
     [InlineData(30)]
     public async Task VisibleIdleDelay_PersistsCustomSelection(int seconds)
@@ -169,6 +174,44 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
         await reloaded.LoadAsync();
         Assert.Equal(PerformanceOptionKinds.ModeCustom, reloaded.Settings.PerformanceMode);
         Assert.Equal(seconds, reloaded.Settings.VisibleIdleCacheCleanupDelaySeconds);
+    }
+
+    [Fact]
+    public async Task IdleTrimDelay_OffMapsToTheTrimSwitchAndKeepsThePresetMode()
+    {
+        (SettingsService settings, _, _, PerformanceSettingsViewModel editor) = CreateEditor(
+            _root, service => service.Settings.PerformanceMode = PerformanceOptionKinds.ModeBalanced);
+
+        Assert.True(editor.IdleWorkingSetTrimEnabled);
+        Assert.Equal(PerformanceOptionKinds.CleanupAfter10Seconds, editor.SelectedIdleWorkingSetTrimDelaySeconds);
+
+        editor.SelectedIdleWorkingSetTrimDelaySeconds = PerformanceOptionKinds.CleanupOff;
+        Assert.False(settings.Settings.Performance.IdleWorkingSetTrimEnabled);
+        Assert.Equal(PerformanceOptionKinds.CleanupOff, editor.SelectedIdleWorkingSetTrimDelaySeconds);
+
+        editor.SelectedIdleWorkingSetTrimDelaySeconds = PerformanceOptionKinds.CleanupAfter5Minutes;
+        Assert.True(settings.Settings.Performance.IdleWorkingSetTrimEnabled);
+        Assert.Equal(
+            PerformanceOptionKinds.CleanupAfter5Minutes,
+            settings.Settings.Performance.IdleWorkingSetTrimDelaySeconds);
+        // The trim delay is not a preset field, so the mode stays Balanced.
+        Assert.Equal(PerformanceOptionKinds.ModeBalanced, editor.SelectedPerformanceMode);
+
+        await settings.SaveAsync();
+        var reloaded = new SettingsService(_root);
+        await reloaded.LoadAsync();
+        Assert.True(reloaded.Settings.IdleWorkingSetTrimEnabled);
+        Assert.Equal(PerformanceOptionKinds.CleanupAfter5Minutes, reloaded.Settings.IdleWorkingSetTrimDelaySeconds);
+    }
+
+    [Theory]
+    [InlineData(10, 10)]
+    [InlineData(900, 900)]
+    [InlineData(-1, 10)]
+    [InlineData(17, 10)]
+    public void IdleTrimDelay_NormalizesToTheSharedFiniteChoices(int stored, int expected)
+    {
+        Assert.Equal(expected, PerformanceSettingsPolicy.NormalizeIdleWorkingSetTrimDelaySeconds(stored));
     }
 
     [Fact]
@@ -306,8 +349,12 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
 
         SettingsOption[] visibleDelays =
             [.. editor.AvailableVisibleIdleCacheCleanupDelayOptions];
-        Assert.Equal(new object[] { 10, 30, 60, 300, 600, 900 }, visibleDelays.Select(option => option.Value));
-        Assert.Equal("Settings.Performance.VisibleIdleCleanup.10Seconds", visibleDelays[0].DisplayName);
+        Assert.Equal(new object[] { -1, 10, 30, 60, 300, 600, 900 }, visibleDelays.Select(option => option.Value));
+        Assert.Equal("Settings.Performance.IdleDelay.Off", visibleDelays[0].DisplayName);
+        Assert.Equal("Settings.Performance.VisibleIdleCleanup.10Seconds", visibleDelays[1].DisplayName);
+
+        SettingsOption[] trimDelays = [.. editor.AvailableIdleWorkingSetTrimDelayOptions];
+        Assert.Equal(visibleDelays.Select(option => option.Value), trimDelays.Select(option => option.Value));
 
         SettingsOption[] budgets = [.. editor.AvailablePerformanceCacheBudgetOptions];
         Assert.Equal(3, budgets.Length);

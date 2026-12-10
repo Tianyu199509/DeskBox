@@ -42,6 +42,7 @@
   "Settings.Performance.HiddenCleanup.15Minutes": "15 minutes",
   "Settings.Performance.HiddenCleanup.Never": "Never",
   "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 seconds",
+  "Settings.Performance.IdleDelay.Off": "Off",
   "Settings.Performance.VisibleIdleCleanup.Title": "Idle cache cleanup",
   "Settings.Performance.VisibleIdleCleanup.Description": "Release temporary background caches after widgets stay idle",
   "Settings.Performance.TransientRelease.Title": "Release hidden transient windows",
