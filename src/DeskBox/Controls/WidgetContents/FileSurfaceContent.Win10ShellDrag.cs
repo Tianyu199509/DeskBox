@@ -208,7 +208,7 @@ public sealed partial class FileSurfaceContent
                 paths => _fileService.GetStorageItems(paths),
                 paths => paths.Count == 1 ? Path.GetFileName(paths[0]) : stack.Name,
                 out result,
-                allowNativeShellDataObject: true, availabilityVerified: true);
+                allowNativeShellDataObject: true, availabilityVerified: true, dragImageWindow: _hostWindowHandle);
 
         if (preparedFiles)
         {

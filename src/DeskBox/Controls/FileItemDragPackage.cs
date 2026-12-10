@@ -63,45 +63,30 @@ public static class FileItemDragPackage
     private static readonly Dictionary<string, CachedDragPathProbe> s_dragProbeCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    internal static void PrewarmPathsInBackground(IReadOnlyList<WidgetItem> candidateItems)
+    internal static Task<bool> PrewarmLocalDragPathsAsync(string[] paths)
     {
-        if (candidateItems.Count == 0)
+        if (paths.Length is 0 or > 32)
         {
-            return;
+            return Task.FromResult(false);
         }
 
-        var paths = new List<string>(Math.Min(candidateItems.Count, 32));
-        for (int i = 0; i < candidateItems.Count && paths.Count < 32; i++)
+        return Task.Run(() =>
         {
-            string path = candidateItems[i].Path;
-            if (!string.IsNullOrWhiteSpace(path))
+            try
             {
-                paths.Add(path);
-            }
-        }
-
-        if (paths.Count == 0)
-        {
-            return;
-        }
-
-        ThreadPool.UnsafeQueueUserWorkItem(
-            static state =>
-            {
-                foreach (string path in state)
+                foreach (string path in paths)
                 {
-                    try
-                    {
-                        if (DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path)) _ = GetOrProbePath(path);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-                    {
-                        // A stale prewarm hint never prevents the drag-start preflight.
-                    }
+                    if (!DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path)) return false;
+                    var probe = GetOrProbePath(path);
+                    if (!probe.ExistsAsFile && !probe.ExistsAsDirectory) return false;
                 }
-            },
-            paths,
-            preferLocal: false);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
+        });
     }
 
     internal static bool ExistsFileOrDirectoryCached(string path)
@@ -522,7 +507,7 @@ public static class FileItemDragPackage
         Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject, bool availabilityVerified)
+        bool allowNativeShellDataObject, bool availabilityVerified, nint? dragImageWindow = null)
     {
         result = default;
         if (draggedItems.Count == 0)
@@ -537,7 +522,7 @@ public static class FileItemDragPackage
                 getTitle,
                 "widget",
                 out result,
-                allowNativeShellDataObject, availabilityVerified))
+                allowNativeShellDataObject, availabilityVerified, dragImageWindow))
         {
             return false;
         }
@@ -579,7 +564,7 @@ public static class FileItemDragPackage
         Func<IReadOnlyList<string>, string> getTitle,
         string logSource,
         out FileItemDragPackageResult result,
-        bool allowNativeShellDataObject, bool availabilityVerified)
+        bool allowNativeShellDataObject, bool availabilityVerified, nint? dragImageWindow = null)
     {
         result = default;
         string[] sourcePaths = paths
@@ -608,7 +593,7 @@ public static class FileItemDragPackage
             allowNativeShellDataObject && NativeShellFileDragProvider.TryAttach(
                 dataPackage,
                 sourcePaths,
-                out attachedPhysicalPaths, availabilityVerified: true);
+                out attachedPhysicalPaths, availabilityVerified: true, dragImageWindow: dragImageWindow);
         IReadOnlyList<IStorageItem> storageItems = [];
         if (!usesNativeShellDataObject)
         {

@@ -355,9 +355,12 @@ public sealed class NativeDropVisualContractTests
         string stack = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Win10ShellDrag.cs");
         string handler = MethodBody(surface, "private async void Items_DragStarting(");
 
-        // Selecting a Shell preview before the deferred payload exists yields an
-        // invisible drag even though Explorer receives the files successfully.
-        Assert.DoesNotContain("SetContentFromDataPackage", handler, StringComparison.Ordinal);
+        // Only a completed press preflight can populate the Shell payload before
+        // returning to WinUI. A deferred start selects the displayed icon instead.
+        int ready = handler.IndexOf("if (ready)", StringComparison.Ordinal);
+        int slow = handler.IndexOf("else if (stack is null", ready, StringComparison.Ordinal);
+        Assert.Contains("SetContentFromDataPackage()", handler[ready..slow], StringComparison.Ordinal);
+        Assert.DoesNotContain("SetContentFromDataPackage", handler[slow..], StringComparison.Ordinal);
         const string preview = "TrySetFileDragPreview(() => e.DragUI.SetContentFromBitmapImage(icon))";
         int setup = handler.IndexOf(preview, StringComparison.Ordinal);
         int firstAwait = handler.IndexOf("await ", StringComparison.Ordinal);

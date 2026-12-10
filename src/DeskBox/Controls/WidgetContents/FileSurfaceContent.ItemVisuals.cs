@@ -597,7 +597,11 @@ public sealed partial class FileSurfaceContent
             listView.SelectedItems.OfType<WidgetItem>().ToArray(),
             Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift),
             Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control));
-        FileItemDragPackage.PrewarmPathsInBackground(_pendingPointerDragItems);
+        WidgetItem[] candidates = item is WidgetStackItem stack ? ExpandStackDragMembers(stack)
+            : _pendingPointerDragItems.Length == 0 ? [item] : _pendingPointerDragItems;
+        _pressedDragPaths = candidates.Select(candidate => candidate.Path).ToArray();
+        _pressedDragCheckStarted = Environment.TickCount64;
+        _pressedDragCheck = FileItemDragPackage.PrewarmLocalDragPathsAsync(_pressedDragPaths);
         TryArmElevatedItemPointerDrag(sender, item, e);
         // Keep pointer-down selection read-only. The native selector commits
         // its final state after ItemClick; changing SelectedItems here makes

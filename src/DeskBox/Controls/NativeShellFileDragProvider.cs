@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using DeskBox.Helpers;
 using DeskBox.Platform;
+using DeskBox.Platform.DragDrop;
 using DeskBox.Services.DragDrop;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -35,7 +36,7 @@ internal static partial class NativeShellFileDragProvider
     internal static bool TryAttach(
         DataPackage dataPackage,
         IReadOnlyList<string> sourcePaths,
-        out string[] attachedPhysicalPaths, bool availabilityVerified = false)
+        out string[] attachedPhysicalPaths, bool availabilityVerified = false, nint? dragImageWindow = null)
     {
         attachedPhysicalPaths = [];
         ArgumentNullException.ThrowIfNull(dataPackage);
@@ -71,6 +72,12 @@ internal static partial class NativeShellFileDragProvider
                     "[DragStart] Guarded Shell data object failed its " +
                     "CF_HDROP self-check.");
                 return false;
+            }
+
+            if (dragImageWindow is nint hwnd)
+            {
+                var image = Win10DragImageHelper.TryAttachDragImageWithDiagnostics(filterDataObject, sourcePaths, hwnd);
+                App.Log($"[DragProtocol] stage=ShellDragImage attached={image.Attached} hr=0x{image.HResult:X8} size={image.SizePx} items={image.ItemCount}");
             }
 
             int result = SetDataObject(dataPackage, filterDataObject);

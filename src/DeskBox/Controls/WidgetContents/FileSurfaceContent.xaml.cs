@@ -77,6 +77,9 @@ public sealed partial class FileSurfaceContent :
     private HashSet<string>? _surfaceReorderPathSet;
     private ListViewBase? _surfaceReorderLastView;
     private WidgetItem[] _pendingPointerDragItems = [];
+    private string[] _pressedDragPaths = [];
+    private long _pressedDragCheckStarted;
+    private Task<bool>? _pressedDragCheck;
     // Paths whose open dispatch finished recently; a native selection commit
     // arriving this late is the double-click's residue, not user intent.
     private readonly Dictionary<string, long> _openedItemSelectionSuppression =
@@ -1876,17 +1879,26 @@ public sealed partial class FileSurfaceContent :
             ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
             : ExpandStackDragMembers(stack);
         string[] paths = selectedItems.Select(item => item.Path).ToArray();
-        // The Shell payload is attached after the asynchronous source check. Use
-        // the displayed icon now, or leave WinUI's dragged-element snapshot in place.
-        if (stack is null && draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon)
+        // A completed pointer-down check lets WinUI see both the native payload
+        // and its Shell drag image before its DragStarting callback returns.
+        bool ready = _pressedDragCheck is { IsCompletedSuccessfully: true } check && check.Result
+            && Environment.TickCount64 - _pressedDragCheckStarted < 2000
+            && paths.SequenceEqual(_pressedDragPaths, StringComparer.OrdinalIgnoreCase);
+        _pressedDragCheck = null;
+        _pressedDragPaths = [];
+        if (ready)
+        {
+            TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+        }
+        else if (stack is null && draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon)
         {
             TrySetFileDragPreview(() => e.DragUI.SetContentFromBitmapImage(icon));
         }
-        var deferral = e.GetDeferral();
+        var deferral = ready ? null : e.GetDeferral();
         string sessionId = _activeDragSessionId;
         try
         {
-            bool available = await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
+            bool available = ready || await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
             if (_isDisposed || _activeDragSessionId != sessionId)
             {
                 e.Cancel = true;
@@ -1958,7 +1970,7 @@ public sealed partial class FileSurfaceContent :
                     ? Path.GetFileName(paths[0])
                     : paths.Count.ToString(),
                 out FileItemDragPackageResult result,
-                allowNativeShellDataObject: true, availabilityVerified: true);
+                allowNativeShellDataObject: true, availabilityVerified: true, dragImageWindow: _hostWindowHandle);
         if (!prepared)
         {
             nativeShellMs = nativeShellWatch.ElapsedMilliseconds;
