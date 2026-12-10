@@ -1082,9 +1082,15 @@ internal sealed class Migration_7_To_8 : ISettingsMigration
         settings.HiddenCacheCleanupDelaySeconds =
             PerformanceSettingsPolicy.NormalizeHiddenCacheCleanupDelaySeconds(
                 settings.HiddenCacheCleanupDelaySeconds);
-        settings.VisibleIdleCacheCleanupDelaySeconds =
+        // Schema 8 retired the old unbounded "never" visible-idle value; the
+        // later explicit "Off" entry reuses -1, so map the legacy value here
+        // instead of letting the current normalizer keep it.
+        int legacyVisibleIdleDelay = settings.Performance.VisibleIdleCacheCleanupDelaySeconds;
+        settings.Performance.VisibleIdleCacheCleanupDelaySeconds =
             PerformanceSettingsPolicy.NormalizeVisibleIdleCacheCleanupDelaySeconds(
-                settings.VisibleIdleCacheCleanupDelaySeconds);
+                legacyVisibleIdleDelay == PerformanceSettingsPolicy.CleanupNever
+                    ? PerformanceSettingsPolicy.CleanupAfter15Minutes
+                    : legacyVisibleIdleDelay);
         settings.TransientWindowReleaseDelaySeconds =
             PerformanceSettingsPolicy.NormalizeTransientWindowReleaseDelaySeconds(
                 settings.TransientWindowReleaseDelaySeconds);

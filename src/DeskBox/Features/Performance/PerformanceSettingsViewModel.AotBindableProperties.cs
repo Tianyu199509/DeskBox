@@ -10,6 +10,7 @@ namespace DeskBox.Features.Performance;
     nameof(AllowVinylRotation),
     nameof(AvailableHiddenCacheCleanupDelayOptions),
     nameof(AvailableHiddenCacheCleanupScopeOptions),
+    nameof(AvailableIdleWorkingSetTrimDelayOptions),
     nameof(AvailablePerformanceCacheBudgetOptions),
     nameof(AvailablePerformanceModeOptions),
     nameof(AvailableVisibleIdleCacheCleanupDelayOptions),
@@ -20,6 +21,7 @@ namespace DeskBox.Features.Performance;
     nameof(KeepWarmCacheWhenHidden),
     nameof(SelectedHiddenCacheCleanupDelaySeconds),
     nameof(SelectedHiddenCacheCleanupScope),
+    nameof(SelectedIdleWorkingSetTrimDelaySeconds),
     nameof(SelectedPerformanceCacheBudget),
     nameof(SelectedPerformanceMode),
     nameof(SelectedVisibleIdleCacheCleanupDelaySeconds)

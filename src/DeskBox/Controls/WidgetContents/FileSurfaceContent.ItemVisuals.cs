@@ -597,7 +597,10 @@ public sealed partial class FileSurfaceContent
             listView.SelectedItems.OfType<WidgetItem>().ToArray(),
             Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift),
             Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control));
-        FileItemDragPackage.PrewarmPathsInBackground(_pendingPointerDragItems);
+        WidgetItem[] candidates = item is WidgetStackItem stack ? ExpandStackDragMembers(stack)
+            : _pendingPointerDragItems.Length == 0 ? [item] : _pendingPointerDragItems;
+        FileItemDragPackage.PrewarmPathsInBackground(candidates);
+        StartPressedDragAvailabilityCheck(candidates);
         TryArmElevatedItemPointerDrag(sender, item, e);
         // Keep pointer-down selection read-only. The native selector commits
         // its final state after ItemClick; changing SelectedItems here makes
@@ -703,7 +706,7 @@ public sealed partial class FileSurfaceContent
 
         if (!payload.IsDeskBoxFileDrag && payload.HasSurfacePathData)
         {
-            SuppressExternalDragOperationBadge(e);
+            SuppressExternalDragOperationBadge(e, ShellDragWindowActiveFor(hostedInPopover));
         }
 
         IReadOnlyList<string> hoverPaths = GetEffectiveHoverPaths(payload);
@@ -2189,7 +2192,7 @@ public sealed partial class FileSurfaceContent
         }
 
         ClearExternalDropPreviewPlacement();
-        SuppressExternalDragOperationBadge(e);
+        SuppressExternalDragOperationBadge(e, ShellDragWindowActiveFor(IsHostedInStackPopover(sender)));
         // A launch is not a file transfer, so an external drag advertises a
         // link when supported. A current internal file source allows Copy;
         // the pointer being over the icon is what
@@ -2999,7 +3002,7 @@ public sealed partial class FileSurfaceContent
         }
         if (!payload.IsDeskBoxFileDrag && payload.HasSurfacePathData)
         {
-            SuppressExternalDragOperationBadge(e);
+            SuppressExternalDragOperationBadge(e, ShellDragWindowActiveFor(ReferenceEquals(border, _stackPopoverSurface)));
         }
 
         if (payload.IsStackPopoverMemberDrag &&

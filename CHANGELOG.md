@@ -11,6 +11,7 @@
 - **Follow Workshop conversations.** Replies support Markdown tables and lists. The process view shows stages as they start, and external agents can refine a staged preview and read its review results.
 - **Organize files from File Explorer.** The DeskBox context menu can import selected files into a new widget or map a folder to a widget.
 - **Direct installation and hotkeys.** The installer and DeskBox binaries support publisher signature verification. Installing under Program Files enables global hotkeys and Alt+V Quick Paste while an administrator window has focus.
+- **Choose when idle memory is reclaimed.** Idle working-set compaction and idle cache cleanup now use the same delay list (10 seconds to 15 minutes) and can each be turned off. Compaction defaults to 10 seconds and cache cleanup to 15 minutes.
 
 ### 中文
 
@@ -21,6 +22,7 @@
 - **工坊对话更清晰。** 回复支持 Markdown 表格和列表，制作过程仅展示实际开始的阶段；外部 Agent 可以接着上一次暂存的预览修改，读取对应版本的检查结果。
 - **从资源管理器整理文件。** 使用 DeskBox 右键菜单，可以把选中的文件导入新格子，也可以把文件夹映射为格子。
 - **直装版安装与快捷键。** 安装器和 DeskBox 自有程序支持发布者签名验证。安装到 Program Files 后，管理员窗口位于前台时也可以使用全局快捷键和 Alt+V 快捷粘贴。
+- **自选空闲内存回收时机。** 「空闲时压缩内存占用」和「空闲缓存回收」使用同一组时长（10 秒至 15 分钟），都可以单独关闭。压缩默认 10 秒，缓存清理默认 15 分钟。
 
 ## 1.6.2 - 2026-11-25
 

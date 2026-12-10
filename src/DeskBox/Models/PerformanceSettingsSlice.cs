@@ -14,8 +14,8 @@ public sealed class PerformanceSettingsSlice
     /// <summary>Hidden cleanup scope. Valid values: <c>Warm</c>, <c>AllRecreatable</c>.</summary>
     public string HiddenCacheCleanupScope { get; set; } = "Warm";
 
-    /// <summary>Finite delay before shrinking recreatable caches while visible widgets are inactive.</summary>
-    public int VisibleIdleCacheCleanupDelaySeconds { get; set; } = Contracts.PerformanceOptionKinds.CleanupAfter10Seconds;
+    /// <summary>Delay before shrinking recreatable caches while visible widgets are inactive; <c>-1</c> turns the cleanup off.</summary>
+    public int VisibleIdleCacheCleanupDelaySeconds { get; set; } = Contracts.PerformanceOptionKinds.CleanupAfter15Minutes;
 
     /// <summary>
     /// Trim the process working set after the fully-hidden idle deep cleanup
@@ -24,6 +24,13 @@ public sealed class PerformanceSettingsSlice
     /// runs while widgets are visible or the user is interacting.
     /// </summary>
     public bool IdleWorkingSetTrimEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Quiet time DeskBox waits before the idle working-set trim, shared by
+    /// the hidden and visible tiers. Only meaningful while
+    /// <see cref="IdleWorkingSetTrimEnabled"/> is on.
+    /// </summary>
+    public int IdleWorkingSetTrimDelaySeconds { get; set; } = Contracts.PerformanceOptionKinds.CleanupAfter10Seconds;
 
     /// <summary>Experimental working-set trim once all widget hide animations have completed.</summary>
     public bool ImmediateHiddenWorkingSetTrimEnabled { get; set; } = true;

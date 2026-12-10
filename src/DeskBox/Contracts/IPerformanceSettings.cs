@@ -43,5 +43,11 @@ public interface IPerformanceSettings
 
     void SetQuiescenceWorkingSetTrimEnabled(bool enabled);
 
+    /// <summary>
+    /// Quiet time before the idle working-set trim. The on/off state stays
+    /// on <see cref="IInteractionSettings.SetIdleWorkingSetTrimEnabled"/>.
+    /// </summary>
+    void SetIdleWorkingSetTrimDelaySeconds(int delaySeconds);
+
     void SetKeepCapsuleContentWarm(bool enabled);
 }

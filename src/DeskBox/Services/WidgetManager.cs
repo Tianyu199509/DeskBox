@@ -203,6 +203,8 @@ public sealed partial class WidgetManager
     private EffectivePerformanceSettings _lastPerformanceSettings;
     private bool _lastIdleWorkingSetTrimEnabled =
         PerformanceSettingsPolicy.DefaultIdleWorkingSetTrimEnabled;
+    private int _lastIdleWorkingSetTrimDelaySeconds =
+        PerformanceSettingsPolicy.DefaultIdleWorkingSetTrimDelaySeconds;
     private bool _lastKeepCapsuleContentWarm =
         PerformanceSettingsPolicy.DefaultKeepCapsuleContentWarm;
     private bool? _lastNativeWidgetVisibilityForMemoryCleanup;
@@ -631,6 +633,8 @@ public sealed partial class WidgetManager
             PerformanceSettingsPolicy.Resolve(_settingsService.Settings);
         _lastIdleWorkingSetTrimEnabled =
             _settingsService.Settings.Performance.IdleWorkingSetTrimEnabled;
+        _lastIdleWorkingSetTrimDelaySeconds =
+            _settingsService.Settings.Performance.IdleWorkingSetTrimDelaySeconds;
         IconHelper.ConfigurePerformanceCacheBudget(
             _lastPerformanceSettings.CacheBudget);
         _lastKeepCapsuleContentWarm =
@@ -802,6 +806,9 @@ public sealed partial class WidgetManager
         bool keepCapsuleContentWarm =
             PerformanceSettingsPolicy.ResolveEffectiveKeepCapsuleContentWarm(_settingsService.Settings);
         bool trimChanged = idleTrimEnabled != _lastIdleWorkingSetTrimEnabled;
+        int idleTrimDelaySeconds =
+            _settingsService.Settings.Performance.IdleWorkingSetTrimDelaySeconds;
+        trimChanged |= idleTrimDelaySeconds != _lastIdleWorkingSetTrimDelaySeconds;
         bool keepWarmChanged = keepCapsuleContentWarm != _lastKeepCapsuleContentWarm;
         if (!policyChanged && !trimChanged && !keepWarmChanged)
         {
@@ -810,6 +817,7 @@ public sealed partial class WidgetManager
 
         _lastPerformanceSettings = current;
         _lastIdleWorkingSetTrimEnabled = idleTrimEnabled;
+        _lastIdleWorkingSetTrimDelaySeconds = idleTrimDelaySeconds;
         _lastKeepCapsuleContentWarm = keepCapsuleContentWarm;
         if (policyChanged)
         {

@@ -42,6 +42,7 @@
   "Settings.Performance.HiddenCleanup.15Minutes": "15 分钟",
   "Settings.Performance.HiddenCleanup.Never": "从不",
   "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 秒",
+  "Settings.Performance.IdleDelay.Off": "关闭",
   "Settings.Performance.VisibleIdleCleanup.Title": "空闲缓存回收",
   "Settings.Performance.VisibleIdleCleanup.Description": "格子长时间无操作时，自动释放后台临时缓存",
   "Settings.Performance.TransientRelease.Title": "临时窗口隐藏后释放",

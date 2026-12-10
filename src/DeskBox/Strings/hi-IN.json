@@ -42,6 +42,7 @@
   "Settings.Performance.HiddenCleanup.15Minutes": "15 मिनट",
   "Settings.Performance.HiddenCleanup.Never": "कभी नहीं",
   "Settings.Performance.VisibleIdleCleanup.10Seconds": "10 सेकंड",
+  "Settings.Performance.IdleDelay.Off": "बंद",
   "Settings.Performance.VisibleIdleCleanup.Title": "निष्क्रिय कैश सफ़ाई",
   "Settings.Performance.VisibleIdleCleanup.Description": "विजेट दिखते परंतु निष्क्रिय हों तो पुराने संदर्भ साफ़ करने की प्रतीक्षा अवधि",
   "Settings.Performance.TransientRelease.Title": "छिपी अस्थायी विंडो छोड़ें",

@@ -537,10 +537,12 @@ public sealed partial class ContentWidgetWindow
             UIElement.DropEvent,
             _groupFileDropDropHandler,
             handledEventsToo: true);
+        Win10ExternalDragVisualController.Attach(RootGrid);
     }
 
     private void RemoveGroupFileDropFallbackHandlers()
     {
+        Win10ExternalDragVisualController.Detach(RootGrid);
         StopGroupFileDropTracking(disposeCachedBatch: true);
         if (_groupFileDropDragEnterHandler is null)
         {

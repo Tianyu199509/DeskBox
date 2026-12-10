@@ -42,6 +42,7 @@
   "Settings.Performance.HiddenCleanup.15Minutes": "15분",
   "Settings.Performance.HiddenCleanup.Never": "안 함",
   "Settings.Performance.VisibleIdleCleanup.10Seconds": "10초",
+  "Settings.Performance.IdleDelay.Off": "끄기",
   "Settings.Performance.VisibleIdleCleanup.Title": "유휴 캐시 정리",
   "Settings.Performance.VisibleIdleCleanup.Description": "위젯이 표시된 상태에서 조작이 없을 때 만료된 참조를 정리하기까지 대기하는 시간",
   "Settings.Performance.TransientRelease.Title": "임시 창 숨김 후 해제",

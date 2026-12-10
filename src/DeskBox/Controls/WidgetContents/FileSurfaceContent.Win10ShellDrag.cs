@@ -176,7 +176,8 @@ public sealed partial class FileSurfaceContent
         DragStartingEventArgs e,
         WidgetStackItem stack,
         WidgetItem[] memberItems,
-        Action<string> cancelDrag)
+        Action<string> cancelDrag,
+        bool setPreviewFromPackage)
     {
         string[] memberPaths = memberItems
             .Select(static item => Path.GetFullPath(item.Path))
@@ -258,14 +259,18 @@ public sealed partial class FileSurfaceContent
                     fromStackPopover: false,
                     physicalPaths: result.PhysicalPaths,
                     stackReorderKey: stack.StackKey);
-                e.DragUI.SetContentFromDataPackage();
+                if (setPreviewFromPackage)
+                {
+                    TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+                }
+
                 FileDragSourceGuardDataObject.ConfigureActiveWin10MoveTargetGate(
                     !WindowsCompatibilityService.IsWindows11OrLater &&
                     e.AllowedOperations == DataPackageOperation.Move);
             }
             catch (Exception ex)
             {
-                App.Log($"[DragProtocol] stage=StackPackageSetupFailed widget={WidgetId}: {ex.Message}");
+                App.Log($"[DragProtocol] stage=StackPackageSetupFailed widget={WidgetId} hr=0x{ex.HResult:X8}: {ex.Message}");
                 FileDragSourceGuardDataObject.ClearActiveManagedRoot();
                 if (_activeDragSessionId is not null)
                 {

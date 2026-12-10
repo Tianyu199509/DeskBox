@@ -3744,12 +3744,12 @@
                                     svc:Localized.HeaderKey="Settings.Performance.IdleWorkingSetTrim.Title"
                                     svc:InfoTip.TitleKey="Settings.Performance.IdleWorkingSetTrim.InfoTip.Title"
                                     svc:InfoTip.BodyKey="Settings.Performance.IdleWorkingSetTrim.InfoTip.Description">
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Performance.IdleWorkingSetTrim.Title"
-                                        AutomationProperties.AutomationId="IdleWorkingSetTrimToggle"
-                                        OnContent=""
-                                        OffContent=""
-                                        MinWidth="0"
-                                        IsOn="{Binding IdleWorkingSetTrimEnabled, Mode=TwoWay}" />
+                                    <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.IdleWorkingSetTrim.Title"
+                                        AutomationProperties.AutomationId="IdleWorkingSetTrimDelayCombo"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{Binding AvailableIdleWorkingSetTrimDelayOptions}"
+                                        controls:SettingsComboBox.Value="{Binding SelectedIdleWorkingSetTrimDelaySeconds, Mode=TwoWay}" />
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard

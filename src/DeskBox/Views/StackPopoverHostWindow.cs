@@ -262,6 +262,7 @@ internal sealed partial class StackPopoverHostWindow : Window
                 Visibility = Visibility.Collapsed
             };
             _hostRoot = new Grid();
+            Win10ExternalDragVisualController.Attach(_hostRoot);
             WidgetTextShadow.SetScope(_hostRoot, true);
             _hostRoot.Children.Add(_backdropElement);
             _hostRoot.Children.Add(content);
@@ -777,6 +778,7 @@ internal sealed partial class StackPopoverHostWindow : Window
         ReleaseActiveBackdrop();
         DisposeMaterialBackdrop();
         _wheelAndFocusGuard?.Dispose();
+        Win10ExternalDragVisualController.Detach(_hostRoot);
         _backdropElement = null;
         _hostRoot = null;
         _content = null;

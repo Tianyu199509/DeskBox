@@ -57,7 +57,8 @@ public static class PerformanceSettingsPolicy
     public const string HiddenCacheCleanupScopeAllRecreatable =
         PerformanceOptionKinds.HiddenCacheCleanupScopeAllRecreatable;
 
-    public const int CleanupNever = -1;
+    public const int CleanupNever = PerformanceOptionKinds.CleanupOff;
+    public const int CleanupAfter10Seconds = PerformanceOptionKinds.CleanupAfter10Seconds;
     public const int CleanupAfter30Seconds = PerformanceOptionKinds.CleanupAfter30Seconds;
     public const int CleanupAfter1Minute = PerformanceOptionKinds.CleanupAfter1Minute;
     public const int CleanupAfter2Minutes = PerformanceOptionKinds.CleanupAfter2Minutes;
@@ -67,12 +68,13 @@ public static class PerformanceSettingsPolicy
 
     public const string DefaultMode = ModeResourceSaver;
     public const int DefaultHiddenCacheCleanupDelaySeconds = CleanupAfter30Seconds;
-    public const int DefaultVisibleIdleCacheCleanupDelaySeconds = PerformanceOptionKinds.CleanupAfter10Seconds;
+    public const int DefaultVisibleIdleCacheCleanupDelaySeconds = CleanupAfter15Minutes;
     public const int DefaultTransientWindowReleaseDelaySeconds = CleanupAfter2Minutes;
     public const string DefaultCacheBudget = CacheBudgetSmall;
     public const string DefaultHiddenCacheCleanupScope =
         HiddenCacheCleanupScopeAllRecreatable;
     public const bool DefaultIdleWorkingSetTrimEnabled = true;
+    public const int DefaultIdleWorkingSetTrimDelaySeconds = CleanupAfter10Seconds;
     public const bool DefaultImmediateHiddenWorkingSetTrimEnabled = true;
     public const bool DefaultQuiescenceWorkingSetTrimEnabled = true;
     public const bool DefaultContinuousDecorativeAnimationsEnabled = true;
@@ -174,19 +176,34 @@ public static class PerformanceSettingsPolicy
                 ? delaySeconds
                 : DefaultHiddenCacheCleanupDelaySeconds;
 
+    /// <summary>
+    /// Visible-idle cache cleanup accepts the shared delay list plus
+    /// <see cref="CleanupNever"/>, which the settings page shows as "Off".
+    /// </summary>
     public static int NormalizeVisibleIdleCacheCleanupDelaySeconds(
         int delaySeconds) =>
-        delaySeconds == CleanupNever
-            ? CleanupAfter15Minutes
-            : delaySeconds is
-            PerformanceOptionKinds.CleanupAfter10Seconds or
+        delaySeconds == CleanupNever || IsSharedIdleDelay(delaySeconds)
+            ? delaySeconds
+            : DefaultVisibleIdleCacheCleanupDelaySeconds;
+
+    /// <summary>
+    /// Quiet time before the idle working-set trim. "Off" is stored in
+    /// <see cref="PerformanceSettingsSlice.IdleWorkingSetTrimEnabled"/>, so
+    /// this field only holds one of the shared finite delays.
+    /// </summary>
+    public static int NormalizeIdleWorkingSetTrimDelaySeconds(int delaySeconds) =>
+        IsSharedIdleDelay(delaySeconds)
+            ? delaySeconds
+            : DefaultIdleWorkingSetTrimDelaySeconds;
+
+    private static bool IsSharedIdleDelay(int delaySeconds) =>
+        delaySeconds is
+            CleanupAfter10Seconds or
             CleanupAfter30Seconds or
             CleanupAfter1Minute or
             CleanupAfter5Minutes or
             CleanupAfter10Minutes or
-            CleanupAfter15Minutes
-                ? delaySeconds
-                : DefaultVisibleIdleCacheCleanupDelaySeconds;
+            CleanupAfter15Minutes;
 
     public static int NormalizeTransientWindowReleaseDelaySeconds(
         int delaySeconds) =>
@@ -287,6 +304,10 @@ public static class PerformanceSettingsPolicy
             settings.TransientWindowReleaseDelaySeconds,
             transientWindowDelay,
             value => settings.TransientWindowReleaseDelaySeconds = value);
+        changed |= SetIfChanged(
+            settings.Performance.IdleWorkingSetTrimDelaySeconds,
+            NormalizeIdleWorkingSetTrimDelaySeconds(settings.Performance.IdleWorkingSetTrimDelaySeconds),
+            value => settings.Performance.IdleWorkingSetTrimDelaySeconds = value);
         changed |= SetIfChanged(
             settings.PerformanceCacheBudget,
             cacheBudget,

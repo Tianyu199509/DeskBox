@@ -1876,8 +1876,37 @@ public sealed partial class FileSurfaceContent :
             ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
             : ExpandStackDragMembers(stack);
         string[] paths = selectedItems.Select(item => item.Path).ToArray();
-        var deferral = e.GetDeferral();
         string sessionId = _activeDragSessionId;
+
+        // Common path (1.6.2 order): availability is already known, so the
+        // payload is built and THEN the platform visual is generated from it,
+        // all before this handler returns. WinUI owns the visual both inside
+        // DeskBox and over external targets; no second drag-image source.
+        if (TryConfirmDragSourcesWithoutWaiting(paths))
+        {
+            try
+            {
+                PrepareDragPayload(sender, e, stack, selectedItems, sessionId, fromStackPopover, CancelDrag,
+                    setPreviewFromPackage: true);
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[DragStart] File package preparation failed hr=0x{ex.HResult:X8}: {ex.Message}");
+                CancelDrag("prepare-exception");
+            }
+
+            return;
+        }
+
+        // Slow path (network share still probing, or press probe missing):
+        // DragUI is frozen after the first await, so pick the visual now from
+        // the icon the tile already shows, then build the payload deferred.
+        if (draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon)
+        {
+            TrySetFileDragPreview(() => e.DragUI.SetContentFromBitmapImage(icon));
+        }
+
+        var deferral = e.GetDeferral();
         try
         {
             bool available = await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
@@ -1895,23 +1924,37 @@ public sealed partial class FileSurfaceContent :
                 return;
             }
 
-            if (stack is not null)
-            {
-                PrepareCollapsedStackXamlDrag(e, stack, selectedItems, CancelDrag);
-            }
-            else
-            {
-                PrepareSelectedFileDrag(sender, e, selectedItems, sessionId, fromStackPopover, CancelDrag);
-            }
+            PrepareDragPayload(sender, e, stack, selectedItems, sessionId, fromStackPopover, CancelDrag,
+                setPreviewFromPackage: false);
         }
         catch (Exception ex)
         {
-            App.Log($"[DragStart] File package preparation failed: {ex.Message}");
+            App.Log($"[DragStart] File package preparation failed hr=0x{ex.HResult:X8}: {ex.Message}");
             CancelDrag("prepare-exception");
         }
         finally
         {
             deferral?.Complete();
+        }
+    }
+
+    private void PrepareDragPayload(
+        object? sender,
+        DragStartingEventArgs e,
+        WidgetStackItem? stack,
+        WidgetItem[] selectedItems,
+        string sessionId,
+        bool fromStackPopover,
+        Action<string> cancelDrag,
+        bool setPreviewFromPackage)
+    {
+        if (stack is not null)
+        {
+            PrepareCollapsedStackXamlDrag(e, stack, selectedItems, cancelDrag, setPreviewFromPackage);
+        }
+        else
+        {
+            PrepareSelectedFileDrag(sender, e, selectedItems, sessionId, fromStackPopover, cancelDrag, setPreviewFromPackage);
         }
     }
 
@@ -1921,7 +1964,8 @@ public sealed partial class FileSurfaceContent :
         WidgetItem[] selectedItems,
         string sessionId,
         bool fromStackPopover,
-        Action<string> cancelDrag)
+        Action<string> cancelDrag,
+        bool setPreviewFromPackage)
     {
         if (TryBlockTransferMutation(selectedItems))
         {
@@ -2026,7 +2070,13 @@ public sealed partial class FileSurfaceContent :
                     _stackPopoverKey;
             }
 
-            e.DragUI.SetContentFromDataPackage();
+            if (setPreviewFromPackage)
+            {
+                // Only after the payload is complete: WinUI renders the Shell
+                // item visual from the package contents at this call.
+                TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+            }
+
             FileDragSourceGuardDataObject.ConfigureActiveWin10MoveTargetGate(
                 !WindowsCompatibilityService.IsWindows11OrLater &&
                 e.AllowedOperations == DataPackageOperation.Move);
@@ -2047,7 +2097,7 @@ public sealed partial class FileSurfaceContent :
         }
         catch (Exception ex)
         {
-            App.Log($"[DragProtocol] stage=PackageSetupFailed widget={WidgetId}: {ex.Message}");
+            App.Log($"[DragProtocol] stage=PackageSetupFailed widget={WidgetId} hr=0x{ex.HResult:X8}: {ex.Message}");
             FileDragSourceGuardDataObject.ClearActiveManagedRoot();
             if (_activeDragSessionId is not null)
             {
@@ -3312,7 +3362,7 @@ public sealed partial class FileSurfaceContent :
         {
             if (!payload.IsDeskBoxFileDrag)
             {
-                SuppressExternalDragOperationBadge(e);
+                SuppressExternalDragOperationBadge(e, HasActiveHostShellDragWindow());
             }
             if (IsUnsafeFolderDrop(hoverPaths, ViewModel.CurrentFolderPath))
             {
@@ -3413,12 +3463,16 @@ public sealed partial class FileSurfaceContent :
     private bool HasActiveHostShellDragWindow() =>
         HostHasActiveShellDragWindowProbe?.Invoke() == true;
 
-    private static void SuppressExternalDragOperationBadge(DragEventArgs e)
+    private bool ShellDragWindowActiveFor(bool stackPopover) =>
+        stackPopover ? HasActivePopoverShellDragWindow() : HasActiveHostShellDragWindow();
+
+    private static void SuppressExternalDragOperationBadge(DragEventArgs e, bool hasShellVisual)
     {
-        // Do not let XAML replace Explorer's source-sized drag image with its
-        // larger content preview. The native OLE drop target and Shell drag
-        // image manager own the icon, operation glyph, and target description.
-        e.DragUIOverride.IsContentVisible = false;
+        // When the native OLE target's Shell drag image manager is drawing,
+        // XAML must not add its own larger content preview on top. When it is
+        // not (e.g. Win10 without a child-bridge OLE target), hiding the XAML
+        // content would leave only the caption bubble and no item icon.
+        e.DragUIOverride.IsContentVisible = !hasShellVisual;
         e.DragUIOverride.IsGlyphVisible = false;
         e.DragUIOverride.IsCaptionVisible = false;
     }
@@ -3428,7 +3482,9 @@ public sealed partial class FileSurfaceContent :
         DataPackageOperation operation,
         string caption)
     {
-        e.DragUIOverride.IsContentVisible = false;
+        // Callers use this only when no native Shell drag image is active, so
+        // XAML is the sole visual owner and must keep the source content.
+        e.DragUIOverride.IsContentVisible = true;
         e.DragUIOverride.IsGlyphVisible = operation != DataPackageOperation.None;
         bool hasCaption = !string.IsNullOrWhiteSpace(caption) &&
             operation != DataPackageOperation.None;

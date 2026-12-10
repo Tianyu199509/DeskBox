@@ -432,11 +432,11 @@ public sealed class FileSurfaceParityContractTests
             externalFeedback,
             StringComparison.Ordinal);
         Assert.Contains(
-            "SuppressExternalDragOperationBadge(e);",
+            "SuppressExternalDragOperationBadge(e, HasActiveHostShellDragWindow());",
             externalFeedback,
             StringComparison.Ordinal);
         Assert.Contains(
-            "private static void SuppressExternalDragOperationBadge(DragEventArgs e)",
+            "private static void SuppressExternalDragOperationBadge(DragEventArgs e, bool hasShellVisual)",
             surface,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -448,7 +448,7 @@ public sealed class FileSurfaceParityContractTests
             surface,
             StringComparison.Ordinal);
         Assert.Contains(
-            "e.DragUIOverride.IsContentVisible = false;",
+            "e.DragUIOverride.IsContentVisible = !hasShellVisual;",
             surface,
             StringComparison.Ordinal);
         Assert.DoesNotContain("GetSurfaceDropCaption", surface, StringComparison.Ordinal);
@@ -462,7 +462,7 @@ public sealed class FileSurfaceParityContractTests
             itemVisuals,
             StringComparison.Ordinal);
         Assert.Contains(
-            "SuppressExternalDragOperationBadge(e);",
+            "SuppressExternalDragOperationBadge(e, ",
             itemVisuals,
             StringComparison.Ordinal);
         Assert.DoesNotContain(

@@ -564,6 +564,7 @@ public const int DefaultSearchMaxResults = 100;
         settings.VisibleIdleCacheCleanupDelaySeconds = PerformanceSettingsPolicy.DefaultVisibleIdleCacheCleanupDelaySeconds;
         settings.TransientWindowReleaseDelaySeconds = PerformanceSettingsPolicy.DefaultTransientWindowReleaseDelaySeconds;
         settings.IdleWorkingSetTrimEnabled = PerformanceSettingsPolicy.DefaultIdleWorkingSetTrimEnabled;
+        settings.Performance.IdleWorkingSetTrimDelaySeconds = PerformanceSettingsPolicy.DefaultIdleWorkingSetTrimDelaySeconds;
         settings.ImmediateHiddenWorkingSetTrimEnabled = PerformanceSettingsPolicy.DefaultImmediateHiddenWorkingSetTrimEnabled;
         settings.Performance.QuiescenceWorkingSetTrimEnabled = PerformanceSettingsPolicy.DefaultQuiescenceWorkingSetTrimEnabled;
         settings.PerformanceCacheBudget = PerformanceSettingsPolicy.DefaultCacheBudget;

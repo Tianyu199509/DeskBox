@@ -132,7 +132,8 @@ public sealed class SettingsServiceTests : IDisposable
         await service.LoadAsync();
 
         Assert.Equal(5 * 60, service.Settings.HiddenCacheCleanupDelaySeconds);
-        Assert.Equal(15 * 60, service.Settings.VisibleIdleCacheCleanupDelaySeconds);
+        // -1 is the visible-idle cleanup's explicit Off choice at the current schema.
+        Assert.Equal(PerformanceSettingsPolicy.CleanupNever, service.Settings.VisibleIdleCacheCleanupDelaySeconds);
         Assert.Equal(10 * 60, service.Settings.TransientWindowReleaseDelaySeconds);
         using JsonDocument persisted = JsonDocument.Parse(
             await File.ReadAllTextAsync(settingsPath));

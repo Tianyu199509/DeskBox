@@ -58,6 +58,19 @@ public partial class App
     private bool IsQuiescenceWorkingSetTrimEnabled =>
         SettingsService.Settings.Performance.IdleWorkingSetTrimEnabled;
 
+    /// <summary>
+    /// User-selected quiet time before an idle working-set trim (settings:
+    /// 空闲时压缩内存占用). Shared by the quiescence tracker and the
+    /// immediate-hidden grace.
+    /// </summary>
+    private TimeSpan GetIdleWorkingSetTrimDelay() =>
+        TimeSpan.FromSeconds(
+            PerformanceSettingsPolicy.NormalizeIdleWorkingSetTrimDelaySeconds(
+                SettingsService.Settings.Performance.IdleWorkingSetTrimDelaySeconds));
+
+    private void ApplyIdleWorkingSetTrimDelay() =>
+        _quiescenceWorkingSetTrimTracker.ConfigureQuietDuration(GetIdleWorkingSetTrimDelay());
+
     // EmptyWorkingSet only moves cold physical pages to the OS standby list and
     // advances s_workingSetTrimEpoch (never s_memoryCleanupEpoch), so collapsed
     // capsules are neither re-measured nor hibernated by a working-set trim.
@@ -180,6 +193,7 @@ public partial class App
         }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        ApplyIdleWorkingSetTrimDelay();
         QuiescenceTrimActivitySnapshot activity = CaptureQuiescenceTrimActivity();
         _ = _quiescenceWorkingSetTrimTracker.Observe(
             now,
@@ -622,6 +636,7 @@ public partial class App
         }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        ApplyIdleWorkingSetTrimDelay();
         QuiescenceTrimActivitySnapshot activity = CaptureQuiescenceTrimActivity();
         QuiescenceTrimDecision decision = _quiescenceWorkingSetTrimTracker.Observe(
             now,
