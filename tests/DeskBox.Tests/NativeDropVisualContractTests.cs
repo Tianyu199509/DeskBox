@@ -355,10 +355,14 @@ public sealed class NativeDropVisualContractTests
         string stack = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Win10ShellDrag.cs");
         string handler = MethodBody(surface, "private async void Items_DragStarting(");
 
-        const string preview = "TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage())";
+        // Selecting a Shell preview before the deferred payload exists yields an
+        // invisible drag even though Explorer receives the files successfully.
+        Assert.DoesNotContain("SetContentFromDataPackage", handler, StringComparison.Ordinal);
+        const string preview = "TrySetFileDragPreview(() => e.DragUI.SetContentFromBitmapImage(icon))";
         int setup = handler.IndexOf(preview, StringComparison.Ordinal);
         int firstAwait = handler.IndexOf("await ", StringComparison.Ordinal);
         Assert.InRange(setup, 0, firstAwait - 1);
+        Assert.Contains("stack is null && draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon", handler[..setup], StringComparison.Ordinal);
         Assert.StartsWith("await DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths)", handler[firstAwait..]);
         int unavailable = handler.IndexOf("CancelDrag(\"network-selection-unavailable\")", firstAwait, StringComparison.Ordinal);
         Assert.True(unavailable > firstAwait);

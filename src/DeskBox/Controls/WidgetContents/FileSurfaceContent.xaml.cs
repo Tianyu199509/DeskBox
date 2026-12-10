@@ -1876,8 +1876,12 @@ public sealed partial class FileSurfaceContent :
             ? resolvedItems.Where(item => item is not WidgetStackItem).ToArray()
             : ExpandStackDragMembers(stack);
         string[] paths = selectedItems.Select(item => item.Path).ToArray();
-        // WinUI can lock DragUI as soon as DragStarting yields, even with a deferral.
-        TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+        // The Shell payload is attached after the asynchronous source check. Use
+        // the displayed icon now, or leave WinUI's dragged-element snapshot in place.
+        if (stack is null && draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon)
+        {
+            TrySetFileDragPreview(() => e.DragUI.SetContentFromBitmapImage(icon));
+        }
         var deferral = e.GetDeferral();
         string sessionId = _activeDragSessionId;
         try
