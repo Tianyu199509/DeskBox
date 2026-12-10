@@ -314,15 +314,12 @@ internal static unsafe partial class Win10DragImageHelper
 
             oldBitmap = SelectObject(memDc, hBitmap);
             hIcon = TryExtractFileIcon(representativePath);
-            if (hIcon == 0)
+            if (hIcon != 0)
             {
-                return 0;
-            }
-            int iconSize = Math.Min(Math.Max(48, (sizePx * 3) / 4), sizePx - 8);
-            int pad = (sizePx - iconSize) / 2;
-            if (!DrawIconEx(memDc, pad, pad, hIcon, iconSize, iconSize, 0, 0, DiNormal))
-            {
-                return 0;
+                int iconSize = Math.Max(48, (sizePx * 3) / 4);
+                iconSize = Math.Min(iconSize, sizePx - 8);
+                int pad = (sizePx - iconSize) / 2;
+                _ = DrawIconEx(memDc, pad, pad, hIcon, iconSize, iconSize, 0, 0, DiNormal);
             }
 
             SelectObject(memDc, oldBitmap);

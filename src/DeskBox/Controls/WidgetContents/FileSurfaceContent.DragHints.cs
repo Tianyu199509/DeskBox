@@ -1,12 +1,114 @@
+using DeskBox.Helpers;
+using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.Services;
 using DeskBox.Services.DragDrop;
+using DeskBox.ViewModels;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
+    // WinUI freezes DragStartingEventArgs.DragUI once the handler first yields,
+    // and SetContentFromDataPackage renders the package as it is at the call.
+    // A drag can therefore only show the Shell-generated item visual when its
+    // payload is built synchronously inside DragStarting. The source
+    // availability check runs at pointer-down so the common drag never yields.
+    private const long PressedDragAvailabilityTtlMs = 2_000;
+    private const int MaxSynchronousLocalAvailabilityPaths = 32;
+
+    private readonly record struct PressedDragAvailability(
+        string[] Paths,
+        long StartedAtTick64,
+        Task<bool> Check);
+
+    private PressedDragAvailability? _pressedDragAvailability;
+
+    private void StartPressedDragAvailabilityCheck(IReadOnlyList<WidgetItem> candidates)
+    {
+        string[] paths = candidates
+            .Where(static candidate =>
+                candidate is not WidgetStackItem &&
+                !string.IsNullOrWhiteSpace(candidate.Path))
+            .Select(static candidate => candidate.Path)
+            .ToArray();
+        _pressedDragAvailability = paths.Length == 0
+            ? null
+            : new PressedDragAvailability(
+                paths,
+                Environment.TickCount64,
+                DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths));
+    }
+
+    /// <summary>
+    /// Returns true when every source is known to be available without
+    /// waiting, so DragStarting can build the payload and its visual
+    /// synchronously. False means "unknown" (network or a pending probe),
+    /// never "missing": the caller then falls back to the bounded async check.
+    /// </summary>
+    private bool TryConfirmDragSourcesWithoutWaiting(IReadOnlyList<string> paths)
+    {
+        PressedDragAvailability? pressed = _pressedDragAvailability;
+        _pressedDragAvailability = null;
+        if (paths.Count == 0)
+        {
+            return false;
+        }
+
+        if (pressed is { } press &&
+            press.Check.IsCompletedSuccessfully &&
+            press.Check.Result &&
+            Environment.TickCount64 - press.StartedAtTick64 < PressedDragAvailabilityTtlMs &&
+            IsSameDragPathSet(press.Paths, paths))
+        {
+            return true;
+        }
+
+        // The press probe may still be running when a drag starts within a few
+        // milliseconds. Local disks answer immediately (the same synchronous
+        // check 1.6.2 made on every drag); anything else keeps the async path.
+        return AreConfirmedLocalSourcesPresent(paths);
+    }
+
+    internal static bool IsSameDragPathSet(IReadOnlyList<string> pressed, IReadOnlyList<string> dragged)
+    {
+        if (pressed.Count == 0 || dragged.Count == 0)
+        {
+            return false;
+        }
+
+        var pressedSet = new HashSet<string>(pressed, StringComparer.OrdinalIgnoreCase);
+        return pressedSet.SetEquals(dragged);
+    }
+
+    internal static bool AreConfirmedLocalSourcesPresent(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0 || paths.Count > MaxSynchronousLocalAvailabilityPaths)
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (string path in paths)
+            {
+                if (string.IsNullOrWhiteSpace(path) ||
+                    !DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path) ||
+                    !(File.Exists(path) || Directory.Exists(path)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     internal static void TrySetFileDragPreview(Action setPreview)
     {
         try

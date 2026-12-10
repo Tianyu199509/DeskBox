@@ -644,7 +644,7 @@ public sealed partial class FileSurfaceContent
         }
         else
         {
-            SuppressExternalDragOperationBadge(e);
+            SuppressExternalDragOperationBadge(e, hasShellVisual: true);
             e.AcceptedOperation = op;
         }
     }

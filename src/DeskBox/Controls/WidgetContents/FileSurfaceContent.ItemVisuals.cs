@@ -599,9 +599,8 @@ public sealed partial class FileSurfaceContent
             Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control));
         WidgetItem[] candidates = item is WidgetStackItem stack ? ExpandStackDragMembers(stack)
             : _pendingPointerDragItems.Length == 0 ? [item] : _pendingPointerDragItems;
-        _pressedDragPaths = candidates.Select(candidate => candidate.Path).ToArray();
-        _pressedDragCheckStarted = Environment.TickCount64;
-        _pressedDragCheck = FileItemDragPackage.PrewarmLocalDragPathsAsync(_pressedDragPaths);
+        FileItemDragPackage.PrewarmPathsInBackground(candidates);
+        StartPressedDragAvailabilityCheck(candidates);
         TryArmElevatedItemPointerDrag(sender, item, e);
         // Keep pointer-down selection read-only. The native selector commits
         // its final state after ItemClick; changing SelectedItems here makes
@@ -707,7 +706,9 @@ public sealed partial class FileSurfaceContent
 
         if (!payload.IsDeskBoxFileDrag && payload.HasSurfacePathData)
         {
-            SuppressExternalDragOperationBadge(e);
+            SuppressExternalDragOperationBadge(e, hostedInPopover
+                ? HasActivePopoverShellDragWindow()
+                : HasActiveHostShellDragWindow());
         }
 
         IReadOnlyList<string> hoverPaths = GetEffectiveHoverPaths(payload);
@@ -2193,7 +2194,9 @@ public sealed partial class FileSurfaceContent
         }
 
         ClearExternalDropPreviewPlacement();
-        SuppressExternalDragOperationBadge(e);
+        SuppressExternalDragOperationBadge(e, IsHostedInStackPopover(sender)
+            ? HasActivePopoverShellDragWindow()
+            : HasActiveHostShellDragWindow());
         // A launch is not a file transfer, so an external drag advertises a
         // link when supported. A current internal file source allows Copy;
         // the pointer being over the icon is what
@@ -3003,7 +3006,9 @@ public sealed partial class FileSurfaceContent
         }
         if (!payload.IsDeskBoxFileDrag && payload.HasSurfacePathData)
         {
-            SuppressExternalDragOperationBadge(e);
+            SuppressExternalDragOperationBadge(e, ReferenceEquals(border, _stackPopoverSurface)
+                ? HasActivePopoverShellDragWindow()
+                : HasActiveHostShellDragWindow());
         }
 
         if (payload.IsStackPopoverMemberDrag &&

@@ -3267,7 +3267,7 @@ public sealed partial class FileSurfaceContent
                 e.Handled = true;
                 if (!payload.IsDeskBoxFileDrag)
                 {
-                    SuppressExternalDragOperationBadge(e);
+                    SuppressExternalDragOperationBadge(e, HasActivePopoverShellDragWindow());
                 }
 
                 FileDropIntent resolvedIntent = ResolveSurfaceDropIntent(

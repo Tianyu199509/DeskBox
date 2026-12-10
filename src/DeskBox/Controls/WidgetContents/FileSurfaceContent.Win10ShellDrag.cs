@@ -176,7 +176,8 @@ public sealed partial class FileSurfaceContent
         DragStartingEventArgs e,
         WidgetStackItem stack,
         WidgetItem[] memberItems,
-        Action<string> cancelDrag)
+        Action<string> cancelDrag,
+        bool setPreviewFromPackage)
     {
         string[] memberPaths = memberItems
             .Select(static item => Path.GetFullPath(item.Path))
@@ -208,7 +209,7 @@ public sealed partial class FileSurfaceContent
                 paths => _fileService.GetStorageItems(paths),
                 paths => paths.Count == 1 ? Path.GetFileName(paths[0]) : stack.Name,
                 out result,
-                allowNativeShellDataObject: true, availabilityVerified: true, dragImageWindow: _hostWindowHandle);
+                allowNativeShellDataObject: true, availabilityVerified: true);
 
         if (preparedFiles)
         {
@@ -258,6 +259,11 @@ public sealed partial class FileSurfaceContent
                     fromStackPopover: false,
                     physicalPaths: result.PhysicalPaths,
                     stackReorderKey: stack.StackKey);
+                if (setPreviewFromPackage)
+                {
+                    TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+                }
+
                 FileDragSourceGuardDataObject.ConfigureActiveWin10MoveTargetGate(
                     !WindowsCompatibilityService.IsWindows11OrLater &&
                     e.AllowedOperations == DataPackageOperation.Move);
