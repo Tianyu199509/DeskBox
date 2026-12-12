@@ -799,16 +799,9 @@ public abstract partial class WidgetWindowBase
             ? App.Current?.WidgetManager : null;
         if (message == WmSysCommand &&
             (unchecked((long)wParam.ToUInt64()) & ScMinimizeMask) == ScMinimize &&
-            RelativeLayerRestorePolicy.ShouldSuppressSystemMinimize(
-                SettingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop,
-                WidgetLayerService.UsesQuickRevealMode()))
+            RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(SettingsService.Settings.WidgetShell))
         {
             manager?.QueueShowDesktopLayerObservation();
-            if (WidgetLayerService.IsDesktopHostTopMost(hWnd))
-            {
-                _ = WidgetLayerService.TryReattachForShowDesktop(hWnd);
-            }
-
             return IntPtr.Zero;
         }
 
@@ -868,28 +861,14 @@ public abstract partial class WidgetWindowBase
         if (message == Win32Helper.WM_WINDOWPOSCHANGING &&
             Win32Helper.TryReadWindowPos(lParam, out Win32Helper.WINDOWPOS windowPos))
         {
-            bool keepVisibleOnShowDesktop = SettingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
-            bool isQuickRevealMode = WidgetLayerService.UsesQuickRevealMode();
-            bool shellMayChangeLayer = keepVisibleOnShowDesktop && !isQuickRevealMode;
-            if (shellMayChangeLayer && !Win32Helper.IsAuthorizedZOrderChangeInProgress &&
+            // Explorer is still committing the order. Never rewrite ownership
+            // or place individual siblings from inside this callback.
+            if (!Win32Helper.IsAuthorizedZOrderChangeInProgress &&
                 ((windowPos.flags & Win32Helper.SWP_NOZORDER) == 0 ||
-                 (windowPos.flags & (Win32Helper.SWP_SHOWWINDOW | Win32Helper.SWP_HIDEWINDOW)) != 0))
+                 (windowPos.flags & (Win32Helper.SWP_SHOWWINDOW | Win32Helper.SWP_HIDEWINDOW)) != 0) &&
+                RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(SettingsService.Settings.WidgetShell))
             {
                 manager?.QueueShowDesktopLayerObservation();
-            }
-
-            if (shellMayChangeLayer && !IsBoundsTransitionActive)
-            {
-                bool isOwnedByDesktopShell = WidgetLayerService.IsWindowOwnedByDesktopIconLayer(hWnd);
-                if (!isOwnedByDesktopShell &&
-                    RelativeLayerRestorePolicy.ShouldReattachDetachedWidgetForShowDesktop(
-                        keepVisibleOnShowDesktop,
-                        isQuickRevealMode,
-                        WidgetLayerService.IsDesktopHostTopMost(hWnd),
-                        isOwnedByDesktopShell))
-                {
-                    _ = WidgetLayerService.TryReattachForShowDesktop(hWnd);
-                }
             }
 
             if (WidgetLayerService.ShouldSuppressUnsolicitedZOrderChange(
@@ -908,41 +887,6 @@ public abstract partial class WidgetWindowBase
                 {
                     manager?.NotifyPotentialDynamicDesktopClick(clickPt);
                 }
-            }
-            else if ((windowPos.flags & Win32Helper.SWP_NOZORDER) == 0 &&
-                     (IsAtDesktopLayer || WidgetLayerService.WasLiftedForShowDesktop(hWnd)) &&
-                     !WidgetLayerService.UsesDesktopPinnedMode() &&
-                     !WidgetLayerService.UsesQuickRevealMode() &&
-                     Win32Helper.IsWindowTopMost(hWnd) &&
-                     WidgetLayerService.TryArmShowDesktopDemoteRebed(hWnd))
-            {
-                // 2nd Win+D demotes the desktop host out of topmost (hwndInsertAfter
-                // for owned widgets #2..N is a concrete predecessor HWND rather than
-                // HWND_NOTOPMOST); re-bed resting Dynamic widgets once demotion settles.
-                // A raised widget only lifted for Show Desktop gives topmost back and
-                // keeps its band until its own restore runs.
-                UiDispatch.PostAfterCallback(() =>
-                {
-                    WidgetLayerService.ClearShowDesktopDemoteRebed(hWnd);
-                    bool liftedForShowDesktop = WidgetLayerService.WasLiftedForShowDesktop(hWnd);
-                    bool atDesktopLayer = IsAtDesktopLayer;
-                    if (Win32Helper.IsWindowInCurrentProcess(hWnd) &&
-                        (atDesktopLayer || liftedForShowDesktop) &&
-                        !WidgetLayerService.UsesDesktopPinnedMode() &&
-                        !WidgetLayerService.UsesQuickRevealMode() &&
-                        !WidgetLayerService.IsDesktopHostTopMost(hWnd))
-                    {
-                        if (liftedForShowDesktop)
-                        {
-                            WidgetLayerService.ClearShowDesktopLift(hWnd);
-                        }
-
-                        if (atDesktopLayer && !Win32Helper.IsWindowTopMost(hWnd))
-                        {
-                            _ = WidgetLayerService.MoveToDesktopBottom(hWnd, showWindow: false);
-                        }
-                    }
-                });
             }
         }
 

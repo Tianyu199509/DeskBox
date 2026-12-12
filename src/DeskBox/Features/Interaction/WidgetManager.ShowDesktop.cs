@@ -1,4 +1,5 @@
 using DeskBox.Platform;
+using DeskBox.Views;
 
 namespace DeskBox.Services;
 
@@ -25,9 +26,8 @@ public sealed partial class WidgetManager
 
     internal void ObserveShowDesktopLayer(string source)
     {
-        var shell = _settingsService.Settings.WidgetShell;
-        if (App.IsShuttingDown || !shell.KeepWidgetsVisibleOnShowDesktop ||
-            SettingsService.NormalizeWidgetLayerModeSetting(shell.WidgetLayerMode) != SettingsService.WidgetLayerModeDynamic)
+        if (App.IsShuttingDown) return;
+        if (!RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(_settingsService.Settings.WidgetShell))
         {
             _showDesktopSession.Reset();
             return;
@@ -37,9 +37,19 @@ public sealed partial class WidgetManager
             Win32Helper.GetForegroundWindow(), GetShowDesktopWindows, source, App.Log);
     }
 
-    private IEnumerable<ShowDesktopWidget> GetShowDesktopWindows() =>
-        GetLoadedDesktopWindows()
-            .Select(window => new ShowDesktopWidget(window.WindowHandle,
-                window.Visible && !window.IsTrayHideInputSuppressed && !window.IsHideAnimationRunning &&
-                !window.IsBoundsTransitionActive && !window.IsTitleBarDragTransitionActive));
+    private IEnumerable<ShowDesktopWidget> GetShowDesktopWindows()
+    {
+        foreach (var window in GetLoadedDesktopWindows())
+        {
+            IntPtr handle = window.WindowHandle;
+            bool eligible = window.Visible && !window.IsTrayHideInputSuppressed && !window.IsHideAnimationRunning &&
+                !window.IsBoundsTransitionActive && !window.IsTitleBarDragTransitionActive &&
+                window is not WidgetWindowBase { IsDesktopLayerRepairBlocked: true };
+            // A released group can still have IsRaisedAboveDesktopLayer set
+            // (PreservePeerOrder). Only a live raise owns the next descent.
+            bool leased = _widgetsRaisedFromTray || _temporaryRaiseLease.ActiveWindowHandles.Contains(handle) ||
+                _expandedWidgetLayerLease.WindowHandle == handle || _dynamicBlankDesktopPromotedHandles.Contains(handle);
+            yield return new ShowDesktopWidget(handle, eligible, leased);
+        }
+    }
 }

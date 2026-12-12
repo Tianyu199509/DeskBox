@@ -2,111 +2,109 @@ using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
-internal readonly record struct ShowDesktopWidget(IntPtr Handle, bool CanRepair);
+internal readonly record struct ShowDesktopWidget(IntPtr Handle, bool CanRepair, bool KeepDetached = false);
 
 /// <summary>Observes Explorer's desktop promotion and foreground transitions on the UI thread.</summary>
 internal sealed class ShowDesktopLayerSession
 {
     private readonly Dictionary<IntPtr, WindowFacts> _last = [];
-    private string _phase = "restore";
+    private readonly HashSet<IntPtr> _placed = [];
+    private enum Phase { Resting, DesktopForeground, Promoted }
+    private Phase _phase;
     private IntPtr _host;
     private int _round;
-    private bool _sawPromotion;
 
     internal void Reset()
     {
+        WidgetLayerService.ReleaseShowDesktopLifts();
         _last.Clear();
-        _phase = "restore";
+        _placed.Clear();
+        _phase = Phase.Resting;
         _host = IntPtr.Zero;
-        _sawPromotion = false;
     }
 
     internal void Observe(IntPtr desktopView, IntPtr foreground, Func<IEnumerable<ShowDesktopWidget>> windows,
         string source, Action<string> log)
     {
         IntPtr host = Win32Helper.GetAncestor(desktopView, Win32Helper.GA_ROOT);
+        if (host == IntPtr.Zero || (_host != IntPtr.Zero && _host != host)) Reset();
         if (host == IntPtr.Zero) return;
-        if (_host != host)
-        {
-            Reset();
-            _host = host;
-        }
+        _host = host;
 
         bool promoted = Win32Helper.IsWindowTopMost(host);
         bool desktopForeground = foreground == host || foreground == desktopView;
-        string phase = promoted ? "show" : desktopForeground ? "desktop-foreground" : "restore";
-        if (_phase == "restore" && phase == "restore") return;
-
+        var phase = promoted ? Phase.Promoted : desktopForeground ? Phase.DesktopForeground : Phase.Resting;
         bool edge = phase != _phase;
-        if (edge && (_phase == "restore" || (promoted && _sawPromotion)))
-        {
-            _round++;
-            _sawPromotion = false;
-        }
-        _sawPromotion |= promoted;
+        bool leavingTopMost = _phase == Phase.Promoted && !promoted;
+        if (edge && _phase == Phase.Resting) _round++;
         _phase = phase;
 
-        // One Z-order snapshot for all widgets, including hidden HWNDs. A
-        // missing handle is unknown, never evidence that it is below Explorer.
+        // Undo only our own promotions, even if a foreground edge was
+        // coalesced. An owned HWND can also follow Explorer down on its own.
+        var released = promoted ? null : WidgetLayerService.ReleaseShowDesktopLifts();
+        bool idle = !edge && phase == Phase.Resting && released == null && _placed.Count == 0;
+        if (idle && source == "foreground") return;
+
+        // A desktop reorder can arrive after focus has already moved on.
+        // Rank, not the TOPMOST bit or owner, tells us who is obscured.
         var ranks = ReadRanks();
+        if (!ranks.TryGetValue(host, out int hostRank)) return;
         var samples = new List<(ShowDesktopWidget Widget, WindowFacts Before, string Action)>();
-        bool changed = false;
-        // Insert displaced peers highest-first to preserve their relative order.
-        foreach (ShowDesktopWidget widget in windows().OrderBy(w => ranks.GetValueOrDefault(w.Handle, int.MaxValue)))
+        var displaced = new List<ShowDesktopWidget>();
+        foreach (var widget in windows().OrderBy(w => ranks.GetValueOrDefault(w.Handle, int.MaxValue)))
         {
             IntPtr hwnd = widget.Handle;
+            if (!ranks.TryGetValue(hwnd, out int rank) || (idle && rank < hostRank)) continue;
             if (!Win32Helper.IsWindowInCurrentProcess(hwnd)) continue;
             WindowFacts before = ReadWindow(hwnd, host, desktopView, ranks);
-            string action = "none";
-            WindowFacts current = before;
-            if (!promoted && WidgetLayerService.WasLiftedForShowDesktop(hwnd))
+            bool wasLifted = released?.Contains(hwnd) == true;
+            bool detached = widget.KeepDetached || hwnd == foreground;
+            bool followedHost = leavingTopMost && before.Owned &&
+                _last.TryGetValue(hwnd, out var prior) && prior.TopMost;
+            // Explorer can lower its normal-band host separately from the
+            // foreground notification. Re-anchor only peers we actually moved
+            // and only when an application has come between them and the host.
+            bool stranded = phase == Phase.Resting && _placed.Contains(hwnd) && !detached &&
+                ((ranks.TryGetValue(foreground, out int appRank) && rank < appRank && appRank < hostRank) ||
+                 WidgetLayerService.FindForeignWindowBelow(hwnd) != IntPtr.Zero);
+            bool rebed = !detached && !before.TopMost && (wasLifted || followedHost || stranded);
+            string action = wasLifted ? "release" : "none";
+            if (widget.CanRepair && before.Visible && !before.Minimized && !before.Cloaked &&
+                (rank > hostRank || rebed))
             {
-                WidgetLayerService.ClearShowDesktopLift(hwnd);
-                action = "release";
-                current = ReadWindow(hwnd, host, desktopView, ReadRanks());
+                displaced.Add(widget with { KeepDetached = detached });
+                action = rebed ? "rebed" : "place";
             }
-            if (widget.CanRepair && current.Owned && current.Visible &&
-                !current.Minimized && !current.Cloaked && current.Order == "below")
-            {
-                // Keep the current owner. Crossing a promoted host may require
-                // a temporary TOPMOST lift; a normal-band host never does.
-                bool placed = promoted
-                    ? WidgetLayerService.PlaceAboveShowDesktopHost(hwnd, host, showWindow: false)
-                    : PlaceAboveNormalDesktop(hwnd, host);
-                action = placed ? "place" : "place-failed";
-            }
-
-            changed |= action != "none";
             samples.Add((widget, before, action));
         }
 
-        if (changed) ranks = ReadRanks();
+        if (displaced.Count > 0)
+        {
+            WidgetLayerService.RepairShowDesktopOrder(desktopView, host, promoted, displaced);
+            ranks = ReadRanks();
+        }
+        string phaseName = promoted ? "show" : desktopForeground ? "desktop-foreground" : "restore";
         foreach ((ShowDesktopWidget widget, WindowFacts before, string action) in samples)
         {
             IntPtr hwnd = widget.Handle;
-            WindowFacts after = changed ? ReadWindow(hwnd, host, desktopView, ranks) : before;
-            string result = action == "place" && after.Order != "above" ? "place-failed" : action;
-            if (edge || !_last.TryGetValue(hwnd, out var last) || last != after || before != after)
+            WindowFacts after = displaced.Count > 0 ? ReadWindow(hwnd, host, desktopView, ranks) : before;
+            string result = action is "place" or "rebed" && after.Order != "above" ? "place-failed" : action;
+            if (result is "place" or "rebed") _placed.Add(hwnd);
+            if (edge || action != "none" || !_last.TryGetValue(hwnd, out var last) || last != after || before != after)
             {
-                log($"[ShowDesktop] round={_round} phase={phase} source={source} hwnd=0x{hwnd:X} " +
+                log($"[ShowDesktop] round={_round} phase={phaseName} source={source} hwnd=0x{hwnd:X} " +
                     $"host=0x{host:X} hostTopMost={promoted} desktopForeground={desktopForeground} " +
-                    $"visibleBefore={before.Visible} minimizedBefore={before.Minimized} " +
+                    $"visibleBefore={before.Visible} minimizedBefore={before.Minimized} ownedBefore={before.Owned} " +
                     $"owned={after.Owned} visible={after.Visible} minimized={after.Minimized} cloaked={after.Cloaked} " +
                     $"topMost={after.TopMost} eligible={widget.CanRepair} orderBefore={before.Order} orderAfter={after.Order} action={result}");
             }
             _last[hwnd] = after;
         }
-        if (phase == "restore") _last.Clear();
-    }
-
-    private static bool PlaceAboveNormalDesktop(IntPtr hwnd, IntPtr host)
-    {
-        IntPtr predecessor = Win32Helper.GetWindow(host, Win32Helper.GW_HWNDPREV);
-        if (!Win32Helper.IsWindow(host) || Win32Helper.IsWindowTopMost(host)) return false;
-        IntPtr anchor = predecessor == IntPtr.Zero || Win32Helper.IsWindowTopMost(predecessor)
-            ? Win32Helper.HWND_TOP : predecessor;
-        return Win32Helper.SetWindowPos(hwnd, anchor, 0, 0, 0, 0,
-            Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER);
+        if (phase == Phase.Resting && source == "shell-settled")
+        {
+            _placed.Clear();
+            _last.Clear();
+        }
     }
 
     private static Dictionary<IntPtr, int> ReadRanks()

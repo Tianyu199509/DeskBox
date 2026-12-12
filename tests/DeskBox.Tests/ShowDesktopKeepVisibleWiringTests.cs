@@ -1,32 +1,19 @@
 namespace DeskBox.Tests;
 
-/// <summary>
-/// With "keep widgets visible on Show Desktop" on, a Win+D still hid every
-/// widget but one. The dump could only show that all eight windows were owned
-/// by the desktop icon layer afterwards, so these contracts pin the three gaps
-/// found in code: the committed switch value reached the manager without any
-/// window being re-layered (the settings page's own refresh request does not
-/// carry the value), a re-attach during Show Desktop set the owner but left the
-/// window under the topmost desktop host, and the bundle did not record native
-/// layer facts.
-/// </summary>
 public sealed class ShowDesktopKeepVisibleWiringTests
 {
     [Fact]
-    public void ShowDesktopReattach_DefersPlacementUntilAfterTheNativeCallback()
-    {
-        string layer = ReadSource("src/DeskBox/Services/WidgetLayerService.cs");
-        string reattach = Section(layer, "internal static bool TryReattachForShowDesktop(",
-            "private static readonly HashSet<IntPtr> s_showDesktopLiftedWindows");
-        AssertBefore(reattach, "preserveTopMost: true", "UiDispatch.PostAfterCallback(");
-    }
-
-    [Fact]
-    public void OwnedWidgetsAreCheckedIndependentlyOfDetachedOwnerRepair()
+    public void ShellSignalsConvergeAfterTheNativeCallback()
     {
         string handler = Section(ReadSource("src/DeskBox/Views/WidgetWindowBase.Bounds.cs"),
-            "if (message == Win32Helper.WM_WINDOWPOSCHANGING &&", "if (WidgetLayerService.ShouldSuppressUnsolicitedZOrderChange(");
-        AssertBefore(handler, "manager?.QueueShowDesktopLayerObservation();", "if (!isOwnedByDesktopShell");
+            "private IntPtr DesktopPinnedActivationSubclassProc(", "// ── Bounds management");
+        Assert.Contains("manager?.QueueShowDesktopLayerObservation();", handler, StringComparison.Ordinal);
+        Assert.Contains("RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(", handler, StringComparison.Ordinal);
+        Assert.DoesNotContain("WidgetLayerService.TryReattach", handler, StringComparison.Ordinal);
+        Assert.DoesNotContain("WidgetLayerService.MoveToDesktopBottom(", handler, StringComparison.Ordinal);
+        string manager = ReadSource("src/DeskBox/Features/Interaction/WidgetManager.ShowDesktop.cs");
+        Assert.Contains("RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(", manager, StringComparison.Ordinal);
+        AssertBefore(manager, "dispatcher.TryEnqueue(", "ObserveShowDesktopLayer(");
         string app = ReadSource("src/DeskBox/App.CompositorAndCleanup.cs");
         Assert.Contains("DesktopLayerEventsSettled += OnDesktopWindowEventsSettled;", app, StringComparison.Ordinal);
         Assert.Contains("WidgetManager?.ObserveShowDesktopLayer(\"shell-settled\");", app, StringComparison.Ordinal);
@@ -38,7 +25,7 @@ public sealed class ShowDesktopKeepVisibleWiringTests
         // Activating a DefView-owned window promotes its whole owner band
         // (#454/#574), and the Dynamic raise band has to stay activatable. A
         // lease that is still held is therefore left detached and covered by
-        // the Show Desktop re-attach instead.
+        // post-commit placement without changing ownership.
         string layer = ReadSource("src/DeskBox/Services/WidgetLayerService.cs");
         string raise = Section(
             layer,
@@ -49,25 +36,6 @@ public sealed class ShowDesktopKeepVisibleWiringTests
 
         string zOrder = ReadSource("src/DeskBox/Services/WidgetManager.ZOrder.cs");
         Assert.DoesNotContain("ReattachHeldLeaseHandlesForShowDesktop", zOrder, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DemotionTakesBackExactlyTheShowDesktopLifts()
-    {
-        string bounds = ReadSource("src/DeskBox/Views/WidgetWindowBase.Bounds.cs");
-        string handler = Section(
-            bounds,
-            "private IntPtr DesktopPinnedActivationSubclassProc(",
-            "// ── Bounds management");
-
-        Assert.Contains(
-            "(IsAtDesktopLayer || WidgetLayerService.WasLiftedForShowDesktop(hWnd))",
-            handler,
-            StringComparison.Ordinal);
-        AssertBefore(
-            handler,
-            "WidgetLayerService.ClearShowDesktopLift(hWnd);",
-            "if (atDesktopLayer && !Win32Helper.IsWindowTopMost(hWnd))");
     }
 
     [Fact]

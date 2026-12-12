@@ -76,6 +76,7 @@ public abstract partial class WidgetWindowBase : Window
     protected bool HasMovedTitleBarDrag;
     private readonly WidgetResizeGesture _resizeGesture = new();
     protected bool IsResizing => _resizeGesture.IsActive;
+    internal bool IsDesktopLayerRepairBlocked => IsClosing || IsDragging || IsResizing;
     protected bool IsApplyingBounds;
     protected string ResizeDirection = string.Empty;
     protected Win32Helper.POINT InitialPointerPt;

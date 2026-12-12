@@ -14,27 +14,15 @@ internal static class RelativeLayerRestorePolicy
 {
     public const int DefaultTaskbarShowDesktopSliverPx = 28;
 
-    public static bool ShouldAttachToDesktop(
-        bool usesDesktopPinnedMode,
-        bool keepVisibleOnShowDesktop)
-    {
-        return usesDesktopPinnedMode || keepVisibleOnShowDesktop;
-    }
-
-    public static bool ShouldSuppressSystemMinimize(
-        bool keepVisibleOnShowDesktop,
-        bool isQuickRevealMode) =>
-        keepVisibleOnShowDesktop && !isQuickRevealMode;
-
-    public static bool ShouldReattachDetachedWidgetForShowDesktop(
-        bool keepVisibleOnShowDesktop,
-        bool isQuickRevealMode,
-        bool isDesktopHostTopMost,
-        bool isOwnedByDesktopShell) =>
-        keepVisibleOnShowDesktop &&
-        !isQuickRevealMode &&
-        isDesktopHostTopMost &&
-        !isOwnedByDesktopShell;
+    // Owner attachment, system minimize suppression and post-commit repair
+    // must all agree, even if a previous Dynamic preference is still saved.
+    internal static bool KeepsWidgetsOnDesktop(Models.WidgetShellSettingsSlice? settings) =>
+        SettingsService.NormalizeWidgetLayerModeSetting(settings?.WidgetLayerMode) switch
+        {
+            SettingsService.WidgetLayerModeDesktopPinned => true,
+            SettingsService.WidgetLayerModeDynamic => settings?.KeepWidgetsVisibleOnShowDesktop ?? true,
+            _ => false,
+        };
 
     public static RelativeLayerRestoreDisposition Decide(
         bool hasForeground,
