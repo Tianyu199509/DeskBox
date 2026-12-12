@@ -20,7 +20,7 @@ mod windows_proxy {
         path::{Path, PathBuf},
         sync::{
             Arc, Mutex, OnceLock,
-            atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU32, AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU32, Ordering},
             mpsc,
         },
         time::{Duration, Instant},
@@ -142,26 +142,10 @@ mod windows_proxy {
     const CONTEXT_MENU_WARMUP_PATH: &str = r"C:\";
     // Batch extraction protocol: the client writes a count-prefixed manifest
     // to stdin and the proxy streams one length-prefixed result frame per
-    // request to stdout as each worker finishes.
+    // request to stdout in manifest order.
     const EXTRACT_BATCH_MAGIC: u32 = 0x4458_4231; // "1BXD" as bytes, "DXB1" logical
     const EXTRACT_BATCH_VERSION: u32 = 1;
     const EXTRACT_BATCH_MAX_REQUESTS: u32 = 64;
-    // Four workers absorb a full host batch (8 requests = 2 waves, well
-    // inside the host's 2500 ms batch timeout) while quartering the burst of
-    // per-thread CRT data allocations that eager 8-way spawning caused right
-    // after sleep/resume on memory-fragmented machines (feedback 226/452/495:
-    // the CRT terminated the whole proxy with runtime error R6016).
-    const EXTRACT_BATCH_MAX_WORKERS: usize = 4;
-    // Explorer and the COM surrogate run the same Shell handler DLLs on
-    // 1 MiB STA threads; matching that stack halves the Rust default and
-    // keeps the fan-out's reserved address space small.
-    const EXTRACT_BATCH_WORKER_STACK_BYTES: usize = 1024 * 1024;
-    // The supervisor starts at most one worker per tick while the unclaimed
-    // queue stays deeper than the live worker count: lazy start plus
-    // staggering, so thread creations never land on a fragmented heap all
-    // at once and a batch of fast items never pays for workers it does not
-    // need.
-    const EXTRACT_BATCH_RAMP_POLL: Duration = Duration::from_millis(15);
     const EXTRACT_BATCH_MAX_PATH_BYTES: usize = 64 * 1024;
     const TPM_LEFTALIGN: u32 = 0x0000;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
@@ -697,6 +681,7 @@ mod windows_proxy {
                 Ok(0)
             }
             ProxyRequest::Extract { path, size, mode } => {
+                let _com = initialize_com()?;
                 match extract_shell_image_payload(&path, size, mode) {
                     Ok(bytes) => {
                         write_stdout(&bytes)?;
@@ -1086,9 +1071,7 @@ mod windows_proxy {
         }
     }
 
-    /// Extracts one Shell image and returns its BMPv5 payload. COM is
-    /// initialized per call, which stays balanced when a batch worker thread
-    /// serves several requests (a repeated STA init returns S_FALSE).
+    /// The caller owns the STA for the entire single request or batch.
     fn extract_shell_image_payload(
         path: &Path,
         size: i32,
@@ -1100,8 +1083,6 @@ mod windows_proxy {
         if !path.exists() {
             return Err("Shell image source does not exist".to_string().into());
         }
-
-        let _com_guard = initialize_com()?;
 
         let parsing_name: Vec<u16> = path
             .as_os_str()
@@ -1647,149 +1628,20 @@ mod windows_proxy {
         mode: ExtractionMode,
     }
 
-    /// Serves the `--extract-batch` mode: reads a count-prefixed request
-    /// manifest from stdin, then extracts every request on up to
-    /// EXTRACT_BATCH_MAX_WORKERS STA threads and streams one
-    /// length-prefixed result frame per request to stdout as each worker
-    /// finishes. One process therefore pays process creation, COM
-    /// apartment setup, and Shell handler DLL loads for a whole batch
-    /// instead of a single icon. Frame layout (little-endian):
-    /// index u32 | status u32 (0 ok / 1 failed) | payload u32 len | payload.
+    /// The Shell namespace is shared by files and folders. Concurrent
+    /// SHCreateItemFromParsingName calls can terminate Windows.FileExplorer.Common
+    /// during lazy initialization. Keep one STA alive for the entire batch,
+    /// prime it once, and flush each response before starting the next item.
     fn run_extract_batch() -> Result<i32, String> {
         let requests = read_batch_manifest(&mut io::stdin().lock())?;
-        if requests.is_empty() {
-            return Ok(0);
-        }
-
-        // Two measured concurrency hazards in this one process (2026-09-14):
-        // 1. The Shell binds its per-process namespace state lazily; folder
-        //    requests issued while that first binding is still settling fail
-        //    with E_PENDING (0x8000000A) - in every batch process the first
-        //    folders failed while later folders and all file requests
-        //    succeeded. Prime one directory binding serially before any
-        //    worker starts.
+        let _com = initialize_com()?;
         let _ = extract_shell_image_payload(
             Path::new(CONTEXT_MENU_WARMUP_PATH),
             48,
             ExtractionMode::Icon,
         );
-        // 2. Folder requests still collide with each other when issued
-        //    concurrently (they failed even two at a time), so directory
-        //    requests additionally serialize on this lock. File requests
-        //    stay fully parallel; they never collided in any measurement.
-        let directory_gate = Mutex::new(());
-        let next_request = AtomicUsize::new(0);
-        let completed = AtomicUsize::new(0);
-        let client_gone = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            // Workers start lazily (feedback 226/452/495: the eager full
-            // fan-out tripped CRT runtime error R6016 right after
-            // sleep/resume, because every extra STA thread multiplies the
-            // per-thread CRT data the Shell handler DLLs must allocate while
-            // the heap is still settling). This supervisor thread adds one
-            // worker per poll tick while the unclaimed queue is deeper than
-            // the live worker count, never exceeding
-            // EXTRACT_BATCH_MAX_WORKERS. spawn_scoped reports OS-level
-            // creation failures instead of panicking, so the exhausted
-            // state degrades to the live workers draining the queue; if no
-            // worker can be created at all, this thread extracts serially
-            // so the batch still completes.
-            let mut workers: Vec<std::thread::ScopedJoinHandle<'_, ()>> = Vec::new();
-            let mut spawning_exhausted = false;
-            loop {
-                if client_gone.load(Ordering::Relaxed) {
-                    break;
-                }
-                workers.retain(|handle| !handle.is_finished());
-                if completed.load(Ordering::Relaxed) >= requests.len() {
-                    break;
-                }
-
-                let unclaimed =
-                    requests.len() - next_request.load(Ordering::Relaxed).min(requests.len());
-                if !spawning_exhausted
-                    && workers.len() < EXTRACT_BATCH_MAX_WORKERS
-                    && unclaimed > workers.len()
-                {
-                    match std::thread::Builder::new()
-                        .name("extract-batch-worker".to_string())
-                        .stack_size(EXTRACT_BATCH_WORKER_STACK_BYTES)
-                        .spawn_scoped(scope, || {
-                            serve_batch_requests(
-                                &requests,
-                                &directory_gate,
-                                &next_request,
-                                &completed,
-                                &client_gone,
-                            );
-                        }) {
-                        Ok(handle) => workers.push(handle),
-                        Err(error) => {
-                            // Creating one more thread failed (the same
-                            // exhausted state that raises R6016 inside Shell
-                            // handler DLLs). Live workers keep draining the
-                            // queue; give up on further growth only.
-                            eprintln!("batch worker spawn failed: {error}");
-                            spawning_exhausted = true;
-                        }
-                    }
-                }
-
-                if workers.is_empty() {
-                    if spawning_exhausted {
-                        serve_batch_requests(
-                            &requests,
-                            &directory_gate,
-                            &next_request,
-                            &completed,
-                            &client_gone,
-                        );
-                        break;
-                    }
-
-                    // A spawn is still allowed; the queue check above starts
-                    // the first worker on the next pass through the loop.
-                    // The tick keeps this corner from ever spinning hot.
-                    std::thread::sleep(EXTRACT_BATCH_RAMP_POLL);
-                    continue;
-                }
-
-                std::thread::sleep(EXTRACT_BATCH_RAMP_POLL);
-            }
-        });
-
-        Ok(0)
-    }
-
-    /// Claims requests from the shared index counter until the manifest is
-    /// exhausted, serializing directory requests on `directory_gate` and
-    /// reporting progress through `completed` so the supervisor can decide
-    /// when another worker is useful and when the whole batch is done.
-    fn serve_batch_requests(
-        requests: &[BatchExtractRequest],
-        directory_gate: &Mutex<()>,
-        next_request: &AtomicUsize,
-        completed: &AtomicUsize,
-        client_gone: &AtomicBool,
-    ) {
-        loop {
-            let index = next_request.fetch_add(1, Ordering::Relaxed);
-            if index >= requests.len() {
-                break;
-            }
-
-            let request = &requests[index];
-            let directory_guard = if request.path.is_dir() {
-                Some(
-                    directory_gate
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                )
-            } else {
-                None
-            };
+        for (index, request) in requests.iter().enumerate() {
             let payload = extract_shell_image_payload(&request.path, request.size, request.mode);
-            drop(directory_guard);
             let frame = match payload {
                 Ok(bytes) => encode_batch_frame(index as u32, 0, &bytes),
                 Err(ImageExtractionError::NoThumbnail) => encode_batch_frame(index as u32, 2, &[]),
@@ -1799,12 +1651,10 @@ mod windows_proxy {
                 }
             };
             if write_batch_frame(&frame).is_err() {
-                // The client is gone; remaining frames are moot.
-                client_gone.store(true, Ordering::Relaxed);
-                return;
+                break; // The client stopped reading.
             }
-            completed.fetch_add(1, Ordering::Relaxed);
         }
+        Ok(0)
     }
 
     fn read_batch_manifest(input: &mut impl BufRead) -> Result<Vec<BatchExtractRequest>, String> {

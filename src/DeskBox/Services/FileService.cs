@@ -1193,7 +1193,8 @@ public sealed partial class FileService
         }
     }
 
-    public async Task<IReadOnlyList<IStorageItem>> GetStorageItemsAsync(IEnumerable<string> sourcePaths)
+    public async Task<IReadOnlyList<IStorageItem>> GetStorageItemsAsync(
+        IEnumerable<string> sourcePaths, CancellationToken cancellationToken = default)
     {
         var items = new List<IStorageItem>();
 
@@ -1202,6 +1203,7 @@ public sealed partial class FileService
                      .Select(Path.GetFullPath)
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 string accessPath = ResolveStorageAccessPath(path);
@@ -1216,44 +1218,6 @@ public sealed partial class FileService
                 else if (File.Exists(accessPath))
                 {
                     var file = await TryGetStorageFileAsync(accessPath);
-                    if (file is not null)
-                    {
-                        items.Add(file);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[StorageItems] Failed to access '{path}': {ex.Message}");
-            }
-        }
-
-        return items;
-    }
-
-    public IReadOnlyList<IStorageItem> GetStorageItems(IEnumerable<string> sourcePaths)
-    {
-        var items = new List<IStorageItem>();
-
-        foreach (string path in sourcePaths
-                     .Where(path => !string.IsNullOrWhiteSpace(path))
-                     .Select(Path.GetFullPath)
-                     .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            try
-            {
-                string accessPath = ResolveStorageAccessPath(path);
-                if (Directory.Exists(accessPath))
-                {
-                    var folder = TryGetStorageFolder(accessPath);
-                    if (folder is not null)
-                    {
-                        items.Add(folder);
-                    }
-                }
-                else if (File.Exists(accessPath))
-                {
-                    var file = TryGetStorageFile(accessPath);
                     if (file is not null)
                     {
                         items.Add(file);
@@ -1416,28 +1380,6 @@ public sealed partial class FileService
         }
     }
 
-    private const int StorageBrokerSyncTimeoutMs = 800;
-
-    private static StorageFile? TryGetStorageFile(string path)
-    {
-        try
-        {
-            Task<StorageFile?> lookupTask = Task.Run(() => TryGetStorageFileAsync(path));
-            if (lookupTask.Wait(StorageBrokerSyncTimeoutMs))
-            {
-                return lookupTask.GetAwaiter().GetResult();
-            }
-
-            App.Log($"[StorageItems] Timed out ({StorageBrokerSyncTimeoutMs} ms) resolving file '{path}'");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[StorageItems] Failed to resolve file '{path}': {ex.Message}");
-            return null;
-        }
-    }
-
     private static async Task<StorageFolder?> TryGetStorageFolderAsync(string path)
     {
         var originalAttrs = StripBlockingAttributes(path);
@@ -1453,26 +1395,6 @@ public sealed partial class FileService
         finally
         {
             RestoreAttributes(path, originalAttrs);
-        }
-    }
-
-    private static StorageFolder? TryGetStorageFolder(string path)
-    {
-        try
-        {
-            Task<StorageFolder?> lookupTask = Task.Run(() => TryGetStorageFolderAsync(path));
-            if (lookupTask.Wait(StorageBrokerSyncTimeoutMs))
-            {
-                return lookupTask.GetAwaiter().GetResult();
-            }
-
-            App.Log($"[StorageItems] Timed out ({StorageBrokerSyncTimeoutMs} ms) resolving folder '{path}'");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[StorageItems] Failed to access folder '{path}': {ex.Message}");
-            return null;
         }
     }
 
@@ -1909,20 +1831,19 @@ public sealed partial class FileService
         IEnumerable<string> paths,
         bool recycle,
         IntPtr ownerHandle,
-        Action<ShellDeleteOutcome>? onOutcome)
+        Action<ShellDeleteOutcome>? onOutcome,
+        bool requireAllSources = false)
     {
         return await DeleteEntriesWithShellCoreAsync(
-            paths,
-            recycle,
-            ownerHandle,
-            onOutcome);
+            paths, recycle, ownerHandle, onOutcome, requireAllSources);
     }
 
     private async Task<IReadOnlySet<string>> DeleteEntriesWithShellCoreAsync(
         IEnumerable<string> paths,
         bool recycle,
         IntPtr ownerHandle,
-        Action<ShellDeleteOutcome>? onOutcome)
+        Action<ShellDeleteOutcome>? onOutcome,
+        bool requireAllSources = false)
     {
         ArgumentNullException.ThrowIfNull(paths);
         if (ownerHandle == IntPtr.Zero)
@@ -1947,7 +1868,7 @@ public sealed partial class FileService
                 normalizedPaths,
                 ownerHandle,
                 allowUndo: recycle,
-                onOutcome));
+                onOutcome, requireAllSources));
     }
 
     private static bool DeleteEntryWithShell(
@@ -1962,26 +1883,31 @@ public sealed partial class FileService
         return deletedPaths.Contains(path);
     }
 
+    internal static string[] SelectShellDeletePaths(
+        IReadOnlyList<string> paths, bool requireAllSources, HashSet<string> completedPaths)
+    {
+        var existing = new List<string>(paths.Count);
+        foreach (string path in paths)
+        {
+            if (File.Exists(path) || Directory.Exists(path))
+                existing.Add(path);
+            else if (requireAllSources)
+                throw new FileNotFoundException("A dropped item is no longer available.", path);
+            else
+                completedPaths.Add(path);
+        }
+        return existing.ToArray();
+    }
+
     private static IReadOnlySet<string> DeleteEntriesWithShell(
         IReadOnlyList<string> paths,
         IntPtr ownerHandle,
         bool allowUndo,
-        Action<ShellDeleteOutcome>? onOutcome = null)
+        Action<ShellDeleteOutcome>? onOutcome = null,
+        bool requireAllSources = false)
     {
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string[] existingPaths = paths
-            .Where(path =>
-                File.Exists(path) ||
-                Directory.Exists(path))
-            .ToArray();
-        foreach (string path in paths)
-        {
-            if (!existingPaths.Contains(path, StringComparer.OrdinalIgnoreCase))
-            {
-                completedPaths.Add(path);
-            }
-        }
-
+        string[] existingPaths = SelectShellDeletePaths(paths, requireAllSources, completedPaths);
         if (existingPaths.Length == 0)
         {
             onOutcome?.Invoke(new ShellDeleteOutcome(

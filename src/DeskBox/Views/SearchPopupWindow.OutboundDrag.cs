@@ -191,7 +191,7 @@ public sealed partial class SearchPopupWindow
         bool prepared = FileItemDragPackage.TryPreparePaths(
             args.Data,
             paths,
-            candidatePaths => fileService?.GetStorageItems(candidatePaths) ?? [],
+            (data, selected) => FileItemDragPackage.ProvideStorageItems(data, selected, fileService),
             list => list.Count == 1
                 ? Path.GetFileName(list[0])
                 : list.Count.ToString(),
@@ -436,7 +436,7 @@ public sealed partial class SearchPopupWindow
         bool prepared = FileItemDragPackage.TryPreparePaths(
             args.Data,
             paths,
-            candidatePaths => fileService?.GetStorageItems(candidatePaths) ?? [],
+            (data, selected) => FileItemDragPackage.ProvideStorageItems(data, selected, fileService),
             list => list.Count == 1
                 ? Path.GetFileNameWithoutExtension(list[0])
                 : list.Count.ToString(),
@@ -1007,7 +1007,7 @@ public sealed partial class SearchPopupWindow
                 IReadOnlySet<string> deleted = await binFileService.DeleteEntriesWithShellAsync(
                     draggedPaths,
                     recycle: true,
-                    ownerHandle: _hwnd);
+                    ownerHandle: _hwnd, onOutcome: null, requireAllSources: true);
                 if (deleted.Count > 0)
                 {
                     DesktopToastHudService.Shared.TryShow(

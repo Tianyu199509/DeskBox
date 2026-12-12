@@ -165,12 +165,12 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
         }
     }
 
-    internal static FileDropIntent? CaptureLegacyDropFilesForcedIntent(bool stagedTemporary)
+    internal static FileDropIntent? CaptureLegacyDropFilesForcedIntent()
     {
         bool ctrl = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Control);
         bool shift = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Shift);
         bool alt = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
-        if (!stagedTemporary && (alt || (ctrl && shift)))
+        if (alt || (ctrl && shift))
         {
             return FileDropIntent.Shortcut;
         }
@@ -180,12 +180,12 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
             return FileDropIntent.Copy;
         }
 
-        if (shift && !ctrl && !stagedTemporary)
+        if (shift && !ctrl)
         {
             return FileDropIntent.Move;
         }
 
-        return stagedTemporary ? FileDropIntent.Copy : null;
+        return null;
     }
 
     internal static bool IsDuplicateOfRecentNativeDrop(
@@ -226,7 +226,7 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
     /// <c>DesktopChildSiteBridge</c>; claiming that child HWND first starves every
     /// in-window XAML <c>AllowDrop</c> handler (Todo/QuickCapture reorder, tab drops,
     /// cross-widget item drags). Keep <c>DesktopChildSiteBridge</c> reserved for WinUI on
-    /// Windows 10 unless the diagnostic Win10 native shell drag route is explicitly forced.
+    /// Windows 10 unless registration is explicitly forced for diagnostics.
     /// </summary>
     internal static bool ShouldRegisterChildBridgeDropTarget(
         bool? isWindows11OrLaterOverride = null,
@@ -240,8 +240,15 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
         }
 
         return useWin10NativeShellOverride ??
-            Services.DragDrop.OutboundDragRoutePolicy.ShouldUseWin10NativeShellForProcess();
+            ForceChildBridgeRegistration;
     }
+
+    // Legacy diagnostics can override registration of the child drop target.
+    // They do not change the source of an outbound drag.
+    internal static bool ForceChildBridgeRegistration =>
+        Environment.GetEnvironmentVariable("DESKBOX_FORCE_WIN10_SHELL_DRAG") == "1" &&
+        Environment.GetEnvironmentVariable("DESKBOX_DISABLE_WIN10_SHELL_DRAG") != "1" &&
+        !DragDropPermissionService.IsCurrentProcessElevatedCached();
 
     private void InstallTargets()
     {
@@ -273,8 +280,7 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
         }
 
         bool registerChildBridge = ShouldRegisterChildBridgeDropTarget();
-        bool replaceExistingChildBridge = Services.DragDrop.OutboundDragRoutePolicy
-            .ShouldUseWin10NativeShellForProcess();
+        bool replaceExistingChildBridge = ForceChildBridgeRegistration;
         foreach (IntPtr targetWindow in windows)
         {
             if (targetWindow != _hostWindowHandle && !registerChildBridge)
@@ -387,6 +393,7 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
     {
         if (message == Win32Helper.WM_DROPFILES && !_disposed)
         {
+            var releaseIntent = CaptureLegacyDropFilesForcedIntent();
             IReadOnlyList<string> paths =
                 Win32Helper.GetDroppedFilePathsAndScreenPoint(
                     (IntPtr)wParam,
@@ -404,7 +411,7 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
                         out IReadOnlyList<DroppedItemOriginKind> itemOrigins,
                         out bool stagedAny,
                         out int skippedCount);
-                FileDropIntent? forcedIntent = CaptureLegacyDropFilesForcedIntent(stagedAny);
+                FileDropIntent? forcedIntent = stagedAny ? FileDropIntent.Copy : releaseIntent;
                 var payload = new LegacyDropFilesPayload(
                     stagedPaths,
                     itemOrigins,

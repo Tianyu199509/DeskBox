@@ -1949,30 +1949,14 @@ public sealed class FileSurfaceParityContractTests
     [Fact]
     public void LargeSurfaceDrop_ProbesCopiedPathsOffTheUiThread()
     {
-        string surface = File.ReadAllText(Path.Combine(
-            FindRepositoryRoot(),
+        string surface = File.ReadAllText(Path.Combine(FindRepositoryRoot(),
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs"));
-        int methodStart = surface.IndexOf(
-            "private static async Task<DroppedFileBatch> GetSurfaceDropFilesAsync(",
-            StringComparison.Ordinal);
-        int methodEnd = surface.IndexOf(
-            "private async Task<IReadOnlyList<string>> ImportDroppedFilesAsync(",
-            methodStart,
-            StringComparison.Ordinal);
-        Assert.True(methodStart >= 0);
-        Assert.True(methodEnd > methodStart);
-        string method = surface[methodStart..methodEnd];
-
-        int copiedPaths = method.IndexOf(
-            "string[] paths = GetPackagePaths(dataView);",
-            StringComparison.Ordinal);
-        int offload = method.IndexOf("Task.Run(() => paths", StringComparison.Ordinal);
-        int filesystemProbe = method.IndexOf(
-            "File.Exists(path) || Directory.Exists(path)",
-            StringComparison.Ordinal);
-        Assert.True(copiedPaths >= 0);
-        Assert.True(offload > copiedPaths);
-        Assert.True(filesystemProbe > offload);
+        string shared = File.ReadAllText(Path.Combine(FindRepositoryRoot(),
+            "src/DeskBox/Services/DeskBoxDragData.cs"));
+        Assert.Contains("DeskBoxDragData.TryGetDroppedFilesAsync(dataView)", surface);
+        int copied = shared.IndexOf("string[] paths = GetRawInternalSourcePaths(dataView).ToArray();", StringComparison.Ordinal);
+        int offload = shared.IndexOf("Task.Run(() => ResolveDropPaths(paths))", StringComparison.Ordinal);
+        Assert.True(copied >= 0 && offload > copied);
     }
 
     [Fact]

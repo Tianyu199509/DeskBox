@@ -63,47 +63,6 @@ public static class FileItemDragPackage
     private static readonly Dictionary<string, CachedDragPathProbe> s_dragProbeCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    internal static void PrewarmPathsInBackground(IReadOnlyList<WidgetItem> candidateItems)
-    {
-        if (candidateItems.Count == 0)
-        {
-            return;
-        }
-
-        var paths = new List<string>(Math.Min(candidateItems.Count, 32));
-        for (int i = 0; i < candidateItems.Count && paths.Count < 32; i++)
-        {
-            string path = candidateItems[i].Path;
-            if (!string.IsNullOrWhiteSpace(path))
-            {
-                paths.Add(path);
-            }
-        }
-
-        if (paths.Count == 0)
-        {
-            return;
-        }
-
-        ThreadPool.UnsafeQueueUserWorkItem(
-            static state =>
-            {
-                foreach (string path in state)
-                {
-                    try
-                    {
-                        if (DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path)) _ = GetOrProbePath(path);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-                    {
-                        // A stale prewarm hint never prevents the drag-start preflight.
-                    }
-                }
-            },
-            paths,
-            preferLocal: false);
-    }
-
     internal static bool ExistsFileOrDirectoryCached(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -491,6 +450,44 @@ public static class FileItemDragPackage
             : distinctEventItems;
     }
 
+    // Keep the drag-start callback synchronous. Only the fallback provider
+    // waits for the broker and it publishes the entire selection or nothing.
+    internal static bool ProvideStorageItems(
+        DataPackage package, string[] paths, FileService? service,
+        Task<bool>? availability = null, Action? failed = null)
+    {
+        if (service is null || paths.Length == 0 ||
+            NativeShellFileDragProvider.RequiresStorageBrokerBypass(paths, static _ => true))
+            return false;
+
+        package.SetDataProvider(StandardDataFormats.StorageItems, async request =>
+        {
+            var deferral = request.GetDeferral();
+            bool delivered = false;
+            try
+            {
+                if (availability is not null && !await availability) return;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var token = timeout.Token;
+                var items = await Task.Run(() => service.GetStorageItemsAsync(paths, token), token)
+                    .WaitAsync(token);
+                if (items.Count != paths.Length) return;
+                request.SetData(items);
+                delivered = true;
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[DragStart] StorageItems unavailable: {ex.Message}");
+            }
+            finally
+            {
+                deferral.Complete();
+                if (!delivered) failed?.Invoke();
+            }
+        });
+        return true;
+    }
+
     internal static bool TrySetCompleteStorageItems(
         DataPackage package,
         IReadOnlyList<IStorageItem> items,
@@ -513,13 +510,15 @@ public static class FileItemDragPackage
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
         bool allowNativeShellDataObject = true) =>
-        TryPrepare(dataPackage, draggedItems, sourceWidgetId, getStorageItems, getTitle, out result, allowNativeShellDataObject, false);
+        TryPrepare(dataPackage, draggedItems, sourceWidgetId,
+            (data, paths) => TrySetCompleteStorageItems(data, getStorageItems(paths), paths.Length),
+            getTitle, out result, allowNativeShellDataObject, false);
 
     internal static bool TryPrepare(
         DataPackage dataPackage,
         IReadOnlyList<WidgetItem> draggedItems,
         string sourceWidgetId,
-        Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
+        Func<DataPackage, string[], bool> provideItems,
         Func<IReadOnlyList<string>, string> getTitle,
         out FileItemDragPackageResult result,
         bool allowNativeShellDataObject, bool availabilityVerified)
@@ -533,7 +532,7 @@ public static class FileItemDragPackage
         if (!TryPreparePaths(
                 dataPackage,
                 draggedItems.Select(item => item.Path),
-                getStorageItems,
+                provideItems,
                 getTitle,
                 "widget",
                 out result,
@@ -570,12 +569,14 @@ public static class FileItemDragPackage
         string logSource,
         out FileItemDragPackageResult result,
         bool allowNativeShellDataObject = true) =>
-        TryPreparePaths(dataPackage, paths, getStorageItems, getTitle, logSource, out result, allowNativeShellDataObject, false);
+        TryPreparePaths(dataPackage, paths,
+            (data, selected) => TrySetCompleteStorageItems(data, getStorageItems(selected), selected.Length),
+            getTitle, logSource, out result, allowNativeShellDataObject, false);
 
     internal static bool TryPreparePaths(
         DataPackage dataPackage,
         IEnumerable<string> paths,
-        Func<IEnumerable<string>, IReadOnlyList<IStorageItem>> getStorageItems,
+        Func<DataPackage, string[], bool> provideItems,
         Func<IReadOnlyList<string>, string> getTitle,
         string logSource,
         out FileItemDragPackageResult result,
@@ -609,7 +610,6 @@ public static class FileItemDragPackage
                 dataPackage,
                 sourcePaths,
                 out attachedPhysicalPaths, availabilityVerified: true);
-        IReadOnlyList<IStorageItem> storageItems = [];
         if (!usesNativeShellDataObject)
         {
             if (NativeShellFileDragProvider.RequiresStorageBrokerBypass(
@@ -624,8 +624,7 @@ public static class FileItemDragPackage
 
             // Never advertise a partial selection or fall back to a
             // coordinate-free filesystem move after Drop.
-            storageItems = getStorageItems(sourcePaths);
-            if (!TrySetCompleteStorageItems(dataPackage, storageItems, sourcePaths.Length))
+            if (!provideItems(dataPackage, sourcePaths))
             {
                 App.Log(
                     $"[DragStart] Canceled file drag because only a " +
@@ -651,7 +650,7 @@ public static class FileItemDragPackage
 
         result = new FileItemDragPackageResult(
             sourcePaths,
-            storageItems.Count > 0 || usesNativeShellDataObject,
+            true,
             usesNativeShellDataObject,
             usesNativeShellDataObject && attachedPhysicalPaths.Length > 0
                 ? attachedPhysicalPaths

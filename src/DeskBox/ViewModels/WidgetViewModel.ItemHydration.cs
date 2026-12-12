@@ -507,12 +507,29 @@ public partial class WidgetViewModel
     {
         try
         {
+            var cooling = new Dictionary<WidgetItem, long>();
             await Task.WhenAll(
-                HydrateIconsWithRetryAsync(generation, cancellation.Token),
+                HydrateIconsWithRetryAsync(generation, cooling, cancellation.Token),
                 HydrateFolderItemCountsAsync(generation, cancellation.Token),
                 HydrateShortcutTargetsThenShellKindsAsync(
                     generation,
                     cancellation.Token));
+
+            // A thumbnail cooldown must not keep the UI "busy" or consume
+            // the short retry budget. Coalesce one late pass per generation.
+            if (cooling.Count > 0 && !_pendingHealAfterActiveHydration)
+            {
+                long remaining = cooling.Values.Max() - Environment.TickCount64;
+                if (remaining > 0)
+                {
+                    Interlocked.Decrement(ref _itemHydrationActiveCount);
+                    try { await Task.Delay(TimeSpan.FromMilliseconds(remaining), cancellation.Token); }
+                    finally { Interlocked.Increment(ref _itemHydrationActiveCount); }
+                }
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (generation != Volatile.Read(ref _itemHydrationGeneration)) return;
+                await HydrateIconsAsync(generation, false, cooling, cancellation.Token, retryCooling: true);
+            }
         }
         catch (OperationCanceledException) when (
             cancellation.IsCancellationRequested)
@@ -724,39 +741,35 @@ public partial class WidgetViewModel
         StartItemHydration();
     }
 
+    private IEnumerable<WidgetItem> PendingIcons(
+        Dictionary<WidgetItem, long> cooling, bool retryCooling = false) =>
+        ResolveIconHydrationItems(HydrationUniverseItems).Where(item =>
+            (item.Icon is null || item.IsProvisionalIcon) && cooling.ContainsKey(item) == retryCooling);
+
     private async Task HydrateIconsWithRetryAsync(
         int generation,
+        Dictionary<WidgetItem, long> cooling,
         CancellationToken cancellationToken)
     {
-        await HydrateIconsAsync(
-            generation,
-            tryWarmIcons: true,
-            cancellationToken: cancellationToken);
-
-        for (int retry = 0; retry < IconHydrationRetryCount; retry++)
+        await HydrateIconsAsync(generation, true, cooling, cancellationToken);
+        foreach (TimeSpan delay in s_iconHydrationRetryDelays)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (generation != Volatile.Read(ref _itemHydrationGeneration) ||
-                !HasMissingTargetIcons())
-            {
+                !await RunOnHydrationCollectionThreadAsync(() => PendingIcons(cooling).Any()))
                 return;
-            }
 
-            await Task.Delay(
-                s_iconHydrationRetryDelays[
-                    Math.Min(retry, s_iconHydrationRetryDelays.Length - 1)],
-                cancellationToken);
-            await HydrateIconsAsync(
-                generation,
-                tryWarmIcons: false,
-                cancellationToken: cancellationToken);
+            await Task.Delay(delay, cancellationToken);
+            await HydrateIconsAsync(generation, false, cooling, cancellationToken);
         }
     }
 
     private async Task HydrateIconsAsync(
         int generation,
         bool tryWarmIcons,
-        CancellationToken cancellationToken)
+        Dictionary<WidgetItem, long> cooling,
+        CancellationToken cancellationToken,
+        bool retryCooling = false)
     {
         if (_isIconHydrationDormant)
         {
@@ -765,8 +778,7 @@ public partial class WidgetViewModel
         }
 
         List<WidgetItem> items = await RunOnHydrationCollectionThreadAsync(() =>
-            ResolveIconHydrationItems(HydrationUniverseItems)
-                .Where(item => item.Icon is null || item.IsProvisionalIcon)
+            PendingIcons(cooling, retryCooling)
                 .OrderByDescending(item => item.IsShortcut)
                 .ThenBy(item => item.SortOrder)
                 .ToList());
@@ -808,6 +820,9 @@ public partial class WidgetViewModel
                 await WaitForCompactTransitionHydrationPauseAsync(generation, cancellationToken);
                 if (generation == Volatile.Read(ref _itemHydrationGeneration))
                 {
+                    foreach (var (item, _, result) in hydratedResults)
+                        if (item is not null && result.RetryAt > 0 && result.Icon is not null)
+                            cooling[item] = result.RetryAt;
                     ApplyHydratedIconBatch(hydratedResults, generation);
                 }
 

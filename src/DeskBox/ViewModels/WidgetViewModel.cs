@@ -15,7 +15,6 @@ namespace DeskBox.ViewModels;
 public sealed partial class WidgetViewModel : ObservableObject, IDisposable
 {
     private const int IconHydrationBatchSize = 8;
-    private const int IconHydrationRetryCount = 4;
     /// <summary>Collapsed stack tiles preview exactly four member icons
     /// (PreviewOne..Four), so those members count as displayed.</summary>
     private const int StackPreviewMemberKeepCount = 4;

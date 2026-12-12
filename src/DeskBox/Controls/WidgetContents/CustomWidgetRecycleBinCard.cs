@@ -890,12 +890,14 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         DragOperationDeferral deferral = e.GetDeferral();
         try
         {
-            var paths = DeskBoxDragData.GetInternalDroppedFiles(e.DataView)
-                .Select(static f => f.Path)
-                .Where(static p => !string.IsNullOrWhiteSpace(p))
-                .ToList();
-
-            if (paths.Count == 0 && e.DataView.Contains(StandardDataFormats.StorageItems))
+            e.AcceptedOperation = DataPackageOperation.None;
+            var paths = new List<string>();
+            if (DeskBoxDragData.GetRawInternalSourcePaths(e.DataView).Any())
+            {
+                using var batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
+                paths.AddRange(batch.Files.Select(f => f.Path));
+            }
+            else if (e.DataView.Contains(StandardDataFormats.StorageItems))
             {
                 IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
                 foreach (IStorageItem item in items)
@@ -930,11 +932,10 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             }
 
             int recycled = await HandleDroppedPathsAsync(paths);
-            e.AcceptedOperation = recycled > 0
-                ? ((allowedOperations & DataPackageOperation.Copy) != 0
-                    ? DataPackageOperation.Copy
-                    : DataPackageOperation.Move)
-                : DataPackageOperation.None;
+            // The bin already performed the operation. Never authorize a
+            // second deletion by the source, including on partial results.
+            e.AcceptedOperation = recycled == paths.Count && allowedOperations.HasFlag(DataPackageOperation.Copy)
+                ? DataPackageOperation.Copy : DataPackageOperation.None;
         }
         catch (Exception ex)
         {

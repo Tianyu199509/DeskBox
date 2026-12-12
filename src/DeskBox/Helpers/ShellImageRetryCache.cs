@@ -12,12 +12,13 @@ internal sealed class ShellImageRetryCache(int capacity)
 
     private static string Key(string path, ShellImageMode mode, int size) => $"{mode}:{size}:{path}";
 
-    internal bool IsCoolingDown(string path, ShellImageMode mode, int size, long now)
+    internal bool IsCoolingDown(string path, ShellImageMode mode, int size, long now) =>
+        RetryAt(path, mode, size) > now;
+
+    internal long RetryAt(string path, ShellImageMode mode, int size)
     {
         lock (_gate)
-        {
-            return _entries.TryGetValue(Key(path, mode, size), out var entry) && now < entry.RetryAt;
-        }
+            return _entries.GetValueOrDefault(Key(path, mode, size)).RetryAt;
     }
 
     internal void Record(string path, ShellImageMode mode, int size, long now)

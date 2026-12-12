@@ -50,11 +50,7 @@ internal static class ShellThumbnailProxy
         TimeSpan.FromMilliseconds(2500);
     private const uint BatchProtocolMagic = 0x4458_4231;
     private const uint BatchProtocolVersion = 1;
-    // One batch process runs at a time (the dispatcher drains the queue
-    // sequentially), so a larger chunk only amortizes process creation and
-    // Shell handler DLL loads. The native proxy caps its own worker fan-out
-    // independently (feedback 226/452/495), so this stays above that cap on
-    // purpose.
+    // One isolated STA streams the batch in manifest order.
     private const int MaximumBatchRequests = 8;
     private static readonly TimeSpan BatchCoalesceWindow =
         TimeSpan.FromMilliseconds(25);
@@ -658,6 +654,14 @@ internal static class ShellThumbnailProxy
         catch (Exception ex)
         {
             if (errorTask is null && ex is System.ComponentModel.Win32Exception) InstalledProxy.ReportFailure(ex);
+            // A stalled handler must not keep blocking the remainder on the
+            // next hydration pass. Only the current item receives a cooldown.
+            int stalledIndex = Array.IndexOf(fulfilled, false);
+            if (ex is OperationCanceledException && stalledIndex >= 0)
+            {
+                var stalled = batch[stalledIndex];
+                s_recentFailures.Record(stalled.Path, stalled.Mode, stalled.Size, Environment.TickCount64);
+            }
             TryKill(process);
             await ObserveExitAsync(process);
             if (errorTask is not null)
@@ -726,8 +730,8 @@ internal static class ShellThumbnailProxy
     /// <summary>
     /// Reads result frames from a batch proxy until every request resolved,
     /// the proxy exits early, or the caller's cancellation kills the batch.
-    /// Frames may arrive in any order; each request completes as soon as its
-    /// frame lands, so one hung extraction cannot hold its batch-mates back.
+    /// The reader accepts any frame order for compatibility. Completed frames
+    /// survive a subsequent handler failure or timeout.
     /// Counts extraction errors separately from a provider confirming there is no preview.
     /// </summary>
     internal static async Task<int> ReadBatchFramesAsync(
@@ -811,6 +815,9 @@ internal static class ShellThumbnailProxy
 
         return failedCount;
     }
+
+    internal static long ThumbnailRetryAt(string path, int size) =>
+        s_recentFailures.RetryAt(NormalizePath(path), ShellImageMode.Thumbnail, size);
 
     public static void Invalidate(string path)
     {

@@ -79,58 +79,34 @@ public sealed class ElevatedPointerDragSessionTeardownTests
     }
 
     [Fact]
-    public void DragStarting_ExceptionCancel_CompletesSourceSessionBeforeReturning()
+    public void CancellationBeforeAndAfterStartRetiresOnlyItsOwnSession()
     {
-        string surface = Normalize(Source(
-            "Controls/WidgetContents/FileSurfaceContent.xaml.cs"));
-        string starting = Section(
-            surface,
-            "private void PrepareSelectedFileDrag(",
-            "private bool IsManagedShortcutDrag(");
+        var session = new FileDragSessionState();
+        session.Prepare("probe");
+        Assert.False(session.IsSystemDragInProgress);
+        Assert.False(session.DeferReleaseRecovery());
+        Assert.True(session.Complete("probe"));
+        Assert.Null(session.SessionId);
+        Assert.False(session.Complete("probe"));
 
-        int failed = starting.IndexOf("stage=PackageSetupFailed", StringComparison.Ordinal);
-        Assert.True(failed >= 0);
-        string handler = starting[failed..];
-
-        AssertBefore(
-            handler,
-            "ActiveDeskBoxDragRegistry.End(_activeDragSessionId);",
-            "_sourceDragSession.Complete(_activeDragSessionId);");
-        AssertBefore(
-            handler,
-            "_sourceDragSession.Complete(_activeDragSessionId);",
-            "_activeDragSessionId = null;");
-        AssertBefore(handler, "_activeDragSessionId = null;", "cancelDrag(\"package-setup-exception\");");
+        session.Prepare("next");
+        session.Begin("next");
+        Assert.False(session.Complete("probe"));
+        Assert.Equal("next", session.SessionId);
+        Assert.True(session.IsSystemDragInProgress);
+        Assert.True(session.Complete("next"));
+        Assert.Null(session.SessionId);
     }
 
     [Fact]
-    public void StackDragStarting_ExceptionCancel_CompletesSourceSessionBeforeReturning()
+    public void FileAndStackCancellationsShareNormalCleanup()
     {
-        // Same shape as the main-surface DragStarting catch, on the collapsed
-        // stack tile path: the drag is cancelled here too, so the source
-        // session begun a few lines above must be completed in the catch.
-        string shellDrag = Normalize(Source(
-            "Controls/WidgetContents/FileSurfaceContent.Win10ShellDrag.cs"));
-        int prepare = shellDrag.IndexOf(
-            "private void PrepareCollapsedStackXamlDrag(",
-            StringComparison.Ordinal);
-        Assert.True(prepare >= 0);
-        int failed = shellDrag.IndexOf("stage=StackPackageSetupFailed", prepare, StringComparison.Ordinal);
-        Assert.True(failed > prepare);
-        const string cancel = "e.Cancel = true;";
-        int cancelled = shellDrag.IndexOf(cancel, failed, StringComparison.Ordinal);
-        Assert.True(cancelled > failed);
-        string handler = shellDrag[failed..(cancelled + cancel.Length)];
-
-        AssertBefore(
-            handler,
-            "ActiveDeskBoxDragRegistry.End(_activeDragSessionId);",
-            "_sourceDragSession.Complete(_activeDragSessionId);");
-        AssertBefore(
-            handler,
-            "_sourceDragSession.Complete(_activeDragSessionId);",
-            "_activeDragSessionId = null;");
-        AssertBefore(handler, "_activeDragSessionId = null;", cancel);
+        string surface = Normalize(Source("Controls/WidgetContents/FileSurfaceContent.xaml.cs"));
+        string cancel = Section(surface, "void CancelDrag(", "if (draggedItem is null");
+        AssertBefore(cancel, "EndFileDrag(sessionId)", "NotifyOutboundDragCompletedIfIdle()");
+        string end = Section(surface, "private string? EndFileDrag(", "private void Items_DropCompleted(");
+        AssertBefore(end, "_sourceDragSession.Complete(sessionId)", "ActiveDeskBoxDragRegistry.End(");
+        Assert.Contains("FileDragSourceGuardDataObject.ClearActiveManagedRoot()", end);
     }
 
     [Fact]

@@ -599,7 +599,6 @@ public sealed partial class FileSurfaceContent
             Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control));
         WidgetItem[] candidates = item is WidgetStackItem stack ? ExpandStackDragMembers(stack)
             : _pendingPointerDragItems.Length == 0 ? [item] : _pendingPointerDragItems;
-        FileItemDragPackage.PrewarmPathsInBackground(candidates);
         StartPressedDragAvailabilityCheck(candidates);
         TryArmElevatedItemPointerDrag(sender, item, e);
         // Keep pointer-down selection read-only. The native selector commits
@@ -901,12 +900,13 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        var drop = CaptureSurfaceDrop(e, targetFolderPath);
         var deferral = e.GetDeferral();
         bool move = false;
         string? sourceWidgetId = null;
         string[] sourcePaths = [];
         bool containsTempFiles = false;
-        bool hadDropModifier = false;
+        bool hadDropModifier = drop.HasModifier;
         bool autoProtectedExternalCopy = false;
         FileDropIntent resolvedIntent = FileDropIntent.None;
         var preExistingMergeSnapshots =
@@ -922,18 +922,8 @@ public sealed partial class FileSurfaceContent
         try
         {
             using DroppedFileBatch batch = await GetSurfaceDropFilesAsync(e.DataView);
-            DroppedFilePath[] droppedFiles = batch.Files
-                // GetSurfaceDropFilesAsync has already normalized and validated
-                // filesystem paths (or materialized a temporary virtual file).
-                // Repeating synchronous existence checks here blocks the UI
-                // thread during a folder-target drop.
-                .Where(file => !string.IsNullOrWhiteSpace(file.Path))
-                .GroupBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
-                .ToArray();
-            sourcePaths = droppedFiles
-                .Select(file => file.Path)
-                .ToArray();
+            var droppedFiles = batch.Files.DistinctBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+            sourcePaths = droppedFiles.Select(file => file.Path).ToArray();
             bool transferConflict = HasTransferConflict(
                 sourcePaths,
                 targetFolderPath);
@@ -974,19 +964,14 @@ public sealed partial class FileSurfaceContent
                 return;
             }
 
-            // Re-read Ctrl/Shift at Drop so releasing or pressing a modifier
-            // during the drag changes the actual transfer, not only its glyph.
             containsTempFiles = droppedFiles.Any(static file => file.ForceManagedCopy);
-            hadDropModifier = Win32Helper.IsKeyPressed(VirtualKey.Control) ||
-                Win32Helper.IsKeyPressed(VirtualKey.Shift) ||
-                Win32Helper.IsKeyPressed(VirtualKey.Menu);
             resolvedIntent = ResolveSurfaceDropIntent(
-                e.DataView,
-                e.AllowedOperations,
+                e.DataView, drop.Allowed,
                 forceCopy: containsTempFiles,
                 destinationFolderPath: targetFolderPath,
-                sourcePathsOverride: droppedFiles.Select(file => file.Path),
-                probeBudget: PathOriginClassifier.DefaultDropProbeBudget);
+                sourcePathsOverride: sourcePaths,
+                probeBudget: PathOriginClassifier.DefaultDropProbeBudget,
+                drop: drop);
             DataPackageOperation operation =
                 ToDataPackageOperation(resolvedIntent);
             if (operation == DataPackageOperation.None)
@@ -1003,7 +988,7 @@ public sealed partial class FileSurfaceContent
                 sourcePaths,
                 payload.IsDeskBoxFileDrag,
                 resolvedIntent,
-                targetFolderPath);
+                targetFolderPath, hadDropModifier);
             sourceWidgetId = TryGetString(
                 e.DataView.Properties,
                 DeskBoxDragData.SourceWidgetIdProperty);
@@ -1122,6 +1107,11 @@ public sealed partial class FileSurfaceContent
                 }
 
                 bool routedShowedSkipWarning = ShowSkippedTransferFeedback(userSkippedCount);
+                if (batch.SkippedCount > 0)
+                {
+                    ShowMaterializationSkippedWarning(batch.SkippedCount);
+                    routedShowedSkipWarning = true;
+                }
                 if (!routedShowedSkipWarning && results.Count > 0 && createShortcuts)
                 {
                     // Shortcut wording stays in-widget (exact); move/copy
@@ -2093,7 +2083,8 @@ public sealed partial class FileSurfaceContent
         var deferral = e.GetDeferral();
         try
         {
-            await DeleteDroppedFilesForBinAsync(payload.Paths, binTile.Path);
+            var deletedPaths = await DeleteDroppedFilesForBinAsync(payload.Paths, binTile.Path);
+            if (deletedPaths.Length == 0) return;
             if (payload.IsStackPopoverMemberDrag)
             {
                 QueueStackPopoverReconciliation();
@@ -2102,13 +2093,6 @@ public sealed partial class FileSurfaceContent
             if (sourceWidgetId is { Length: > 0 } &&
                 !string.Equals(sourceWidgetId, WidgetId, StringComparison.OrdinalIgnoreCase))
             {
-                string[] deletedPaths = payload.Paths
-                    .Where(path =>
-                        !string.IsNullOrWhiteSpace(path) &&
-                        !File.Exists(path) &&
-                        !Directory.Exists(path))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
                 await NotifyFolderDropMovedOutAsync(
                     deletedPaths,
                     sourceWidgetId,
@@ -3275,6 +3259,7 @@ public sealed partial class FileSurfaceContent
             ClearStackMemberDropTarget();
             bool closeAfterAsyncSpringDrop = ReferenceEquals(sender, _stackPopoverSurface) &&
                 ConsumeSpringLoadedPopoverDrop();
+            var drop = CaptureSurfaceDrop(e);
             var deferral = e.GetDeferral();
             HashSet<string> existingPaths = ViewModel.Items
                 .Select(item => Path.GetFullPath(item.Path))
@@ -3284,6 +3269,12 @@ public sealed partial class FileSurfaceContent
             {
                 using DroppedFileBatch batch =
                     await GetSurfaceDropFilesAsync(e.DataView);
+                if (batch.Files.Count == 0)
+                {
+                    e.AcceptedOperation = DataPackageOperation.None;
+                    CancelAndResetTrackedImport();
+                    return;
+                }
                 if (await AreAllSourcesAlreadyInDestinationResolvedAsync(
                         batch.Files.Select(file => file.Path),
                         ViewModel.CurrentFolderPath))
@@ -3294,21 +3285,17 @@ public sealed partial class FileSurfaceContent
                     return;
                 }
                 bool containsTempFiles = batch.Files.Any(static file => file.ForceManagedCopy);
-                bool hadDropModifier = Win32Helper.IsAsyncKeyPressed(VirtualKey.Control) ||
-                    Win32Helper.IsAsyncKeyPressed(VirtualKey.Shift) ||
-                    Win32Helper.IsAsyncKeyPressed(VirtualKey.Menu);
                 string[] stackDropSourcePaths = batch.Files
                     .Select(static file => file.Path)
                     .Where(static path => !string.IsNullOrWhiteSpace(path))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
                 FileDropIntent resolvedIntent = ResolveSurfaceDropIntent(
-                    payload.DataView,
-                    e.AllowedOperations,
+                    payload.DataView, drop.Allowed,
                     forceCopy: containsTempFiles,
-                    destinationFolderPath: ViewModel.CurrentFolderPath,
                     sourcePathsOverride: stackDropSourcePaths,
-                    probeBudget: PathOriginClassifier.DefaultDropProbeBudget);
+                    probeBudget: PathOriginClassifier.DefaultDropProbeBudget,
+                    drop: drop);
                 DataPackageOperation accepted =
                     ToDataPackageOperation(resolvedIntent);
                 if (accepted == DataPackageOperation.None)
@@ -3330,7 +3317,7 @@ public sealed partial class FileSurfaceContent
                     batch.Files.Select(static file => file.Path),
                     payload.IsDeskBoxFileDrag,
                     resolvedIntent,
-                    ViewModel.CurrentFolderPath);
+                    drop.Destination, drop.HasModifier);
                 IReadOnlyList<string> completedSourcePaths;
                 WidgetItem[] importedItems;
                 bool importedIntoStack;
@@ -3387,7 +3374,9 @@ public sealed partial class FileSurfaceContent
                     QueueStackPopoverReconciliation(
                         targetStackKey,
                         targetStackMemberAnchors);
-                    if (_lastImportSkippedUndisplayableCount == 0 &&
+                    if (batch.SkippedCount > 0)
+                        ShowMaterializationSkippedWarning(batch.SkippedCount);
+                    else if (_lastImportSkippedUndisplayableCount == 0 &&
                         !_lastImportShowedDedicatedWarning)
                     {
                         TryShowInboundDropHudReceipt(
@@ -3399,7 +3388,7 @@ public sealed partial class FileSurfaceContent
                             autoProtectedExternalCopy,
                             destinationFolderPath: ViewModel.CurrentFolderPath ?? ViewModel.MappedFolderPath,
                             containsTemporaryFiles: containsTempFiles,
-                            hadExplicitModifierOrChoice: hadDropModifier,
+                            hadExplicitModifierOrChoice: drop.HasModifier,
                             undoHistoryId: _lastImportUndoHistoryId,
                             sourceWidgetId: sourceWidgetId);
                     }

@@ -52,54 +52,26 @@ public sealed partial class ClipboardWidgetContent
 
     private bool TryPrepareClipboardFiles(DataPackage package, string[] paths, string origin, out bool linkOnly)
     {
-        linkOnly = false;
+        void Unavailable() => DispatcherQueue?.TryEnqueue(() =>
+            RaiseFeedback(_localizationService.T("Widget.Error.DragSourcesUnavailable"),
+                WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
+
+        paths = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var probe = _clipboardProbe is not null && Environment.TickCount64 - _clipboardProbeStarted < 2000 &&
             paths.SequenceEqual(_clipboardProbePaths, StringComparer.OrdinalIgnoreCase)
             ? _clipboardProbe : DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
-        if (probe.IsCompletedSuccessfully)
-        {
-            if (!probe.Result || !FileItemDragPackage.TryPreparePaths(package, paths, _fileService.GetStorageItems,
-                    items => items.Count == 1 ? Path.GetFileName(items[0]) : items.Count.ToString(), origin,
-                    out var result, allowNativeShellDataObject: true, availabilityVerified: true))
-            {
-                RaiseFeedback(_localizationService.T("Widget.Error.DragSourcesUnavailable"), WidgetFeedbackSeverity.Warning, "drag-source-unavailable");
-                return false;
-            }
-            linkOnly = FileItemDragPackage.ContainsAppExecutionAliasSource(result.SourcePaths);
-            return true;
-        }
+        linkOnly = FileItemDragPackage.ContainsAppExecutionAliasSource(paths);
 
-        // ListView.DragItemsStarting has no deferral. Resolve the entire selection
-        // in a data-provider deferral if the pointer-down probe is still in flight.
-        package.SetDataProvider(StandardDataFormats.StorageItems, async request =>
-        {
-            var deferral = request.GetDeferral();
-            bool delivered = false;
-            try
-            {
-                if (await probe)
-                {
-                    var items = await Task.Run(() => _fileService.GetStorageItems(paths));
-                    if (items.Count == paths.Length)
-                    {
-                        request.SetData(items);
-                        delivered = true;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[ClipboardWidgetContent] Deferred file drag failed: {ex.Message}");
-            }
-            finally
-            {
-                deferral.Complete();
-                if (!delivered)
-                    DispatcherQueue?.TryEnqueue(() => RaiseFeedback(_localizationService.T("Widget.Error.DragSourcesUnavailable"),
-                        WidgetFeedbackSeverity.Warning, "drag-source-unavailable"));
-            }
-        });
-        return true;
+        // ListView.DragItemsStarting cannot wait. A shortcut requires native
+        // Shell data, so never silently downgrade it to a brokered file.
+        bool prepared = probe.IsCompletedSuccessfully
+            ? probe.Result && FileItemDragPackage.TryPreparePaths(package, paths,
+                (data, selected) => FileItemDragPackage.ProvideStorageItems(data, selected, _fileService, failed: Unavailable),
+                items => items.Count == 1 ? Path.GetFileName(items[0]) : items.Count.ToString(), origin,
+                out _, allowNativeShellDataObject: true, availabilityVerified: true)
+            : !linkOnly && FileItemDragPackage.ProvideStorageItems(package, paths, _fileService, probe, Unavailable);
+        if (!prepared) Unavailable();
+        return prepared;
     }
 
     private void ItemsList_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
