@@ -736,6 +736,11 @@ public partial class WidgetViewModel
         _publicFolderWatcher?.Stop();
     }
 
+    internal Task SuspendFolderWatchersForCloseAsync() =>
+        _isDisposed ? Task.CompletedTask : Task.WhenAll(
+            _folderWatcher?.StopForManagedCloseAsync() ?? Task.CompletedTask,
+            _publicFolderWatcher?.StopForManagedCloseAsync() ?? Task.CompletedTask);
+
     internal async Task ResumeFolderWatchersIfStoppedAsync()
     {
         if (_isDisposed)
@@ -745,7 +750,9 @@ public partial class WidgetViewModel
 
         string? activeFolder = CurrentFolderPath ?? MappedFolderPath;
         if (!string.IsNullOrWhiteSpace(activeFolder) &&
-            Directory.Exists(activeFolder) &&
+            (_folderWatcher is null || string.IsNullOrWhiteSpace(_folderWatcher.WatchedPath)) &&
+            await Task.Run(() => Directory.Exists(activeFolder)) &&
+            !_isDisposed && activeFolder == (CurrentFolderPath ?? MappedFolderPath) &&
             (_folderWatcher is null || string.IsNullOrWhiteSpace(_folderWatcher.WatchedPath)))
         {
             await ConfigureFolderWatchersAsync(activeFolder);

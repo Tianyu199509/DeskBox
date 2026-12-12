@@ -46,7 +46,8 @@ public enum WidgetRemovalAction
 {
     RemoveWidgetOnly,
     MoveManagedFolderContentsToDesktop,
-    DeleteManagedFolder
+    DeleteManagedFolder,
+    DeleteEmptyManagedFolder
 }
 
 public sealed record ManagedStorageFolderCleanupCandidate(
@@ -2281,18 +2282,30 @@ public sealed partial class WidgetManager
     /// <summary>
     /// Remove a widget and close its window.
     /// </summary>
-    public async Task RemoveWidgetAsync(
+    public Task RemoveWidgetAsync(
         string widgetId,
         WidgetRemovalAction removalAction = WidgetRemovalAction.RemoveWidgetOnly,
-        IntPtr ownerWindowHandle = default)
+        IntPtr ownerWindowHandle = default) =>
+        RemoveWidgetCoreAsync(widgetId, removalAction, ownerWindowHandle, null);
+
+    internal async Task RemoveWidgetCoreAsync(
+        string widgetId,
+        WidgetRemovalAction removalAction,
+        IntPtr ownerWindowHandle,
+        ManagedFolderCloseTarget? expectedFolder)
     {
         if (!HasUiThreadAccess())
         {
-            await RunOnUiThreadAsync(() => RemoveWidgetAsync(widgetId, removalAction, ownerWindowHandle));
+            await RunOnUiThreadAsync(() => RemoveWidgetCoreAsync(
+                widgetId, removalAction, ownerWindowHandle, expectedFolder));
             return;
         }
 
         var config = FindConfig(widgetId);
+        if (expectedFolder is not null && !MatchesCloseTarget(config, expectedFolder))
+        {
+            throw new InvalidOperationException(LocalizeOrKey("Widget.Error.ManagedFolderDeleteFailed"));
+        }
         if (config is not null)
         {
             if (_isStorageMigrationRunning && config.FollowsDefaultStoragePath)
@@ -2300,36 +2313,18 @@ public sealed partial class WidgetManager
                 throw new InvalidOperationException(LocalizeOrKey("Widget.Error.StorageMigrationInProgress"));
             }
 
-            // Managed-folder cleanup runs before any irreversible removal
-            // step: a failed move-back or recycle throws here and leaves the
-            // widget fully intact, so the close flow can surface the error
-            // and the user can retry. Structurally invalid cleanup requests
-            // (e.g. a widget on a non-default storage path) downgrade to
-            // widget-only removal instead of blocking the deletion.
-            bool folderCleanupApplicable =
-                removalAction != WidgetRemovalAction.RemoveWidgetOnly &&
-                config.FollowsDefaultStoragePath &&
-                IsDefaultManagedStorageFolder(config.MappedFolderPath);
-            if (folderCleanupApplicable)
+            // Only an explicitly confirmed recycle may remove a non-empty folder.
+            // The automatic close must be tied to the directory we inspected.
+            if (removalAction == WidgetRemovalAction.DeleteEmptyManagedFolder &&
+                expectedFolder is not { EntryCount: 0 })
             {
-                await SuspendFileWidgetWatchersAsync(config.Id);
+                throw new InvalidOperationException(LocalizeOrKey("Widget.Error.ManagedFolderDeleteFailed"));
             }
 
-            try
+            if (removalAction != WidgetRemovalAction.RemoveWidgetOnly &&
+                config.FollowsDefaultStoragePath && IsDefaultManagedStorageFolder(config.MappedFolderPath))
             {
-                await ApplyWidgetRemovalActionAsync(
-                    config,
-                    folderCleanupApplicable ? removalAction : WidgetRemovalAction.RemoveWidgetOnly,
-                    ownerWindowHandle);
-            }
-            catch
-            {
-                if (folderCleanupApplicable)
-                {
-                    await ResumeFileWidgetWatchersIfStoppedAsync(config.Id);
-                }
-
-                throw;
+                await CleanupManagedFolderBeforeRemovalAsync(config, removalAction, ownerWindowHandle, expectedFolder);
             }
 
             await RemoveWidgetFromGroupAsync(widgetId, revealStandalone: false);
@@ -2375,12 +2370,10 @@ public sealed partial class WidgetManager
 
         if (config is not null)
         {
-            RemoveMappedWidgetShortcut(config);
-            // Per-widget custom icon/background assets follow the widget out:
-            // nothing under data/widget-assets may outlive its config.
-            WidgetTitleIconAssetStore.Current.DeleteWidgetAssets(config.Id);
+            await RemoveWidgetArtifactsAsync(widgetId);
         }
 
+        InteractionBreadcrumbRecorder.Record("widget-remove", "commit");
         _settingsService.RemoveWidgetImmediate(widgetId);
         _topologyLayoutService.RemoveSurface(_settingsService.Settings, widgetId);
         ClearWidgetGroupTransientState(widgetId);
@@ -2429,6 +2422,7 @@ public sealed partial class WidgetManager
         }
         await _settingsService.SaveAsync();
         _deletedWidgetIds.Remove(widgetId);
+        InteractionBreadcrumbRecorder.Record("widget-remove", "persisted");
         App.Log($"[WidgetManager] Widget delete persisted: {widgetId} kind={config?.WidgetKind} featureEnabled={GetFeatureWidgetEnabledState(config?.WidgetKind)}");
         WidgetRemoved?.Invoke(widgetId);
     }
@@ -3074,7 +3068,7 @@ public sealed partial class WidgetManager
             Directory.CreateDirectory(rootPath);
 
             string targetPath = Path.GetFullPath(config.MappedFolderPath);
-            string shortcutPath = GetExistingMappedWidgetShortcutPath(config, rootPath);
+            string shortcutPath = GetExistingMappedWidgetShortcutPath(config.Id, rootPath);
             string desiredShortcutPath = BuildAvailableMappedShortcutPath(
                 displayNameOverride ?? config.Name,
                 config.Id,

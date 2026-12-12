@@ -398,10 +398,16 @@ public sealed class Feedback1261To1273RegressionTests : IDisposable
             TestPaths.FromRepository("src/DeskBox/Services/WidgetManager.cs"));
         string removeSlice = SliceBetween(
             widgetManagerSource,
-            "public async Task RemoveWidgetAsync(",
+            "internal async Task RemoveWidgetCoreAsync(",
             "_deletedWidgetIds.Add(widgetId);");
-        Assert.Contains("await SuspendFileWidgetWatchersAsync(config.Id);", removeSlice, StringComparison.Ordinal);
-        Assert.Contains("await ResumeFileWidgetWatchersIfStoppedAsync(config.Id);", removeSlice, StringComparison.Ordinal);
+        Assert.Contains("await CleanupManagedFolderBeforeRemovalAsync(", removeSlice, StringComparison.Ordinal);
+        string cleanup = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Services/Storage/WidgetManager.ManagedFolderClose.cs"));
+        int stop = cleanup.IndexOf("await adapter.ViewModel.SuspendFolderWatchersForCloseAsync();", StringComparison.Ordinal);
+        int removeEmpty = cleanup.IndexOf("FileService.TryRemoveEmptyManagedFolder(", StringComparison.Ordinal);
+        int recycle = cleanup.IndexOf("FileService.RecycleVerifiedManagedFolder(", StringComparison.Ordinal);
+        Assert.True(stop >= 0 && stop < removeEmpty && stop < recycle);
+        Assert.Contains("await ResumeFileWidgetWatchersIfStoppedAsync(config.Id);", cleanup, StringComparison.Ordinal);
 
         // #1284: QuickCapture context menu defers Edit/Export/MirrorFolder until flyout.Closed
         // and resolves host HWND instead of dying PopupWindowSiteBridge foreground HWND.

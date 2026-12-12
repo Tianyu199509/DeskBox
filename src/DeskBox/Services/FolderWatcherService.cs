@@ -423,14 +423,11 @@ public sealed class FolderWatcherService : IDisposable
         }
     }
 
-    private bool TryGetActiveGeneration(
-        object sender,
-        object? activeWatcher,
-        out int generation)
+    private bool TryGetActiveGeneration(object sender, out int generation)
     {
         lock (_lock)
         {
-            if (!ReferenceEquals(sender, activeWatcher) ||
+            if (!ReferenceEquals(sender, _legacyWatcher) ||
                 string.IsNullOrWhiteSpace(WatchedPath))
             {
                 generation = 0;
@@ -499,11 +496,26 @@ public sealed class FolderWatcherService : IDisposable
     /// </summary>
     public void Stop()
     {
+        var detached = DetachWatchers();
+        DisposeDetached(detached.Shell, detached.Legacy);
+    }
+
+    // Dispatcher timers and the generation belong to the UI. After detaching,
+    // native cancellation and Shell unregistration can block only the worker.
+    internal Task StopForManagedCloseAsync()
+    {
+        var detached = DetachWatchers();
+        return detached == default
+            ? Task.CompletedTask
+            : Task.Run(() => DisposeDetached(detached.Shell, detached.Legacy));
+    }
+
+    private (IDisposable? Shell, FileSystemWatcher? Legacy) DetachWatchers()
+    {
         _debounceTimer.Stop();
         _iconDebounceTimer.Stop();
         _reconnectTimer.Stop();
 
-        IDisposable? shellSubscription;
         lock (_lock)
         {
             _watchGeneration++;
@@ -516,31 +528,40 @@ public sealed class FolderWatcherService : IDisposable
             _reconnectPath = null;
             _requestedPath = null;
             _reconnectAttempt = 0;
-            shellSubscription = _shellNotifySubscription;
+            var detached = (_shellNotifySubscription, _legacyWatcher);
             _shellNotifySubscription = null;
+            _legacyWatcher = null;
+            WatchedPath = null;
+            _health = FolderWatcherHealth.Stopped;
+            return detached;
         }
-
-        shellSubscription?.Dispose();
-        StopLegacyWatcher();
-        WatchedPath = null;
-        _health = FolderWatcherHealth.Stopped;
     }
 
     private void StopLegacyWatcher()
     {
-        if (_legacyWatcher is null)
-        {
-            return;
-        }
-
-        _legacyWatcher.EnableRaisingEvents = false;
-        _legacyWatcher.Created -= OnChanged;
-        _legacyWatcher.Deleted -= OnChanged;
-        _legacyWatcher.Renamed -= OnRenamed;
-        _legacyWatcher.Changed -= OnChanged;
-        _legacyWatcher.Error -= OnWatcherError;
-        _legacyWatcher.Dispose();
+        var watcher = _legacyWatcher;
         _legacyWatcher = null;
+        DisposeDetached(null, watcher);
+    }
+
+    private void DisposeDetached(IDisposable? shell, FileSystemWatcher? watcher)
+    {
+        try
+        {
+            shell?.Dispose();
+        }
+        finally
+        {
+            if (watcher is not null)
+            {
+                watcher.Created -= OnChanged;
+                watcher.Deleted -= OnChanged;
+                watcher.Renamed -= OnRenamed;
+                watcher.Changed -= OnChanged;
+                watcher.Error -= OnWatcherError;
+                watcher.Dispose();
+            }
+        }
     }
 
     private void ResetReconnectBackoffIfHealthy()
@@ -558,7 +579,7 @@ public sealed class FolderWatcherService : IDisposable
 
     private void OnChanged(object sender, FileSystemEventArgs e)
     {
-        if (!TryGetActiveGeneration(sender, _legacyWatcher, out int generation))
+        if (!TryGetActiveGeneration(sender, out int generation))
         {
             return;
         }
@@ -579,7 +600,7 @@ public sealed class FolderWatcherService : IDisposable
 
     private void OnRenamed(object sender, RenamedEventArgs e)
     {
-        if (!TryGetActiveGeneration(sender, _legacyWatcher, out int generation))
+        if (!TryGetActiveGeneration(sender, out int generation))
         {
             return;
         }
@@ -683,7 +704,7 @@ public sealed class FolderWatcherService : IDisposable
 
     private void OnWatcherError(object sender, ErrorEventArgs e)
     {
-        if (!TryGetActiveGeneration(sender, _legacyWatcher, out int generation))
+        if (!TryGetActiveGeneration(sender, out int generation))
         {
             return;
         }

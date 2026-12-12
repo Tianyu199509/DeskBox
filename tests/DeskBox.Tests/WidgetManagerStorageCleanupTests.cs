@@ -324,6 +324,171 @@ public sealed class WidgetManagerStorageCleanupTests : IDisposable
     }
 
     [Fact]
+    public async Task EmptyManagedClose_RemovesOnlyTheInspectedEmptyDirectory()
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        Assert.Equal(0, target.EntryCount);
+
+        await _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+            IntPtr.Zero, target);
+
+        Assert.False(Directory.Exists(target.FolderPath));
+        Assert.DoesNotContain(widget, _settingsService.Settings.Widgets);
+        Assert.Contains(widget.Id, _settingsService.Settings.DeletedWidgetIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyManagedClose_LateEntryRequiresConfirmationAndKeepsWidget(bool hidden)
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        string late = Path.Combine(target.FolderPath, "late.txt");
+        File.WriteAllText(late, "late");
+        if (hidden)
+        {
+            File.SetAttributes(late, FileAttributes.Hidden);
+        }
+
+        await Assert.ThrowsAsync<ManagedFolderNeedsConfirmationException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+                IntPtr.Zero, target));
+
+        Assert.Equal("late", File.ReadAllText(late));
+        Assert.Contains(widget, _settingsService.Settings.Widgets);
+        Assert.DoesNotContain(widget.Id, _settingsService.Settings.DeletedWidgetIds);
+        await _widgetManager.RemoveWidgetAsync(widget.Id, WidgetRemovalAction.RemoveWidgetOnly);
+        Assert.True(File.Exists(late));
+    }
+
+    [Theory]
+    [InlineData(WidgetRemovalAction.DeleteEmptyManagedFolder)]
+    [InlineData(WidgetRemovalAction.DeleteManagedFolder)]
+    public async Task ManagedClose_RejectsAReplacementAtTheSamePath(WidgetRemovalAction action)
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        string moved = target.FolderPath + "-original";
+        Directory.Move(target.FolderPath, moved);
+        Directory.CreateDirectory(target.FolderPath);
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, action, IntPtr.Zero, target));
+
+        Assert.True(Directory.Exists(moved));
+        Assert.True(Directory.Exists(target.FolderPath));
+        Assert.Contains(widget, _settingsService.Settings.Widgets);
+    }
+
+    [Fact]
+    public async Task ManagedClose_PathReplacedWithJunction_PreservesBothDirectories()
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        Directory.Move(target.FolderPath, target.FolderPath + "-original");
+        var external = Directory.CreateDirectory(Path.Combine(_tempRoot, "external")).FullName;
+        Assert.True(TestJunction.TryCreate(target.FolderPath, external));
+        try
+        {
+            Assert.Null(await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id));
+            await Assert.ThrowsAsync<IOException>(() =>
+                _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+                    IntPtr.Zero, target));
+            Assert.True(Directory.Exists(external));
+            Assert.True(Directory.Exists(target.FolderPath));
+            Assert.Contains(widget, _settingsService.Settings.Widgets);
+        }
+        finally
+        {
+            Directory.Delete(target.FolderPath, recursive: false);
+        }
+    }
+
+    [Fact]
+    public async Task EmptyManagedClose_RejectsUninspectedNonemptyAndReboundTargets()
+    {
+        var widget = AddEmptyManagedWidget();
+        string file = Path.Combine(widget.MappedFolderPath!, "sample.txt");
+        File.WriteAllText(file, "sample");
+        var nonempty = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(nonempty);
+        Assert.Equal(1, nonempty.EntryCount);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _widgetManager.RemoveWidgetAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+                IntPtr.Zero, nonempty));
+
+        widget.FollowsDefaultStoragePath = false;
+        Assert.Null(await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteManagedFolder,
+                IntPtr.Zero, nonempty));
+        Assert.Equal("sample", File.ReadAllText(file));
+        Assert.Contains(widget, _settingsService.Settings.Widgets);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyManagedClose_RejectsFoldersClaimedByAnotherWidgetOrChannel(bool siblingChannel)
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        if (siblingChannel)
+        {
+            _widgetManager.SiblingChannelActivePathsProvider = () =>
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase) { target.FolderPath };
+        }
+        else
+        {
+            _settingsService.Settings.Widgets.Add(new WidgetConfig
+            {
+                WidgetKind = WidgetKind.File,
+                MappedFolderPath = target.FolderPath,
+                FollowsDefaultStoragePath = false
+            });
+        }
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+                IntPtr.Zero, target));
+        Assert.True(Directory.Exists(target.FolderPath));
+        Assert.Contains(widget, _settingsService.Settings.Widgets);
+    }
+
+    [Fact]
+    public async Task EmptyManagedClose_PreservesAlternateStreamOnDirectory()
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        string stream = target.FolderPath + ":metadata";
+        File.WriteAllText(stream, "retained");
+
+        await Assert.ThrowsAsync<ManagedFolderNeedsConfirmationException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+                IntPtr.Zero, target));
+        Assert.Equal("retained", File.ReadAllText(stream));
+        Assert.Contains(widget, _settingsService.Settings.Widgets);
+    }
+
+    private WidgetConfig AddEmptyManagedWidget()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_storageRoot, "Managed")).FullName;
+        var widget = CreateManagedWidget("Managed", folder);
+        _settingsService.Settings.Widgets.Add(widget);
+        return widget;
+    }
+
+    [Fact]
     public async Task RemoveWidgetAsync_MoveManagedFolderContentsToDesktop_RemovesConfigAndMovesFiles()
     {
         string managedFolder = Directory.CreateDirectory(Path.Combine(_storageRoot, "Managed")).FullName;
