@@ -1329,17 +1329,17 @@ function Assert-WeatherSurfaceEvidenceState {
         -not [bool]$surface.hourlyForecastVisible -or
         [bool]$surface.weekForecastVisible -or
         [string]$surface.currentTemperatureText -cne "20°C" -or
-        [string]$surface.surfaceTemperatureText -cne "20°C" -or
+        [string]$surface.surfaceTemperatureText -cne "20°" -or
         [string]$surface.windValueText -cne "18 km/h" -or
         -not ([string]$surface.surfaceWindText).StartsWith("18 km/h", [StringComparison]::Ordinal) -or
         [int]$surface.hourlyItemsCount -ne 24 -or
         -not [bool]$surface.hourlyContainerRealized -or
         -not [bool]$surface.hourlyTemplateTextProjected -or
-        [string]$surface.firstHourlyTemperatureText -cne "20°C" -or
-        [string]$surface.surfaceFirstHourlyTemperatureText -cne "20°C" -or
+        [string]$surface.firstHourlyTemperatureText -cne "20°" -or
+        [string]$surface.surfaceFirstHourlyTemperatureText -cne "20°" -or
         -not [bool]$compactSurface.richBackdropVisible -or
         [string]$compactSurface.currentTemperatureText -cne "20°C" -or
-        [string]$compactSurface.surfaceTemperatureText -cne "20°C" -or
+        [string]$compactSurface.surfaceTemperatureText -cne "20°" -or
         [string]$compactSurface.surfaceWindValueText -cne "18 km/h") {
         throw "$Name Weather surface baseline is incomplete."
     }

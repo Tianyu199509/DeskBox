@@ -46,7 +46,7 @@ public sealed partial class WeatherWidgetContent
                     StringComparison.Ordinal) &&
                 string.Equals(
                     last.SurfaceTemperatureText,
-                    expectedTemperatureText,
+                    expectedTemperatureText.Replace("°C", "°", StringComparison.Ordinal),
                     StringComparison.Ordinal) &&
                 string.Equals(
                     last.WindValueText,
@@ -121,7 +121,7 @@ public sealed partial class WeatherWidgetContent
                     StringComparison.Ordinal) &&
                 string.Equals(
                     last.SurfaceTemperatureText,
-                    expectedTemperatureText,
+                    expectedTemperatureText.Replace("°C", "°", StringComparison.Ordinal),
                     StringComparison.Ordinal) &&
                 !string.IsNullOrWhiteSpace(last.CurrentDescription) &&
                 string.Equals(

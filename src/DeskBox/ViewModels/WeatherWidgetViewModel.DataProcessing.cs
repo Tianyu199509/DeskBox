@@ -310,7 +310,7 @@ public sealed partial class WeatherWidgetViewModel
         CurrentDescription = WeatherCodeMapper.GetDescription(current.WeatherCode, _localizationService);
         CurrentTemperatureText = FormatTemperature(current.Temperature);
 
-        ApparentTemperatureText = _localizationService.Format("Weather.FeelsLike", FormatTemperature(current.ApparentTemperature));
+        ApparentTemperatureText = _localizationService.Format("Weather.FeelsLike", FormatTemperature(current.ApparentTemperature, abbreviated: true));
 
         HumidityValueText = $"{(int)current.Humidity}%";
         HumidityText = _localizationService.Format("Weather.HumidityLabel", HumidityValueText);
@@ -494,8 +494,8 @@ public sealed partial class WeatherWidgetViewModel
             string iconGlyph = WeatherCodeMapper.GetGlyph(wmoCode, isDay: true);
             ImageSource? icon = CreateIcon(wmoCode, isDay: true);
             string description = WeatherCodeMapper.GetDescription(wmoCode, _localizationService);
-            string tempMaxText = FormatTemperature(tempMax);
-            string tempMinText = FormatTemperature(tempMin);
+            string tempMaxText = FormatTemperature(tempMax, abbreviated: true);
+            string tempMinText = FormatTemperature(tempMin, abbreviated: true);
             string precipitationText = _showPrecipitation && i < daily.PrecipitationProbabilityMax.Count
                 ? $"{(int)precipProb}%" : string.Empty;
 
@@ -648,8 +648,12 @@ public sealed partial class WeatherWidgetViewModel
             int wmoCode = idx < hourly.WeatherCode.Count ? hourly.WeatherCode[idx] : 0;
 
             string hourLabel = FormatHourLabel(timeStr);
+            if (_localizationService.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+            {
+                hourLabel = hourLabel.Replace(":00", _localizationService.CurrentCultureName == "zh-TW" ? "時" : "时", StringComparison.Ordinal);
+            }
             bool isDaytime = IsDaytimeHour(timeStr);
-            string temperatureText = FormatTemperature(temp);
+            string temperatureText = FormatTemperature(temp, abbreviated: true);
             string precipitationText = precip > 0 ? $"{(int)precip}%" : "";
             string iconGlyph = WeatherCodeMapper.GetGlyph(wmoCode, isDaytime);
             ImageSource? icon = CreateIcon(wmoCode, isDaytime);
@@ -831,12 +835,13 @@ public sealed partial class WeatherWidgetViewModel
         return dateStr;
     }
 
-    private string FormatTemperature(double celsius)
+    private string FormatTemperature(double celsius, bool abbreviated = false)
     {
         double value = _temperatureUnit == SettingsService.WeatherTemperatureUnitFahrenheit
             ? celsius * 9 / 5 + 32
             : celsius;
-        string unit = _temperatureUnit == SettingsService.WeatherTemperatureUnitFahrenheit ? "\u00B0F" : "\u00B0C";
+        string unit = _temperatureUnit == SettingsService.WeatherTemperatureUnitFahrenheit
+            ? "\u00B0F" : abbreviated ? "\u00B0" : "\u00B0C";
         return $"{Math.Round(value)}{unit}";
     }
 

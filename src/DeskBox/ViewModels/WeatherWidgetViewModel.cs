@@ -104,7 +104,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     private WeatherCodeMapper.WeatherCondition _currentCondition = WeatherCodeMapper.WeatherCondition.Unknown;
 
     // Layout
-    private string _layoutMode = "Expanded"; // Mini, Compact, Expanded
+    private string _layoutMode = "Expanded"; // Mini, Compact, Wide, Expanded
 
     // View switch button
     private string _viewSwitchTooltip = string.Empty;
@@ -407,7 +407,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     public bool IsMiniLayout => _layoutMode == "Mini";
     public bool IsCompactLayout => _layoutMode == "Compact";
-    public bool IsExpandedLayout => _layoutMode == "Expanded";
+    public bool IsExpandedLayout => _layoutMode is "Expanded" or "Wide";
 
     public string ViewSwitchText => _isWeekView
         ? _localizationService.T("Weather.View.Today")
@@ -463,22 +463,30 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         Math.Max(SettingsService.MinTextSize - 1, TextSize - 1);
     public double TemperatureTextSize => _layoutMode switch
     {
-        "Mini" => Math.Min(24, TextSize + 10),
+        "Mini" => Math.Min(32, TextSize + 17),
         "Compact" => Math.Min(30, TextSize + 16),
         _ => Math.Min(32, TextSize + 18)
     };
 
     // Condition-icon size scales with layout
-    public double CurrentEmojiSize => _layoutMode == "Mini" ? 38 : _layoutMode == "Compact" ? 52 : 82;
-    public double ForecastEmojiSize => _layoutMode == "Expanded" ? 25 : 18;
+    public double CurrentEmojiSize => IsMiniLayout ? 38 : HeroIconSize;
+    public double ForecastEmojiSize => IsExpandedLayout ? 23 : 18;
     public double ForecastHourTextSize => BodyTextSize;
     public double ForecastTempTextSize => TitleTextSize;
     public double WeekDayLabelTextSize => TitleTextSize;
     public double WeekEmojiSize => _layoutMode == "Expanded" ? 18 : 16;
     public double WeekTempMaxSize => WeekDayLabelTextSize;
     public double WeekTempMinSize => WeekDayLabelTextSize;
-    public double HourlyCardWidth => Math.Ceiling(
-        56 + (32 * (EffectiveTypographyScale - 1)));
+    public double HourlyCardWidth
+    {
+        get
+        {
+            double available = Math.Max(0, _lastAvailableWidth - 16);
+            double minimum = 54 * EffectiveTypographyScale;
+            int columns = Math.Clamp((int)(available / minimum), 1, 24);
+            return Math.Max(minimum, Math.Floor(available / columns));
+        }
+    }
 
     // Mini layout supplementary info — multiple chips for richer display
     public string MiniHumidityText => _humidityText;
@@ -493,9 +501,9 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     public Color RichBackdropBottomColor { get; private set; } = Color.FromArgb(0xFF, 0x3C, 0x76, 0x94);
 
     // Visibility helpers for settings-driven content
-    public Visibility ForecastVisibility => !IsDetailsView && !_isWeekView ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility WeekForecastVisibility => !IsDetailsView && _isWeekView ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility SunriseVisibility => _showSunrise && _layoutMode == "Expanded" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ForecastVisibility => !IsDetailsView && (IsWideLayout || !_isWeekView) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility WeekForecastVisibility => !IsWideLayout && !IsDetailsView && _isWeekView ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SunriseVisibility => _showSunrise && IsExpandedLayout ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UvIndexVisibility => _showUvIndex ? Visibility.Visible : Visibility.Collapsed;
     public Visibility PrecipitationVisibility => _showPrecipitation ? Visibility.Visible : Visibility.Collapsed;
     public Visibility HumidityVisibility => _showHumidity ? Visibility.Visible : Visibility.Collapsed;
@@ -516,7 +524,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         })
             ? Visibility.Visible
             : Visibility.Collapsed;
-    public Visibility ViewSwitchVisibility => _showForecast ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ViewSwitchVisibility => _showForecast && !IsWideLayout ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MiniLayoutVisibility => _layoutMode == "Mini" ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MiniHeaderVisibility =>
         _lastAvailableHeight >= MiniHeaderMinimumHeight
@@ -535,43 +543,16 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             ? Visibility.Visible
             : Visibility.Collapsed;
     public Visibility CompactLayoutVisibility => _layoutMode == "Compact" ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ExpandedLayoutVisibility => _layoutMode == "Expanded" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ExpandedLayoutVisibility => IsExpandedLayout ? Visibility.Visible : Visibility.Collapsed;
 
-    // Expanded layout: progressive visibility based on available height
-    public Visibility ExpandedSunriseVisibility =>
-        _layoutMode == "Expanded" &&
-        _showSunrise &&
-        _lastAvailableHeight >= ExpandedSunriseMinimumHeight
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
+    private bool _hasHourlyPrecipitation;
     public Visibility ExpandedHourlyPrecipVisibility =>
-        _layoutMode == "Expanded" &&
-        _showPrecipitation && _lastAvailableHeight >= ExpandedHourlyPrecipMinimumHeight
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        IsExpandedLayout && _showPrecipitation &&
+        _hasHourlyPrecipitation
+            ? Visibility.Visible : Visibility.Collapsed;
 
-    public double ExpandedHourlyCardHeight
-    {
-        get
-        {
-            double logicalHeight = _lastAvailableHeight - (160 * (EffectiveTypographyScale - 1));
-            double baseHeight = logicalHeight >= 360
-                ? 110
-                : logicalHeight >= 310
-                    ? 100
-                    : 80;
-            return Math.Ceiling(
-                baseHeight + (52 * (EffectiveTypographyScale - 1)));
-        }
-    }
-
-    public Visibility ExpandedSecondaryMetricsVisibility =>
-        _layoutMode == "Expanded" &&
-        _lastAvailableHeight >= ExpandedSecondaryMetricsMinimumHeight &&
-        (_showUvIndex || _showPressure)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+    public double ExpandedHourlyCardHeight =>
+        Math.Ceiling(84 + 52 * (EffectiveTypographyScale - 1));
 
     private double EffectiveTypographyScale => ResolveTypographyScale(
         TextSize,
@@ -590,7 +571,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         300 + (170 * (EffectiveTypographyScale - 1));
 
     private double MiniDescriptionMinimumWidth =>
-        185 + (80 * (EffectiveTypographyScale - 1));
+        145 + (80 * (EffectiveTypographyScale - 1));
 
     private double MiniHeaderMinimumHeight =>
         104 + (48 * (EffectiveTypographyScale - 1));
@@ -600,15 +581,6 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     private double MiniDetailsMinimumHeight =>
         118 + (48 * (EffectiveTypographyScale - 1));
-
-    private double ExpandedHourlyPrecipMinimumHeight =>
-        310 + (120 * (EffectiveTypographyScale - 1));
-
-    private double ExpandedSunriseMinimumHeight =>
-        280 + (130 * (EffectiveTypographyScale - 1));
-
-    private double ExpandedSecondaryMetricsMinimumHeight =>
-        385 + (150 * (EffectiveTypographyScale - 1));
 
     private void UpdateHourlyForecastTypography()
     {
@@ -831,7 +803,8 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(WidgetCornerRadius));
 
         bool wasDetails = IsDetailsView;
-        changed |= _showPrecipitation != settings.WeatherShowPrecipitation ||
+        changed |= _showForecast != settings.WeatherShowForecast ||
+            _showPrecipitation != settings.WeatherShowPrecipitation ||
             _showUvIndex != settings.WeatherShowUvIndex;
         _showForecast = settings.WeatherShowForecast;
         _showSunrise = settings.WeatherShowSunrise;
@@ -867,10 +840,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(WindVisibility));
         OnPropertyChanged(nameof(PressureVisibility));
         OnPropertyChanged(nameof(PrimaryMetricsVisibility));
-        OnPropertyChanged(nameof(ExpandedSecondaryMetricsVisibility));
         OnPropertyChanged(nameof(CompactHoursVisibility));
-        OnPropertyChanged(nameof(FooterVisibility));
-        OnPropertyChanged(nameof(ExpandedSunriseVisibility));
         if (!HasMetrics || !_showForecast)
         {
             _inspectingDetails = false;
@@ -883,7 +853,6 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(DaylightTrackVisibility));
         OnPropertyChanged(nameof(ExpandedHourlyPrecipVisibility));
         OnPropertyChanged(nameof(OutlookVisibility));
-        OnPropertyChanged(nameof(DaylightVisibility));
         OnPropertyChanged(nameof(ViewSwitchVisibility));
     }
 

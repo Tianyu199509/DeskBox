@@ -14,23 +14,20 @@ public sealed partial class WeatherWidgetViewModel
     private bool HasMetrics => _showHumidity || _showWind || _showPrecipitation ||
         _showUvIndex || _showPressure || _showSunrise;
 
-    public bool IsDetailsView => !_showForecast || (_inspectingDetails && HasMetrics);
+    public bool IsDetailsView => !_showForecast || (!IsWideLayout && _inspectingDetails && HasMetrics);
     public Visibility DetailsVisibility => IsDetailsView ? Visibility.Visible : Visibility.Collapsed;
     public Visibility DetailsTabVisibility => HasMetrics ? Visibility.Visible : Visibility.Collapsed;
     public string DetailsLabel => _localizationService.T("Weather.View.Details");
     public string PeakPrecipitationLabel => _localizationService.T("Weather.Metric.PeakPrecipitation");
     internal bool UsesCirrus => _iconStyle == WeatherOptionKinds.IconStyleCirrus;
-    // Reserve room for three full forecast rows even at the lower hysteresis
-    // boundary. Keep the two-line summary for taller widgets.
-    private bool SmallHero => IsDetailsView || IsWeekView ||
-        _lastAvailableHeight < 300 + (170 * (EffectiveTypographyScale - 1));
-    public double HeroIconSize => SmallHero ? 54 : 82;
-    public double HeroTextSize => SmallHero ? TextSize + 21 : TextSize + 34;
-    public int OutlookLines => _lastAvailableHeight >= 340 + (180 * (EffectiveTypographyScale - 1)) ? 2 : 1;
-    public double ConditionTextSize => TextSize + 5;
-    public Visibility UmbrellaVisibility { get; private set; } = Visibility.Collapsed;
+    // The same header stays anchored while the tall widget changes pages.
+    public double HeroIconSize => 42;
+    public double HeroTextSize => TextSize + 34;
+    public double ConditionTextSize => TextSize + 3;
+    public string HeroTemperature { get; private set; } = string.Empty;
+    public string TodayRange { get; private set; } = string.Empty;
+    public string ShortOutlook { get; private set; } = string.Empty;
     public string OutlookText { get; private set; } = string.Empty;
-    public string DaylightText { get; private set; } = string.Empty;
     public Visibility OutlookVisibility => _showForecast && OutlookText.Length > 0
         ? Visibility.Visible : Visibility.Collapsed;
     public object[] CompactHours { get; private set; } = [];
@@ -39,22 +36,65 @@ public sealed partial class WeatherWidgetViewModel
         _lastAvailableWidth >= CompactMetricsMinimumWidth &&
         _lastAvailableHeight >= CompactMetricsMinimumHeight + 15
             ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility FooterVisibility =>
-        (_showHumidity || _showWind || DaylightVisibility == Visibility.Visible) &&
-        _lastAvailableHeight >= 280 + (165 * (EffectiveTypographyScale - 1))
+
+    public bool IsWideLayout => LayoutMode == "Wide";
+    public Visibility DaylightTrackVisibility => IsDetailsView ? SunriseVisibility : Visibility.Collapsed;
+    public Visibility MiniRangeVisibility =>
+        IsMiniLayout && _lastAvailableHeight >= 145 * EffectiveTypographyScale &&
+        _lastAvailableWidth >= 145 * EffectiveTypographyScale && TodayRange.Length > 0
             ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility DaylightTrackVisibility =>
-        SunriseVisibility == Visibility.Visible &&
-        (IsDetailsView || (!IsWeekView && _lastAvailableHeight >= 400 + (180 * (EffectiveTypographyScale - 1))))
-            ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility DaylightVisibility =>
-        ExpandedSunriseVisibility == Visibility.Visible && DaylightText.Length > 0 &&
-        DaylightTrackVisibility != Visibility.Visible
-            ? Visibility.Visible : Visibility.Collapsed;
+
+    // Reserve the header, navigation, hourly strip and one divider before
+    // admitting whole days. For a full week include today, otherwise start tomorrow.
+    internal int OverviewCapacity
+    {
+        get
+        {
+            if (!IsExpandedLayout || IsWideLayout)
+            {
+                return 0;
+            }
+
+            double available = _lastAvailableHeight - 126 - ExpandedHourlyCardHeight
+                - 96 * (EffectiveTypographyScale - 1);
+            if (available >= 7 * 26 * EffectiveTypographyScale)
+            {
+                return 7;
+            }
+            return Math.Clamp((int)Math.Floor(available / (30 * EffectiveTypographyScale)), 0, 6);
+        }
+    }
+
+    public object[] OverviewDays { get; private set; } = [];
+    public Visibility OverviewDaysVisibility => OverviewDays.Length > 0
+        ? Visibility.Visible : Visibility.Collapsed;
+    public double OverviewDayHeight => OverviewCapacity switch
+    {
+        1 or 2 => 30,
+        3 => 31,
+        4 or 5 => 28,
+        _ => 26
+    };
+
+    private void UpdateOverviewDays()
+    {
+        int capacity = OverviewCapacity;
+        int start = capacity == 7 ? 0 : 1;
+        int count = Math.Clamp(DailyForecast.Count - start, 0, capacity);
+        if (OverviewDays.Length == count &&
+            (count == 0 || OverviewDays.SequenceEqual(DailyForecast.Skip(start).Take(count))))
+        {
+            return;
+        }
+
+        OverviewDays = [.. DailyForecast.Skip(start).Take(count)];
+        OnPropertyChanged(nameof(OverviewDays));
+        OnPropertyChanged(nameof(OverviewDaysVisibility));
+    }
 
     internal void ShowDetails()
     {
-        if (HasMetrics && !IsDetailsView)
+        if (!IsWideLayout && HasMetrics && !IsDetailsView)
         {
             _inspectingDetails = true;
             NotifyWeatherPage();
@@ -66,54 +106,45 @@ public sealed partial class WeatherWidgetViewModel
         OnPropertyChanged(nameof(IsDetailsView));
         OnPropertyChanged(nameof(DetailsVisibility));
         OnPropertyChanged(nameof(DaylightTrackVisibility));
-        OnPropertyChanged(nameof(DaylightVisibility));
-        OnPropertyChanged(nameof(FooterVisibility));
         OnPropertyChanged(nameof(ForecastVisibility));
         OnPropertyChanged(nameof(WeekForecastVisibility));
-        OnPropertyChanged(nameof(HeroIconSize));
-        OnPropertyChanged(nameof(HeroTextSize));
     }
 
     private void UpdateOutlook(WeatherData data)
     {
         var now = ResolveTargetCityNow(data.UtcOffsetSeconds, data.Timezone, null);
+        _hasHourlyPrecipitation = HourlyForecast.Any(hour => !string.IsNullOrEmpty(hour.PrecipitationText));
         CompactHours = [.. HourlyForecast.Take(3)];
         OnPropertyChanged(nameof(CompactHours));
         OnPropertyChanged(nameof(CompactHoursVisibility));
         OnPropertyChanged(nameof(PrimaryMetricsVisibility));
-        OutlookText = BuildOutlook(data, now, out bool needsUmbrella);
-        UmbrellaVisibility = needsUmbrella ? Visibility.Visible : Visibility.Collapsed;
-        OnPropertyChanged(nameof(UmbrellaVisibility));
-        DaylightText = string.Empty;
-        if (!data.IsStale && data.Daily is { } daily)
-        {
-            for (int i = 0; i < Math.Min(2, daily.Time.Count); i++)
-            {
-                if (i < daily.Sunrise.Count && IsUpcoming(daily.Sunrise[i], now))
-                {
-                    DaylightText = $"{SunriseLabel} {FormatTime(daily.Sunrise[i])}";
-                    break;
-                }
-                if (i < daily.Sunset.Count && IsUpcoming(daily.Sunset[i], now))
-                {
-                    DaylightText = $"{SunsetLabel} {FormatTime(daily.Sunset[i])}";
-                    break;
-                }
-            }
-        }
+        UpdateOverviewDays();
+        HeroTemperature = FormatTemperature(data.Current!.Temperature, abbreviated: true);
+        TodayRange = data.Daily is { TemperatureMax.Count: > 0, TemperatureMin.Count: > 0 } daily
+            ? _localizationService.Format("Weather.TodayRange",
+                FormatTemperature(daily.TemperatureMax[0], abbreviated: true),
+                FormatTemperature(daily.TemperatureMin[0], abbreviated: true))
+            : string.Empty;
+        OutlookText = BuildOutlook(data, now, out bool needsUmbrella, out bool isRange);
+        ShortOutlook = data.IsStale ? OutlookText :
+            !_showForecast ? string.Empty :
+            needsUmbrella ? _localizationService.T("Weather.Brief.Umbrella") :
+            isRange ? string.Empty : OutlookText;
+        OnPropertyChanged(nameof(HeroTemperature));
+        OnPropertyChanged(nameof(TodayRange));
+        OnPropertyChanged(nameof(MiniRangeVisibility));
         OnPropertyChanged(nameof(OutlookText));
         OnPropertyChanged(nameof(OutlookVisibility));
-        OnPropertyChanged(nameof(DaylightText));
-        OnPropertyChanged(nameof(FooterVisibility));
-        OnPropertyChanged(nameof(DaylightVisibility));
+        OnPropertyChanged(nameof(ShortOutlook));
+        OnPropertyChanged(nameof(ExpandedHourlyPrecipVisibility));
     }
 
-    private static bool IsUpcoming(string time, DateTimeOffset now) =>
-        DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var slot) &&
-        slot.DateTime > now.DateTime && slot.DateTime <= now.DateTime.AddDays(1);
+    internal string BuildOutlook(WeatherData data, DateTimeOffset now, out bool needsUmbrella) =>
+        BuildOutlook(data, now, out needsUmbrella, out _);
 
-    internal string BuildOutlook(WeatherData data, DateTimeOffset now, out bool needsUmbrella)
+    private string BuildOutlook(WeatherData data, DateTimeOffset now, out bool needsUmbrella, out bool isRange)
     {
+        isRange = false;
         needsUmbrella = false;
         if (data.IsStale)
         {
@@ -161,7 +192,8 @@ public sealed partial class WeatherWidgetViewModel
         {
             return _localizationService.T("Weather.Brief.UV");
         }
-        return days.TemperatureMin.Count > 0 && days.TemperatureMax.Count > 0
+        isRange = days.TemperatureMin.Count > 0 && days.TemperatureMax.Count > 0;
+        return isRange
             ? _localizationService.Format("Weather.Brief.Range",
                 FormatTemperature(days.TemperatureMin[0]), FormatTemperature(days.TemperatureMax[0]))
             : string.Empty;

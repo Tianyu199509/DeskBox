@@ -278,7 +278,7 @@ public sealed partial class WeatherWidgetViewModel
     }
 
     /// <summary>
-    /// Called when the widget is resized. Determines the layout mode (Mini/Compact/Expanded).
+    /// Called when the widget is resized. Determines the layout mode (Mini/Compact/Wide/Expanded).
     /// </summary>
     public void UpdateAvailableSize(double width, double height)
     {
@@ -380,33 +380,24 @@ public sealed partial class WeatherWidgetViewModel
             OnPropertyChanged(nameof(WeekTempMinSize));
             OnPropertyChanged(nameof(HourlyCardWidth));
             OnPropertyChanged(nameof(SunriseVisibility));
+            OnPropertyChanged(nameof(IsWideLayout));
+            OnPropertyChanged(nameof(ViewSwitchVisibility));
+            NotifyWeatherPage();
         }
 
         // SizeChanged can be raised repeatedly while XAML is arranging the same
         // visual tree. Re-notifying unchanged height-derived properties creates a
         // layout feedback loop and needlessly rewrites the compact presentation.
         WeatherLayoutPresentationState currentState = CaptureLayoutPresentationState();
-        if (previousState.SmallHero != currentState.SmallHero)
+        if (previousState.OverviewCapacity != currentState.OverviewCapacity)
         {
-            OnPropertyChanged(nameof(HeroIconSize));
-            OnPropertyChanged(nameof(HeroTextSize));
+            UpdateOverviewDays();
+            OnPropertyChanged(nameof(OverviewDayHeight));
         }
 
-        if (previousState.OutlookLines != currentState.OutlookLines)
+        if (previousState.MiniRangeVisibility != currentState.MiniRangeVisibility)
         {
-            OnPropertyChanged(nameof(OutlookLines));
-        }
-
-        if (previousState.DaylightTrackVisibility != currentState.DaylightTrackVisibility)
-        {
-            OnPropertyChanged(nameof(DaylightTrackVisibility));
-            OnPropertyChanged(nameof(DaylightVisibility));
-        }
-
-        if (previousState.ExpandedSunriseVisibility != currentState.ExpandedSunriseVisibility)
-        {
-            OnPropertyChanged(nameof(ExpandedSunriseVisibility));
-            OnPropertyChanged(nameof(DaylightVisibility));
+            OnPropertyChanged(nameof(MiniRangeVisibility));
         }
 
         if (previousState.ExpandedHourlyPrecipVisibility != currentState.ExpandedHourlyPrecipVisibility)
@@ -419,19 +410,9 @@ public sealed partial class WeatherWidgetViewModel
             OnPropertyChanged(nameof(ExpandedHourlyCardHeight));
         }
 
-        if (previousState.ExpandedSecondaryMetricsVisibility != currentState.ExpandedSecondaryMetricsVisibility)
-        {
-            OnPropertyChanged(nameof(ExpandedSecondaryMetricsVisibility));
-        }
-
         if (previousState.CompactHoursVisibility != currentState.CompactHoursVisibility)
         {
             OnPropertyChanged(nameof(CompactHoursVisibility));
-        }
-
-        if (previousState.FooterVisibility != currentState.FooterVisibility)
-        {
-            OnPropertyChanged(nameof(FooterVisibility));
         }
 
         if (previousState.PrimaryMetricsVisibility != currentState.PrimaryMetricsVisibility)
@@ -464,15 +445,11 @@ public sealed partial class WeatherWidgetViewModel
     private WeatherLayoutPresentationState CaptureLayoutPresentationState()
     {
         return new WeatherLayoutPresentationState(
-            SmallHero,
-            OutlookLines,
-            DaylightTrackVisibility,
-            ExpandedSunriseVisibility,
+            OverviewCapacity,
+            MiniRangeVisibility,
             ExpandedHourlyPrecipVisibility,
             ExpandedHourlyCardHeight,
-            ExpandedSecondaryMetricsVisibility,
             CompactHoursVisibility,
-            FooterVisibility,
             PrimaryMetricsVisibility,
             MiniHeaderVisibility,
             MiniDescriptionVisibility,
@@ -481,15 +458,11 @@ public sealed partial class WeatherWidgetViewModel
     }
 
     private readonly record struct WeatherLayoutPresentationState(
-        bool SmallHero,
-        int OutlookLines,
-        Visibility DaylightTrackVisibility,
-        Visibility ExpandedSunriseVisibility,
+        int OverviewCapacity,
+        Visibility MiniRangeVisibility,
         Visibility ExpandedHourlyPrecipVisibility,
         double ExpandedHourlyCardHeight,
-        Visibility ExpandedSecondaryMetricsVisibility,
         Visibility CompactHoursVisibility,
-        Visibility FooterVisibility,
         Visibility PrimaryMetricsVisibility,
         Visibility MiniHeaderVisibility,
         Visibility MiniDescriptionVisibility,
@@ -500,7 +473,7 @@ public sealed partial class WeatherWidgetViewModel
     /// Determines layout mode using hysteresis: once in a higher layout, the
     /// widget stays there until size drops significantly below the upgrade
     /// threshold. This prevents flickering and the "almost fits" problem.
-    /// Three levels: Mini, Compact, Expanded (merged Standard+Detailed).
+    /// Wide shares Expanded content but has no page controls.
     /// </summary>
     internal static string DetermineLayoutMode(
         double width,
@@ -529,6 +502,17 @@ public sealed partial class WeatherWidgetViewModel
         if (width <= miniDowngradeW || height <= miniDowngradeH)
         {
             return "Mini";
+        }
+
+        // A landscape card can fit one complete strip before it has space for
+        // page navigation. Keep the existing Expanded hysteresis on the way down.
+        bool wasWide = currentLayout == "Wide";
+        if (width >= (wasWide ? 260 : 270) + 110 * typographyDelta &&
+            height >= (wasWide ? 170 : 178) + 116 * typographyDelta &&
+            (currentLayout == "Expanded" ? height <= expandedDowngradeH : height < expandedUpgradeH) &&
+            width >= height * (wasWide ? 1.15 : 1.25))
+        {
+            return "Wide";
         }
 
         switch (currentLayout)

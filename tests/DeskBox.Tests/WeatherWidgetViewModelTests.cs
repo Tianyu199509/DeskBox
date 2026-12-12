@@ -152,7 +152,7 @@ public sealed class WeatherWidgetViewModelTests
 
     [Theory]
     [InlineData(275, 250)]
-    [InlineData(300, 235)]
+    [InlineData(240, 235)]
     public void DetermineLayoutMode_DowngradesExpandedToCompactWhenShrunk(double width, double contentHeight)
     {
         string layout = WeatherWidgetViewModel.DetermineLayoutMode(width, contentHeight, "Expanded");
@@ -161,73 +161,81 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Theory]
-    [InlineData(320, 360, 110)]
-    [InlineData(320, 320, 100)]
-    [InlineData(320, 300, 80)]
-    public void ExpandedHourlyCardHeight_AdaptsToAvailableHeight(double width, double height, double expectedCardHeight)
+    [InlineData(315, 184, "Wide", 0)]
+    [InlineData(300, 235, "Wide", 0)]
+    [InlineData(300, 260, "Expanded", 1)]
+    [InlineData(315, 322, "Expanded", 3)]
+    [InlineData(420, 400, "Expanded", 7)]
+    public void Overview_FitsCompleteRows(double width, double height, string mode, int days)
     {
-        WeatherWidgetViewModel viewModel = CreateViewModel();
-
-        viewModel.UpdateAvailableSize(width, height);
-
-        Assert.Equal("Expanded", viewModel.LayoutMode);
-        Assert.Equal(expectedCardHeight, viewModel.ExpandedHourlyCardHeight);
+        using var vm = CreateViewModel();
+        vm.UpdateAvailableSize(width, height);
+        Assert.Equal(mode, vm.LayoutMode);
+        Assert.Equal(days, vm.OverviewCapacity);
+        Assert.Equal(42, vm.HeroIconSize);
+        Assert.Equal(84, vm.ExpandedHourlyCardHeight);
+        Assert.Equal(days == 0 ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible,
+            vm.ViewSwitchVisibility);
     }
 
     [Fact]
-    public void ShortHourlyLayout_ReservesRoomForTheEntireForecast()
+    public void Wide_PresentsHoursAndPreservesThePreferredPage()
     {
-        using var model = CreateViewModel();
-        model.UpdateAvailableSize(315, 322);
-        Assert.Equal(82, model.HeroIconSize);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, model.FooterVisibility);
-        model.UpdateAvailableSize(300, 260);
-        Assert.Equal(54, model.HeroIconSize);
-        Assert.Equal(1, model.OutlookLines);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, model.FooterVisibility);
-        model.UpdateAvailableSize(418, 405);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, model.DaylightTrackVisibility);
-        model.SetViewMode(true);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, model.DaylightTrackVisibility);
-        model.ShowDetails();
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, model.DaylightTrackVisibility);
+        using var vm = CreateViewModel();
+        vm.UpdateAvailableSize(315, 322);
+        var size = vm.HeroTextSize;
+        vm.SetViewMode(true);
+        Assert.Equal(size, vm.HeroTextSize);
+        Assert.Equal(42, vm.HeroIconSize);
+        vm.UpdateAvailableSize(315, 184);
+        Assert.True(vm.IsWeekView);
+        Assert.Equal(5, Math.Floor((315 - 16) / vm.HourlyCardWidth));
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.ForecastVisibility);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, vm.WeekForecastVisibility);
+        vm.UpdateAvailableSize(315, 322);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.WeekForecastVisibility);
+        vm.ShowDetails();
+        Assert.Equal(size, vm.HeroTextSize);
+        Assert.Equal(42, vm.HeroIconSize);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.DaylightTrackVisibility);
     }
 
     [Fact]
-    public void ExpandedSunriseVisibility_ShowsOnlyWhenTallEnough()
+    public void Overview_UsesTomorrowUntilTheFullWeekFitsAndClearsOldData()
     {
-        WeatherWidgetViewModel viewModel = CreateViewModel();
-
-        viewModel.UpdateAvailableSize(420, 380);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, viewModel.ExpandedSunriseVisibility);
-
-        // Resizing the expanded widget down to the hourly-content height must
-        // not remove the middle sunrise/sunset track prematurely.
-        viewModel.UpdateAvailableSize(420, 340);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, viewModel.ExpandedSunriseVisibility);
-
-        viewModel.UpdateAvailableSize(420, 299);
-        Assert.Equal(
-            Microsoft.UI.Xaml.Visibility.Collapsed,
-            viewModel.ExpandedSecondaryMetricsVisibility);
-        Assert.Equal(
-            Microsoft.UI.Xaml.Visibility.Visible,
-            viewModel.ExpandedSunriseVisibility);
-
-        viewModel.UpdateAvailableSize(420, 279);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, viewModel.ExpandedSunriseVisibility);
-    }
-
-    [Fact]
-    public void ExpandedHourlyPrecipVisibility_ShowsOnlyWhenTallEnough()
-    {
-        WeatherWidgetViewModel viewModel = CreateViewModel();
-
-        viewModel.UpdateAvailableSize(320, 310);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, viewModel.ExpandedHourlyPrecipVisibility);
-
-        viewModel.UpdateAvailableSize(320, 300);
-        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, viewModel.ExpandedHourlyPrecipVisibility);
+        using var vm = CreateViewModel();
+        vm.UpdateAvailableSize(315, 322);
+        var data = new WeatherData
+        {
+            Current = new WeatherCurrent { Temperature = 7 },
+            Daily = new WeatherDaily
+            {
+                Time = Enumerable.Range(0, 7).Select(i => DateTime.Today.AddDays(i).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList(),
+                TemperatureMin = [4,2,0,-2,-3,-1,-1],
+                TemperatureMax = [7,4,3,0,0,0,1],
+                WeatherCode = [63,61,0,61,45,3,0]
+            },
+            Hourly = new WeatherHourly
+            {
+                Time = ["2026-12-12T12:00"], PrecipitationProbability = [91], Temperature = [6], WeatherCode = [63]
+            }
+        };
+        vm.ApplyWeatherData(data);
+        Assert.Equal("7°", vm.HeroTemperature);
+        Assert.Contains("4°", vm.TodayRange);
+        Assert.Equal("6°", vm.HourlyForecast[0].TemperatureText);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.ExpandedHourlyPrecipVisibility);
+        Assert.Equal(3, vm.OverviewDays.Length);
+        Assert.Same(vm.DailyForecast[1], vm.OverviewDays[0]);
+        vm.UpdateAvailableSize(420, 400);
+        Assert.Equal(7, vm.OverviewDays.Length);
+        Assert.Same(vm.DailyForecast[0], vm.OverviewDays[0]);
+        data.Daily = null;
+        data.Hourly = null;
+        vm.ApplyWeatherData(data);
+        Assert.Empty(vm.OverviewDays);
+        Assert.Empty(vm.TodayRange);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, vm.ExpandedHourlyPrecipVisibility);
     }
 
     [Fact]
@@ -255,13 +263,14 @@ public sealed class WeatherWidgetViewModelTests
 
         viewModel.UpdateAvailableSize(320, 340);
 
-        Assert.DoesNotContain(nameof(WeatherWidgetViewModel.ExpandedSunriseVisibility), changedProperties);
+        Assert.DoesNotContain(nameof(WeatherWidgetViewModel.DaylightTrackVisibility), changedProperties);
         Assert.DoesNotContain(nameof(WeatherWidgetViewModel.ExpandedHourlyPrecipVisibility), changedProperties);
-        Assert.Contains(nameof(WeatherWidgetViewModel.ExpandedHourlyCardHeight), changedProperties);
+        Assert.DoesNotContain(nameof(WeatherWidgetViewModel.ExpandedHourlyCardHeight), changedProperties);
+        Assert.Contains(nameof(WeatherWidgetViewModel.OverviewDayHeight), changedProperties);
     }
 
     [Fact]
-    public void HourlyFooter_KeepsWindAndHumidityWithoutSecondaryMetrics()
+    public void Details_KeepsWindAndHumidityWithoutSecondaryMetrics()
     {
         string root = Path.Combine(
             Path.GetTempPath(),
@@ -287,13 +296,13 @@ public sealed class WeatherWidgetViewModelTests
                 viewModel.PrimaryMetricsVisibility);
             Assert.Equal(
                 Microsoft.UI.Xaml.Visibility.Collapsed,
-                viewModel.ExpandedSecondaryMetricsVisibility);
+                viewModel.UvIndexVisibility);
             Assert.Equal(
                 Microsoft.UI.Xaml.Visibility.Collapsed,
-                viewModel.ExpandedSunriseVisibility);
+                viewModel.SunriseVisibility);
             Assert.Equal(
                 Microsoft.UI.Xaml.Visibility.Visible,
-                viewModel.FooterVisibility);
+                viewModel.DetailsTabVisibility);
         }
         finally
         {
@@ -305,7 +314,7 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Fact]
-    public void HourlyFooter_HidesWhenAllMetricsAreDisabled()
+    public void Details_TabHidesWhenAllMetricsAreDisabled()
     {
         string root = Path.Combine(
             Path.GetTempPath(),
@@ -334,7 +343,7 @@ public sealed class WeatherWidgetViewModelTests
                 viewModel.PrimaryMetricsVisibility);
             Assert.Equal(
                 Microsoft.UI.Xaml.Visibility.Collapsed,
-                viewModel.FooterVisibility);
+                viewModel.DetailsTabVisibility);
         }
         finally
         {

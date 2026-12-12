@@ -16,7 +16,7 @@ namespace DeskBox.Controls.WidgetContents;
 
 /// <summary>
 /// Weather widget content view. Adapts its layout based on the available size
-/// (Mini / Compact / Expanded) and supports switching between Today and Week views.
+/// (Mini / Compact / Wide / Expanded) and switches between overview, week and details.
 /// </summary>
 public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleedCornerContent, IDisposable
 {
