@@ -1,127 +1,153 @@
 using DeskBox.Models;
 using DeskBox.Platform;
+using DeskBox.Services.Display;
 
 namespace DeskBox.Services;
 
 internal sealed partial class WidgetTopologyLayoutService
 {
-    // Keep PnP paths for CCD and screen binding. When Windows assigns a new
-    // interface path, use the hardware fingerprint to recover the previous one.
+    // The persisted v4 key and all runtime bindings continue to use real PnP
+    // paths. Resolve port changes before choosing a profile, so that a weak
+    // model match can never give two known panels the same permanent key.
     private bool ReconcileMonitorIdentities(
         WidgetLayoutSettingsSlice layout,
-        IReadOnlyList<WidgetTopologyMonitorProfile> current)
+        WidgetDisplayTopologySnapshot topology,
+        out bool adopted)
     {
-        var profiles = layout.WidgetTopologyLayouts.Values
-            .Where(profile => profile?.Monitors is { Count: > 0 })
-            .OrderByDescending(profile => profile.LastUsedAtUtc).ToList();
-        var saved = profiles.SelectMany(profile => profile.Monitors).ToList();
+        var current = topology.Monitors;
+        var profiles = layout.WidgetTopologyLayouts
+            .Where(pair => pair.Value?.Monitors is { Count: > 0 })
+            .OrderByDescending(pair => pair.Key == layout.ActiveWidgetTopologyKey)
+            .ThenByDescending(pair => pair.Value.LastUsedAtUtc)
+            .ToList();
+        var saved = profiles.SelectMany(pair => pair.Value.Monitors).ToList();
         foreach (var monitor in current)
         {
             monitor.HardwareId ??= MonitorHardwareIdentity.Read(monitor.StableId);
         }
 
         PreserveHardwareIds(saved, current);
-        if (current.All(m => m.HardwareId is null))
-        {
-            return false;
-        }
-
-        // Backfill layouts from earlier releases while the old device instance
-        // is still registered. Carry the fingerprint across future OS upgrades.
         bool changed = false;
         foreach (var monitor in saved.Where(m => m.HardwareId is null))
         {
             monitor.HardwareId = current.FirstOrDefault(m =>
-                string.Equals(m.StableId, monitor.StableId, StringComparison.OrdinalIgnoreCase))?.HardwareId
+                MonitorStableIdEquals(m.StableId, monitor.StableId))?.HardwareId
                 ?? MonitorHardwareIdentity.Read(monitor.StableId);
             changed |= monitor.HardwareId is not null;
         }
 
-        foreach (var monitor in current)
+        var matches = new MonitorIdentityMap(current, profiles.Select(p => p.Value));
+        // A pre-upgrade profile can lack a serial that a different layout
+        // already recorded for the very same path. Prefer that evidence.
+        foreach (var monitor in saved.OrderByDescending(m => m.HardwareId is not null))
         {
-            if (monitor.HardwareId is null ||
-                current.Count(m => m.HardwareId == monitor.HardwareId) != 1 ||
-                profiles.Any(p => p.Monitors.Count(m => m.HardwareId == monitor.HardwareId) > 1))
-            {
-                continue;
-            }
-
-            // The same panel may already have several historical paths. Prefer
-            // an exact path, otherwise migrate only its most recently used one.
-            var previous = saved.FirstOrDefault(m => m.HardwareId == monitor.HardwareId);
-            if (previous is null || DisplayPlacementResolver.IsDegenerateIdentity(previous.StableId) ||
-                saved.Any(m => string.Equals(m.StableId, monitor.StableId, StringComparison.OrdinalIgnoreCase)) ||
-                current.Any(m => string.Equals(m.StableId, previous.StableId, StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
-
-            changed |= TryRebindMonitor(layout, previous.StableId, monitor.StableId);
+            matches.Observe(monitor.StableId, monitor.HardwareId);
         }
 
-        return changed;
+        var moves = MigrateMatchingProfiles(layout, topology, profiles, matches);
+        adopted = moves.ContainsValue(topology.Key);
+        UpdateBindingReferences(layout, matches, moves);
+        return changed || moves.Count > 0 || matches.ReferencesChanged;
     }
 
-    private static void PreserveHardwareIds(
-        IReadOnlyList<WidgetTopologyMonitorProfile> saved,
-        IReadOnlyList<WidgetTopologyMonitorProfile> current)
+    private Dictionary<string, string> MigrateMatchingProfiles(
+        WidgetLayoutSettingsSlice layout,
+        WidgetDisplayTopologySnapshot topology,
+        List<KeyValuePair<string, WidgetTopologyLayoutProfile>> profiles,
+        MonitorIdentityMap matches)
     {
-        foreach (var monitor in current)
+        var moves = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (matches.HasReplacements || !layout.WidgetTopologyLayouts.ContainsKey(topology.Key))
         {
-            monitor.HardwareId ??= saved.FirstOrDefault(m => m.HardwareId is not null &&
-                string.Equals(m.StableId, monitor.StableId, StringComparison.OrdinalIgnoreCase))?.HardwareId;
-        }
-    }
-
-    private bool TryRebindMonitor(WidgetLayoutSettingsSlice layout, string previous, string current)
-    {
-        bool Matches(string? id) => string.Equals(previous, id, StringComparison.OrdinalIgnoreCase);
-        string? Replace(string? id) => Matches(id) ? current : id;
-        void UpdateCompact(WidgetCompactPlacement? compact)
-        {
-            if (compact is not null)
+            // Rank the entire combination, never its individual widgets.
+            // Within an equal match tier the active profile wins, then recency.
+            var destinations = new HashSet<string>(layout.WidgetTopologyLayouts.Keys, StringComparer.Ordinal);
+            foreach (var (key, profile) in profiles.OrderBy(p => matches.MatchCost(p.Value.Monitors)))
             {
-                compact.PositionMonitorStableId = Replace(compact.PositionMonitorStableId);
+                if (profile.Monitors.Any(m => MonitorHardwareIdentity.IsDisconnected(m.StableId)))
+                {
+                    continue;
+                }
+
+                bool remapped = profile.Monitors.Any(m => matches.HasReplacement(m.StableId));
+                if (!remapped && (destinations.Contains(topology.Key) ||
+                    !profile.Monitors.Any(m => MonitorHardwareIdentity.ModelOf(m.StableId) is not null)))
+                {
+                    continue;
+                }
+
+                var projected = CloneMonitors(profile.Monitors);
+                foreach (var monitor in projected)
+                {
+                    monitor.StableId = matches.Project(monitor.StableId)!;
+                }
+
+                string next = CreateTopologyKey(projected);
+                if ((!remapped && next != topology.Key) || !destinations.Add(next))
+                {
+                    continue;
+                }
+
+                moves[key] = next;
+                profile.Monitors = projected;
+                if (next == topology.Key)
+                {
+                    PreserveHardwareIds(projected, topology.Monitors);
+                }
+
+                foreach (var surface in profile.Surfaces.Values)
+                {
+                    surface.PositionMonitorStableId = matches.Replace(surface.PositionMonitorStableId);
+                    matches.UpdateCompact(surface.CompactPlacement);
+                }
             }
         }
 
-        // Validate the entire key change before touching the live graph. A
-        // collision can mean two distinct screens advertise the same serial.
-        var keys = new Dictionary<string, string>(StringComparer.Ordinal);
-        var destinations = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (key, profile) in layout.WidgetTopologyLayouts)
-        {
-            if (profile?.Monitors is not { Count: > 0 } || !profile.Monitors.Any(m => Matches(m.StableId)))
-            {
-                continue;
-            }
-
-            var monitors = CloneMonitors(profile.Monitors);
-            if (monitors.Count(m => Matches(m.StableId)) != 1 ||
-                monitors.Any(m => string.Equals(m.StableId, current, StringComparison.OrdinalIgnoreCase)))
-            {
-                return false;
-            }
-
-            monitors.First(m => Matches(m.StableId)).StableId = current;
-            string next = CreateTopologyKey(monitors);
-            if (layout.WidgetTopologyLayouts.ContainsKey(next) || !destinations.Add(next))
-            {
-                return false;
-            }
-            keys[key] = next;
-        }
-
-        foreach (var (key, next) in keys)
+        foreach (var (key, next) in moves)
         {
             var profile = layout.WidgetTopologyLayouts[key];
-            profile.Monitors.First(m => Matches(m.StableId)).StableId = current;
             layout.WidgetTopologyLayouts.Remove(key);
             layout.WidgetTopologyLayouts.Add(next, profile);
             if (_provisionalProfiles.Remove(key, out var firstSeen))
             {
                 _provisionalProfiles[next] = firstSeen;
             }
+
+            if (next == topology.Key)
+            {
+                App.Log($"[DisplayTopology] Adopted same-hardware layout profile {key} -> {next}");
+            }
+        }
+
+        return moves;
+    }
+
+    private static void UpdateBindingReferences(
+        WidgetLayoutSettingsSlice layout,
+        MonitorIdentityMap matches,
+        Dictionary<string, string> moves)
+    {
+        string? ReKey(string? key) => key is not null && moves.TryGetValue(key, out string? mapped) ? mapped : key;
+        layout.ActiveWidgetTopologyKey = ReKey(layout.ActiveWidgetTopologyKey);
+        layout.WidgetDefaultBoundScreenId = matches.ResolveBinding(layout.WidgetDefaultBoundScreenId);
+        foreach (var widget in layout.Widgets)
+        {
+            (widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel) =
+                matches.ResolveHome(widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel);
+            widget.DisconnectCollapsedForScreenId = matches.ResolveBinding(widget.DisconnectCollapsedForScreenId);
+            widget.PositionMonitorStableId = matches.Replace(widget.PositionMonitorStableId);
+            widget.LastUserPlacementTopologyKey = ReKey(widget.LastUserPlacementTopologyKey);
+            matches.UpdateCompact(widget.CompactPlacement);
+        }
+
+        foreach (var group in layout.WidgetGroups)
+        {
+            (group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel) =
+                matches.ResolveHome(group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel);
+            group.DisconnectCollapsedForScreenId = matches.ResolveBinding(group.DisconnectCollapsedForScreenId);
+            group.PositionMonitorStableId = matches.Replace(group.PositionMonitorStableId);
+            group.LastUserPlacementTopologyKey = ReKey(group.LastUserPlacementTopologyKey);
+            matches.UpdateCompact(group.CompactPlacement);
         }
 
         foreach (var profile in layout.WidgetTopologyLayouts.Values)
@@ -133,38 +159,23 @@ internal sealed partial class WidgetTopologyLayoutService
 
             foreach (var surface in profile.Surfaces.Values)
             {
-                if (surface is null)
+                if (surface is not null)
                 {
-                    continue;
+                    (surface.BoundScreenId, surface.ScreenBindingMode, _) =
+                        matches.ResolveHome(surface.BoundScreenId, surface.ScreenBindingMode, null);
                 }
-
-                surface.PositionMonitorStableId = Replace(surface.PositionMonitorStableId);
-                surface.BoundScreenId = Replace(surface.BoundScreenId);
-                UpdateCompact(surface.CompactPlacement);
             }
         }
+    }
 
-        string? ReKey(string? key) => key is not null && keys.TryGetValue(key, out string? mapped) ? mapped : key;
-        layout.ActiveWidgetTopologyKey = ReKey(layout.ActiveWidgetTopologyKey);
-        layout.WidgetDefaultBoundScreenId = Replace(layout.WidgetDefaultBoundScreenId);
-        foreach (var widget in layout.Widgets)
+    private static void PreserveHardwareIds(
+        IReadOnlyList<WidgetTopologyMonitorProfile> saved,
+        IReadOnlyList<WidgetTopologyMonitorProfile> current)
+    {
+        foreach (var monitor in current)
         {
-            widget.BoundScreenId = Replace(widget.BoundScreenId);
-            widget.DisconnectCollapsedForScreenId = Replace(widget.DisconnectCollapsedForScreenId);
-            widget.PositionMonitorStableId = Replace(widget.PositionMonitorStableId);
-            widget.LastUserPlacementTopologyKey = ReKey(widget.LastUserPlacementTopologyKey);
-            UpdateCompact(widget.CompactPlacement);
+            monitor.HardwareId ??= saved.FirstOrDefault(m => m.HardwareId is not null &&
+                string.Equals(m.StableId, monitor.StableId, StringComparison.OrdinalIgnoreCase))?.HardwareId;
         }
-
-        foreach (var group in layout.WidgetGroups)
-        {
-            group.BoundScreenId = Replace(group.BoundScreenId);
-            group.DisconnectCollapsedForScreenId = Replace(group.DisconnectCollapsedForScreenId);
-            group.PositionMonitorStableId = Replace(group.PositionMonitorStableId);
-            group.LastUserPlacementTopologyKey = ReKey(group.LastUserPlacementTopologyKey);
-            UpdateCompact(group.CompactPlacement);
-        }
-
-        return true;
     }
 }

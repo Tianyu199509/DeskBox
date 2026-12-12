@@ -304,11 +304,11 @@ internal sealed partial class WidgetTopologyLayoutService
             changed |= profile is not null && UpgradeProfile(key, profile, previousKey);
         }
 
-        changed |= ReconcileMonitorIdentities(settings.WidgetLayout, topology.Monitors);
+        changed |= ReconcileMonitorIdentities(settings.WidgetLayout, topology, out bool adopted);
         previousKey = settings.WidgetLayout.ActiveWidgetTopologyKey;
         bool initialCapture = string.IsNullOrWhiteSpace(previousKey);
         bool targetMonitorProjectionChanged = false;
-        bool targetWasSeededFromCompatibleProfile = false;
+        bool restoreSavedLayout = adopted;
         WidgetTopologyLayoutProfile? sourceProfile = null;
         if (!string.IsNullOrWhiteSpace(previousKey) &&
             settings.WidgetTopologyLayouts.TryGetValue(previousKey, out sourceProfile))
@@ -338,7 +338,7 @@ internal sealed partial class WidgetTopologyLayoutService
                 // project the newest semantically equivalent profile into the
                 // stable v3 key instead of making the user arrange it again.
                 SeedProfile(settings, targetProfile);
-                targetWasSeededFromCompatibleProfile = true;
+                restoreSavedLayout = true;
                 App.Log(
                     $"[DisplayTopology] Migrated compatible layout profile " +
                     $"{compatibleKey} -> {topology.Key}");
@@ -385,7 +385,7 @@ internal sealed partial class WidgetTopologyLayoutService
         {
             if (!initialCapture ||
                 sourceProfile is not null ||
-                targetWasSeededFromCompatibleProfile)
+                restoreSavedLayout)
             {
                 ApplyProfile(settings, targetProfile, sourceProfile);
             }
@@ -526,19 +526,9 @@ internal sealed partial class WidgetTopologyLayoutService
 
     private static string NormalizeStableIdentityForKey(string? stableId)
     {
-        if (string.IsNullOrWhiteSpace(stableId))
-        {
-            return "geometry-only";
-        }
-
-        string normalized = stableId.Trim();
-        if (normalized.Equals("unknown-display", StringComparison.OrdinalIgnoreCase) ||
-            normalized.StartsWith(@"\\.\DISPLAY", StringComparison.OrdinalIgnoreCase))
-        {
-            return "geometry-only";
-        }
-
-        return normalized.ToUpperInvariant();
+        return DisplayPlacementResolver.IsDegenerateIdentity(stableId)
+            ? "geometry-only"
+            : stableId!.Trim().ToUpperInvariant();
     }
 
     private static bool HaveSameProjectionMetadata(

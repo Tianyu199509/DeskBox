@@ -10,6 +10,54 @@ internal static class MonitorHardwareIdentity
     internal static bool IsDisconnected(string? id) =>
         string.Equals(id?.Trim(), "WinDisc", StringComparison.OrdinalIgnoreCase);
 
+    // Only accept a monitor device interface, not a friendly name, DISPLAYn
+    // alias or a generic driver placeholder such as Default_Monitor.
+    internal static string? ModelOf(string? path)
+    {
+        if (path is null || !path.StartsWith(@"\\?\DISPLAY#", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string[] parts = path.Split('#');
+        if (parts.Length != 4 || parts[1].Length != 7 ||
+            !parts[1].Take(3).All(char.IsAsciiLetter) || !parts[1].Skip(3).All(char.IsAsciiHexDigit) ||
+            parts[2].Length == 0 || parts[2].Contains('\\') || parts[2].Contains('/') ||
+            !parts[3].StartsWith('{') || !parts[3].EndsWith('}'))
+        {
+            return null;
+        }
+
+        return parts[1].ToUpperInvariant();
+    }
+
+    // A disconnected monitor normally remains registered. An orphan binding
+    // without a saved profile is eligible for model matching only after its
+    // device instance has actually disappeared from the device inventory.
+    internal static bool IsInstanceMissing(string path)
+    {
+        if (ModelOf(path) is not { } model)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var displays = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\DISPLAY");
+            if (displays is null)
+            {
+                return false;
+            }
+
+            using var instance = displays.OpenSubKey($@"{model}\{path.Split('#')[2]}");
+            return instance is null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
     // The interface path contains port and adapter instance data. Use it only
     // to locate the EDID, never as part of the hardware fingerprint.
     internal static string? Read(string? devicePath)
@@ -57,7 +105,8 @@ internal static class MonitorHardwareIdentity
             return null;
         }
 
-        // A shared model number alone is never enough to merge two screens.
+        // A model is not a serial fingerprint. The layout service may use it
+        // separately after checking the whole display set for ambiguity.
         uint number = BinaryPrimitives.ReadUInt32LittleEndian(edid[12..16]);
         string? serial = number is 0 or uint.MaxValue ? null : number.ToString("X8");
         ReadOnlySpan<byte> serialTag = [0, 0, 0, 0xff, 0];
