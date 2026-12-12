@@ -611,16 +611,16 @@ public sealed partial class ContentWidgetWindow
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
-        // A feature member inside a group is only the current Surface page.
-        // Closing hides the group and must not disable the global feature.
-        if (App.Current.WidgetManager?.GetWidgetGroupPresentation(_config.Id) is not null)
+        if (!CanProcessWindowInput || _isCloseWidgetPending)
         {
-            HideWindow();
             return;
         }
 
+        // Only standalone feature widgets offer to disable the feature.
+        // File widgets and shared group surfaces hide the current window.
         if (FeatureWidgetSettings.IsFeatureWidget(_config.WidgetKind) &&
-            App.Current.WidgetManager is { } widgetManager)
+            App.Current.WidgetManager is { } widgetManager &&
+            widgetManager.GetWidgetGroupPresentation(_config.Id) is null)
         {
             ShowFlyoutWithInteraction(
                 CreateFeatureWidgetCloseFlyout(widgetManager),
@@ -628,7 +628,25 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
-        HideWindow();
+        InvalidateWindowInteractions();
+        long generation = WindowInteractionGeneration;
+        InteractionBreadcrumbRecorder.Record("title-hide", $"queued hwnd=0x{HWnd.ToInt64():X} kind={_config.WidgetKind}");
+        UiDispatch.PostAfterCallback(() =>
+        {
+            if (!IsCurrentWindowInteraction(generation) || !Win32Helper.IsWindowInCurrentProcess(HWnd))
+            {
+                return;
+            }
+
+            try
+            {
+                HideWindow();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[ContentWidget] Title hide failed: {ex}");
+            }
+        });
     }
 
     private void MoreButton_Click(object sender, WidgetMenuRequestedEventArgs e)
@@ -1116,12 +1134,18 @@ public sealed partial class ContentWidgetWindow
         // widget. The policy fails closed: an unknown entry count keeps the
         // selection flow, and the actual deletion still goes through the
         // recycle bin plus the manager's managed-root re-validation.
+        long generation = WindowInteractionGeneration;
         bool canCleanupManagedStorage =
             widgetManager.CanCleanupManagedStorageForWidget(_config.Id);
         int? managedFolderEntryCount = canCleanupManagedStorage
             ? await CountTopLevelFolderEntriesAsync(
                 Path.GetFullPath(_config.MappedFolderPath!))
             : null;
+        if (!IsCurrentWindowInteraction(generation) || _isCloseWidgetPending)
+        {
+            return;
+        }
+
         if (FileWidgetCloseFlowPolicy.ShouldCloseEmptyManagedFolderDirectly(
                 canCleanupManagedStorage,
                 managedFolderEntryCount))
@@ -1156,10 +1180,16 @@ public sealed partial class ContentWidgetWindow
         IDisposable? interactionHandoff,
         Func<Task> showAsync)
     {
+        long generation = WindowInteractionGeneration;
         if (DispatcherQueue.TryEnqueue(async () =>
         {
             try
             {
+                if (!IsCurrentWindowInteraction(generation))
+                {
+                    return;
+                }
+
                 // The show delegate acquires its own interaction (see
                 // ShowFlyoutWithInteraction) before this handoff is released,
                 // so a grouped Smart capsule cannot collapse between the two
@@ -1280,6 +1310,7 @@ public sealed partial class ContentWidgetWindow
             WidgetRemovalAction.MoveManagedFolderContentsToDesktop,
             "\uE8CA",
             isDanger: false));
+        long generation = WindowInteractionGeneration;
         bool confirmFolderRecycleWhenClosed = false;
         IDisposable? recycleConfirmationHandoff = null;
         var recycleFolder = new MenuFlyoutItem
@@ -1301,7 +1332,7 @@ public sealed partial class ContentWidgetWindow
         {
             try
             {
-                if (confirmFolderRecycleWhenClosed)
+                if (confirmFolderRecycleWhenClosed && IsCurrentWindowInteraction(generation))
                 {
                     QueueInteractionGuardedFlyout(
                         recycleConfirmationHandoff,
@@ -1335,8 +1366,14 @@ public sealed partial class ContentWidgetWindow
         {
             WidgetDangerActionStyle.Apply(item);
         }
+        long generation = WindowInteractionGeneration;
         item.Click += async (_, _) =>
-            await ExecuteFileWidgetCloseActionAsync(removalAction);
+        {
+            if (IsCurrentWindowInteraction(generation))
+            {
+                await ExecuteFileWidgetCloseActionAsync(removalAction);
+            }
+        };
         return item;
     }
 
@@ -1372,7 +1409,13 @@ public sealed partial class ContentWidgetWindow
             displayPath = folderName;
         }
 
+        long generation = WindowInteractionGeneration;
         int? itemCount = await CountTopLevelFolderEntriesAsync(folderPath);
+        if (!IsCurrentWindowInteraction(generation) || _isCloseWidgetPending)
+        {
+            return;
+        }
+
         LocalizationService localization = App.Current.LocalizationService;
         string message = itemCount is int count
             ? localization.Format(
@@ -1389,8 +1432,9 @@ public sealed partial class ContentWidgetWindow
                 "Widget.DeleteManagedFolderConfirmTitle",
                 folderName),
                 localization.T("Widget.MoveToRecycleBin"),
-                async () => await ExecuteFileWidgetCloseActionAsync(
-                    WidgetRemovalAction.DeleteManagedFolder))
+                () => IsCurrentWindowInteraction(generation)
+                    ? ExecuteFileWidgetCloseActionAsync(WidgetRemovalAction.DeleteManagedFolder)
+                    : Task.CompletedTask)
             {
                 Message = message,
                 MessageGlyph = "\uE946",
@@ -1428,18 +1472,31 @@ public sealed partial class ContentWidgetWindow
         }
 
         _isCloseWidgetPending = true;
+        InvalidateWindowInteractions();
+        long generation = WindowInteractionGeneration;
+        string widgetId = _config.Id;
         try
         {
-            await widgetManager.RemoveWidgetAsync(
-                _config.Id,
-                removalAction,
-                HWnd);
+            // RemoveWidgetOnly can run all the way to HWND teardown synchronously
+            // when animations are disabled. Leave the menu callback first.
+            await Task.Yield();
+            if (!IsCurrentWindowInteraction(generation) || _config.Id != widgetId)
+            {
+                return;
+            }
+
+            InteractionBreadcrumbRecorder.Record("file-remove", $"{removalAction} hwnd=0x{HWnd.ToInt64():X}");
+            await widgetManager.RemoveWidgetAsync(widgetId, removalAction, HWnd);
         }
         catch (Exception ex)
         {
-            _isCloseWidgetPending = false;
             App.Log(
-                $"[ContentWidget] Close widget failed id={_config.Id}: {ex}");
+                $"[ContentWidget] Close widget failed id={widgetId}: {ex}");
+            if (IsClosing || _config.Id != widgetId)
+            {
+                return;
+            }
+
             // Same window-clipping problem as the title-rename failure: a
             // ContentDialog inside a small widget window gets cut off, so
             // surface the failure as in-widget feedback instead.
@@ -1449,6 +1506,10 @@ public sealed partial class ContentWidgetWindow
                     ex.Message),
                 WidgetFeedbackSeverity.Error,
                 "widget-delete-error"));
+        }
+        finally
+        {
+            _isCloseWidgetPending = false;
         }
     }
 

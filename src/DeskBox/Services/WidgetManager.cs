@@ -2346,6 +2346,7 @@ public sealed partial class WidgetManager
         {
             App.Log($"[WidgetManager] Retiring content widget window for delete: {widgetId}");
             _contentWindowRegistration.UnregisterIfMatch(widgetId, contentWindow);
+            InteractionBreadcrumbRecorder.Record("widget-remove", $"exit-animation hwnd=0x{contentWindow.WindowHandle.ToInt64():X}");
             try
             {
                 await contentWindow.PlayDeleteExitAnimationAsync();
@@ -2359,6 +2360,7 @@ public sealed partial class WidgetManager
             // DisposeContent, but if the event is delayed or fails, the
             // MusicSessionService's event subscriptions on the WinRT
             // singleton would keep the old ViewModel alive indefinitely.
+            InteractionBreadcrumbRecorder.Record("widget-remove", "dispose-content");
             try
             {
                 contentWindow.DisposeHostedContentEarly();
@@ -2366,7 +2368,9 @@ public sealed partial class WidgetManager
             catch (Exception ex) { App.Log($"[WidgetManager] Content dispose failed during delete: {ex.Message}"); }
             try { contentWindow.HideWindow(); } catch (Exception ex) { App.Log($"[WidgetManager] HideWindow failed during delete: {ex.Message}"); }
             EnsureXamlLoopLifelineAction?.Invoke();
+            InteractionBreadcrumbRecorder.Record("widget-remove", $"close hwnd=0x{contentWindow.WindowHandle.ToInt64():X}");
             try { contentWindow.Close(); } catch (Exception ex) { App.Log($"[WidgetManager] Close failed during delete: {ex.Message}"); }
+            InteractionBreadcrumbRecorder.Record("widget-remove", "closed");
         }
 
         if (config is not null)

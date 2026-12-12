@@ -156,6 +156,8 @@ public abstract partial class WidgetWindowBase : Window
     /// <summary>The opacity value (0–1) used for backdrop tinting.</summary>
     protected abstract double WidgetOpacity { get; }
 
+    protected abstract bool IsWidgetVisible { get; }
+
     protected virtual bool IsWindowVisibleForBackdrop => true;
 
     /// <summary>The root XAML element (typically RootGrid).</summary>

@@ -3,7 +3,7 @@ namespace DeskBox.Tests;
 public sealed class IdleRuntimeLifecycleContractTests
 {
     [Fact]
-    public void UiWatchdog_IsOptInForNormalRuntime()
+    public void UiWatchdog_RunsByDefaultWhileMemorySamplingRemainsOptIn()
     {
         string source = Read("src/DeskBox/Services/AppDiagnosticsService.cs");
         string startAll = Slice(
@@ -12,12 +12,10 @@ public sealed class IdleRuntimeLifecycleContractTests
             "public int LifecycleEventCount");
 
         Assert.Contains("ScheduleMemoryDiagnostics();", startAll, StringComparison.Ordinal);
-        Assert.Contains(
-            "PerformanceLogger.IsEnabled || App.IsVerboseLoggingEnabled",
-            startAll,
-            StringComparison.Ordinal);
+        Assert.DoesNotContain("PerformanceLogger.IsEnabled", startAll, StringComparison.Ordinal);
+        Assert.DoesNotContain("App.IsVerboseLoggingEnabled", startAll, StringComparison.Ordinal);
         Assert.Contains("StartUiThreadWatchdog();", startAll, StringComparison.Ordinal);
-        Assert.Contains("[Watchdog] Disabled", startAll, StringComparison.Ordinal);
+        Assert.Contains("if (!PerformanceLogger.IsEnabled)", source, StringComparison.Ordinal);
     }
 
     [Fact]

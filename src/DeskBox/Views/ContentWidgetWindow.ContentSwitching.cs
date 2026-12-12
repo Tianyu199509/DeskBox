@@ -95,6 +95,7 @@ public sealed partial class ContentWidgetWindow
         _nativeCustomRecycleBinHovered = false;
         _pendingNativeDragPointerFrame = null;
         Interlocked.Increment(ref _nativeFileDropPointerGeneration);
+        InvalidateWindowInteractions();
         _config = config;
         _descriptor = descriptor;
         SynchronizeCompactStateAfterMemberSwitch();
