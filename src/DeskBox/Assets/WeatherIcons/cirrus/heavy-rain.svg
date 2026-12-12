@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+<defs>
+<linearGradient id="shade" x1="0" y1="0" x2="0.28" y2="1"><stop offset="0.00" stop-color="#c8dffa"/><stop offset="0.50" stop-color="#8ca8d4"/><stop offset="1.00" stop-color="#5475ac"/></linearGradient>
+<linearGradient id="water" x1="0" y1="0" x2="0.28" y2="1"><stop offset="0.00" stop-color="#7bdfff"/><stop offset="0.50" stop-color="#388aff"/><stop offset="1.00" stop-color="#305eea"/></linearGradient>
+</defs>
+<g transform="translate(0 -5) scale(1)">
+<g transform="translate(29 0) scale(0.71)">
+<path fill="url(#shade)" d="M23 65a19 19 0 0 1-1-38A26 26 0 0 1 72 32a16.5 16.5 0 0 1 1 33Z"/>
+</g>
+<g transform="translate(1 6) scale(0.95)">
+<path fill="url(#shade)" d="M23 65a19 19 0 0 1-1-38A26 26 0 0 1 72 32a16.5 16.5 0 0 1 1 33Z"/>
+</g>
+</g>
+<g transform="translate(20 67) scale(1)">
+<path fill="url(#water)" d="M0 0a3.5 3.5 0 0 1 6 3L-1 17a3.5 3.5 0 0 1-6-3Z"/>
+</g>
+<g transform="translate(34 72) scale(1)">
+<path fill="url(#water)" d="M0 0a3.5 3.5 0 0 1 6 3L-1 17a3.5 3.5 0 0 1-6-3Z"/>
+</g>
+<g transform="translate(48 67) scale(1)">
+<path fill="url(#water)" d="M0 0a3.5 3.5 0 0 1 6 3L-1 17a3.5 3.5 0 0 1-6-3Z"/>
+</g>
+<g transform="translate(62 72) scale(1)">
+<path fill="url(#water)" d="M0 0a3.5 3.5 0 0 1 6 3L-1 17a3.5 3.5 0 0 1-6-3Z"/>
+</g>
+<g transform="translate(76 67) scale(1)">
+<path fill="url(#water)" d="M0 0a3.5 3.5 0 0 1 6 3L-1 17a3.5 3.5 0 0 1-6-3Z"/>
+</g>
+</svg>

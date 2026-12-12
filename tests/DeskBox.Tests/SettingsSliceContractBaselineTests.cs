@@ -222,7 +222,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Equal("MSN", s.WeatherDataSource);
         Assert.Equal("Today", s.WeatherDefaultView);
         Assert.Equal("Standard", s.WeatherSkin);
-        Assert.Equal("Fluent", s.WeatherIconStyle);
+        Assert.Equal("Cirrus", s.WeatherIconStyle);
         Assert.True(s.WeatherShowForecast);
         Assert.True(s.WeatherShowSunrise);
         Assert.True(s.WeatherShowUvIndex);

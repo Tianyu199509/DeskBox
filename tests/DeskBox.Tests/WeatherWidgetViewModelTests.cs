@@ -1,3 +1,4 @@
+using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
 using System.Globalization;
@@ -160,8 +161,8 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Theory]
-    [InlineData(320, 360, 100)]
-    [InlineData(320, 320, 88)]
+    [InlineData(320, 360, 110)]
+    [InlineData(320, 320, 100)]
     [InlineData(320, 300, 80)]
     public void ExpandedHourlyCardHeight_AdaptsToAvailableHeight(double width, double height, double expectedCardHeight)
     {
@@ -171,6 +172,25 @@ public sealed class WeatherWidgetViewModelTests
 
         Assert.Equal("Expanded", viewModel.LayoutMode);
         Assert.Equal(expectedCardHeight, viewModel.ExpandedHourlyCardHeight);
+    }
+
+    [Fact]
+    public void ShortHourlyLayout_ReservesRoomForTheEntireForecast()
+    {
+        using var model = CreateViewModel();
+        model.UpdateAvailableSize(315, 322);
+        Assert.Equal(82, model.HeroIconSize);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, model.FooterVisibility);
+        model.UpdateAvailableSize(300, 260);
+        Assert.Equal(54, model.HeroIconSize);
+        Assert.Equal(1, model.OutlookLines);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, model.FooterVisibility);
+        model.UpdateAvailableSize(418, 405);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, model.DaylightTrackVisibility);
+        model.SetViewMode(true);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, model.DaylightTrackVisibility);
+        model.ShowDetails();
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, model.DaylightTrackVisibility);
     }
 
     [Fact]
@@ -241,7 +261,7 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Fact]
-    public void ExpandedHourlyDivider_HidesAdjacentDuplicateWhenSupplementaryMetricsAreHidden()
+    public void HourlyFooter_KeepsWindAndHumidityWithoutSecondaryMetrics()
     {
         string root = Path.Combine(
             Path.GetTempPath(),
@@ -272,8 +292,8 @@ public sealed class WeatherWidgetViewModelTests
                 Microsoft.UI.Xaml.Visibility.Collapsed,
                 viewModel.ExpandedSunriseVisibility);
             Assert.Equal(
-                Microsoft.UI.Xaml.Visibility.Collapsed,
-                viewModel.ExpandedHourlyDividerVisibility);
+                Microsoft.UI.Xaml.Visibility.Visible,
+                viewModel.FooterVisibility);
         }
         finally
         {
@@ -285,7 +305,7 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Fact]
-    public void ExpandedHourlyDivider_RemainsWhenPrimaryMetricsAreHidden()
+    public void HourlyFooter_HidesWhenAllMetricsAreDisabled()
     {
         string root = Path.Combine(
             Path.GetTempPath(),
@@ -313,8 +333,8 @@ public sealed class WeatherWidgetViewModelTests
                 Microsoft.UI.Xaml.Visibility.Collapsed,
                 viewModel.PrimaryMetricsVisibility);
             Assert.Equal(
-                Microsoft.UI.Xaml.Visibility.Visible,
-                viewModel.ExpandedHourlyDividerVisibility);
+                Microsoft.UI.Xaml.Visibility.Collapsed,
+                viewModel.FooterVisibility);
         }
         finally
         {
@@ -365,10 +385,10 @@ public sealed class WeatherWidgetViewModelTests
                 expectedExpandedTemperature,
                 viewModel.TemperatureTextSize);
             Assert.Equal(
-                viewModel.CaptionTextSize,
+                viewModel.BodyTextSize,
                 viewModel.ForecastHourTextSize);
             Assert.Equal(
-                viewModel.BodyTextSize,
+                viewModel.TitleTextSize,
                 viewModel.ForecastTempTextSize);
         }
         finally
@@ -532,6 +552,77 @@ public sealed class WeatherWidgetViewModelTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Details_DoesNotOverwritePreferredForecast(bool weekly)
+    {
+        var config = CreateConfig();
+        using var model = CreateViewModel(config);
+        model.SetViewMode(weekly);
+        model.ShowDetails();
+        Assert.True(model.IsDetailsView);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, model.ForecastVisibility);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, model.WeekForecastVisibility);
+        using var restored = CreateViewModel(config);
+        Assert.Equal(weekly, restored.IsWeekView);
+        Assert.False(restored.IsDetailsView);
+        model.SetViewMode(weekly);
+        Assert.False(model.IsDetailsView);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible,
+            weekly ? model.WeekForecastVisibility : model.ForecastVisibility);
+    }
+
+    [Fact]
+    public void Outlook_UsesFutureCityTimeAndIgnoresStaleAndMissingSamples()
+    {
+        using var model = CreateViewModel();
+        var now = new DateTimeOffset(2026, 12, 12, 23, 20, 0, TimeSpan.FromHours(8));
+        var data = new WeatherData
+        {
+            Hourly = new WeatherHourly
+            {
+                Time = ["2026-12-12T23:00", "2026-12-13T00:00", "2026-12-13T01:00", "2026-12-13T06:00"],
+                WeatherCode = [65, 73, 61, 65],
+                PrecipitationProbability = [99, 90, 78, 100]
+            }
+        };
+        string text = model.BuildOutlook(data, now, out bool needsUmbrella);
+        Assert.True(needsUmbrella);
+        Assert.Contains("1:00", text);
+        Assert.Contains("78%", text);
+        data.IsStale = true;
+        Assert.DoesNotContain("78%", model.BuildOutlook(data, now, out _));
+        data.IsStale = false;
+        data.Hourly.PrecipitationProbability[2] = 20;
+        Assert.Empty(model.BuildOutlook(data, now, out _));
+        data.Hourly.PrecipitationProbability.Clear();
+        Assert.Empty(model.BuildOutlook(data, now, out _));
+    }
+
+    [Fact]
+    public void Outlook_PrioritizesCoolingAndUsesTheConfiguredUnit()
+    {
+        using var model = CreateViewModel();
+        var now = new DateTimeOffset(2026, 12, 12, 10, 20, 0, TimeSpan.FromHours(8));
+        var data = new WeatherData
+        {
+            Current = new WeatherCurrent { IsDay = 1 },
+            Daily = new WeatherDaily
+            {
+                Time = ["2026-12-12", "2026-12-13"],
+                TemperatureMin = [6, 3],
+                TemperatureMax = [16, 8],
+                UvIndexMax = [7]
+            }
+        };
+        Assert.Contains("8°C", model.BuildOutlook(data, now, out _));
+        data.Daily.TemperatureMax[1] = 15;
+        Assert.Contains("UV", model.BuildOutlook(data, now, out _));
+        Assert.Contains("16°C", model.BuildOutlook(data, now.AddHours(8), out _));
+        Assert.Empty(model.BuildOutlook(data, now.AddDays(1), out _));
     }
 
     private static WeatherWidgetViewModel CreateViewModel()

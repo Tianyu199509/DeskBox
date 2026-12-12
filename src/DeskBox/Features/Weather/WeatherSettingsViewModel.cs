@@ -722,6 +722,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
 
     private string GetIconStyleDisplayName(string style) => style switch
     {
+        WeatherOptionKinds.IconStyleCirrus => _localize("Weather.IconStyle.Cirrus"),
         WeatherOptionKinds.IconStyleDeskBox => _localize("Weather.IconStyle.DeskBox"),
         WeatherOptionKinds.IconStyleLine => _localize("Weather.IconStyle.Line"),
         WeatherOptionKinds.IconStyleFluent => _localize("Weather.IconStyle.Fluent"),

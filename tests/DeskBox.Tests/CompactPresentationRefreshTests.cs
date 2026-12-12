@@ -28,7 +28,7 @@ public sealed class CompactPresentationRefreshTests
     [InlineData(nameof(WeatherWidgetViewModel.ExpandedSunriseVisibility))]
     [InlineData(nameof(WeatherWidgetViewModel.ExpandedHourlyPrecipVisibility))]
     [InlineData(nameof(WeatherWidgetViewModel.ExpandedHourlyCardHeight))]
-    [InlineData(nameof(WeatherWidgetViewModel.ExpandedHourlyDividerVisibility))]
+    [InlineData(nameof(WeatherWidgetViewModel.FooterVisibility))]
     public void WeatherCompactPresentation_IgnoresExpandedLayoutProperties(
         string propertyName)
     {

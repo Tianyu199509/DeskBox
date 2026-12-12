@@ -39,7 +39,7 @@
         <local:BoolToVisibilityConverter x:Key="TrueVisibilityConverter" />
         <local:TempBarMarginConverter
             x:Key="TempBarMarginConverter"
-            BarWidth="72" />
+            BarWidth="62" />
     </UserControl.Resources>
 
     <Grid x:Name="RootGrid">
@@ -289,337 +289,129 @@
                 </StackPanel>
             </Grid>
 
-            <Border
-                Grid.Row="2"
-                MinHeight="48"
-                Padding="0,7,0,2"
-                BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
-                BorderThickness="0,1,0,0"
-                Visibility="{x:Bind ViewModel.PrimaryMetricsVisibility, Mode=OneWay}">
-                <Grid ColumnSpacing="6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel
-                        Grid.Column="0"
-                        HorizontalAlignment="Center"
-                        Spacing="1"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.HumidityText, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.HumidityVisibility, Mode=OneWay}">
-                        <TextBlock
+            <StackPanel Grid.Row="2" Spacing="4">
+                <TextBlock Text="{x:Bind ViewModel.OutlookText, Mode=OneWay}"
+                    FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                    TextWrapping="Wrap" MaxLines="1" TextTrimming="CharacterEllipsis"
+                    ToolTipService.ToolTip="{x:Bind ViewModel.OutlookText, Mode=OneWay}"
+                    Visibility="{x:Bind ViewModel.OutlookVisibility, Mode=OneWay}" />
+                <Border
+                    MinHeight="48"
+                    Padding="0,7,0,2"
+                    BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
+                    BorderThickness="0,1,0,0"
+                    Visibility="{x:Bind ViewModel.PrimaryMetricsVisibility, Mode=OneWay}">
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel
+                            Grid.Column="0"
                             HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Text="{x:Bind ViewModel.HumidityLabel, Mode=OneWay}" />
-                        <TextBlock
-                            x:Name="CompactHumidityValueText"
+                            Spacing="1"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.HumidityText, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.HumidityVisibility, Mode=OneWay}">
+                            <TextBlock
+                                HorizontalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Text="{x:Bind ViewModel.HumidityLabel, Mode=OneWay}" />
+                            <TextBlock
+                                x:Name="CompactHumidityValueText"
+                                HorizontalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                                FontWeight="SemiBold"
+                                Text="{x:Bind ViewModel.HumidityValueText, Mode=OneWay}"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap" />
+                        </StackPanel>
+                        <StackPanel
+                            Grid.Column="1"
                             HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.HumidityValueText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="NoWrap" />
-                    </StackPanel>
-                    <StackPanel
-                        Grid.Column="1"
-                        HorizontalAlignment="Center"
-                        Spacing="1"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.WindText, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.WindVisibility, Mode=OneWay}">
-                        <TextBlock
+                            Spacing="1"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.WindText, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.WindVisibility, Mode=OneWay}">
+                            <TextBlock
+                                HorizontalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Text="{x:Bind ViewModel.WindLabel, Mode=OneWay}" />
+                            <TextBlock
+                                x:Name="CompactWindText"
+                                HorizontalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                                FontWeight="SemiBold"
+                                Text="{x:Bind ViewModel.WindValueText, Mode=OneWay}"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap" />
+                        </StackPanel>
+                        <StackPanel
+                            Grid.Column="2"
                             HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Text="{x:Bind ViewModel.WindLabel, Mode=OneWay}" />
-                        <TextBlock
-                            x:Name="CompactWindText"
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.WindValueText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="NoWrap" />
-                    </StackPanel>
-                    <StackPanel
-                        Grid.Column="2"
-                        HorizontalAlignment="Center"
-                        Spacing="1"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.PrecipitationText, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.PrecipitationVisibility, Mode=OneWay}">
-                        <TextBlock
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Text="{x:Bind ViewModel.PrecipitationLabel, Mode=OneWay}" />
-                        <TextBlock
-                            x:Name="CompactPrecipitationValueText"
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.PrecipitationValueText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="NoWrap" />
-                    </StackPanel>
-                </Grid>
-            </Border>
+                            Spacing="1"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.PeakPrecipitationLabel, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.PrecipitationVisibility, Mode=OneWay}">
+                            <TextBlock
+                                HorizontalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Text="{x:Bind ViewModel.PrecipitationLabel, Mode=OneWay}" />
+                            <TextBlock
+                                x:Name="CompactPrecipitationValueText"
+                                HorizontalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                                FontWeight="SemiBold"
+                                Text="{x:Bind ViewModel.PrecipitationValueText, Mode=OneWay}"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <ItemsControl HorizontalAlignment="Center"
+                    ItemsSource="{x:Bind ViewModel.CompactHours, Mode=OneWay}"
+                    Visibility="{x:Bind ViewModel.CompactHoursVisibility, Mode=OneWay}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel MinWidth="53" Spacing="1">
+                                <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding HourLabel}"
+                                    HorizontalAlignment="Center" FontSize="{Binding ForecastHourTextSize}"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <Image Source="{Binding Icon}" Width="21" Height="21" Stretch="Uniform" />
+                                <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding TemperatureText}"
+                                    HorizontalAlignment="Center" FontSize="{Binding ForecastHourTextSize}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
         </Grid>
 
-        <!-- Expanded: one continuous hierarchy instead of a dashboard of cards. -->
-        <Grid
-            x:Name="ExpandedLayout"
+        <!-- Keep the header and current conditions anchored across all three pages. -->
+        <Grid x:Name="ExpandedLayout"
             x:Load="{x:Bind IsExpandedLayoutLoaded}"
             Loaded="ExpandedLayout_Loaded"
-            Padding="14,9"
-            RowSpacing="5"
+            Padding="12,9,12,10"
+            RowSpacing="4"
             Visibility="{x:Bind ViewModel.ExpandedLayoutVisibility, Mode=OneWay}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <Grid Grid.Row="0" ColumnSpacing="7">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel
-                    Grid.Column="0"
-                    Orientation="Horizontal"
-                    Spacing="4"
-                    VerticalAlignment="Center">
-                    <TextBlock
-                        x:Name="ExpandedLocationText"
-                        FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        FontWeight="SemiBold"
-                        Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis"
-                        TextWrapping="NoWrap" />
-                    <FontIcon
-                        FontSize="11"
-                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                        Glyph="&#xE7BA;"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.LocationFallbackTooltip, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.LocationFallbackVisibility, Mode=OneWay}" />
-                </StackPanel>
-
-                <toolkit:Segmented
-                    x:Name="WeatherViewSegmented"
-                    Grid.Column="1"
-                    MinHeight="32"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                    SelectionChanged="WeatherViewSegmented_SelectionChanged"
-                    Style="{StaticResource PivotSegmentedStyle}"
-                    Visibility="{x:Bind ViewModel.ViewSwitchVisibility, Mode=OneWay}">
-                    <toolkit:SegmentedItem
-                        MinHeight="32"
-                        MinWidth="30"
-                        Padding="5,1,5,3"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.TodayViewText, Mode=OneWay}">
-                        <TextBlock
-                            MinHeight="16"
-                            VerticalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            FontWeight="Normal"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="{x:Bind ViewModel.DayViewText, Mode=OneWay}"
-                            TextAlignment="Center" />
-                    </toolkit:SegmentedItem>
-                    <toolkit:SegmentedItem
-                        MinHeight="32"
-                        MinWidth="30"
-                        Padding="5,1,5,3"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.WeekViewText, Mode=OneWay}">
-                        <TextBlock
-                            MinHeight="16"
-                            VerticalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            FontWeight="Normal"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="{x:Bind ViewModel.WeekViewShortText, Mode=OneWay}"
-                            TextAlignment="Center" />
-                    </toolkit:SegmentedItem>
-                </toolkit:Segmented>
-
-                <Button AutomationProperties.Name="{x:Bind ViewModel.RefreshTooltip, Mode=OneWay}"
-                    Grid.Column="2"
-                    Click="RefreshButton_Click"
-                    Style="{StaticResource WeatherIconButtonStyle}"
-                    ToolTipService.ToolTip="{x:Bind ViewModel.RefreshTooltip, Mode=OneWay}">
-                    <FontIcon FontSize="12" Glyph="&#xE72C;" />
-                </Button>
-            </Grid>
-
             <Grid
-                Grid.Row="1"
-                Margin="2,0,0,1"
-                HorizontalAlignment="Left"
-                ColumnSpacing="11">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Image
-                    VerticalAlignment="Center"
-                    Width="{x:Bind ViewModel.CurrentEmojiSize, Mode=OneWay}"
-                    Height="{x:Bind ViewModel.CurrentEmojiSize, Mode=OneWay}"
-                    IsHitTestVisible="False"
-                    Source="{x:Bind ViewModel.CurrentIcon, Mode=OneWay}"
-                    Stretch="Uniform" />
-                <StackPanel
-                    Grid.Column="1"
-                    VerticalAlignment="Center"
-                    Spacing="-1">
-                    <StackPanel Orientation="Horizontal" Spacing="9">
-                        <TextBlock
-                            x:Name="ExpandedTemperatureText"
-                            FontSize="{x:Bind ViewModel.TemperatureTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.CurrentTemperatureText, Mode=OneWay}"
-                            TextWrapping="NoWrap" />
-                        <TextBlock
-                            x:Name="ExpandedDescriptionText"
-                            VerticalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.TitleTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.CurrentDescription, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="NoWrap" />
-                    </StackPanel>
-                    <TextBlock
-                        FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="{x:Bind ViewModel.ApparentTemperatureText, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis"
-                        TextWrapping="NoWrap" />
-                </StackPanel>
-            </Grid>
-
-            <Border
-                Grid.Row="2"
-                MinHeight="48"
-                Padding="0,5"
-                BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
-                BorderThickness="0,1,0,1"
-                Visibility="{x:Bind ViewModel.PrimaryMetricsVisibility, Mode=OneWay}">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel
-                        Grid.Column="0"
-                        HorizontalAlignment="Center"
-                        Spacing="1"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.HumidityText, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.HumidityVisibility, Mode=OneWay}">
-                        <TextBlock
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Text="{x:Bind ViewModel.HumidityLabel, Mode=OneWay}" />
-                        <TextBlock
-                            x:Name="ExpandedHumidityValueText"
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.HumidityValueText, Mode=OneWay}" />
-                    </StackPanel>
-                    <StackPanel
-                        Grid.Column="1"
-                        HorizontalAlignment="Center"
-                        Spacing="1"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.WindText, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.WindVisibility, Mode=OneWay}">
-                        <TextBlock
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Text="{x:Bind ViewModel.WindLabel, Mode=OneWay}" />
-                        <TextBlock
-                            x:Name="ExpandedWindText"
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.WindText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="NoWrap" />
-                    </StackPanel>
-                    <StackPanel
-                        Grid.Column="2"
-                        HorizontalAlignment="Center"
-                        Spacing="1"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.PrecipitationText, Mode=OneWay}"
-                        Visibility="{x:Bind ViewModel.PrecipitationVisibility, Mode=OneWay}">
-                        <TextBlock
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Text="{x:Bind ViewModel.PrecipitationLabel, Mode=OneWay}" />
-                        <TextBlock
-                            x:Name="ExpandedPrecipitationValueText"
-                            HorizontalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.PrecipitationValueText, Mode=OneWay}" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-
-            <StackPanel
-                Grid.Row="3"
-                HorizontalAlignment="Center"
-                Orientation="Horizontal"
-                Spacing="24"
-                Visibility="{x:Bind ViewModel.ExpandedSecondaryMetricsVisibility, Mode=OneWay}">
-                <StackPanel
-                    x:Name="ExpandedUvMetric"
-                    Orientation="Horizontal"
-                    Spacing="6"
-                    Visibility="{x:Bind ViewModel.UvIndexVisibility, Mode=OneWay}">
-                    <TextBlock
-                        FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="{x:Bind ViewModel.UvIndexLabel, Mode=OneWay}" />
-                    <TextBlock
-                        x:Name="ExpandedUvValueText"
-                        FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        FontWeight="SemiBold"
-                        Text="{x:Bind ViewModel.UvIndexValueText, Mode=OneWay}" />
-                </StackPanel>
-                <StackPanel
-                    x:Name="ExpandedPressureMetric"
-                    Orientation="Horizontal"
-                    Spacing="6"
-                    Visibility="{x:Bind ViewModel.PressureVisibility, Mode=OneWay}">
-                    <TextBlock
-                        FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="{x:Bind ViewModel.PressureLabel, Mode=OneWay}" />
-                    <TextBlock
-                        x:Name="ExpandedPressureValueText"
-                        FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        FontWeight="SemiBold"
-                        Text="{x:Bind ViewModel.PressureValueText, Mode=OneWay}" />
-                </StackPanel>
-            </StackPanel>
-
-            <!-- Parent RowSpacing adds about 5px above and below this track. -->
-            <Grid
-                Grid.Row="4"
+                Grid.Row="3" Margin="5,4"
                 MinHeight="32"
-                Margin="5,0"
                 ColumnSpacing="12"
-                Visibility="{x:Bind ViewModel.ExpandedSunriseVisibility, Mode=OneWay}">
+                Visibility="{x:Bind ViewModel.DaylightTrackVisibility, Mode=OneWay}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -698,113 +490,376 @@
                 </StackPanel>
             </Grid>
 
-            <Grid
-                x:Name="ExpandedHourlyForecastSection"
-                x:Load="{x:Bind IsExpandedHourlyForecastLoaded}"
-                Grid.Row="5"
-                Visibility="{x:Bind ViewModel.ForecastVisibility, Mode=OneWay}">
-                <Border
-                    Height="1"
-                    VerticalAlignment="Top"
-                    Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                    Visibility="{x:Bind ViewModel.ExpandedHourlyDividerVisibility, Mode=OneWay}" />
-                <ScrollViewer
-                    x:Name="ExpandedHourlyScroll"
-                    Height="{x:Bind ViewModel.ExpandedHourlyCardHeight, Mode=OneWay}"
-                    Margin="0,6,0,0"
-                    HorizontalScrollBarVisibility="Hidden"
-                    HorizontalScrollMode="Enabled"
-                    IsHorizontalRailEnabled="True"
-                    IsVerticalRailEnabled="False"
-                    PointerCaptureLost="ForecastScroll_PointerCaptureLost"
-                    PointerMoved="ForecastScroll_PointerMoved"
-                    PointerPressed="ForecastScroll_PointerPressed"
-                    PointerReleased="ForecastScroll_PointerReleased"
-                    PointerWheelChanged="HourlyScroll_PointerWheelChanged"
-                    VerticalAlignment="Bottom"
-                    VerticalContentAlignment="Bottom"
-                    VerticalScrollBarVisibility="Disabled"
-                    VerticalScrollMode="Disabled">
-                    <ItemsControl
-                        x:Name="ExpandedHourlyItems"
-                        HorizontalAlignment="Left"
-                        VerticalAlignment="Bottom"
-                        ItemsSource="{x:Bind ViewModel.HourlyForecastItemsSource, Mode=OneWay}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Grid
-                                    Width="{Binding DataContext.HourlyCardWidth, ElementName=ExpandedLayout}"
-                                    Height="{Binding DataContext.ExpandedHourlyCardHeight, ElementName=ExpandedLayout}">
-                                    <Grid Margin="6,5,6,0">
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="*" />
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="7" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock
-                                            helpers:WidgetTextShadow.Cast="True"
-                                            x:Name="HourlyHourText"
-                                            Grid.Row="0"
-                                            HorizontalAlignment="Center"
-                                            FontSize="{Binding ForecastHourTextSize}"
-                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                            Text="{Binding HourLabel}" />
-                                        <Image
-                                            Grid.Row="1"
-                                            HorizontalAlignment="Center"
-                                            VerticalAlignment="Center"
-                                            Width="{Binding DataContext.ForecastEmojiSize, ElementName=ExpandedLayout}"
-                                            Height="{Binding DataContext.ForecastEmojiSize, ElementName=ExpandedLayout}"
-                                            IsHitTestVisible="False"
-                                            Source="{Binding Icon}"
-                                            Stretch="Uniform" />
-                                        <TextBlock
-                                            helpers:WidgetTextShadow.Cast="True"
-                                            x:Name="HourlyTemperatureText"
-                                            Grid.Row="2"
-                                            HorizontalAlignment="Center"
-                                            FontSize="{Binding DataContext.ForecastTempTextSize, ElementName=ExpandedLayout}"
-                                            FontWeight="SemiBold"
-                                            Text="{Binding TemperatureText}" />
-                                        <TextBlock
-                                            helpers:WidgetTextShadow.Cast="True"
-                                            Grid.Row="3"
-                                            HorizontalAlignment="Center"
-                                            FontSize="{Binding ForecastHourTextSize}"
-                                            Foreground="{StaticResource WeatherAccentBrush}"
-                                            Text="{Binding PrecipitationText}"
-                                            Visibility="{Binding DataContext.ExpandedHourlyPrecipVisibility, ElementName=ExpandedLayout}" />
-                                        <Border
-                                            Grid.Row="4"
-                                            Width="18"
-                                            Height="2"
-                                            HorizontalAlignment="Center"
-                                            VerticalAlignment="Bottom"
-                                            Background="{ThemeResource AccentFillColorDefaultBrush}"
-                                            CornerRadius="1"
-                                            Visibility="{Binding IsCurrentHour, Converter={StaticResource TrueVisibilityConverter}}" />
-                                    </Grid>
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+            <Grid Grid.Row="0" ColumnSpacing="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid VerticalAlignment="Center" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon FontSize="13" Glyph="&#xE81D;" />
+                    <TextBlock x:Name="ExpandedLocationText" Grid.Column="1"
+                        FontSize="{x:Bind ViewModel.TitleTextSize, Mode=OneWay}"
+                        FontWeight="SemiBold"
+                        Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    <FontIcon Grid.Column="2" FontSize="11"
+                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                        Glyph="&#xE7BA;"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.LocationFallbackTooltip, Mode=OneWay}"
+                        Visibility="{x:Bind ViewModel.LocationFallbackVisibility, Mode=OneWay}" />
+                </Grid>
+
+                <toolkit:Segmented
+                    x:Name="WeatherViewSegmented"
+                    Grid.Column="1"
+                    MinHeight="32"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                    SelectionChanged="WeatherViewSegmented_SelectionChanged"
+                    Style="{StaticResource PivotSegmentedStyle}"
+                    Visibility="{x:Bind ViewModel.ViewSwitchVisibility, Mode=OneWay}">
+                    <toolkit:SegmentedItem
+                        MinHeight="32"
+                        MinWidth="37"
+                        Padding="5,1,5,3"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.TodayViewText, Mode=OneWay}">
+                        <TextBlock
+                            MinHeight="16"
+                            VerticalAlignment="Center"
+                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                            FontWeight="Normal"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind ViewModel.DayViewText, Mode=OneWay}"
+                            TextAlignment="Center" />
+                    </toolkit:SegmentedItem>
+                    <toolkit:SegmentedItem
+                        MinHeight="32"
+                        MinWidth="37"
+                        Padding="5,1,5,3"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.WeekViewText, Mode=OneWay}">
+                        <TextBlock
+                            MinHeight="16"
+                            VerticalAlignment="Center"
+                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                            FontWeight="Normal"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind ViewModel.WeekViewShortText, Mode=OneWay}"
+                            TextAlignment="Center" />
+                    </toolkit:SegmentedItem>
+                    <toolkit:SegmentedItem
+                        MinWidth="37" MinHeight="32" Padding="5,1,5,3"
+                        Visibility="{x:Bind ViewModel.DetailsTabVisibility, Mode=OneWay}">
+                        <TextBlock FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.DetailsLabel, Mode=OneWay}" />
+                    </toolkit:SegmentedItem>
+                </toolkit:Segmented>
+
+                <Button AutomationProperties.Name="{x:Bind ViewModel.RefreshTooltip, Mode=OneWay}"
+                    Grid.Column="2"
+                    Click="RefreshButton_Click"
+                    Style="{StaticResource WeatherIconButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind ViewModel.RefreshTooltip, Mode=OneWay}">
+                    <FontIcon FontSize="12" Glyph="&#xE72C;" />
+                </Button>
             </Grid>
+
+            <Grid Grid.Row="1" ColumnSpacing="10" Margin="3,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Viewbox MaxWidth="108" StretchDirection="DownOnly">
+                    <TextBlock x:Name="ExpandedTemperatureText"
+                        FontSize="{x:Bind ViewModel.HeroTextSize, Mode=OneWay}"
+                        Text="{x:Bind ViewModel.CurrentTemperatureText, Mode=OneWay}" />
+                </Viewbox>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                    <TextBlock x:Name="ExpandedDescriptionText" FontWeight="SemiBold"
+                        FontSize="{x:Bind ViewModel.ConditionTextSize, Mode=OneWay}"
+                        Text="{x:Bind ViewModel.CurrentDescription, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.CurrentDescription, Mode=OneWay}" />
+                    <TextBlock FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{x:Bind ViewModel.ApparentTemperatureText, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.ApparentTemperatureText, Mode=OneWay}" />
+                </StackPanel>
+                <Image Grid.Column="2" VerticalAlignment="Center"
+                    Width="{x:Bind ViewModel.HeroIconSize, Mode=OneWay}"
+                    Height="{x:Bind ViewModel.HeroIconSize, Mode=OneWay}"
+                    Source="{x:Bind ViewModel.CurrentIcon, Mode=OneWay}"
+                    Loaded="WeatherArt_Loaded" ImageOpened="WeatherArt_Loaded"
+                    PointerEntered="WeatherArt_PointerEntered"
+                    Stretch="Uniform" />
+            </Grid>
+
+            <Grid x:Name="ExpandedHourlyForecastSection"
+                x:Load="{x:Bind IsExpandedHourlyForecastLoaded}"
+                Grid.Row="2"
+                Visibility="{x:Bind ViewModel.ForecastVisibility, Mode=OneWay}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid Margin="5,0,5,8" ColumnSpacing="7"
+                    Visibility="{x:Bind ViewModel.OutlookVisibility, Mode=OneWay}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Path Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center"
+                        Stroke="{StaticResource WeatherAccentBrush}" StrokeThickness="1.4"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                        Visibility="{x:Bind ViewModel.UmbrellaVisibility, Mode=OneWay}"
+                        Data="M2,11A10,9 0 0 1 22,11Z M12,11V19A2.5,2.5 0 0 0 17,19 M12,2V0" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.OutlookText, Mode=OneWay}"
+                        FontSize="{x:Bind ViewModel.TitleTextSize, Mode=OneWay}"
+                        TextWrapping="Wrap" MaxLines="{x:Bind ViewModel.OutlookLines, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.OutlookText, Mode=OneWay}" />
+                </Grid>
+                <Border Grid.Row="1" CornerRadius="10"
+                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                    <ScrollViewer
+                        x:Name="ExpandedHourlyScroll"
+                        Height="{x:Bind ViewModel.ExpandedHourlyCardHeight, Mode=OneWay}"
+                        Margin="0,5"
+                        HorizontalScrollBarVisibility="Hidden"
+                        HorizontalScrollMode="Enabled"
+                        IsHorizontalRailEnabled="True"
+                        IsVerticalRailEnabled="False"
+                        PointerCaptureLost="ForecastScroll_PointerCaptureLost"
+                        PointerMoved="ForecastScroll_PointerMoved"
+                        PointerPressed="ForecastScroll_PointerPressed"
+                        PointerReleased="ForecastScroll_PointerReleased"
+                        PointerWheelChanged="HourlyScroll_PointerWheelChanged"
+                        VerticalAlignment="Center"
+                        VerticalContentAlignment="Bottom"
+                        VerticalScrollBarVisibility="Disabled"
+                        VerticalScrollMode="Disabled">
+                        <ItemsControl
+                            x:Name="ExpandedHourlyItems"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            ItemsSource="{x:Bind ViewModel.HourlyForecastItemsSource, Mode=OneWay}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid
+                                        Width="{Binding DataContext.HourlyCardWidth, ElementName=ExpandedLayout}"
+                                        Height="{Binding DataContext.ExpandedHourlyCardHeight, ElementName=ExpandedLayout}">
+                                        <Grid Margin="2,2">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="7" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock
+                                                helpers:WidgetTextShadow.Cast="True"
+                                                x:Name="HourlyHourText"
+                                                Grid.Row="0"
+                                                HorizontalAlignment="Center"
+                                                FontSize="{Binding ForecastHourTextSize}"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{Binding HourLabel}" />
+                                            <Image
+                                                Grid.Row="1"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Width="{Binding DataContext.ForecastEmojiSize, ElementName=ExpandedLayout}"
+                                                Height="{Binding DataContext.ForecastEmojiSize, ElementName=ExpandedLayout}"
+                                                IsHitTestVisible="False"
+                                                Source="{Binding Icon}"
+                                                Stretch="Uniform" />
+                                            <TextBlock
+                                                helpers:WidgetTextShadow.Cast="True"
+                                                x:Name="HourlyTemperatureText"
+                                                Grid.Row="2"
+                                                HorizontalAlignment="Center"
+                                                FontSize="{Binding DataContext.ForecastTempTextSize, ElementName=ExpandedLayout}"
+                                                FontWeight="SemiBold"
+                                                Text="{Binding TemperatureText}" />
+                                            <TextBlock
+                                                helpers:WidgetTextShadow.Cast="True"
+                                                Grid.Row="3"
+                                                HorizontalAlignment="Center"
+                                                FontSize="{Binding ForecastHourTextSize}"
+                                                Foreground="{StaticResource WeatherAccentBrush}"
+                                                Text="{Binding PrecipitationText}"
+                                                Visibility="{Binding DataContext.ExpandedHourlyPrecipVisibility, ElementName=ExpandedLayout}" />
+                                            <Border
+                                                Grid.Row="4"
+                                                Width="18"
+                                                Height="2"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Background="{StaticResource WeatherAccentBrush}"
+                                                CornerRadius="1"
+                                                Visibility="{Binding IsCurrentHour, Converter={StaticResource TrueVisibilityConverter}}" />
+                                        </Grid>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+                <StackPanel Grid.Row="2" Spacing="8">
+                    <Grid ColumnSpacing="6" Margin="4,10,4,3"
+                        Visibility="{x:Bind ViewModel.FooterVisibility, Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.2*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid ColumnSpacing="5" Visibility="{x:Bind ViewModel.WindVisibility, Mode=OneWay}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Path Width="15" Height="12" Stretch="Uniform" VerticalAlignment="Center"
+                                Stroke="{ThemeResource TextFillColorSecondaryBrush}" StrokeThickness="1.25"
+                                StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                Data="M1,5H8C12,5 11,0 8,1C7,1 7,2 7,2 M3,8H15C19,8 18,2 14,4 M1,11H10C14,11 13,16 9,15" />
+                            <TextBlock Grid.Column="1" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                                Text="{x:Bind ViewModel.WindText, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                ToolTipService.ToolTip="{x:Bind ViewModel.WindLabel, Mode=OneWay}" />
+                        </Grid>
+                        <Grid Grid.Column="1" ColumnSpacing="5"
+                            Visibility="{x:Bind ViewModel.HumidityVisibility, Mode=OneWay}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Path Width="11" Height="14" Stretch="Uniform" VerticalAlignment="Center"
+                                Stroke="{ThemeResource TextFillColorSecondaryBrush}" StrokeThickness="1.25"
+                                Data="M7,1 C6,5 1,8 1,12 A6,6 0 0 0 13,12 C13,8 8,5 7,1Z" />
+                            <TextBlock Grid.Column="1" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                                Text="{x:Bind ViewModel.HumidityText, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                ToolTipService.ToolTip="{x:Bind ViewModel.HumidityText, Mode=OneWay}" />
+                        </Grid>
+                        <TextBlock Grid.Column="2" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Foreground="{StaticResource WeatherDaylightBrush}"
+                            Text="{x:Bind ViewModel.DaylightText, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.DaylightVisibility, Mode=OneWay}" />
+                    </Grid>
+                    <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="20"
+                        Visibility="{x:Bind ViewModel.ExpandedSecondaryMetricsVisibility, Mode=OneWay}">
+                        <TextBlock FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.UvIndexText, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.UvIndexVisibility, Mode=OneWay}" />
+                        <TextBlock FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.PressureText, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.PressureVisibility, Mode=OneWay}" />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                Visibility="{x:Bind ViewModel.DetailsVisibility, Mode=OneWay}">
+                <StackPanel Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                    Padding="12,3" CornerRadius="10">
+                    <Grid x:Name="ExpandedPrecipitationMetric" MinHeight="30" ColumnSpacing="8"
+                        Visibility="{x:Bind ViewModel.PrecipitationVisibility, Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.PeakPrecipitationLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.PeakPrecipitationLabel, Mode=OneWay}" />
+                        <TextBlock x:Name="ExpandedPrecipitationValueText" Grid.Column="1" VerticalAlignment="Center"
+                            FontWeight="SemiBold" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.PrecipitationValueText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid x:Name="ExpandedWindMetric" MinHeight="30" ColumnSpacing="8"
+                        Visibility="{x:Bind ViewModel.WindVisibility, Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.WindLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.WindLabel, Mode=OneWay}" />
+                        <TextBlock x:Name="ExpandedWindText" Grid.Column="1" VerticalAlignment="Center"
+                            FontWeight="SemiBold" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.WindText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid x:Name="ExpandedHumidityMetric" MinHeight="30" ColumnSpacing="8"
+                        Visibility="{x:Bind ViewModel.HumidityVisibility, Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.HumidityLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.HumidityLabel, Mode=OneWay}" />
+                        <TextBlock x:Name="ExpandedHumidityValueText" Grid.Column="1" VerticalAlignment="Center"
+                            FontWeight="SemiBold" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.HumidityValueText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid x:Name="ExpandedUvMetric" MinHeight="30" ColumnSpacing="8"
+                        Visibility="{x:Bind ViewModel.UvIndexVisibility, Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.UvIndexLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.UvIndexLabel, Mode=OneWay}" />
+                        <TextBlock x:Name="ExpandedUvValueText" Grid.Column="1" VerticalAlignment="Center"
+                            FontWeight="SemiBold" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.UvIndexValueText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid x:Name="ExpandedPressureMetric" MinHeight="30" ColumnSpacing="8"
+                        Visibility="{x:Bind ViewModel.PressureVisibility, Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.PressureLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.PressureLabel, Mode=OneWay}" />
+                        <TextBlock x:Name="ExpandedPressureValueText" Grid.Column="1" VerticalAlignment="Center"
+                            FontWeight="SemiBold" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.PressureValueText, Mode=OneWay}" />
+                    </Grid>
+                </StackPanel>
+            </ScrollViewer>
 
             <Border
                 x:Name="ExpandedWeekForecastSection"
                 x:Load="{x:Bind IsExpandedWeekForecastLoaded}"
-                Grid.Row="5"
-                Padding="0,2,0,0"
-                BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
-                BorderThickness="0,1,0,0"
+                Grid.Row="2"
+                Padding="5,2"
+                CornerRadius="10"
+                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                 Visibility="{x:Bind ViewModel.WeekForecastVisibility, Mode=OneWay}">
                 <ScrollViewer
                     x:Name="ExpandedWeekScroll"
@@ -825,18 +880,18 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border
-                                    Padding="4,5"
-                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    Padding="4,4"
+                                    BorderBrush="{ThemeResource WidgetLayerStrokeBrush}"
                                     BorderThickness="0,0,0,1"
                                     ToolTipService.ToolTip="{Binding Description}">
-                                    <Grid ColumnSpacing="6">
+                                    <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" MinWidth="56" />
-                                            <ColumnDefinition Width="Auto" MinWidth="28" />
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="72" />
+                                            <ColumnDefinition Width="22" />
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" MinWidth="36" />
+                                            <ColumnDefinition Width="62" />
+                                            <ColumnDefinition Width="Auto" MinWidth="36" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock
                                             helpers:WidgetTextShadow.Cast="True"
@@ -845,7 +900,7 @@
                                             VerticalAlignment="Center"
                                             FontSize="{Binding DataContext.WeekDayLabelTextSize, ElementName=ExpandedLayout}"
                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{Binding DayLabel}" />
+                                            TextTrimming="CharacterEllipsis" Text="{Binding DayLabel}" />
                                         <Image
                                             Grid.Column="1"
                                             VerticalAlignment="Center"
@@ -854,9 +909,14 @@
                                             IsHitTestVisible="False"
                                             Source="{Binding Icon}"
                                             Stretch="Uniform" />
+                                        <TextBlock helpers:WidgetTextShadow.Cast="True"
+                                            Grid.Column="2" VerticalAlignment="Center"
+                                            FontSize="{Binding DataContext.ForecastHourTextSize, ElementName=ExpandedLayout}"
+                                            Foreground="{StaticResource WeatherAccentBrush}"
+                                            Text="{Binding PrecipitationText}" />
                                         <Grid
-                                            Grid.Column="3"
-                                            Width="72"
+                                            Grid.Column="4"
+                                            Width="62"
                                             Height="4"
                                             VerticalAlignment="Center">
                                             <Border
@@ -877,7 +937,7 @@
                                         <TextBlock
                                             helpers:WidgetTextShadow.Cast="True"
                                             x:Name="DailyMaxText"
-                                            Grid.Column="4"
+                                            Grid.Column="5"
                                             VerticalAlignment="Center"
                                             FontSize="{Binding DataContext.WeekTempMaxSize, ElementName=ExpandedLayout}"
                                             FontWeight="SemiBold"
@@ -885,10 +945,10 @@
                                         <TextBlock
                                             helpers:WidgetTextShadow.Cast="True"
                                             x:Name="DailyMinText"
-                                            Grid.Column="5"
+                                            Grid.Column="3" TextAlignment="Right"
                                             VerticalAlignment="Center"
                                             FontSize="{Binding DataContext.WeekTempMinSize, ElementName=ExpandedLayout}"
-                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                             Text="{Binding TempMinText}" />
                                     </Grid>
                                 </Border>

@@ -403,7 +403,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
                 StringComparison.Ordinal) ||
             !string.Equals(
                 weather.WeatherIconStyle,
-                SettingsService.WeatherIconStyleFluent,
+                WeatherOptionKinds.DefaultIconStyle,
                 StringComparison.Ordinal) ||
             weather.WeatherShowForecast != true ||
             weather.WeatherShowSunrise != true ||
@@ -421,7 +421,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         weather.WeatherWindSpeedUnit = SettingsService.WeatherWindSpeedUnitKmh;
         weather.WeatherDefaultView = SettingsService.WeatherDefaultViewToday;
         weather.WeatherSkin = SettingsService.WeatherSkinRich;
-        weather.WeatherIconStyle = SettingsService.WeatherIconStyleFluent;
+        weather.WeatherIconStyle = WeatherOptionKinds.DefaultIconStyle;
         weather.WeatherShowForecast = true;
         weather.WeatherShowSunrise = true;
         weather.WeatherShowUvIndex = true;

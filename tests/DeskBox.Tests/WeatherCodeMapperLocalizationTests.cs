@@ -230,6 +230,32 @@ public sealed class WeatherCodeMapperLocalizationTests
     }
 
     [Fact]
+    public void Cirrus_IsTheDefaultAndCoversAllForecastConditions()
+    {
+        Assert.Equal("Cirrus", Contracts.WeatherOptionKinds.DefaultIconStyle);
+        Assert.Equal("Cirrus", Contracts.WeatherOptionKinds.IconStyleValues[0]);
+        Assert.Equal("Cirrus", Contracts.WeatherOptionKinds.NormalizeIconStyle(null));
+        foreach (string style in Contracts.WeatherOptionKinds.IconStyleValues)
+        {
+            Assert.Equal(style, Contracts.WeatherOptionKinds.NormalizeIconStyle(style));
+        }
+
+        var files = new HashSet<string>();
+        foreach (int code in MappedCodes)
+        {
+            foreach (bool day in new[] { true, false })
+            {
+                Uri uri = WeatherCodeMapper.GetIconUri(code, day, "Cirrus");
+                Assert.StartsWith("/Assets/WeatherIcons/cirrus/", uri.AbsolutePath);
+                string path = TestPaths.FromRepository("src/DeskBox" + uri.AbsolutePath);
+                Assert.Equal("svg", System.Xml.Linq.XDocument.Load(path).Root?.Name.LocalName);
+                files.Add(path);
+            }
+        }
+        Assert.Equal(18, files.Count);
+    }
+
+    [Fact]
     public void GetIconUri_EveryMappedFile_ExistsOnDisk()
     {
         string iconsDir = Path.Combine(

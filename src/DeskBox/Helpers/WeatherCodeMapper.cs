@@ -36,13 +36,24 @@ public static class WeatherCodeMapper
     /// match is case-insensitive, and anything that is not a known bundled
     /// style (Emoji or an unknown value) falls back to the DeskBox artwork
     /// so callers stay crash-safe. This render-side fallback contract
-    /// intentionally differs from the settings layer's unknown→Flat
+    /// intentionally differs from the settings layer's unknown→Cirrus
     /// persistence default: the icon combo always writes canonical values,
     /// so an unknown value here means stale or hand-edited state, where the
     /// guaranteed-bundled root set is the safe pick.
     /// </summary>
     public static Uri GetIconUri(int code, bool isDay = true, string? style = null)
     {
+        if (string.Equals(style, WeatherOptionKinds.IconStyleCirrus, StringComparison.OrdinalIgnoreCase))
+        {
+            string artwork = code switch
+            {
+                65 or 82 => "heavy-rain",
+                56 or 57 => "sleet",
+                _ => GetMeteoconsIconName(code, isDay)
+            };
+            return new Uri($"ms-appx:///Assets/WeatherIcons/cirrus/{artwork}.svg");
+        }
+
         bool meteocons = style is not null &&
             (string.Equals(style, WeatherOptionKinds.IconStyleFlat, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(style, WeatherOptionKinds.IconStyleLine, StringComparison.OrdinalIgnoreCase));

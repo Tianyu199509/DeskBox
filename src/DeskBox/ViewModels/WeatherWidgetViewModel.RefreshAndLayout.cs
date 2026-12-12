@@ -255,9 +255,15 @@ public sealed partial class WeatherWidgetViewModel
 
     public void SetViewMode(bool useWeekView)
     {
+        bool leavingDetails = _inspectingDetails;
+        _inspectingDetails = false;
         if (IsWeekView != useWeekView)
         {
             IsWeekView = useWeekView;
+        }
+        else if (leavingDetails)
+        {
+            NotifyWeatherPage();
         }
 
         _hasViewModeOverride = true;
@@ -380,9 +386,27 @@ public sealed partial class WeatherWidgetViewModel
         // visual tree. Re-notifying unchanged height-derived properties creates a
         // layout feedback loop and needlessly rewrites the compact presentation.
         WeatherLayoutPresentationState currentState = CaptureLayoutPresentationState();
+        if (previousState.SmallHero != currentState.SmallHero)
+        {
+            OnPropertyChanged(nameof(HeroIconSize));
+            OnPropertyChanged(nameof(HeroTextSize));
+        }
+
+        if (previousState.OutlookLines != currentState.OutlookLines)
+        {
+            OnPropertyChanged(nameof(OutlookLines));
+        }
+
+        if (previousState.DaylightTrackVisibility != currentState.DaylightTrackVisibility)
+        {
+            OnPropertyChanged(nameof(DaylightTrackVisibility));
+            OnPropertyChanged(nameof(DaylightVisibility));
+        }
+
         if (previousState.ExpandedSunriseVisibility != currentState.ExpandedSunriseVisibility)
         {
             OnPropertyChanged(nameof(ExpandedSunriseVisibility));
+            OnPropertyChanged(nameof(DaylightVisibility));
         }
 
         if (previousState.ExpandedHourlyPrecipVisibility != currentState.ExpandedHourlyPrecipVisibility)
@@ -400,9 +424,14 @@ public sealed partial class WeatherWidgetViewModel
             OnPropertyChanged(nameof(ExpandedSecondaryMetricsVisibility));
         }
 
-        if (previousState.ExpandedHourlyDividerVisibility != currentState.ExpandedHourlyDividerVisibility)
+        if (previousState.CompactHoursVisibility != currentState.CompactHoursVisibility)
         {
-            OnPropertyChanged(nameof(ExpandedHourlyDividerVisibility));
+            OnPropertyChanged(nameof(CompactHoursVisibility));
+        }
+
+        if (previousState.FooterVisibility != currentState.FooterVisibility)
+        {
+            OnPropertyChanged(nameof(FooterVisibility));
         }
 
         if (previousState.PrimaryMetricsVisibility != currentState.PrimaryMetricsVisibility)
@@ -435,11 +464,15 @@ public sealed partial class WeatherWidgetViewModel
     private WeatherLayoutPresentationState CaptureLayoutPresentationState()
     {
         return new WeatherLayoutPresentationState(
+            SmallHero,
+            OutlookLines,
+            DaylightTrackVisibility,
             ExpandedSunriseVisibility,
             ExpandedHourlyPrecipVisibility,
             ExpandedHourlyCardHeight,
             ExpandedSecondaryMetricsVisibility,
-            ExpandedHourlyDividerVisibility,
+            CompactHoursVisibility,
+            FooterVisibility,
             PrimaryMetricsVisibility,
             MiniHeaderVisibility,
             MiniDescriptionVisibility,
@@ -448,11 +481,15 @@ public sealed partial class WeatherWidgetViewModel
     }
 
     private readonly record struct WeatherLayoutPresentationState(
+        bool SmallHero,
+        int OutlookLines,
+        Visibility DaylightTrackVisibility,
         Visibility ExpandedSunriseVisibility,
         Visibility ExpandedHourlyPrecipVisibility,
         double ExpandedHourlyCardHeight,
         Visibility ExpandedSecondaryMetricsVisibility,
-        Visibility ExpandedHourlyDividerVisibility,
+        Visibility CompactHoursVisibility,
+        Visibility FooterVisibility,
         Visibility PrimaryMetricsVisibility,
         Visibility MiniHeaderVisibility,
         Visibility MiniDescriptionVisibility,

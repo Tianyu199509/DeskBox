@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+<defs>
+<linearGradient id="mist" x1="0" y1="0" x2="0.28" y2="1"><stop offset="0.00" stop-color="#ffffff"/><stop offset="0.50" stop-color="#e0edff"/><stop offset="1.00" stop-color="#a2bfe8"/></linearGradient>
+<linearGradient id="sun" x1="0" y1="0" x2="0.28" y2="1"><stop offset="0.00" stop-color="#ffed99"/><stop offset="0.50" stop-color="#ffbd3f"/><stop offset="1.00" stop-color="#ff8427"/></linearGradient>
+</defs>
+<g transform="translate(0 7) scale(1)">
+<g transform="translate(39 1) scale(0.59)">
+<path fill="none" stroke="#ffaf35" stroke-width="6" stroke-linecap="round" d="M48 7v8M48 81v8M7 48h8M81 48h8M19 19l6 6M71 71l6 6M19 77l6 -6M71 25l6 -6"/>
+<circle cx="48" cy="48" r="26" fill="url(#sun)"/>
+<path fill="none" stroke="#fff4b4" stroke-width="3" stroke-linecap="round" d="M31 42Q34 31 46 29"/>
+</g>
+<g transform="translate(0 19) scale(0.78)">
+<path fill="url(#mist)" d="M23 65a19 19 0 0 1-1-38A26 26 0 0 1 72 32a16.5 16.5 0 0 1 1 33Z"/>
+<path d="M9 43Q11 31 25 31Q30 14 46 14" fill="none" stroke="#ffffff" stroke-opacity=".82" stroke-linecap="round" stroke-width="3"/>
+</g>
+</g>
+</svg>

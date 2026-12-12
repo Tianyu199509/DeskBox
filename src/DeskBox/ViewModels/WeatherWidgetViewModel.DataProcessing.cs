@@ -329,6 +329,14 @@ public sealed partial class WeatherWidgetViewModel
         if (data.Daily is not null)
         {
             PopulateDailyForecast(data.Daily);
+            if (data.Daily.UvIndexMax.Count == 0)
+            {
+                UvIndexText = UvIndexValueText = string.Empty;
+            }
+            if (data.Daily.PrecipitationProbabilityMax.Count == 0)
+            {
+                PrecipitationText = PrecipitationValueText = string.Empty;
+            }
 
             if (data.Daily.UvIndexMax.Count > 0)
             {
@@ -344,15 +352,8 @@ public sealed partial class WeatherWidgetViewModel
                 PrecipitationText = _localizationService.Format("Weather.PrecipChance", PrecipitationValueText);
             }
 
-            if (data.Daily.Sunrise.Count > 0)
-            {
-                SunriseText = FormatTime(data.Daily.Sunrise[0]);
-            }
-
-            if (data.Daily.Sunset.Count > 0)
-            {
-                SunsetText = FormatTime(data.Daily.Sunset[0]);
-            }
+            SunriseText = data.Daily.Sunrise.Count > 0 ? FormatTime(data.Daily.Sunrise[0]) : string.Empty;
+            SunsetText = data.Daily.Sunset.Count > 0 ? FormatTime(data.Daily.Sunset[0]) : string.Empty;
         }
         else
         {
@@ -378,6 +379,8 @@ public sealed partial class WeatherWidgetViewModel
             _cachedHourlyForecastItemsSource = [];
             OnPropertyChanged(nameof(HourlyForecastItemsSource));
         }
+
+        UpdateOutlook(data);
 
         // Update rich skin gradient based on condition
         UpdateRichSkinColors();
@@ -420,7 +423,7 @@ public sealed partial class WeatherWidgetViewModel
             WeatherCodeMapper.WeatherCondition.Cloudy =>
                 (Color.FromArgb(0xFF, 0x3C, 0x52, 0x66), Color.FromArgb(0xFF, 0x52, 0x68, 0x78)),
             WeatherCodeMapper.WeatherCondition.Rain or WeatherCodeMapper.WeatherCondition.Drizzle =>
-                (Color.FromArgb(0xFF, 0x15, 0x3A, 0x5A), Color.FromArgb(0xFF, 0x35, 0x6B, 0x88)),
+                (Color.FromArgb(0xFF, 0x40, 0x5D, 0x79), Color.FromArgb(0xFF, 0x18, 0x2B, 0x42)),
             WeatherCodeMapper.WeatherCondition.Snow =>
                 (Color.FromArgb(0xFF, 0x4B, 0x69, 0x7A), Color.FromArgb(0xFF, 0x5C, 0x72, 0x7E)),
             WeatherCodeMapper.WeatherCondition.Thunderstorm =>
@@ -493,7 +496,8 @@ public sealed partial class WeatherWidgetViewModel
             string description = WeatherCodeMapper.GetDescription(wmoCode, _localizationService);
             string tempMaxText = FormatTemperature(tempMax);
             string tempMinText = FormatTemperature(tempMin);
-            string precipitationText = $"{(int)precipProb}%";
+            string precipitationText = _showPrecipitation && i < daily.PrecipitationProbabilityMax.Count
+                ? $"{(int)precipProb}%" : string.Empty;
 
             if (i < DailyForecast.Count)
             {
