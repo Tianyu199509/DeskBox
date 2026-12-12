@@ -289,10 +289,10 @@ public sealed class WidgetBackgroundCustomizationTests : IDisposable
     {
         string manager = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Services/WidgetManager.cs"));
-        Assert.Contains(
-            "DeleteWidgetAssets",
-            manager,
-            StringComparison.Ordinal);
+        string storage = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Services/WidgetManager.Storage.cs"));
+        Assert.Contains("await RemoveWidgetArtifactsAsync(widgetId);", manager, StringComparison.Ordinal);
+        Assert.Contains("WidgetTitleIconAssetStore.Current.DeleteWidgetAssets(widgetId)", storage, StringComparison.Ordinal);
     }
 
     [Fact]

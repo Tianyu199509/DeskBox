@@ -1904,7 +1904,8 @@ public sealed partial class FileService
         IntPtr ownerHandle,
         bool allowUndo,
         Action<ShellDeleteOutcome>? onOutcome = null,
-        bool requireAllSources = false)
+        bool requireAllSources = false,
+        ManagedFolderCloseTarget? managedFolder = null)
     {
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string[] existingPaths = SelectShellDeletePaths(paths, requireAllSources, completedPaths);
@@ -1941,7 +1942,8 @@ public sealed partial class FileService
             existingPaths,
             ownerHandle,
             flags,
-            allowUndo);
+            allowUndo,
+            managedFolder);
         foreach (string deleted in outcome.DeletedPaths)
         {
             completedPaths.Add(deleted);

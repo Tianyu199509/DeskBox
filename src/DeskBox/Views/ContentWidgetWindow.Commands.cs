@@ -1129,34 +1129,25 @@ public sealed partial class ContentWidgetWindow
         WidgetManager widgetManager,
         FrameworkElement target)
     {
-        // An empty managed folder has nothing to keep or move back, so skip
-        // the close-mode selection and recycle the folder together with the
-        // widget. The policy fails closed: an unknown entry count keeps the
-        // selection flow, and the actual deletion still goes through the
-        // recycle bin plus the manager's managed-root re-validation.
+        // Bind the close decision and all later confirmations to the same
+        // directory. The empty-folder shortcut never authorizes a recycle.
         long generation = WindowInteractionGeneration;
-        bool canCleanupManagedStorage =
-            widgetManager.CanCleanupManagedStorageForWidget(_config.Id);
-        int? managedFolderEntryCount = canCleanupManagedStorage
-            ? await CountTopLevelFolderEntriesAsync(
-                Path.GetFullPath(_config.MappedFolderPath!))
-            : null;
+        var folder = await widgetManager.InspectManagedFolderForCloseAsync(_config.Id);
         if (!IsCurrentWindowInteraction(generation) || _isCloseWidgetPending)
         {
             return;
         }
 
         if (FileWidgetCloseFlowPolicy.ShouldCloseEmptyManagedFolderDirectly(
-                canCleanupManagedStorage,
-                managedFolderEntryCount))
+                folder is not null, folder?.EntryCount))
         {
             await ExecuteFileWidgetCloseActionAsync(
-                WidgetRemovalAction.DeleteManagedFolder);
+                WidgetRemovalAction.DeleteEmptyManagedFolder, folder);
             return;
         }
 
         ShowFlyoutWithInteraction(
-            CreateFileWidgetCloseFlyout(widgetManager),
+            CreateFileWidgetCloseFlyout(folder),
             target);
     }
 
@@ -1261,8 +1252,7 @@ public sealed partial class ContentWidgetWindow
         };
     }
 
-    private MenuFlyout CreateFileWidgetCloseFlyout(
-        WidgetManager widgetManager)
+    private MenuFlyout CreateFileWidgetCloseFlyout(ManagedFolderCloseTarget? folder)
     {
         LocalizationService localization = App.Current.LocalizationService;
         var flyout = new MenuFlyout
@@ -1279,7 +1269,7 @@ public sealed partial class ContentWidgetWindow
         });
         flyout.Items.Add(new MenuFlyoutSeparator());
 
-        if (!widgetManager.CanCleanupManagedStorageForWidget(_config.Id))
+        if (folder is null)
         {
             flyout.Items.Add(new MenuFlyoutItem
             {
@@ -1309,7 +1299,8 @@ public sealed partial class ContentWidgetWindow
             localization.T("Widget.MoveBackThenDeleteFolder"),
             WidgetRemovalAction.MoveManagedFolderContentsToDesktop,
             "\uE8CA",
-            isDanger: false));
+            isDanger: false,
+            folder: folder));
         long generation = WindowInteractionGeneration;
         bool confirmFolderRecycleWhenClosed = false;
         IDisposable? recycleConfirmationHandoff = null;
@@ -1336,7 +1327,7 @@ public sealed partial class ContentWidgetWindow
                 {
                     QueueInteractionGuardedFlyout(
                         recycleConfirmationHandoff,
-                        () => ShowDeleteManagedFolderConfirmationAsync());
+                        () => ShowDeleteManagedFolderConfirmationAsync(folder));
                     recycleConfirmationHandoff = null;
                 }
             }
@@ -1354,7 +1345,8 @@ public sealed partial class ContentWidgetWindow
         string text,
         WidgetRemovalAction removalAction,
         string glyph = "\uE74D",
-        bool isDanger = true)
+        bool isDanger = true,
+        ManagedFolderCloseTarget? folder = null)
     {
         var icon = new FontIcon { Glyph = glyph };
         var item = new MenuFlyoutItem
@@ -1371,13 +1363,13 @@ public sealed partial class ContentWidgetWindow
         {
             if (IsCurrentWindowInteraction(generation))
             {
-                await ExecuteFileWidgetCloseActionAsync(removalAction);
+                await ExecuteFileWidgetCloseActionAsync(removalAction, folder);
             }
         };
         return item;
     }
 
-    private async Task ShowDeleteManagedFolderConfirmationAsync()
+    private async Task ShowDeleteManagedFolderConfirmationAsync(ManagedFolderCloseTarget folder)
     {
         if (_isCloseWidgetPending ||
             string.IsNullOrWhiteSpace(_config.MappedFolderPath) ||
@@ -1386,7 +1378,7 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
-        string folderPath = Path.GetFullPath(_config.MappedFolderPath);
+        string folderPath = folder.FolderPath;
         string folderName = Path.GetFileName(folderPath.TrimEnd(
             Path.DirectorySeparatorChar,
             Path.AltDirectorySeparatorChar));
@@ -1433,7 +1425,7 @@ public sealed partial class ContentWidgetWindow
                 folderName),
                 localization.T("Widget.MoveToRecycleBin"),
                 () => IsCurrentWindowInteraction(generation)
-                    ? ExecuteFileWidgetCloseActionAsync(WidgetRemovalAction.DeleteManagedFolder)
+                    ? ExecuteFileWidgetCloseActionAsync(WidgetRemovalAction.DeleteManagedFolder, folder)
                     : Task.CompletedTask)
             {
                 Message = message,
@@ -1463,7 +1455,8 @@ public sealed partial class ContentWidgetWindow
     }
 
     private async Task ExecuteFileWidgetCloseActionAsync(
-        WidgetRemovalAction removalAction)
+        WidgetRemovalAction removalAction,
+        ManagedFolderCloseTarget? folder)
     {
         if (_isCloseWidgetPending ||
             App.Current.WidgetManager is not { } widgetManager)
@@ -1486,7 +1479,17 @@ public sealed partial class ContentWidgetWindow
             }
 
             InteractionBreadcrumbRecorder.Record("file-remove", $"{removalAction} hwnd=0x{HWnd.ToInt64():X}");
-            await widgetManager.RemoveWidgetAsync(widgetId, removalAction, HWnd);
+            await widgetManager.RemoveWidgetCoreAsync(widgetId, removalAction, HWnd, folder);
+        }
+        catch (ManagedFolderNeedsConfirmationException) when (folder is not null)
+        {
+            // A writer arrived after the empty check. The manager has already
+            // restored the watchers. Go straight to the choices, never retry
+            // the automatic path or promote it to whole-folder deletion.
+            if (IsCurrentWindowInteraction(generation) && _config.Id == widgetId)
+            {
+                ShowFlyoutWithInteraction(CreateFileWidgetCloseFlyout(folder), ContentWidgetShell);
+            }
         }
         catch (Exception ex)
         {

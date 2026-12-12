@@ -873,7 +873,8 @@ public sealed partial class FileService
         IReadOnlyList<string> existingPaths,
         IntPtr ownerWindowHandle,
         uint operationFlags,
-        bool allowUndo)
+        bool allowUndo,
+        ManagedFolderCloseTarget? managedFolder)
     {
         bool interactive = ownerWindowHandle != IntPtr.Zero;
         var watchdog = new StaOperationWatchdog(
@@ -891,7 +892,8 @@ public sealed partial class FileService
                     operationFlags,
                     interactive,
                     allowUndo,
-                    watchdog),
+                    watchdog,
+                    managedFolder),
                 CancellationToken.None,
                 watchdog).GetAwaiter().GetResult();
         if (!result.Started)
@@ -911,7 +913,8 @@ public sealed partial class FileService
         uint operationFlags,
         bool interactive,
         bool allowUndo,
-        StaOperationWatchdog watchdog)
+        StaOperationWatchdog watchdog,
+        ManagedFolderCloseTarget? managedFolder)
     {
         int initializeResult = FileOperationNativeMethods.CoInitializeEx(
             IntPtr.Zero,
@@ -963,6 +966,14 @@ public sealed partial class FileService
                     fileOperation.DeleteItem(item, IntPtr.Zero),
                     CancellationToken.None);
                 watchdog.Pulse();
+            }
+
+            if (managedFolder is not null)
+            {
+                // The STA queue and Shell item preparation can take time. Recheck
+                // identity here, after the wait and before committing the batch.
+                ValidateManagedFolder(managedFolder);
+                InteractionBreadcrumbRecorder.Record("managed-close", "perform-recycle");
             }
 
             watchdog.Pulse();

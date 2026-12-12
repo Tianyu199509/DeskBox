@@ -32,7 +32,7 @@ public sealed class WidgetGroupCloseConfirmationContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "() => ShowDeleteManagedFolderConfirmationAsync());",
+            "() => ShowDeleteManagedFolderConfirmationAsync(folder));",
             source,
             StringComparison.Ordinal);
     }
