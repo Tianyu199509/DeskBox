@@ -583,7 +583,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
     }
 
     [Fact]
-    public void FileWidgetSection_OpenAndContextMenu_AreGroupedInOneExpander()
+    public void FileWidgetSection_OpeningAndMenuPreferencesHaveSeparateDestinations()
     {
         string xaml = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml");
@@ -598,7 +598,11 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
         AssertInsideExpander(xaml, expander, "HeaderKey=\"Settings.OpenMethod.Title\"", "FileOpenAndMenu");
         AssertInsideExpander(xaml, expander, "HeaderKey=\"Settings.FileWidget.FolderOpenBehavior.Title\"", "FileOpenAndMenu");
-        AssertInsideExpander(xaml, expander, "HeaderKey=\"Settings.FileItemContextMenu.Title\"", "FileOpenAndMenu");
+        Assert.NotNull(FindOpeningTag(xaml, "toolkit:SettingsCard", "HeaderKey=\"Settings.FileMenu.Title\""));
+        int menuPage = xaml.IndexOf("x:Name=\"FileMenuSubPagePanel\"", StringComparison.Ordinal);
+        Assert.True(menuPage > expander.Index);
+        Assert.Contains("HeaderKey=\"Settings.FileItemContextMenu.Title\"", xaml[menuPage..], StringComparison.Ordinal);
+        Assert.Contains("CanReorderItems=\"True\"", xaml[menuPage..], StringComparison.Ordinal);
     }
 
     [Fact]

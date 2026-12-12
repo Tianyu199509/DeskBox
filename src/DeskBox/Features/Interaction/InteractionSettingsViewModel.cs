@@ -473,6 +473,10 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     public void SetShowUpdateToastNotification(bool value) => _settings.SetShowUpdateToastNotification(value);
     public void SetSilentStartup(bool value) => _settings.SetSilentStartup(value);
 
+    public FileMenuPreferences ReadFileMenu() => _settings.ReadFileMenu();
+    public void SetFileMenu(FileMenuPreferences preferences) => _settings.SetFileMenu(preferences);
+    public string LocalizeMenu(string key) => _localize(key);
+
     public void SetFileItemSystemContextMenuEnabled(bool value) =>
         _settings.SetFileItemSystemContextMenuEnabled(value);
 

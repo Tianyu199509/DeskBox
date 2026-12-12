@@ -95,7 +95,9 @@ public sealed partial class FileSurfaceContent
 
     private void ShowKeyboardContextMenu()
     {
-        IReadOnlyList<WidgetItem> selectedItems = GetSelectedItems();
+        // GetSelectedItems intentionally filters out virtual stack tiles.
+        IReadOnlyList<WidgetItem> selectedItems = GetActiveItemsView().SelectedItems is
+            { Count: 1 } raw && raw[0] is WidgetStackItem tile ? [tile] : GetSelectedItems();
         if (_settingsService.Settings.FileItemSystemContextMenuEnabled &&
             selectedItems.Count == 1 &&
             selectedItems[0] is not WidgetStackItem)
@@ -110,6 +112,7 @@ public sealed partial class FileSurfaceContent
         {
             0 => CreateContentAreaFlyout(),
             > 1 => CreateMultiSelectionFlyout(),
+            _ when selectedItems[0] is WidgetStackItem stack => CreateStackFlyout(stack),
             _ => CreateItemFlyout(selectedItems[0])
         };
         FrameworkElement target = selectedItems.FirstOrDefault() is { } item &&

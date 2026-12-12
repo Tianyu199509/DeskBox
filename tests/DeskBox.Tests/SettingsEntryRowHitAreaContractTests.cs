@@ -18,7 +18,7 @@ public sealed class SettingsEntryRowHitAreaContractTests
     [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 9)]
     [InlineData("src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 0)]
     [InlineData("src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 0)]
-    [InlineData("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 2)]
+    [InlineData("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 3)]
     [InlineData("src/DeskBox/Views/SettingsSections/DesktopOrganizationSettingsSection.xaml", 1)]
     public void EntryRows_AreClickableNativeSettingsCards(string path, int expectedCount)
     {
@@ -164,7 +164,7 @@ public sealed class SettingsEntryRowHitAreaContractTests
             navigation,
             StringComparison.Ordinal);
         Assert.Contains(
-            "\"FileStorageSettings\" or \"FileDisplaySettings\" or \"ManagedStorage\" or \"DesktopOrganizationSettings\" => \"AppearanceDetail\"",
+            "\"FileStorageSettings\" or \"FileMenuSettings\" or \"FileDisplaySettings\" or \"ManagedStorage\" or \"DesktopOrganizationSettings\" => \"AppearanceDetail\"",
             navigation,
             StringComparison.Ordinal);
     }

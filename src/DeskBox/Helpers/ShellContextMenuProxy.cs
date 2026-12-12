@@ -18,7 +18,7 @@ namespace DeskBox.Helpers;
 /// open at a time; further right-clicks are ignored while the native modal loop
 /// runs.
 /// </summary>
-internal static class ShellContextMenuProxy
+internal static partial class ShellContextMenuProxy
 {
     internal enum MenuResult
     {

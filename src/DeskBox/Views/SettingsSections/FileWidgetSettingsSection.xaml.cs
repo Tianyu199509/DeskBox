@@ -88,7 +88,9 @@ public sealed partial class FileWidgetSettingsSection : UserControl
 
     public bool IsFileDisplaySubPageOpen => FileDisplaySubPagePanel.Visibility == Visibility.Visible;
 
-    public bool IsDetailSubPageOpen => DesktopOrganizationPart.IsDetailSubPageOpen || IsFileDisplaySubPageOpen;
+    public bool IsFileMenuSubPageOpen => FileMenuSubPagePanel.Visibility == Visibility.Visible;
+
+    public bool IsDetailSubPageOpen => DesktopOrganizationPart.IsDetailSubPageOpen || IsFileDisplaySubPageOpen || IsFileMenuSubPageOpen;
 
     public FileStackSettingsViewModel? FileStack
     {
@@ -216,8 +218,9 @@ public sealed partial class FileWidgetSettingsSection : UserControl
 
     private void OnDesktopOrganizationSubPageChanged(object? sender, EventArgs e)
     {
-        if (DesktopOrganizationPart.IsDetailSubPageOpen && IsFileDisplaySubPageOpen)
+        if (DesktopOrganizationPart.IsDetailSubPageOpen)
         {
+            HideFileMenuEditor();
             FileDisplaySubPagePanel.Visibility = Visibility.Collapsed;
         }
 
@@ -234,6 +237,7 @@ public sealed partial class FileWidgetSettingsSection : UserControl
     {
         bool wasAlreadyOpen = IsFileDisplaySubPageOpen;
         DesktopOrganizationPart.CloseAllSubPages(animate: false);
+        HideFileMenuEditor();
         FileDisplaySubPagePanel.Visibility = Visibility.Visible;
         SyncSubPageVisibility();
         ResetHostScrollToTop();
@@ -265,7 +269,8 @@ public sealed partial class FileWidgetSettingsSection : UserControl
 
     public void CloseAllSubPages(bool animate = false)
     {
-        bool hadFileDisplay = IsFileDisplaySubPageOpen;
+        bool hadFileDisplay = IsFileDisplaySubPageOpen || IsFileMenuSubPageOpen;
+        HideFileMenuEditor();
         FileDisplaySubPagePanel.Visibility = Visibility.Collapsed;
         DesktopOrganizationPart.CloseAllSubPages(animate: animate);
         SyncSubPageVisibility();
@@ -277,6 +282,14 @@ public sealed partial class FileWidgetSettingsSection : UserControl
 
     public bool TryNavigateBack()
     {
+        if (IsFileMenuSubPageOpen)
+        {
+            CloseAllSubPages();
+            ResetHostScrollToTop();
+            DetailPageTransitionHelper.PlayNavigationEnter(FileWidgetSettingsLowerPanel, -40f);
+            return true;
+        }
+
         if (IsFileDisplaySubPageOpen)
         {
             CloseFileDisplaySubPage(animate: true);
@@ -288,7 +301,7 @@ public sealed partial class FileWidgetSettingsSection : UserControl
 
     private void SyncSubPageVisibility()
     {
-        if (IsFileDisplaySubPageOpen)
+        if (IsFileDisplaySubPageOpen || IsFileMenuSubPageOpen)
         {
             PageTitleText.Visibility = Visibility.Collapsed;
             DesktopOrganizationPart.Visibility = Visibility.Collapsed;

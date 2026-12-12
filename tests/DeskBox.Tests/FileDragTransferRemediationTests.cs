@@ -1655,7 +1655,7 @@ public sealed class FileDragTransferRemediationTests
     }
 
     [Fact]
-    public void SubfolderDropHudReceipt_AllFourEntryPointsRouteThroughSingleHelper()
+    public void SubfolderDropHudReceipt_DropAndFolderPasteRouteThroughSingleHelper()
     {
         var surfaceType = typeof(FileSurfaceContent);
         const BindingFlags DeclaredMembers =
@@ -1695,7 +1695,8 @@ public sealed class FileDragTransferRemediationTests
             }
         }
 
-        Assert.Equal(5, callSiteOwnerNames.Count);
+        Assert.Equal(6, callSiteOwnerNames.Count);
+        Assert.Equal(1, callSiteOwnerNames.Count(static s => s.Contains("<PasteIntoFolderAsync>", StringComparison.Ordinal)));
         Assert.Equal(2, callSiteOwnerNames.Count(static s => s.Contains("<ItemSurface_Drop>", StringComparison.Ordinal)));
         Assert.Equal(1, callSiteOwnerNames.Count(static s => s.Contains("<ImportNativeDroppedFilesAsync>", StringComparison.Ordinal)));
         Assert.Equal(1, callSiteOwnerNames.Count(static s => s.Contains("<HandleFolderNavigationButtonDropAsync>", StringComparison.Ordinal)));

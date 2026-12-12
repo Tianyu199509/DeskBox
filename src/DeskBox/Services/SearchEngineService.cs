@@ -2610,7 +2610,7 @@ public sealed class SearchEngineService : IDisposable
             SettingsPrefix + "Section.Interaction",
         "WidgetGroups" => SettingsPrefix + "Section.WidgetGroups",
         "Displays" => SettingsPrefix + "Displays.Title",
-        "AppearanceDetail" or "DesktopOrganizationSettings" or "FileStorageSettings" or "FileDisplaySettings" or "ManagedStorage" =>
+        "AppearanceDetail" or "DesktopOrganizationSettings" or "FileStorageSettings" or "FileMenuSettings" or "FileDisplaySettings" or "ManagedStorage" =>
             SettingsPrefix + "Appearance.DetailTitle",
         "FileStackSettings" => SettingsPrefix + "FileStacks.PageTitle",
         "FeatureWidgets" => SettingsPrefix + "Section.FeatureWidgets",

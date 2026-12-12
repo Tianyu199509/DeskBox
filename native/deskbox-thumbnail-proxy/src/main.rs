@@ -8,6 +8,7 @@ mod media_session;
 
 #[cfg(windows)]
 mod windows_proxy {
+    mod extension_menu;
     use std::{
         cell::RefCell,
         ffi::{OsStr, OsString, c_void},
@@ -226,6 +227,7 @@ mod windows_proxy {
             dark: bool,
             rename_label: Option<String>,
         },
+        ContextMenuItems(Vec<PathBuf>),
         ContextMenuServer {
             dark: bool,
         },
@@ -707,6 +709,7 @@ mod windows_proxy {
                     }
                 }
             }
+            ProxyRequest::ContextMenuItems(paths) => extension_menu::run(&paths),
             ProxyRequest::ContextMenuServer { dark } => run_context_menu_server(dark),
             ProxyRequest::MediaSessionServer => crate::media_session::run_media_session_server(),
             ProxyRequest::PickFolder {
@@ -776,6 +779,16 @@ mod windows_proxy {
                 return Err("unexpected extra arguments".to_string());
             }
             return Ok(ProxyRequest::SelfTest);
+        }
+        if first == "--context-menu-items" {
+            let paths: Vec<_> = arguments.take(33).map(PathBuf::from).collect();
+            if paths.is_empty()
+                || paths.len() > 32
+                || paths.iter().any(|p| !p.is_absolute() || p.parent() != paths[0].parent())
+            {
+                return Err("expected 1-32 absolute paths in one directory".to_string());
+            }
+            return Ok(ProxyRequest::ContextMenuItems(paths));
         }
         if first == "--context-menu-server" {
             // The optional theme token selects the menu theme before any
@@ -1973,6 +1986,17 @@ mod windows_proxy {
             return Err("Shell returned an invalid menu command".to_string());
         }
 
+        invoke_menu_command(owner, path, &context_menu, selected, screen_x, screen_y)
+    }
+
+    fn invoke_menu_command(
+        owner: HWND,
+        path: &Path,
+        context_menu: &IContextMenu,
+        selected: u32,
+        screen_x: i32,
+        screen_y: i32,
+    ) -> Result<i32, String> {
         let command_offset = (selected - CONTEXT_MENU_FIRST_COMMAND_ID) as usize;
         // Handlers such as "Git Bash Here" read the working directory; pass the
         // item's parent in both ANSI and Unicode form because the Shell asks
@@ -2026,7 +2050,7 @@ mod windows_proxy {
                 y: screen_y,
             },
         };
-        let selected_verb = shell_menu_item_verb(&context_menu, selected);
+        let selected_verb = shell_menu_item_verb(context_menu, selected);
         // SAFETY: CMINVOKECOMMANDINFOEX is ABI-compatible with the
         // CMINVOKECOMMANDINFO prefix the interface expects; numeric lpVerb
         // offsets are the documented IContextMenu ABI and the structure lives
@@ -2675,37 +2699,48 @@ mod windows_proxy {
     }
 
     fn create_shell_context_menu(owner: HWND, path: &Path) -> Result<IContextMenu, String> {
-        let parsing_name: Vec<u16> = encode_wide_path(path);
-        let mut absolute_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        // SAFETY: The zero-terminated parsing name and output storage remain
-        // valid for the call.
-        unsafe {
-            SHParseDisplayName(
-                PCWSTR(parsing_name.as_ptr()),
-                None,
-                &mut absolute_pidl,
-                0,
-                None,
-            )
-        }
-        .map_err(|error| format!("Shell item parsing failed: {error}"))?;
-        if absolute_pidl.is_null() {
-            return Err("Shell item parsing returned no item ID list".to_string());
-        }
-        let _pidl_guard = ItemIdListGuard(absolute_pidl);
+        create_selection_context_menu(owner, &[path.to_path_buf()])
+    }
 
-        let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        // SAFETY: absolute_pidl remains alive through _pidl_guard. The returned
-        // child pointer is borrowed from that allocation.
-        let shell_folder: IShellFolder =
-            unsafe { SHBindToParent(absolute_pidl, Some(&mut child_pidl)) }
-                .map_err(|error| format!("Shell parent binding failed: {error}"))?;
-        if child_pidl.is_null() {
-            return Err("Shell parent binding returned no child item".to_string());
+    fn create_selection_context_menu(owner: HWND, paths: &[PathBuf]) -> Result<IContextMenu, String> {
+        let mut pidls = Vec::with_capacity(paths.len());
+        let mut children = Vec::with_capacity(paths.len());
+        let mut parent = None;
+        for path in paths {
+            let parsing_name: Vec<u16> = encode_wide_path(path);
+            let mut absolute_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: The zero-terminated parsing name and output storage remain
+            // valid for the call.
+            unsafe {
+                SHParseDisplayName(
+                    PCWSTR(parsing_name.as_ptr()),
+                    None,
+                    &mut absolute_pidl,
+                    0,
+                    None,
+                )
+            }
+            .map_err(|error| format!("Shell item parsing failed: {error}"))?;
+            if absolute_pidl.is_null() {
+                return Err("Shell item parsing returned no item ID list".to_string());
+            }
+            pidls.push(ItemIdListGuard(absolute_pidl));
+
+            let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: absolute_pidl remains alive in pidls. The returned
+            // child pointer is borrowed from that allocation.
+            let shell_folder: IShellFolder =
+                unsafe { SHBindToParent(absolute_pidl, Some(&mut child_pidl)) }
+                    .map_err(|error| format!("Shell parent binding failed: {error}"))?;
+            if child_pidl.is_null() {
+                return Err("Shell parent binding returned no child item".to_string());
+            }
+            parent.get_or_insert(shell_folder);
+            children.push(child_pidl as *const ITEMIDLIST);
         }
-        // SAFETY: child_pidl belongs to absolute_pidl and stays valid until the
-        // menu and its interfaces have been released.
-        unsafe { shell_folder.GetUIObjectOf(owner, &[child_pidl], None) }
+        let shell_folder = parent.ok_or("empty selection")?;
+        // SAFETY: each child is borrowed from a live absolute PIDL in the same parent.
+        unsafe { shell_folder.GetUIObjectOf(owner, &children, None) }
             .map_err(|error| format!("Shell context menu creation failed: {error}"))
     }
 
@@ -3701,6 +3736,25 @@ mod windows_proxy {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn extension_request_rejects_unrelated_or_unbounded_selections() {
+            let parse = |paths: Vec<&str>| {
+                parse_request_from(
+                    std::iter::once("--context-menu-items")
+                        .chain(paths)
+                        .map(OsString::from),
+                )
+            };
+            assert!(parse(vec![]).is_err());
+            assert!(parse(vec!["relative.txt"]).is_err());
+            assert!(parse(vec![r"C:\a\one", r"C:\b\two"]).is_err());
+            assert!(parse(vec![r"C:\file"; 33]).is_err());
+            assert!(matches!(
+                parse(vec![r"C:\a\one", r"C:\a\two"]),
+                Ok(ProxyRequest::ContextMenuItems(items)) if items.len() == 2
+            ));
+        }
 
         #[test]
         fn context_menu_request_accepts_folder_and_signed_coordinates() {

@@ -473,6 +473,8 @@ public sealed class SettingsSliceContractBaselineTests
         "doubleClickToOpen",
         "fileWidgetFolderOpenBehavior",
         "fileItemSystemContextMenuEnabled",
+        "fileMenuToolbarLayout",
+        "fileMenuEntries",
         "hideShortcutArrowOverlay",
         "showImageFilesAsIcons",
         "showHoverButtons",

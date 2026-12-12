@@ -1557,7 +1557,8 @@ public sealed partial class FileSurfaceContent :
         }
 
         bool nativeMenuEnabled =
-            _settingsService.Settings.FileItemSystemContextMenuEnabled;
+            _settingsService.Settings.FileItemSystemContextMenuEnabled ||
+            Win32Helper.IsKeyPressed(VirtualKey.Shift);
         bool isStackTile = item is WidgetStackItem;
         int selectionCount = GetSelectedItems().Count;
         if (nativeMenuEnabled &&
@@ -7502,7 +7503,8 @@ public sealed partial class FileSurfaceContent :
 
     private async Task PasteDataPackageAsync(
         DataPackageView? clipboard,
-        bool includeShellFileDropFallback)
+        bool includeShellFileDropFallback,
+        WidgetItem? targetFolder = null)
     {
         if (_isDisposed ||
             _isImportBusy ||
@@ -7540,6 +7542,13 @@ public sealed partial class FileSurfaceContent :
                 .Where(path => !string.IsNullOrWhiteSpace(path))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+        }
+
+        if (targetFolder is not null)
+        {
+            // Never fall through to the current surface or its virtual shortcut importer.
+            await PasteIntoFolderAsync(targetFolder, sourcePaths, move, clipboard);
+            return;
         }
 
         // Namespace objects (This PC, Recycle Bin, Control Panel, user shell

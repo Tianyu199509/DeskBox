@@ -139,6 +139,18 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
         _settings.SaveDebounced();
     }
 
+    public FileMenuPreferences ReadFileMenu() => FileMenuPreferences.Read(_settings.Settings.FileWidget);
+
+    public void SetFileMenu(FileMenuPreferences preferences)
+    {
+        ThrowIfStopped();
+        var menu = FileMenuPreferences.Normalize(preferences.Layout, preferences.Entries);
+        var fileWidget = _settings.Settings.FileWidget;
+        fileWidget.FileMenuToolbarLayout = menu.Layout;
+        fileWidget.FileMenuEntries = [.. menu.Entries];
+        _settings.SaveDebounced();
+    }
+
     public void SetFileItemSystemContextMenuEnabled(bool value)
     {
         ThrowIfStopped();

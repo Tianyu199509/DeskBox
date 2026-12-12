@@ -660,7 +660,13 @@ public sealed partial class FileSurfaceContent
             CompressSelectionAsync,
             CreateItemShortcutAsync: CreateItemShortcutAsync,
             EmptyRecycleBinAsync: EmptyRecycleBinAsync,
-            AcquireMenuCloseRenameHandoff: AcquireMenuCloseRenameHandoff);
+            AcquireMenuCloseRenameHandoff: AcquireMenuCloseRenameHandoff,
+            Preferences: FileMenuPreferences.Read(_settingsService.Settings.FileWidget),
+            CanPasteFiles: CanPasteFilesIntoFolder,
+            PasteIntoFolderAsync: folder => RunAsync(() => PasteDataPackageAsync(TryGetClipboardContent(), true, folder)),
+            ShareAsync: ShareFilesAsync,
+            CanInvokeExtension: items => !_isDisposed && !TryBlockTransferMutation(items),
+            OnShellFailure: ShowFileMenuFailure);
     }
 
     private IDisposable AcquireMenuCloseRenameHandoff()

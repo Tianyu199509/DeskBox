@@ -140,6 +140,8 @@ public interface IInteractionSettings
 
     void SetDoubleClickToOpen(bool value);
     void SetFileItemSystemContextMenuEnabled(bool value);
+    Models.FileMenuPreferences ReadFileMenu();
+    void SetFileMenu(Models.FileMenuPreferences preferences);
 
     void SetResizeSnapEnabled(bool value);
     void SetWidgetSnapSpacing(double value);

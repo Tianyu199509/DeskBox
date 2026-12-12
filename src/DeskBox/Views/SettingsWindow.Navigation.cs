@@ -1412,12 +1412,14 @@ public sealed partial class SettingsWindow
             _settingsSectionElements.TryGetValue("AppearanceDetail", out FrameworkElement? detailEl) &&
             detailEl is FileWidgetSettingsSection detailSection)
         {
-            if (detailSection.IsFileDisplaySubPageOpen)
+            if (detailSection.IsFileDisplaySubPageOpen || detailSection.IsFileMenuSubPageOpen)
             {
                 SettingsBreadcrumbBar.ItemsSource = new object[]
                 {
                     new SettingsBreadcrumbItem(route.Tag, _localizationService.T(route.TitleKey), 0.62),
-                    new SettingsBreadcrumbItem("AppearanceDetail:__filedisplay__", _localizationService.T("Settings.AppearanceDetail.Title"), 1.0)
+                    detailSection.IsFileMenuSubPageOpen
+                        ? new SettingsBreadcrumbItem("AppearanceDetail:__filemenu__", _localizationService.T("Settings.FileMenu.Title"), 1.0)
+                        : new SettingsBreadcrumbItem("AppearanceDetail:__filedisplay__", _localizationService.T("Settings.AppearanceDetail.Title"), 1.0)
                 };
                 SettingsBreadcrumbHost.Visibility = Visibility.Visible;
                 SettingsBreadcrumbBar.Visibility = Visibility.Visible;
@@ -1575,7 +1577,7 @@ public sealed partial class SettingsWindow
             "PerformanceSettings" => "General",
             "AppearanceMaterialSettings" or "AppearanceDensitySettings" or "AppearanceWindowSettings" or "AppearanceAnimationSettings" => "Appearance",
             "CapsuleMode" or "CapsuleOverridesSettings" or "InteractionWindowSettings" => "Interaction",
-            "FileStorageSettings" or "FileDisplaySettings" or "ManagedStorage" or "DesktopOrganizationSettings" => "AppearanceDetail",
+            "FileStorageSettings" or "FileMenuSettings" or "FileDisplaySettings" or "ManagedStorage" or "DesktopOrganizationSettings" => "AppearanceDetail",
             "BackupRestoreSettings" or "CloudBackupSettings" or "ResetSettings" or "DataHealthSettings" => "Maintenance",
             "CompatibilityDiagnosticsSettings" => "About",
             _ when string.Equals(trimmed, "ai", StringComparison.OrdinalIgnoreCase) ||
@@ -1744,6 +1746,11 @@ public sealed partial class SettingsWindow
                     detailRootSection.CloseAllSubPages(animate: false);
                 }
                 break;
+            case "FileMenuSettings":
+                if (_settingsSectionElements.TryGetValue("AppearanceDetail", out var menuEl) &&
+                    menuEl is FileWidgetSettingsSection menuSection)
+                    menuSection.OpenFileMenuSubPage(animate: false);
+                break;
             case "FileDisplaySettings":
                 if (_settingsSectionElements.TryGetValue("AppearanceDetail", out FrameworkElement? fileDisplayEl) &&
                     fileDisplayEl is FileWidgetSettingsSection fileDisplaySection)
@@ -1787,6 +1794,13 @@ public sealed partial class SettingsWindow
             _settingsSectionElements.TryGetValue("AppearanceDetail", out FrameworkElement? detailEl) &&
             detailEl is FileWidgetSettingsSection detailSection)
         {
+            if (detailSection.FindName("FileMenuSubPagePanel") is DependencyObject menuPanel &&
+                IsDescendantOf(target, menuPanel))
+            {
+                detailSection.OpenFileMenuSubPage(animate: false);
+                return;
+            }
+
             if (detailSection.FindName("FileDisplaySubPagePanel") is DependencyObject fileDisplayPanel &&
                 IsDescendantOf(target, fileDisplayPanel))
             {
