@@ -135,7 +135,7 @@ public static partial class Win32Helper
                 // slot 0 (or the first active slot) immediately returns its PnP
                 // interface path with zero list/closure allocations or extra syscalls.
                 if ((displayDevice.StateFlags & DisplayDeviceActiveFlag) != 0 &&
-                    !string.IsNullOrWhiteSpace(deviceId))
+                    !string.IsNullOrWhiteSpace(deviceId) && !MonitorHardwareIdentity.IsDisconnected(deviceId))
                 {
                     return deviceId.Trim();
                 }
@@ -175,16 +175,24 @@ public static partial class Win32Helper
             }
 
             anyActive = true;
-            if (!string.IsNullOrWhiteSpace(deviceId))
+            if (!string.IsNullOrWhiteSpace(deviceId) && !MonitorHardwareIdentity.IsDisconnected(deviceId))
             {
                 return deviceId.Trim();
             }
         }
 
         string? ccdPath = ccdDevicePathFallback?.Invoke();
-        if (!string.IsNullOrWhiteSpace(ccdPath))
+        if (!string.IsNullOrWhiteSpace(ccdPath) && !MonitorHardwareIdentity.IsDisconnected(ccdPath))
         {
             return ccdPath.Trim();
+        }
+
+        // Preserve the transient marker until the topology transaction can
+        // skip it. A registry key or DISPLAYn alias would look like a new screen.
+        if (entries.Any(e => MonitorHardwareIdentity.IsDisconnected(e.DeviceId) &&
+                             (!anyActive || (e.StateFlags & DisplayDeviceActiveFlag) != 0)))
+        {
+            return "WinDisc";
         }
 
         if (anyActive)
@@ -202,7 +210,7 @@ public static partial class Win32Helper
 
         foreach ((_, string? deviceId, string? deviceKey) in entries)
         {
-            if (!string.IsNullOrWhiteSpace(deviceId))
+            if (!string.IsNullOrWhiteSpace(deviceId) && !MonitorHardwareIdentity.IsDisconnected(deviceId))
             {
                 return deviceId.Trim();
             }

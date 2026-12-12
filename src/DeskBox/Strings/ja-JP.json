@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "“{0}” で開く",
   "Widget.OpenItemShortcutTargetMissing": "ショートカットのリンク先が存在しないため、システムに委ねました",
   "Widget.OpenItemBusy": "別の開く要求を処理中です。しばらくしてから再試行してください。繰り返し発生する場合は、システムのシェルが応答していない可能性があります。エクスプローラーを再起動すると回復します。",
+  "Widget.ShortcutWorkingDirectoryTooLong": "ショートカットの作業フォルダーのパスが長すぎます。プロパティで「作業フォルダー」に短いパスを指定してください。",
+  "Widget.LongShortcutLaunchFailed": "Windows でショートカットのリンク先のプログラムを起動できません。アクセス許可を確認するか、リンク先のパスを短くしてください。",
   "Widget.OpenItemFailed": "このファイルを開けません。既定のアプリが設定されていない可能性があります。",
   "Widget.ShowInExplorer": "ファイルの場所を開く",
   "Widget.CopyPath": "パスのコピー",

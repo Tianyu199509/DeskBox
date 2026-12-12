@@ -83,6 +83,16 @@ public sealed partial class FileSurfaceContent
                     WidgetFeedbackSeverity.Error,
                     "file-open-failed"));
             }
+            else if (result is FileService.OpenItemResult.ShortcutWorkingDirectoryTooLong or
+                     FileService.OpenItemResult.LongShortcutLaunchFailed)
+            {
+                ShowFeedback(new WidgetFeedbackRequest(
+                    result == FileService.OpenItemResult.ShortcutWorkingDirectoryTooLong
+                        ? T("Widget.ShortcutWorkingDirectoryTooLong")
+                        : T("Widget.LongShortcutLaunchFailed"),
+                    WidgetFeedbackSeverity.Error,
+                    "file-open-long-shortcut"));
+            }
             else if (result == FileService.OpenItemResult.Busy)
             {
                 ShowFeedback(new WidgetFeedbackRequest(

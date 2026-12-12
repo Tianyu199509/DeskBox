@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "用 「{0}」 開啟",
   "Widget.OpenItemShortcutTargetMissing": "捷徑的目標已不存在，已交由系統處理",
   "Widget.OpenItemBusy": "正在處理其他開啟要求，請稍後再試；若持續出現，可能是系統 Shell 無回應，重新啟動檔案總管即可恢復",
+  "Widget.ShortcutWorkingDirectoryTooLong": "捷徑的工作目錄過長，請在內容中將「開始位置」改為較短的路徑。",
+  "Widget.LongShortcutLaunchFailed": "Windows 無法啟動此捷徑的目標程式。請檢查程式權限或縮短目標路徑。",
   "Widget.OpenItemFailed": "無法開啟此檔案，可能未設定預設程式",
   "Widget.ShowInExplorer": "在檔案總管中顯示",
   "Widget.CopyPath": "複製路徑",

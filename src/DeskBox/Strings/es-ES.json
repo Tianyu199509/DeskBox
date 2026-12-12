@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "Abrir con «{0}»",
   "Widget.OpenItemShortcutTargetMissing": "El destino de este acceso directo ya no existe. Se pidió a Windows que lo gestionara.",
   "Widget.OpenItemBusy": "Se está procesando otra solicitud de apertura. Inténtalo de nuevo en breve. Si sigue ocurriendo, el Shell de Windows puede no responder; reiniciar el Explorador lo soluciona.",
+  "Widget.ShortcutWorkingDirectoryTooLong": "El directorio de trabajo del acceso directo es demasiado largo. Elige una ruta más corta en «Iniciar en» en sus propiedades.",
+  "Widget.LongShortcutLaunchFailed": "Windows no pudo iniciar el programa de destino del acceso directo. Comprueba sus permisos o acorta la ruta de destino.",
   "Widget.OpenItemFailed": "No se pudo abrir este archivo. Es posible que no haya ninguna aplicación predeterminada.",
   "Widget.ShowInExplorer": "Abrir ubicación del archivo",
   "Widget.CopyPath": "Copiar como ruta de acceso",

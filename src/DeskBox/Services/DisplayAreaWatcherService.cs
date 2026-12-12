@@ -225,7 +225,7 @@ public sealed class DisplayAreaWatcherService : IDisposable
                 .ThenBy(a => a.Monitor.Left)
                 .ThenBy(a => a.Monitor.Top)
                 .Select(a =>
-                FormattableString.Invariant($"{a.DeviceName};{a.IsPrimary};{a.DpiScale:F3};{a.Monitor.Left},{a.Monitor.Top},{a.Monitor.Right},{a.Monitor.Bottom};{a.WorkArea.Left},{a.WorkArea.Top},{a.WorkArea.Right},{a.WorkArea.Bottom}")));
+                FormattableString.Invariant($"{a.DeviceName};{a.StableId};{a.IsPrimary};{a.DpiScale:F3};{a.Monitor.Left},{a.Monitor.Top},{a.Monitor.Right},{a.Monitor.Bottom};{a.WorkArea.Left},{a.WorkArea.Top},{a.WorkArea.Right},{a.WorkArea.Bottom}")));
         }
         catch
         {

@@ -42,9 +42,7 @@ public partial class App
     {
         _trayHost?.Dispose();
         _trayHost = new NativeTrayIconHost("DeskBox Tray Host");
-        _trayHost.SetIconPath(AppBranding.ResolveTrayIconPath(
-            SettingsService.Settings.Core.TrayIconStyle ?? "System",
-            IsTaskbarDarkThemeActive()));
+        _trayHost.TaskbarAppearanceChanged += ScheduleTrayThemeRefresh;
         RefreshTrayToolTipText();
 
         _trayHost.RightClickRequested += ShowTrayContextMenuFromTray;
@@ -170,12 +168,15 @@ public partial class App
 
                 if (_trayHost is { IsCreated: false })
                 {
+                    // Explorer may become ready under a different theme than at logon.
+                    RefreshTrayIconPath();
                     _ = _trayHost.TryCreateIcon();
                 }
 
                 if (IsTraySurfaceUsable())
                 {
                     MarkStartupLifelineEstablished();
+                    ScheduleTrayThemeRefresh();
                     if (attempt > 1)
                     {
                         Log($"[Tray] Tray surface created on retry attempt {attempt}");
@@ -1328,6 +1329,41 @@ public partial class App
         return Win32Helper.IsSystemTaskbarDarkMode();
     }
 
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _trayThemeRefreshTimer;
+
+    private void ScheduleTrayThemeRefresh()
+    {
+        if (IsShuttingDown || _trayHost is not { DesiredVisible: true } || UiDispatcherQueue is not { } queue)
+        {
+            return;
+        }
+
+        if (_trayThemeRefreshTimer is null)
+        {
+            _trayThemeRefreshTimer = queue.CreateTimer();
+            _trayThemeRefreshTimer.Interval = TimeSpan.FromMilliseconds(750);
+            _trayThemeRefreshTimer.IsRepeating = false;
+            _trayThemeRefreshTimer.Tick += OnTrayThemeRefresh;
+        }
+
+        _trayThemeRefreshTimer.Stop();
+        _trayThemeRefreshTimer.Start();
+    }
+
+    private void OnTrayThemeRefresh(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (!IsShuttingDown && _trayHost is { DesiredVisible: true })
+        {
+            RefreshTrayIconPath();
+        }
+    }
+
+    private void RefreshTrayIconPath()
+    {
+        string style = SettingsService.Settings.Core.TrayIconStyle ?? "System";
+        _trayHost?.SetIconPath(AppBranding.ResolveTrayIconPath(style, IsTaskbarDarkThemeActive()));
+    }
+
     private void UpdateTrayIconAppearance()
     {
         TrayContextMenuWindow.DismissActiveIfOpen();
@@ -1357,7 +1393,7 @@ public partial class App
         }
 
         _trayHost.DesiredVisible = true;
-        _trayHost.SetIconPath(AppBranding.ResolveTrayIconPath(style, IsTaskbarDarkThemeActive()));
+        RefreshTrayIconPath();
         if (!_trayHost.IsCreated)
         {
             // Same bounded retry as startup: the taskbar may be absent or
@@ -1449,6 +1485,13 @@ public partial class App
 
     private void CloseTrayAndLifelineForShutdown()
     {
+        if (_trayThemeRefreshTimer is not null)
+        {
+            _trayThemeRefreshTimer.Stop();
+            _trayThemeRefreshTimer.Tick -= OnTrayThemeRefresh;
+            _trayThemeRefreshTimer = null;
+        }
+
         if (_trayMenuPrewarmTimer is not null)
         {
             _trayMenuPrewarmTimer.Stop();

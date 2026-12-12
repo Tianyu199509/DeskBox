@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "“{0}” ile aç",
   "Widget.OpenItemShortcutTargetMissing": "Bu kısayolun hedefi artık mevcut değil. İşlemin Windows tarafından ele alınması istendi.",
   "Widget.OpenItemBusy": "Başka bir açma isteği hâlâ işleniyor. Biraz sonra tekrar deneyin. Sorun sürerse sistem kabuğu yanıt vermiyor olabilir; Dosya Gezgini'ni yeniden başlatmak sorunu giderir.",
+  "Widget.ShortcutWorkingDirectoryTooLong": "Kısayolun çalışma dizini çok uzun. Özelliklerde daha kısa bir başlangıç yolu seçin.",
+  "Widget.LongShortcutLaunchFailed": "Windows kısayolun hedef programını başlatamadı. İzinleri denetleyin veya hedef yolunu kısaltın.",
   "Widget.OpenItemFailed": "Bu dosya açılamadı. Varsayılan uygulama ayarlanmamış olabilir.",
   "Widget.ShowInExplorer": "Dosya konumunu aç",
   "Widget.CopyPath": "Yol olarak kopyala",

@@ -97,16 +97,14 @@ public static class WidgetScreenCatalog
 
     public static WidgetScreenInfo? TryFindScreen(IReadOnlyList<WidgetScreenInfo> screens, string? stableId)
     {
-        if (string.IsNullOrWhiteSpace(stableId) ||
-            stableId.Trim().Equals("unknown-display", StringComparison.OrdinalIgnoreCase) ||
-            stableId.Trim().StartsWith(@"\\.\DISPLAY", StringComparison.OrdinalIgnoreCase))
+        if (DisplayPlacementResolver.IsDegenerateIdentity(stableId))
         {
             return null;
         }
 
         foreach (WidgetScreenInfo screen in screens)
         {
-            if (string.Equals(screen.StableId.Trim(), stableId.Trim(), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(screen.StableId.Trim(), stableId!.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 return screen;
             }

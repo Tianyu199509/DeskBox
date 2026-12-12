@@ -3127,7 +3127,9 @@ public sealed partial class FileService
         /// </summary>
         RequiresOpenWithPicker,
 
-        Failed
+        Failed,
+        ShortcutWorkingDirectoryTooLong,
+        LongShortcutLaunchFailed
     }
 
     /// <summary>

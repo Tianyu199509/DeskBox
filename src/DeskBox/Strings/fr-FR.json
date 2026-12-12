@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "Ouvrir avec « {0} »",
   "Widget.OpenItemShortcutTargetMissing": "La cible de ce raccourci n'existe plus. Windows a été chargé de le traiter.",
   "Widget.OpenItemBusy": "Une autre demande d’ouverture est en cours. Réessayez dans un instant. Si cela se reproduit, le Shell Windows ne répond peut-être plus ; redémarrer l’Explorateur y remédie.",
+  "Widget.ShortcutWorkingDirectoryTooLong": "Le répertoire de travail du raccourci est trop long. Raccourcissez le chemin « Démarrer dans » dans les propriétés.",
+  "Widget.LongShortcutLaunchFailed": "Windows ne peut pas démarrer le programme cible du raccourci. Vérifiez ses autorisations ou raccourcissez son chemin.",
   "Widget.OpenItemFailed": "Impossible d'ouvrir ce fichier. Aucune application par défaut ne peut être définie.",
   "Widget.ShowInExplorer": "Ouvrir l’emplacement du fichier",
   "Widget.CopyPath": "Copier en tant que chemin d’accès",

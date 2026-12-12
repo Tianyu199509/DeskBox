@@ -35,6 +35,21 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
     }
 
     [Fact]
+    public void TrayHost_ReceivesTaskbarThemeBroadcastsEvenWithoutAnAppColorChange()
+    {
+        using var host = new NativeTrayIconHost("DeskBox theme regression");
+        int changes = 0;
+        host.TaskbarAppearanceChanged += () => changes++;
+
+        Win32Helper.SendMessage(host.WindowHandle, 0x001A, 0, 0); // WM_SETTINGCHANGE
+        Assert.Equal(1, changes);
+        Win32Helper.SendMessage(host.WindowHandle, 0x031A, 0, 0); // WM_THEMECHANGED
+        Assert.Equal(2, changes);
+        Win32Helper.SendMessage(host.WindowHandle, 0, 0, 0);
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
     public void TrayIcon_KeepsUsableHandleWhenNewAssetCannotLoad()
     {
         using var host = new NativeTrayIconHost("DeskBox tray icon regression");

@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "“{0}” দিয়ে খুলুন",
   "Widget.OpenItemShortcutTargetMissing": "এই শর্টকাটের লক্ষ্য আর নেই। এটি Windows-কে দেওয়া হয়েছে।",
   "Widget.OpenItemBusy": "অন্য একটি খোলার অনুরোধ প্রক্রিয়াধীন। কিছুক্ষণ পরে আবার চেষ্টা করুন। এটি বারবার ঘটলে Windows Shell সাড়া দিচ্ছে না এমন হতে পারে — ফাইল এক্সপ্লোরার পুনরায় চালু করলে ঠিক হয়ে যাবে।",
+  "Widget.ShortcutWorkingDirectoryTooLong": "শর্টকাটের কাজের ফোল্ডারের পাথ অনেক দীর্ঘ। বৈশিষ্ট্য থেকে একটি ছোট শুরুর পাথ বেছে নিন।",
+  "Widget.LongShortcutLaunchFailed": "Windows এই শর্টকাটের লক্ষ্য প্রোগ্রামটি চালু করতে পারেনি। অনুমতি পরীক্ষা করুন অথবা লক্ষ্য পাথ ছোট করুন।",
   "Widget.OpenItemFailed": "এই ফাইলটি খুলতে পারেনি। কোনো ডিফল্ট অ্যাপ সেট করা যাবে না।",
   "Widget.ShowInExplorer": "ফাইলের অবস্থান খুলুন",
   "Widget.CopyPath": "পাথ হিসেবে কপি করুন",

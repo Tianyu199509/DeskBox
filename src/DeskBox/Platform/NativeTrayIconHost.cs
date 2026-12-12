@@ -68,6 +68,8 @@ internal sealed class NativeTrayIconHost : IDisposable
 
     private const uint WmNull = 0x0000;
     private const uint WmDestroy = 0x0002;
+    private const uint WmSettingChange = 0x001A;
+    private const uint WmThemeChanged = 0x031A;
     private const uint WmContextMenu = 0x007B;
     private const uint WmDpiChanged = 0x02E0;
     private const uint WmLButtonUp = 0x0202;
@@ -207,6 +209,8 @@ internal sealed class NativeTrayIconHost : IDisposable
     /// race the startup retry loop exists for).
     /// </summary>
     internal Func<bool>? TaskbarRestartRecovery { get; set; }
+
+    internal event Action? TaskbarAppearanceChanged;
 
     public event Action? LeftClickRequested;
 
@@ -987,6 +991,13 @@ internal sealed class NativeTrayIconHost : IDisposable
                     {
                         host.OnTaskbarCreated();
                         return IntPtr.Zero;
+                    }
+
+                    // Taskbar-only theme changes need not alter the application's
+                    // UISettings colors. The owner coalesces the broadcasts.
+                    if (msg is WmSettingChange or WmThemeChanged)
+                    {
+                        host.TaskbarAppearanceChanged?.Invoke();
                     }
 
                     if (msg == WmDpiChanged)

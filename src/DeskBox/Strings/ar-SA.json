@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "فتح باستخدام “{0}”",
   "Widget.OpenItemShortcutTargetMissing": "لم يعد هدف هذا الاختصار موجودًا. تم تكليف Windows بمعالجته.",
   "Widget.OpenItemBusy": "لا يزال طلب فتح آخر قيد المعالجة. حاول مرة أخرى بعد قليل. إذا تكرر ذلك، فقد تكون خدمة Shell في Windows غير مستجيبة — إعادة تشغيل مستكشف Windows تحل المشكلة.",
+  "Widget.ShortcutWorkingDirectoryTooLong": "مسار مجلد عمل الاختصار طويل جدًا. اختر مسارًا أقصر في حقل «بدء في» ضمن خصائص الاختصار.",
+  "Widget.LongShortcutLaunchFailed": "تعذر على Windows تشغيل البرنامج الذي يشير إليه الاختصار. تحقق من الأذونات أو قصّر مسار الهدف.",
   "Widget.OpenItemFailed": "لا يمكن فتح هذا الملف. قد لا يكون هناك تطبيق افتراضي معيّن.",
   "Widget.ShowInExplorer": "فتح موقع الملف",
   "Widget.CopyPath": "نسخ كمسار",

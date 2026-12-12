@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "用 “{0}” 打开",
   "Widget.OpenItemShortcutTargetMissing": "快捷方式的目标已不存在，已交由系统处理",
   "Widget.OpenItemBusy": "正在处理其他打开请求，请稍后重试；若持续出现，可能是系统 Shell 无响应，重启资源管理器即可恢复",
+  "Widget.ShortcutWorkingDirectoryTooLong": "快捷方式的工作目录过长，请在属性中将“起始位置”改为较短的路径。",
+  "Widget.LongShortcutLaunchFailed": "Windows 无法启动此快捷方式的目标程序。请检查程序权限或缩短目标路径。",
   "Widget.OpenItemFailed": "无法打开此文件，可能未设置默认程序",
   "Widget.ShowInExplorer": "打开文件所在的位置",
   "Widget.CopyPath": "复制文件地址",

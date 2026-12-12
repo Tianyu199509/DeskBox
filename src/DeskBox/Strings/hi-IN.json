@@ -1586,6 +1586,8 @@
   "Widget.DropOnShortcutOpenWith": "“{0}” से खोलें",
   "Widget.OpenItemShortcutTargetMissing": "इस शॉर्टकट का लक्ष्य अब मौजूद नहीं है। इसे Windows को सौंपा गया है।",
   "Widget.OpenItemBusy": "एक और खोलने का अनुरोध संसाधित हो रहा है। थोड़ी देर बाद फिर प्रयास करें। यह बार-बार हो तो Windows Shell अनुत्तरदायी हो सकता है — फ़ाइल एक्सप्लोरर पुनः आरंभ करने से ठीक हो जाएगा।",
+  "Widget.ShortcutWorkingDirectoryTooLong": "शॉर्टकट की कार्यशील डायरेक्टरी का पथ बहुत लंबा है। गुणों में छोटा प्रारंभ पथ चुनें।",
+  "Widget.LongShortcutLaunchFailed": "Windows इस शॉर्टकट के लक्ष्य प्रोग्राम को शुरू नहीं कर सका। अनुमतियाँ जाँचें या लक्ष्य पथ छोटा करें।",
   "Widget.OpenItemFailed": "यह फ़ाइल नहीं खुल सकी। कोई डिफ़ॉल्ट ऐप सेट नहीं किया जा सकता।",
   "Widget.ShowInExplorer": "फ़ाइल स्थान खोलें",
   "Widget.CopyPath": "पथ के रूप में प्रतिलिपि बनाएँ",
