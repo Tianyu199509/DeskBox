@@ -752,7 +752,7 @@ public sealed partial class ContentWidgetWindow
 
     private void TitleBarGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (IsGroupNavigationInput(e.OriginalSource))
+        if (IsGroupNavigationInput(e.OriginalSource) || IsFileCloseButtonSource(e.OriginalSource))
         {
             return;
         }
@@ -779,8 +779,14 @@ public sealed partial class ContentWidgetWindow
             // into a drag before the unit landed.
             IntPtr foregroundAtEnqueue = Win32Helper.GetForegroundWindow();
             IntPtr windowHandle = HWnd;
+            long generation = WindowInteractionGeneration;
             UiDispatch.PostAfterCallback(() =>
             {
+                if (!IsCurrentWindowInteraction(generation))
+                {
+                    return;
+                }
+
                 // The drag guard gates on real movement: IsDragging is set
                 // synchronously by BeginWindowDragCore later in THIS press
                 // dispatch, so a bare check would drop the raise forever.
@@ -1003,6 +1009,12 @@ public sealed partial class ContentWidgetWindow
 
     private void ContentWidgetWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
+        if (!CanProcessWindowInput)
+        {
+            _groupKeyboardTabGestureActive = false;
+            return;
+        }
+
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
             _groupKeyboardTabGestureActive = false;
@@ -1059,10 +1071,11 @@ public sealed partial class ContentWidgetWindow
 
     private void QueueRestoreDesktopLayerIfForegroundLeavesDeskBox()
     {
+        long generation = WindowInteractionGeneration;
         DispatcherQueue.TryEnqueue(async () =>
         {
             await Task.Delay(80);
-            if (!Visible ||
+            if (!IsCurrentWindowInteraction(generation) ||
                 IsAtDesktopLayer ||
                 IsRaisedFromManager ||
                 ShouldDeferDesktopLayerRestore() ||
@@ -1102,6 +1115,7 @@ public sealed partial class ContentWidgetWindow
 
     private void ShowWithoutActivation(bool persistVisibility)
     {
+        InvalidateWindowInteractions();
         Visible = true;
         SuppressAppWindowCompactVisibilityNotification = true;
         try
@@ -1322,9 +1336,11 @@ public sealed partial class ContentWidgetWindow
     private void DeferDynamicRestingClickRaiseScope()
     {
         IntPtr activatedHandle = HWnd;
+        long generation = WindowInteractionGeneration;
         UiDispatch.PostAfterCallback(() =>
         {
-            if (!Win32Helper.IsWindowInCurrentProcess(activatedHandle) ||
+            if (!IsCurrentWindowInteraction(generation) ||
+                !Win32Helper.IsWindowInCurrentProcess(activatedHandle) ||
                 (IsDragging && HasMovedTitleBarDrag) ||
                 App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
             {
