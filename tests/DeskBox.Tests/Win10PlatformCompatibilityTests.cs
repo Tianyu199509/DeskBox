@@ -646,7 +646,6 @@ public sealed class Win10PlatformCompatibilityTests : IDisposable
     public void ShouldSuppressNativeShellDragVisual_SuppressesTargetWidgetHelperDuringActiveCrossWidgetXamlDrag()
     {
         Assert.True(FileSurfaceContent.ShouldSuppressNativeShellDragVisual(
-            isWin10NativeShellDragActive: false,
             hasActiveDragSession: false,
             isSurfaceReorderDragActive: false,
             isStackPopoverDragActive: false,
@@ -654,7 +653,6 @@ public sealed class Win10PlatformCompatibilityTests : IDisposable
             hasActiveProcessDeskBoxDrag: true));
 
         Assert.False(FileSurfaceContent.ShouldSuppressNativeShellDragVisual(
-            isWin10NativeShellDragActive: false,
             hasActiveDragSession: false,
             isSurfaceReorderDragActive: false,
             isStackPopoverDragActive: false,

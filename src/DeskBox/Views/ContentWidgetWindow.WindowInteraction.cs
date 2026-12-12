@@ -578,6 +578,7 @@ public sealed partial class ContentWidgetWindow
                 using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
                 if (batch.Files.Count == 0)
                 {
+                    if (batch.SkippedCount > 0) file.NotifyUnavailableDrop();
                     e.AcceptedOperation = DataPackageOperation.None;
                     return;
                 }

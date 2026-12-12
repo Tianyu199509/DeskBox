@@ -2397,7 +2397,6 @@ public sealed partial class NativeDropTarget : IDisposable
             return;
         }
 
-        bool wasAttempted = _hasDropDescriptionAttempt;
         bool hadCustomDescription = _lastDropDescriptionText.HasValue;
         _hasDropDescriptionAttempt = true;
         _lastDropDescriptionEffect = effect;
@@ -2412,8 +2411,7 @@ public sealed partial class NativeDropTarget : IDisposable
                 $"[DropTarget] Shell description effect={effect} " +
                 $"applied={applied} target={value.Insert}");
         }
-        else if (hadCustomDescription ||
-                 (!wasAttempted && ActiveDeskBoxDragRegistry.HasActiveNativeShellDrag))
+        else if (hadCustomDescription)
         {
             _ = NativeDropDescriptionWriter.TryClear(_activeDataObject);
         }

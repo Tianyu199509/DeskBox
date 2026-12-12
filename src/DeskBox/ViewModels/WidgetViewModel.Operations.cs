@@ -1189,50 +1189,27 @@ public partial class WidgetViewModel
     /// settings, exactly like the item delete pipeline. Model entries whose
     /// paths were actually deleted are removed in the same pass.
     /// </summary>
-    public async Task<FileDeleteBatchResult> DeleteDroppedPathsForBinAsync(
+    internal async Task<(FileDeleteBatchResult Result, string[] DeletedPaths)> DeleteDroppedPathsForBinAsync(
         IReadOnlyList<string> paths,
         IntPtr ownerHandle)
     {
-        string[] targets = paths
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path =>
-            {
-                try
-                {
-                    return Path.GetFullPath(path);
-                }
-                catch
-                {
-                    return string.Empty;
-                }
-            })
-            .Where(path => path.Length > 0 &&
-                (File.Exists(path) || Directory.Exists(path)))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (targets.Length == 0)
-        {
-            return new FileDeleteBatchResult(0, []);
-        }
+        if (paths.Count == 0 || ownerHandle == IntPtr.Zero)
+            return (new FileDeleteBatchResult(0, []), []);
 
-        int deletedCount = 0;
         var failures = new List<FileDeleteFailure>();
-        if (ownerHandle == IntPtr.Zero)
-        {
-            return new FileDeleteBatchResult(0, failures);
-        }
-
         int permanentlyDeletedCount = 0;
+        string[] completed = [];
         try
         {
             FileService.ShellDeleteOutcome? shellOutcome = null;
             IReadOnlySet<string> deletedPaths =
                 await _fileService.DeleteEntriesWithShellAsync(
-                    targets,
+                    paths,
                     recycle: true,
                     ownerHandle,
-                    outcome => shellOutcome = outcome);
-            deletedCount = deletedPaths.Count;
+                    outcome => shellOutcome = outcome,
+                    requireAllSources: true);
+            completed = deletedPaths.ToArray();
             permanentlyDeletedCount = shellOutcome?.PermanentlyDeletedPaths.Count ?? 0;
             if (shellOutcome is { Failures.Count: > 0 })
             {
@@ -1259,24 +1236,23 @@ public partial class WidgetViewModel
                 }
             }
 
-            if (deletedCount > permanentlyDeletedCount)
+            if (completed.Length > permanentlyDeletedCount)
             {
                 RecycleBinEmptyStateCache.Shared.MarkKnownState(isEmpty: false);
             }
 
             NormalizeSortOrder();
-            RemoveStackMemberOverridePaths(
-                targets.Where(deletedPaths.Contains));
+            RemoveStackMemberOverridePaths(completed);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not (OperationCanceledException or FileNotFoundException))
         {
             failures.Add(new FileDeleteFailure(
-                targets[0],
-                Path.GetFileName(targets[0]),
+                paths[0],
+                Path.GetFileName(paths[0]),
                 ex.Message));
         }
 
-        return new FileDeleteBatchResult(deletedCount, failures, permanentlyDeletedCount);
+        return (new FileDeleteBatchResult(completed.Length, failures, permanentlyDeletedCount), completed);
     }
 
     public void UpdateBounds(double x, double y, double width, double height, bool persist)

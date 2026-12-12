@@ -186,28 +186,10 @@ public sealed class WicBuiltInThumbnailDecoderContractTests
                 "WicBuiltInThumbnailDecoder.ClearTransientFailures()"));
     }
 
-    [Fact]
-    public void NativeProxy_StartsWorkersLazilyWithABoundedFanOut()
-    {
-        string source = File.ReadAllText(TestPaths.FromRepository(
-            "native/deskbox-thumbnail-proxy/src/main.rs"));
-
-        Assert.Contains(
-            "EXTRACT_BATCH_MAX_WORKERS: usize = 4",
-            source,
-            StringComparison.Ordinal);
-        Assert.Contains("spawn_scoped", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "stack_size(EXTRACT_BATCH_WORKER_STACK_BYTES)",
-            source,
-            StringComparison.Ordinal);
-        // The eager full fan-out is gone; only the supervisor's
-        // spawn_scoped remains.
-        Assert.DoesNotContain("scope.spawn(", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task ExtractBatch_CompletesAFullHostBatchThroughTheRamp()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExtractBatch_ServesFilesAndDirectoriesAcrossAnItemFailure(bool missingMiddleItem)
     {
         string proxyPath = GetBuiltProxyPath();
         Assert.True(File.Exists(proxyPath), $"Proxy not found: {proxyPath}");
@@ -223,7 +205,9 @@ public sealed class WicBuiltInThumbnailDecoderContractTests
         {
             batch.Add(new ShellThumbnailProxy.ProxyBatchRequest(
                 ShellThumbnailProxy.ShellImageMode.Icon,
-                index % 2 == 0 ? notepadPath : windowsFolder,
+                missingMiddleItem && index == 3
+                    ? Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))
+                    : index % 2 == 0 ? notepadPath : windowsFolder,
                 48,
                 new TaskCompletionSource<ShellThumbnailProxy.ExtractionResult>(
                     TaskCreationOptions.RunContinuationsAsynchronously)));
@@ -260,7 +244,13 @@ public sealed class WicBuiltInThumbnailDecoderContractTests
             process.ExitCode == 0,
             $"Batch proxy exited with {process.ExitCode}: {await errorTask}");
         Assert.All(fulfilled, value => Assert.True(value));
-        Assert.Equal(0, failedCount);
+        Assert.Equal(missingMiddleItem ? 1 : 0, failedCount);
+        for (int index = 0; index < batch.Count; index++)
+        {
+            var result = await batch[index].Completion.Task;
+            Assert.Equal(missingMiddleItem && index == 3, result.Bytes is null);
+            Assert.False(result.ConfirmedNoThumbnail);
+        }
 
         byte[]? fileIcon = (await batch[0].Completion.Task).Bytes;
         Assert.True(

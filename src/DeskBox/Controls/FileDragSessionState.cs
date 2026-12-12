@@ -6,17 +6,24 @@ namespace DeskBox.Controls;
 /// </summary>
 internal sealed class FileDragSessionState
 {
-    private string? _sessionId;
+    internal string? SessionId { get; private set; }
 
-    internal bool IsSystemDragInProgress => _sessionId is not null;
+    internal bool IsSystemDragInProgress { get; private set; }
 
     internal bool ReleaseRecoveryPending { get; private set; }
 
-    internal void Begin(string sessionId)
+    internal void Prepare(string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        _sessionId = sessionId;
+        SessionId = sessionId;
+        IsSystemDragInProgress = false;
         ReleaseRecoveryPending = false;
+    }
+
+    internal void Begin(string sessionId)
+    {
+        Prepare(sessionId);
+        IsSystemDragInProgress = true;
     }
 
     internal bool DeferReleaseRecovery()
@@ -30,12 +37,12 @@ internal sealed class FileDragSessionState
         return true;
     }
 
-    internal void Complete(string? sessionId)
+    internal bool Complete(string? sessionId)
     {
-        if (string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
-        {
-            _sessionId = null;
-            ReleaseRecoveryPending = false;
-        }
+        if (sessionId is null || SessionId != sessionId) return false;
+        SessionId = null;
+        IsSystemDragInProgress = false;
+        ReleaseRecoveryPending = false;
+        return true;
     }
 }

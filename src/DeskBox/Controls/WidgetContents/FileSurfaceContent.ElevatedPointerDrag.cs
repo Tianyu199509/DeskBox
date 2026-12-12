@@ -3036,11 +3036,9 @@ public sealed partial class FileSurfaceContent
                         }
                     }
 
-                    await DeleteDroppedFilesForBinAsync(
-                        session.SourcePaths,
-                        binTile.Path);
+                    var recycled = await DeleteDroppedFilesForBinAsync(session.SourcePaths, binTile.Path);
                     await ReconcileElevatedMovedOutPathsAsync(
-                        session.SourcePaths,
+                        recycled,
                         session.FromStackPopover);
                 }
                 break;
@@ -3626,9 +3624,9 @@ public sealed partial class FileSurfaceContent
             }
         }
 
-        await DeleteDroppedFilesForBinAsync(validPaths, string.Empty);
-        await ReconcileElevatedMovedOutPathsAsync(validPaths, session.FromStackPopover);
-        return true;
+        var recycled = await DeleteDroppedFilesForBinAsync(validPaths, string.Empty);
+        await ReconcileElevatedMovedOutPathsAsync(recycled, session.FromStackPopover);
+        return recycled.Length > 0;
     }
 
     private async Task<bool> ExecuteElevatedShellFolderDropAsync(
