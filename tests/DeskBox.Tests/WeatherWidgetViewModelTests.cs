@@ -587,6 +587,65 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Fact]
+    public void Header_ShowsOnlyTheRangeAndKeepsRainAdviceInTheTooltip()
+    {
+        using var vm = CreateViewModel();
+        var data = new WeatherData
+        {
+            UtcOffsetSeconds = 0,
+            Current = new WeatherCurrent { WeatherCode = 63, Temperature = 6 },
+            Daily = new WeatherDaily
+            {
+                Time = [DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)],
+                TemperatureMin = [3], TemperatureMax = [7], WeatherCode = [63]
+            },
+            Hourly = new WeatherHourly
+            {
+                Time = [DateTime.UtcNow.AddHours(2).ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture)],
+                PrecipitationProbability = [87], WeatherCode = [63], Temperature = [5]
+            }
+        };
+
+        vm.ApplyWeatherData(data);
+        Assert.Equal("3° – 7°", vm.ConditionsSubtitle);
+        Assert.Contains(vm.TodayRange, vm.ConditionsTooltip);
+        Assert.Contains("87%", vm.ConditionsTooltip);
+        Assert.Contains("umbrella", vm.ConditionsTooltip);
+
+        data.IsStale = true;
+        vm.ApplyWeatherData(data);
+        Assert.Equal(vm.OutlookText, vm.ConditionsSubtitle);
+        Assert.DoesNotContain("87%", vm.ConditionsTooltip);
+        Assert.DoesNotContain("7°", vm.ConditionsTooltip);
+    }
+
+    [Fact]
+    public void Header_HandlesFreezingEqualAndMissingTemperatures()
+    {
+        using var vm = CreateViewModel();
+        var data = new WeatherData
+        {
+            Current = new WeatherCurrent(),
+            Daily = new WeatherDaily
+            {
+                Time = [DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)],
+                TemperatureMin = [-4], TemperatureMax = [-1], WeatherCode = [71]
+            }
+        };
+
+        vm.ApplyWeatherData(data);
+        Assert.Equal("-4° – -1°", vm.ConditionsSubtitle);
+        Assert.DoesNotContain(Environment.NewLine, vm.ConditionsTooltip);
+        data.Daily.TemperatureMin[0] = -1;
+        vm.ApplyWeatherData(data);
+        Assert.Equal("-1°", vm.ConditionsSubtitle);
+        data.Daily.TemperatureMin.Clear();
+        vm.ApplyWeatherData(data);
+        Assert.Empty(vm.ConditionsSubtitle);
+        Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, vm.ConditionsSubtitleVisibility);
+    }
+
+    [Fact]
     public void Outlook_UsesFutureCityTimeAndIgnoresStaleAndMissingSamples()
     {
         using var model = CreateViewModel();
@@ -600,8 +659,9 @@ public sealed class WeatherWidgetViewModelTests
                 PrecipitationProbability = [99, 90, 78, 100]
             }
         };
-        string text = model.BuildOutlook(data, now, out bool needsUmbrella);
-        Assert.True(needsUmbrella);
+        string text = model.BuildOutlook(data, now, out bool isRange);
+        Assert.False(isRange);
+        Assert.Contains("umbrella", text);
         Assert.Contains("1:00", text);
         Assert.Contains("78%", text);
         data.IsStale = true;

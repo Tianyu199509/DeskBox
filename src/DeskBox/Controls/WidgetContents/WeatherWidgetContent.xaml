@@ -453,39 +453,31 @@
                     </Grid>
                 </Grid>
 
-                <Grid Grid.Column="1" RowSpacing="3" VerticalAlignment="Center">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <Grid HorizontalAlignment="Right" ColumnSpacing="7"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.OutlookText, Mode=OneWay}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Image VerticalAlignment="Center"
-                            Width="{x:Bind ViewModel.HeroIconSize, Mode=OneWay}"
-                            Height="{x:Bind ViewModel.HeroIconSize, Mode=OneWay}"
-                            Source="{x:Bind ViewModel.CurrentIcon, Mode=OneWay}"
-                            Loaded="WeatherArt_Loaded" ImageOpened="WeatherArt_Loaded"
-                            PointerEntered="WeatherArt_PointerEntered" Stretch="Uniform" />
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <TextBlock x:Name="ExpandedDescriptionText" FontWeight="SemiBold"
-                                FontSize="{x:Bind ViewModel.ConditionTextSize, Mode=OneWay}"
-                                Text="{x:Bind ViewModel.CurrentDescription, Mode=OneWay}"
-                                ToolTipService.ToolTip="{x:Bind ViewModel.CurrentDescription, Mode=OneWay}"
-                                TextAlignment="Right" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{x:Bind ViewModel.ShortOutlook, Mode=OneWay}"
-                                FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextAlignment="Right" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                    </Grid>
-                    <TextBlock Grid.Row="1" TextAlignment="Right" TextTrimming="CharacterEllipsis"
-                        FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        Text="{x:Bind ViewModel.TodayRange, Mode=OneWay}"
-                        ToolTipService.ToolTip="{x:Bind ViewModel.TodayRange, Mode=OneWay}" />
+                <Grid Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                    Background="Transparent" ColumnSpacing="9"
+                    ToolTipService.ToolTip="{x:Bind ViewModel.ConditionsTooltip, Mode=OneWay}"
+                    AutomationProperties.HelpText="{x:Bind ViewModel.ConditionsTooltip, Mode=OneWay}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Image VerticalAlignment="Center"
+                        Width="{x:Bind ViewModel.HeroIconSize, Mode=OneWay}"
+                        Height="{x:Bind ViewModel.HeroIconSize, Mode=OneWay}"
+                        Source="{x:Bind ViewModel.CurrentIcon, Mode=OneWay}"
+                        Loaded="WeatherArt_Loaded" ImageOpened="WeatherArt_Loaded"
+                        PointerEntered="WeatherArt_PointerEntered" Stretch="Uniform" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock x:Name="ExpandedDescriptionText" FontWeight="SemiBold"
+                            FontSize="{x:Bind ViewModel.ConditionTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.CurrentDescription, Mode=OneWay}"
+                            TextAlignment="Right" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{x:Bind ViewModel.ConditionsSubtitle, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.ConditionsSubtitleVisibility, Mode=OneWay}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            TextAlignment="Right" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
                 </Grid>
             </Grid>
 

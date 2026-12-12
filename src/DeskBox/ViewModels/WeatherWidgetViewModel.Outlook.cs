@@ -27,7 +27,10 @@ public sealed partial class WeatherWidgetViewModel
     public double ConditionTextSize => TextSize + 1;
     public string HeroTemperature { get; private set; } = string.Empty;
     public string TodayRange { get; private set; } = string.Empty;
-    public string ShortOutlook { get; private set; } = string.Empty;
+    public string ConditionsSubtitle { get; private set; } = string.Empty;
+    public Visibility ConditionsSubtitleVisibility => ConditionsSubtitle.Length > 0
+        ? Visibility.Visible : Visibility.Collapsed;
+    public string ConditionsTooltip { get; private set; } = string.Empty;
     public string OutlookText { get; private set; } = string.Empty;
     public Visibility OutlookVisibility => _showForecast && OutlookText.Length > 0
         ? Visibility.Visible : Visibility.Collapsed;
@@ -128,32 +131,47 @@ public sealed partial class WeatherWidgetViewModel
         OnPropertyChanged(nameof(PrimaryMetricsVisibility));
         UpdateOverviewDays();
         HeroTemperature = FormatTemperature(data.Current!.Temperature, abbreviated: true);
-        TodayRange = data.Daily is { TemperatureMax.Count: > 0, TemperatureMin.Count: > 0 } daily
-            ? _localizationService.Format("Weather.TodayRange",
-                FormatTemperature(daily.TemperatureMax[0], abbreviated: true),
-                FormatTemperature(daily.TemperatureMin[0], abbreviated: true))
-            : string.Empty;
-        OutlookText = BuildOutlook(data, now, out bool needsUmbrella, out bool isRange);
-        ShortOutlook = data.IsStale ? OutlookText :
-            !_showForecast ? string.Empty :
-            needsUmbrella ? _localizationService.T("Weather.Brief.Umbrella") :
-            isRange ? string.Empty : OutlookText;
+        TodayRange = string.Empty;
+        ConditionsSubtitle = string.Empty;
+        if (data.Daily is { TemperatureMax.Count: > 0, TemperatureMin.Count: > 0 } daily)
+        {
+            string low = FormatTemperature(daily.TemperatureMin[0], abbreviated: true);
+            string high = FormatTemperature(daily.TemperatureMax[0], abbreviated: true);
+            TodayRange = _localizationService.Format("Weather.TodayRange", high, low);
+            ConditionsSubtitle = low == high ? low : $"{low} – {high}";
+        }
+
+        OutlookText = BuildOutlook(data, now, out bool isRange);
+        // The tooltip keeps the explicit high/low labels and any useful advice.
+        // Stale data must be apparent even without hovering over the widget.
+        ConditionsTooltip = CurrentDescription;
+        if (data.IsStale)
+        {
+            ConditionsSubtitle = OutlookText;
+        }
+        else if (TodayRange.Length > 0)
+        {
+            ConditionsTooltip += "  " + TodayRange;
+        }
+        if (data.IsStale || (_showForecast && !isRange && OutlookText.Length > 0))
+        {
+            ConditionsTooltip += Environment.NewLine + OutlookText;
+        }
+
         OnPropertyChanged(nameof(HeroTemperature));
         OnPropertyChanged(nameof(TodayRange));
         OnPropertyChanged(nameof(MiniRangeVisibility));
         OnPropertyChanged(nameof(OutlookText));
         OnPropertyChanged(nameof(OutlookVisibility));
-        OnPropertyChanged(nameof(ShortOutlook));
+        OnPropertyChanged(nameof(ConditionsSubtitle));
+        OnPropertyChanged(nameof(ConditionsSubtitleVisibility));
+        OnPropertyChanged(nameof(ConditionsTooltip));
         OnPropertyChanged(nameof(ExpandedHourlyPrecipVisibility));
     }
 
-    internal string BuildOutlook(WeatherData data, DateTimeOffset now, out bool needsUmbrella) =>
-        BuildOutlook(data, now, out needsUmbrella, out _);
-
-    private string BuildOutlook(WeatherData data, DateTimeOffset now, out bool needsUmbrella, out bool isRange)
+    internal string BuildOutlook(WeatherData data, DateTimeOffset now, out bool isRange)
     {
         isRange = false;
-        needsUmbrella = false;
         if (data.IsStale)
         {
             return _localizationService.T("Weather.Brief.Stale");
@@ -177,7 +195,6 @@ public sealed partial class WeatherWidgetViewModel
                     continue;
                 }
 
-                needsUmbrella = true;
                 return _localizationService.Format("Weather.Brief.Rain",
                     FormatTime(hours.Time[i]), $"{(int)hours.PrecipitationProbability[i]}%");
             }
