@@ -750,6 +750,11 @@ public sealed partial class ContentWidgetWindow
                 SettingsService,
                 App.Current.LocalizationService);
         }
+        else if (CurrentContent is WeatherWidgetContentAdapter weather)
+        {
+            Features.Weather.WeatherWidgetContextMenuBuilder.Append(
+                flyout, weather.ViewModel, SettingsService, App.Current.LocalizationService);
+        }
         else if (CurrentContent is GlanceWidgetContentAdapter glance)
         {
             GlanceWidgetContextMenuBuilder.Append(

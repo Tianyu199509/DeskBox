@@ -233,6 +233,7 @@ public sealed partial class WeatherWidgetViewModel
             _pendingForceRefresh = false;
             _pendingUserTriggeredRefresh = false;
             _refreshTimer?.Stop();
+            _forecastClock?.Stop();
         }
     }
 
@@ -245,7 +246,24 @@ public sealed partial class WeatherWidgetViewModel
 
         _isWindowRevealCompleted = true;
         _refreshTimer?.Start();
+        AdvanceForecastClock();
         _ = RefreshAsync();
+    }
+
+    internal string PreferredLayout { get; private set; }
+
+    internal void SetPreferredLayout(string layout)
+    {
+        string normalized = WeatherWidgetViewModeSettings.NormalizeLayout(layout);
+        if (_isDisposed || PreferredLayout == normalized)
+        {
+            return;
+        }
+
+        PreferredLayout = normalized;
+        WeatherWidgetViewModeSettings.WriteLayout(_config, normalized);
+        _settingsService?.UpdateWidget(_config, notifySubscribers: false);
+        UpdateAvailableSize(_lastAvailableWidth, _lastAvailableHeight);
     }
 
     public void ToggleViewMode()
@@ -364,7 +382,8 @@ public sealed partial class WeatherWidgetViewModel
             height,
             _layoutMode,
             TextSize,
-            _systemTextScaleFactor);
+            _systemTextScaleFactor,
+            PreferredLayout);
         if (!string.Equals(newLayout, _layoutMode, StringComparison.Ordinal))
         {
             LayoutMode = newLayout;
@@ -481,7 +500,8 @@ public sealed partial class WeatherWidgetViewModel
         string currentLayout,
         double textSize = SettingsService.DefaultTextSize,
         double systemTextScaleFactor =
-            WindowsCompatibilityService.MinSystemTextScaleFactor)
+            WindowsCompatibilityService.MinSystemTextScaleFactor,
+        string preferredLayout = WeatherWidgetViewModeSettings.Automatic)
     {
         // The content area excludes the standard title row. Breakpoints grow
         // with the effective typography, so accessibility text scaling moves
@@ -502,6 +522,20 @@ public sealed partial class WeatherWidgetViewModel
         if (width <= miniDowngradeW || height <= miniDowngradeH)
         {
             return "Mini";
+        }
+
+        // Keep the requested mode across resizes. A smaller presentation is
+        // temporary when text scaling or a very small host would clip the controls.
+        switch (preferredLayout)
+        {
+            case "Mini":
+                return "Mini";
+            case "Compact":
+                return "Compact";
+            case "Wide" when width >= 260 + 110 * typographyDelta && height >= 174 + 116 * typographyDelta:
+                return "Wide";
+            case "Expanded" when width >= expandedDowngradeW && height >= expandedDowngradeH:
+                return "Expanded";
         }
 
         // A landscape card can fit one complete strip before it has space for

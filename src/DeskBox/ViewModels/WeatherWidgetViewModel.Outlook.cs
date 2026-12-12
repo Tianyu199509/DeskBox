@@ -17,13 +17,14 @@ public sealed partial class WeatherWidgetViewModel
     public bool IsDetailsView => !_showForecast || (!IsWideLayout && _inspectingDetails && HasMetrics);
     public Visibility DetailsVisibility => IsDetailsView ? Visibility.Visible : Visibility.Collapsed;
     public Visibility DetailsTabVisibility => HasMetrics ? Visibility.Visible : Visibility.Collapsed;
+    public string SelectedPageLabel => IsDetailsView ? DetailsLabel : IsWeekView ? WeekViewShortText : DayViewText;
     public string DetailsLabel => _localizationService.T("Weather.View.Details");
     public string PeakPrecipitationLabel => _localizationService.T("Weather.Metric.PeakPrecipitation");
     internal bool UsesCirrus => _iconStyle == WeatherOptionKinds.IconStyleCirrus;
     // The same header stays anchored while the tall widget changes pages.
-    public double HeroIconSize => 42;
-    public double HeroTextSize => TextSize + 34;
-    public double ConditionTextSize => TextSize + 3;
+    public double HeroIconSize => 36;
+    public double HeroTextSize => TextSize + 18;
+    public double ConditionTextSize => TextSize + 1;
     public string HeroTemperature { get; private set; } = string.Empty;
     public string TodayRange { get; private set; } = string.Empty;
     public string ShortOutlook { get; private set; } = string.Empty;
@@ -38,14 +39,16 @@ public sealed partial class WeatherWidgetViewModel
             ? Visibility.Visible : Visibility.Collapsed;
 
     public bool IsWideLayout => LayoutMode == "Wide";
+    public VerticalAlignment ForecastAlignment => IsWideLayout && _showForecast
+        ? VerticalAlignment.Center : VerticalAlignment.Stretch;
     public Visibility DaylightTrackVisibility => IsDetailsView ? SunriseVisibility : Visibility.Collapsed;
     public Visibility MiniRangeVisibility =>
         IsMiniLayout && _lastAvailableHeight >= 145 * EffectiveTypographyScale &&
         _lastAvailableWidth >= 145 * EffectiveTypographyScale && TodayRange.Length > 0
             ? Visibility.Visible : Visibility.Collapsed;
 
-    // Reserve the header, navigation, hourly strip and one divider before
-    // admitting whole days. For a full week include today, otherwise start tomorrow.
+    // Approximate visible row count for sizing only. Scrolling always has
+    // the remaining days. Include today when the full week fits.
     internal int OverviewCapacity
     {
         get
@@ -66,12 +69,12 @@ public sealed partial class WeatherWidgetViewModel
     }
 
     public object[] OverviewDays { get; private set; } = [];
-    public Visibility OverviewDaysVisibility => OverviewDays.Length > 0
+    public Visibility OverviewDaysVisibility => ForecastVisibility == Visibility.Visible && OverviewDays.Length > 0
         ? Visibility.Visible : Visibility.Collapsed;
     public double OverviewDayHeight => OverviewCapacity switch
     {
         1 or 2 => 30,
-        3 => 31,
+        3 => 29,
         4 or 5 => 28,
         _ => 26
     };
@@ -80,7 +83,9 @@ public sealed partial class WeatherWidgetViewModel
     {
         int capacity = OverviewCapacity;
         int start = capacity == 7 ? 0 : 1;
-        int count = Math.Clamp(DailyForecast.Count - start, 0, capacity);
+        // Capacity controls the viewport. Keep every remaining date in the
+        // scrollable source, even when only one or two rows fit.
+        int count = capacity == 0 ? 0 : Math.Max(0, DailyForecast.Count - start);
         if (OverviewDays.Length == count &&
             (count == 0 || OverviewDays.SequenceEqual(DailyForecast.Skip(start).Take(count))))
         {
@@ -103,6 +108,9 @@ public sealed partial class WeatherWidgetViewModel
 
     private void NotifyWeatherPage()
     {
+        OnPropertyChanged(nameof(SelectedPageLabel));
+        OnPropertyChanged(nameof(OverviewDaysVisibility));
+        OnPropertyChanged(nameof(ForecastAlignment));
         OnPropertyChanged(nameof(IsDetailsView));
         OnPropertyChanged(nameof(DetailsVisibility));
         OnPropertyChanged(nameof(DaylightTrackVisibility));

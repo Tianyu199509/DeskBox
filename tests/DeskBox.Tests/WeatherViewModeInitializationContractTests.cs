@@ -3,7 +3,7 @@ namespace DeskBox.Tests;
 public sealed class WeatherViewModeInitializationContractTests
 {
     [Fact]
-    public void WeatherSegmented_DoesNotPersistItsTemplateDefaultAsUserIntent()
+    public void WeatherPicker_DoesNotPersistItsTemplateDefaultAsUserIntent()
     {
         string root = FindRepositoryRoot();
         string xaml = File.ReadAllText(Path.Combine(
@@ -13,13 +13,11 @@ public sealed class WeatherViewModeInitializationContractTests
             root,
             "src/DeskBox/Controls/WidgetContents/WeatherWidgetContent.xaml.cs"));
 
-        Assert.DoesNotContain("SelectedIndex=\"0\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("_isSynchronizingViewSelection", code, StringComparison.Ordinal);
-        Assert.Contains("_isViewLoaded", code, StringComparison.Ordinal);
-        Assert.Contains(
-            "WeatherViewSegmented.SelectedIndex = selectedIndex",
-            code,
-            StringComparison.Ordinal);
+        Assert.DoesNotContain("toolkit:Segmented", xaml, StringComparison.Ordinal);
+        Assert.Contains("WeatherViewButton_Click", xaml, StringComparison.Ordinal);
+        Assert.Contains("item.Click += (_, _) => SelectWeatherPage(index);", code, StringComparison.Ordinal);
+        Assert.Contains("IsChecked = index == SelectedWeatherPage", code, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"OverviewScroll\"", xaml, StringComparison.Ordinal);
     }
 
     private static string FindRepositoryRoot()

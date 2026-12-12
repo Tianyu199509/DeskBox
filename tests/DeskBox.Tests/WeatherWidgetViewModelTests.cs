@@ -172,7 +172,7 @@ public sealed class WeatherWidgetViewModelTests
         vm.UpdateAvailableSize(width, height);
         Assert.Equal(mode, vm.LayoutMode);
         Assert.Equal(days, vm.OverviewCapacity);
-        Assert.Equal(42, vm.HeroIconSize);
+        Assert.Equal(36, vm.HeroIconSize);
         Assert.Equal(84, vm.ExpandedHourlyCardHeight);
         Assert.Equal(days == 0 ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible,
             vm.ViewSwitchVisibility);
@@ -186,17 +186,17 @@ public sealed class WeatherWidgetViewModelTests
         var size = vm.HeroTextSize;
         vm.SetViewMode(true);
         Assert.Equal(size, vm.HeroTextSize);
-        Assert.Equal(42, vm.HeroIconSize);
+        Assert.Equal(36, vm.HeroIconSize);
         vm.UpdateAvailableSize(315, 184);
         Assert.True(vm.IsWeekView);
-        Assert.Equal(5, Math.Floor((315 - 16) / vm.HourlyCardWidth));
+        Assert.Equal(5, Math.Floor((315 - 28) / vm.HourlyCardWidth));
         Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.ForecastVisibility);
         Assert.Equal(Microsoft.UI.Xaml.Visibility.Collapsed, vm.WeekForecastVisibility);
         vm.UpdateAvailableSize(315, 322);
         Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.WeekForecastVisibility);
         vm.ShowDetails();
         Assert.Equal(size, vm.HeroTextSize);
-        Assert.Equal(42, vm.HeroIconSize);
+        Assert.Equal(36, vm.HeroIconSize);
         Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.DaylightTrackVisibility);
     }
 
@@ -225,7 +225,9 @@ public sealed class WeatherWidgetViewModelTests
         Assert.Contains("4°", vm.TodayRange);
         Assert.Equal("6°", vm.HourlyForecast[0].TemperatureText);
         Assert.Equal(Microsoft.UI.Xaml.Visibility.Visible, vm.ExpandedHourlyPrecipVisibility);
-        Assert.Equal(3, vm.OverviewDays.Length);
+        Assert.Equal(3, vm.OverviewCapacity);
+        Assert.Equal(6, vm.OverviewDays.Length);
+        Assert.Same(vm.DailyForecast[6], vm.OverviewDays[^1]);
         Assert.Same(vm.DailyForecast[1], vm.OverviewDays[0]);
         vm.UpdateAvailableSize(420, 400);
         Assert.Equal(7, vm.OverviewDays.Length);
@@ -632,6 +634,67 @@ public sealed class WeatherWidgetViewModelTests
         Assert.Contains("UV", model.BuildOutlook(data, now, out _));
         Assert.Contains("16°C", model.BuildOutlook(data, now.AddHours(8), out _));
         Assert.Empty(model.BuildOutlook(data, now.AddDays(1), out _));
+    }
+
+    [Theory]
+    [InlineData("Mini")]
+    [InlineData("Compact")]
+    [InlineData("Wide")]
+    [InlineData("Expanded")]
+    public void ManualLayout_SurvivesResizingAndReopeningWithoutChangingThePage(string requested)
+    {
+        var config = CreateConfig();
+        using var vm = CreateViewModel(config);
+        vm.UpdateAvailableSize(315, 322);
+        vm.SetViewMode(true);
+        vm.SetPreferredLayout(requested);
+        Assert.Equal(requested, vm.LayoutMode);
+        vm.UpdateAvailableSize(150, 104);
+        Assert.Equal("Mini", vm.LayoutMode);
+        using var restored = CreateViewModel(config);
+        restored.UpdateAvailableSize(315, 322);
+        Assert.Equal(requested, restored.LayoutMode);
+        Assert.True(restored.IsWeekView);
+        restored.SetPreferredLayout("Auto");
+        Assert.DoesNotContain("Weather.Layout", config.Metadata);
+        Assert.Equal("Expanded", restored.LayoutMode);
+        restored.UpdateAvailableSize(315, 184);
+        Assert.Equal("Wide", restored.LayoutMode);
+    }
+
+    [Fact]
+    public void CurrentHour_UsesCityDateAndHourAndRejectsAdjacentSlots()
+    {
+        var cityNow = new DateTimeOffset(2026, 12, 13, 0, 43, 0, TimeSpan.FromHours(8));
+        Assert.True(WeatherWidgetViewModel.MatchesForecastHour("2026-12-13T00:00", cityNow));
+        Assert.False(WeatherWidgetViewModel.MatchesForecastHour("2026-12-12T00:00", cityNow));
+        Assert.False(WeatherWidgetViewModel.MatchesForecastHour("2026-12-13T01:00", cityNow));
+        Assert.False(WeatherWidgetViewModel.MatchesForecastHour("invalid", cityNow));
+    }
+
+    [Fact]
+    public async Task SkinMenu_UsesSamePreferenceAndNotifiesWeatherWidget()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var settings = new SettingsService(root);
+            using var vm = new WeatherWidgetViewModel(CreateConfig(), new WeatherService(),
+                TestServices.CreateLocalizationService(), settings);
+            Features.Weather.WeatherWidgetContextMenuBuilder.ApplySkin(settings, "Rich");
+            Assert.True(vm.UsesRichSkin);
+            Assert.Equal("Rich", settings.Settings.WeatherSkin);
+            Features.Weather.WeatherWidgetContextMenuBuilder.ApplySkin(settings, "Standard");
+            Assert.False(vm.UsesRichSkin);
+            Assert.True(await settings.FlushPendingSaveAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     private static WeatherWidgetViewModel CreateViewModel()

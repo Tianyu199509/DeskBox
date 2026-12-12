@@ -14,6 +14,43 @@ namespace DeskBox.ViewModels;
 public sealed partial class WeatherWidgetViewModel
 {
     private bool _wasActiveBeforeHide;
+    private DispatcherQueueTimer? _forecastClock;
+
+    // Advance cached samples at the city's next hour without changing network
+    // refresh or retry cadence. Hidden widgets catch up on reveal.
+    private void ScheduleForecastClock()
+    {
+        _forecastClock?.Stop();
+        if (_isDisposed || !_isWindowRevealCompleted || !_showForecast ||
+            _dispatcherQueue is null || _weatherData?.Hourly is not { Time.Count: > 0 })
+        {
+            return;
+        }
+
+        if (_forecastClock is null)
+        {
+            _forecastClock = _dispatcherQueue.CreateTimer();
+            _forecastClock.IsRepeating = false;
+            _forecastClock.Tick += ForecastClock_Tick;
+        }
+
+        var now = ResolveTargetCityNow(_weatherData.UtcOffsetSeconds, _weatherData.Timezone, null);
+        _forecastClock.Interval = TimeSpan.FromHours(now.Hour + 1) - now.TimeOfDay + TimeSpan.FromSeconds(1);
+        _forecastClock.Start();
+    }
+
+    private void ForecastClock_Tick(DispatcherQueueTimer sender, object args) => AdvanceForecastClock();
+
+    private void AdvanceForecastClock()
+    {
+        if (!_isDisposed && _isWindowRevealCompleted && _showForecast &&
+            _weatherData is { Current: not null, Hourly: { } hourly } data)
+        {
+            PopulateHourlyForecast(hourly, data.UtcOffsetSeconds, data.Timezone);
+            UpdateOutlook(data);
+            ScheduleForecastClock();
+        }
+    }
 
     public bool IsLoading => _isRefreshing && !_hasData;
 
@@ -37,6 +74,7 @@ public sealed partial class WeatherWidgetViewModel
             _wasActiveBeforeHide = false;
             _isWindowRevealCompleted = true;
             _refreshTimer?.Start();
+            AdvanceForecastClock();
             if (!_hasData ||
                 _weatherData?.IsStale == true ||
                 DateTimeOffset.UtcNow >= _automaticRefreshNotBeforeUtc)
@@ -381,6 +419,7 @@ public sealed partial class WeatherWidgetViewModel
         }
 
         UpdateOutlook(data);
+        ScheduleForecastClock();
 
         // Update rich skin gradient based on condition
         UpdateRichSkinColors();
@@ -626,7 +665,9 @@ public sealed partial class WeatherWidgetViewModel
         int? utcOffsetSeconds = null,
         string? timezone = null)
     {
-        int startIndex = FindCurrentHourIndex(hourly.Time, utcOffsetSeconds, timezone);
+        DateTimeOffset utcNow = DateTimeOffset.UtcNow;
+        var cityNow = ResolveTargetCityNow(utcOffsetSeconds, timezone, utcNow);
+        int startIndex = FindCurrentHourIndex(hourly.Time, utcOffsetSeconds, timezone, utcNow);
         int targetCount = Math.Max(0, Math.Min(24, hourly.Time.Count - startIndex));
         bool requiresItemsSourceRefresh =
             HourlyForecast.Count != targetCount ||
@@ -657,7 +698,7 @@ public sealed partial class WeatherWidgetViewModel
             string precipitationText = precip > 0 ? $"{(int)precip}%" : "";
             string iconGlyph = WeatherCodeMapper.GetGlyph(wmoCode, isDaytime);
             ImageSource? icon = CreateIcon(wmoCode, isDaytime);
-            bool isCurrentHour = i == 0;
+            bool isCurrentHour = i == 0 && MatchesForecastHour(timeStr, cityNow);
 
             if (i < HourlyForecast.Count)
             {
@@ -698,6 +739,13 @@ public sealed partial class WeatherWidgetViewModel
             OnPropertyChanged(nameof(HourlyForecastItemsSource));
         }
     }
+
+    // The first available sample can be tomorrow or a fallback from a past
+    // hour. Highlight only the actual wall-clock slot in the forecast city.
+    internal static bool MatchesForecastHour(string time, DateTimeOffset cityNow) =>
+        DateTimeOffset.TryParse(time, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var slot) &&
+        slot.Date == cityNow.Date && slot.Hour == cityNow.Hour;
 
     internal static int FindCurrentHourIndex(
         IReadOnlyList<string> times,

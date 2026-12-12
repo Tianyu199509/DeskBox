@@ -570,6 +570,7 @@ public sealed class LocalizationService
         "ReleaseNotes",
         "Search",
         "Update",
+        "Weather.Skin.Title",
         "WidgetForeground",
         "WidgetGroups",
         "Windows10VisualCompatibility",

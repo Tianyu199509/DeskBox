@@ -7,7 +7,6 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:local="using:DeskBox.Controls.WidgetContents"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:toolkit="using:CommunityToolkit.WinUI.Controls"
     xmlns:viewModels="using:DeskBox.ViewModels"
     Foreground="{ThemeResource TextFillColorPrimaryBrush}"
     mc:Ignorable="d"
@@ -36,6 +35,7 @@
             <Setter Property="UseSystemFocusVisuals" Value="True" />
         </Style>
 
+        <local:BoolToVisibilityConverter x:Key="TrueVisibilityConverter" />
         <local:TempBarMarginConverter
             x:Key="TempBarMarginConverter"
             BarWidth="62" />
@@ -99,7 +99,7 @@
             x:Name="MiniLayout"
             x:Load="{x:Bind IsMiniLayoutLoaded}"
             Loaded="SubtreeLayout_Loaded"
-            Padding="10,7"
+            Padding="12,9"
             RowSpacing="2"
             Visibility="{x:Bind ViewModel.MiniLayoutVisibility, Mode=OneWay}">
             <Grid.RowDefinitions>
@@ -188,7 +188,7 @@
             x:Name="CompactLayout"
             x:Load="{x:Bind IsCompactLayoutLoaded}"
             Loaded="SubtreeLayout_Loaded"
-            Padding="11,8"
+            Padding="14,11"
             RowSpacing="4"
             Visibility="{x:Bind ViewModel.CompactLayoutVisibility, Mode=OneWay}">
             <Grid.RowDefinitions>
@@ -367,14 +367,19 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel MinWidth="53" Spacing="1">
-                                <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding HourLabel}"
-                                    HorizontalAlignment="Center" FontSize="{Binding ForecastHourTextSize}"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <Image Source="{Binding Icon}" Width="21" Height="21" Stretch="Uniform" />
-                                <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding TemperatureText}"
-                                    HorizontalAlignment="Center" FontSize="{Binding ForecastHourTextSize}" />
-                            </StackPanel>
+                            <Grid MinWidth="53">
+                                <Border Margin="3,0" CornerRadius="9" IsHitTestVisible="False"
+                                    Background="{ThemeResource TextFillColorPrimaryBrush}" Opacity="0.11"
+                                    Visibility="{Binding IsCurrentHour, Converter={StaticResource TrueVisibilityConverter}}" />
+                                <StackPanel Spacing="1" Margin="0,2">
+                                    <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding HourLabel}"
+                                        HorizontalAlignment="Center" FontSize="{Binding ForecastHourTextSize}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Image Source="{Binding Icon}" Width="21" Height="21" Stretch="Uniform" />
+                                    <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding TemperatureText}"
+                                        HorizontalAlignment="Center" FontSize="{Binding ForecastHourTextSize}" />
+                                </StackPanel>
+                            </Grid>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -386,15 +391,17 @@
         <Grid x:Name="ExpandedLayout"
             x:Load="{x:Bind IsExpandedLayoutLoaded}"
             Loaded="ExpandedLayout_Loaded"
-            Padding="14,8,14,0"
+            Padding="20,16,20,8"
+            VerticalAlignment="{x:Bind ViewModel.ForecastAlignment, Mode=OneWay}"
             Visibility="{x:Bind ViewModel.ExpandedLayoutVisibility, Mode=OneWay}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <Grid MinHeight="78" ColumnSpacing="7" Padding="0,0,0,5">
+            <Grid MinHeight="68" ColumnSpacing="10" Padding="0,0,0,5">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="*" />
@@ -431,13 +438,13 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Viewbox MaxWidth="83" MaxHeight="51" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                        <Viewbox MaxWidth="76" MaxHeight="41" StretchDirection="DownOnly" HorizontalAlignment="Left">
                             <TextBlock x:Name="ExpandedTemperatureText"
                                 FontSize="{x:Bind ViewModel.HeroTextSize, Mode=OneWay}"
                                 ToolTipService.ToolTip="{x:Bind ViewModel.CurrentTemperatureText, Mode=OneWay}"
                                 Text="{x:Bind ViewModel.HeroTemperature, Mode=OneWay}" />
                         </Viewbox>
-                        <TextBlock Grid.Column="1" VerticalAlignment="Bottom" Margin="0,0,0,7"
+                        <TextBlock Grid.Column="1" VerticalAlignment="Bottom" Margin="0,0,0,6"
                             FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Text="{x:Bind ViewModel.ApparentTemperatureText, Mode=OneWay}"
@@ -486,10 +493,6 @@
                 x:Load="{x:Bind IsExpandedHourlyForecastLoaded}"
                 Grid.Row="1"
                 Visibility="{x:Bind ViewModel.ForecastVisibility, Mode=OneWay}">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
                 <ScrollViewer
                     x:Name="ExpandedHourlyScroll"
                     Height="{x:Bind ViewModel.ExpandedHourlyCardHeight, Mode=OneWay}"
@@ -522,7 +525,10 @@
                                 <Grid
                                     Width="{Binding DataContext.HourlyCardWidth, ElementName=ExpandedLayout}"
                                     Height="{Binding DataContext.ExpandedHourlyCardHeight, ElementName=ExpandedLayout}">
-                                    <Grid Margin="1,2" RowSpacing="2">
+                                    <Border Margin="3,0" CornerRadius="9" IsHitTestVisible="False"
+                                        Background="{ThemeResource TextFillColorPrimaryBrush}" Opacity="0.11"
+                                        Visibility="{Binding IsCurrentHour, Converter={StaticResource TrueVisibilityConverter}}" />
+                                    <Grid Margin="1,4" RowSpacing="1">
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="*" />
@@ -568,90 +574,118 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
-                <Border Grid.Row="1" Margin="0,5,0,0" Padding="0,2,0,0"
-                    BorderBrush="{ThemeResource WidgetLayerStrokeBrush}" BorderThickness="0,1,0,0"
-                    Visibility="{x:Bind ViewModel.OverviewDaysVisibility, Mode=OneWay}">
-                    <ItemsControl
-                        HorizontalContentAlignment="Stretch"
-                        ItemsSource="{x:Bind ViewModel.OverviewDays, Mode=OneWay}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border
-                                    MinHeight="{Binding DataContext.OverviewDayHeight, ElementName=ExpandedLayout}"
-                                    ToolTipService.ToolTip="{Binding Description}">
-                                    <Grid ColumnSpacing="4">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.15*" />
-                                            <ColumnDefinition Width="19" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" MinWidth="26" />
-                                            <ColumnDefinition Width="84" />
-                                            <ColumnDefinition Width="Auto" MinWidth="26" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock
-                                            helpers:WidgetTextShadow.Cast="True"
-                                            Grid.Column="0"
-                                            VerticalAlignment="Center"
-                                            FontSize="{Binding DataContext.WeekDayLabelTextSize, ElementName=ExpandedLayout}"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            TextTrimming="CharacterEllipsis" Text="{Binding DayLabel}" />
-                                        <Image
-                                            Grid.Column="1"
-                                            VerticalAlignment="Center"
-                                            Width="{Binding DataContext.WeekEmojiSize, ElementName=ExpandedLayout}"
-                                            Height="{Binding DataContext.WeekEmojiSize, ElementName=ExpandedLayout}"
-                                            IsHitTestVisible="False"
-                                            Source="{Binding Icon}"
-                                            Stretch="Uniform" />
-                                        <TextBlock helpers:WidgetTextShadow.Cast="True"
-                                            Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                            FontSize="{Binding DataContext.WeekDayLabelTextSize, ElementName=ExpandedLayout}"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{Binding Description}" />
-                                        <Grid
-                                            Grid.Column="4"
-                                            Width="84"
-                                            Height="4"
-                                            VerticalAlignment="Center">
-                                            <Border
-                                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                                CornerRadius="2"
-                                                Opacity="0.55" />
-                                            <Border
-                                                Margin="{Binding Converter={StaticResource OverviewTempBarMarginConverter}}"
-                                                CornerRadius="2">
-                                                <Border.Background>
-                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                                        <GradientStop Offset="0" Color="#FF6EA9D7" />
-                                                        <GradientStop Offset="1" Color="#FF83D5E8" />
-                                                    </LinearGradientBrush>
-                                                </Border.Background>
-                                            </Border>
-                                        </Grid>
-                                        <TextBlock
-                                            helpers:WidgetTextShadow.Cast="True"
-                                            Grid.Column="5" TextAlignment="Right"
-                                            VerticalAlignment="Center"
-                                            FontSize="{Binding DataContext.WeekTempMaxSize, ElementName=ExpandedLayout}"
-                                            FontWeight="SemiBold"
-                                            Text="{Binding TempMaxText}" />
-                                        <TextBlock
-                                            helpers:WidgetTextShadow.Cast="True"
-                                            Grid.Column="3" TextAlignment="Right"
-                                            VerticalAlignment="Center"
-                                            FontSize="{Binding DataContext.WeekTempMinSize, ElementName=ExpandedLayout}"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{Binding TempMinText}" />
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </Border>
             </Grid>
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                BorderBrush="{ThemeResource WidgetLayerStrokeBrush}" BorderThickness="0,1,0,0"
+            <Grid Grid.Row="2" ColumnSpacing="8" Margin="0,3,0,1"
+                Visibility="{x:Bind ViewModel.ViewSwitchVisibility, Mode=OneWay}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Border Height="1" VerticalAlignment="Center" Background="{ThemeResource WidgetLayerStrokeBrush}" />
+                <Button x:Name="WeatherViewButton" Grid.Column="1"
+                    Style="{StaticResource SubtleButtonStyle}" MinWidth="56" MinHeight="26"
+                    Padding="7,2" CornerRadius="6" Click="WeatherViewButton_Click"
+                    AutomationProperties.Name="{x:Bind ViewModel.SelectedPageLabel, Mode=OneWay}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock x:Name="WeatherPageLabel" VerticalAlignment="Center"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.SelectedPageLabel, Mode=OneWay}" />
+                        <FontIcon FontSize="9" Glyph="&#xE70D;" VerticalAlignment="Center"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+
+            <ScrollViewer x:Name="OverviewScroll" Grid.Row="3"
+                x:Load="{x:Bind IsExpandedHourlyForecastLoaded}"
+                Visibility="{x:Bind ViewModel.OverviewDaysVisibility, Mode=OneWay}"
+                HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                VerticalScrollBarVisibility="Hidden" VerticalScrollMode="Enabled"
+                IsHorizontalRailEnabled="False" IsVerticalRailEnabled="True" Background="Transparent"
+                PointerPressed="ForecastScroll_PointerPressed" PointerMoved="ForecastScroll_PointerMoved"
+                PointerReleased="ForecastScroll_PointerReleased" PointerCaptureLost="ForecastScroll_PointerCaptureLost"
+                PointerWheelChanged="WeekScroll_PointerWheelChanged">
+                <ItemsControl
+                    HorizontalContentAlignment="Stretch"
+                    ItemsSource="{x:Bind ViewModel.OverviewDays, Mode=OneWay}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border
+                                MinHeight="{Binding DataContext.OverviewDayHeight, ElementName=ExpandedLayout}"
+                                ToolTipService.ToolTip="{Binding Description}">
+                                <Grid ColumnSpacing="4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.15*" />
+                                        <ColumnDefinition Width="19" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" MinWidth="26" />
+                                        <ColumnDefinition Width="84" />
+                                        <ColumnDefinition Width="Auto" MinWidth="26" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock
+                                        helpers:WidgetTextShadow.Cast="True"
+                                        Grid.Column="0"
+                                        VerticalAlignment="Center"
+                                        FontSize="{Binding DataContext.WeekDayLabelTextSize, ElementName=ExpandedLayout}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        TextTrimming="CharacterEllipsis" Text="{Binding DayLabel}" />
+                                    <Image
+                                        Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Width="{Binding DataContext.WeekEmojiSize, ElementName=ExpandedLayout}"
+                                        Height="{Binding DataContext.WeekEmojiSize, ElementName=ExpandedLayout}"
+                                        IsHitTestVisible="False"
+                                        Source="{Binding Icon}"
+                                        Stretch="Uniform" />
+                                    <TextBlock helpers:WidgetTextShadow.Cast="True"
+                                        Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                        FontSize="{Binding DataContext.WeekDayLabelTextSize, ElementName=ExpandedLayout}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{Binding Description}" />
+                                    <Grid
+                                        Grid.Column="4"
+                                        Width="84"
+                                        Height="4"
+                                        VerticalAlignment="Center">
+                                        <Border
+                                            Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                            CornerRadius="2"
+                                            Opacity="0.55" />
+                                        <Border
+                                            Margin="{Binding Converter={StaticResource OverviewTempBarMarginConverter}}"
+                                            CornerRadius="2">
+                                            <Border.Background>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                    <GradientStop Offset="0" Color="#FF6EA9D7" />
+                                                    <GradientStop Offset="1" Color="#FF83D5E8" />
+                                                </LinearGradientBrush>
+                                            </Border.Background>
+                                        </Border>
+                                    </Grid>
+                                    <TextBlock
+                                        helpers:WidgetTextShadow.Cast="True"
+                                        Grid.Column="5" TextAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        FontSize="{Binding DataContext.WeekTempMaxSize, ElementName=ExpandedLayout}"
+                                        FontWeight="SemiBold"
+                                        Text="{Binding TempMaxText}" />
+                                    <TextBlock
+                                        helpers:WidgetTextShadow.Cast="True"
+                                        Grid.Column="3" TextAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        FontSize="{Binding DataContext.WeekTempMinSize, ElementName=ExpandedLayout}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{Binding TempMinText}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto"
                 Visibility="{x:Bind ViewModel.DetailsVisibility, Mode=OneWay}">
                 <StackPanel Padding="2,1" VerticalAlignment="Center">
                     <Grid x:Name="ExpandedPrecipitationMetric" MinHeight="30" ColumnSpacing="8"
@@ -758,8 +792,7 @@
             <Border
                 x:Name="ExpandedWeekForecastSection"
                 x:Load="{x:Bind IsExpandedWeekForecastLoaded}"
-                Grid.Row="1" Padding="0,2"
-                BorderBrush="{ThemeResource WidgetLayerStrokeBrush}" BorderThickness="0,1,0,0"
+                Grid.Row="3" Padding="0,2"
                 Visibility="{x:Bind ViewModel.WeekForecastVisibility, Mode=OneWay}">
                 <ScrollViewer
                     x:Name="ExpandedWeekScroll" VerticalContentAlignment="Center"
@@ -861,52 +894,6 @@
                     </ItemsControl>
                 </ScrollViewer>
             </Border>
-
-            <toolkit:Segmented
-                x:Name="WeatherViewSegmented"
-                Grid.Row="2" Margin="0,0,0,5"
-                MinHeight="32"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                SelectionChanged="WeatherViewSegmented_SelectionChanged"
-                Style="{StaticResource PivotSegmentedStyle}"
-                Visibility="{x:Bind ViewModel.ViewSwitchVisibility, Mode=OneWay}">
-                <toolkit:SegmentedItem
-                    MinHeight="32"
-                    MinWidth="76"
-                    Padding="5,1,5,3"
-                    ToolTipService.ToolTip="{x:Bind ViewModel.DayViewText, Mode=OneWay}">
-                    <TextBlock
-                        MinHeight="16"
-                        VerticalAlignment="Center"
-                        FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        FontWeight="Normal"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind ViewModel.DayViewText, Mode=OneWay}"
-                        TextAlignment="Center" />
-                </toolkit:SegmentedItem>
-                <toolkit:SegmentedItem
-                    MinHeight="32"
-                    MinWidth="76"
-                    Padding="5,1,5,3"
-                    ToolTipService.ToolTip="{x:Bind ViewModel.WeekViewText, Mode=OneWay}">
-                    <TextBlock
-                        MinHeight="16"
-                        VerticalAlignment="Center"
-                        FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        FontWeight="Normal"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind ViewModel.WeekViewShortText, Mode=OneWay}"
-                        TextAlignment="Center" />
-                </toolkit:SegmentedItem>
-                <toolkit:SegmentedItem
-                    MinWidth="76" MinHeight="32" Padding="5,1,5,3"
-                    Visibility="{x:Bind ViewModel.DetailsTabVisibility, Mode=OneWay}">
-                    <TextBlock FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
-                        Text="{x:Bind ViewModel.DetailsLabel, Mode=OneWay}" />
-                </toolkit:SegmentedItem>
-            </toolkit:Segmented>
 
         </Grid>
 

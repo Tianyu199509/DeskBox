@@ -118,6 +118,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         Microsoft.UI.Dispatching.DispatcherQueue? dispatcherQueue = null)
     {
         _config = config;
+        PreferredLayout = WeatherWidgetViewModeSettings.ReadLayout(config);
         _weatherService = weatherService;
         _localizationService = localizationService;
         _settingsService = settingsService;
@@ -481,8 +482,8 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     {
         get
         {
-            double available = Math.Max(0, _lastAvailableWidth - 16);
-            double minimum = 54 * EffectiveTypographyScale;
+            double available = Math.Max(0, _lastAvailableWidth - 28);
+            double minimum = 52 * EffectiveTypographyScale;
             int columns = Math.Clamp((int)(available / minimum), 1, 24);
             return Math.Max(minimum, Math.Floor(available / columns));
         }
@@ -748,6 +749,12 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             _refreshStatusTimer.Tick -= RefreshStatusTimer_Tick;
         }
 
+        if (_forecastClock is not null)
+        {
+            _forecastClock.Stop();
+            _forecastClock.Tick -= ForecastClock_Tick;
+        }
+
         _localizationService.LanguageChanged -= OnLanguageChanged;
         if (_settingsService is not null)
         {
@@ -849,7 +856,10 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         {
             NotifyWeatherPage();
         }
+        OnPropertyChanged(nameof(ForecastAlignment));
+        OnPropertyChanged(nameof(OverviewDaysVisibility));
         OnPropertyChanged(nameof(DetailsTabVisibility));
+        OnPropertyChanged(nameof(SelectedPageLabel));
         OnPropertyChanged(nameof(DaylightTrackVisibility));
         OnPropertyChanged(nameof(ExpandedHourlyPrecipVisibility));
         OnPropertyChanged(nameof(OutlookVisibility));
@@ -965,6 +975,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(TodayViewText));
         OnPropertyChanged(nameof(WeekViewText));
         OnPropertyChanged(nameof(DetailsLabel));
+        OnPropertyChanged(nameof(SelectedPageLabel));
         OnPropertyChanged(nameof(PeakPrecipitationLabel));
         OnPropertyChanged(nameof(DayViewText));
         OnPropertyChanged(nameof(WeekViewShortText));
