@@ -186,8 +186,9 @@ public sealed partial class WeatherWidgetViewModel
             return;
         }
 
-        TextSize = SettingsService.NormalizeTextSize(_settingsService.Settings.TextSize);
-        ApplyWeatherSettings(_settingsService.Settings);
+        var settings = _settingsService.Settings;
+        TextSize = SettingsService.NormalizeTextSize(settings.WidgetShell.TextSize);
+        ApplyWeatherSettings(settings.Weather);
     }
 
     public void OnActivated()

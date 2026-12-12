@@ -5,7 +5,7 @@ namespace DeskBox.Services;
 internal static class WeatherWidgetViewModeSettings
 {
     private const string LayoutKey = "Weather.Layout";
-    internal const string Automatic = "Auto";
+    internal const string Automatic = Contracts.WeatherOptionKinds.LayoutAutomatic;
 
     internal static string NormalizeLayout(string? value) => value is
         "Mini" or "Compact" or "Wide" or "Expanded" ? value : Automatic;

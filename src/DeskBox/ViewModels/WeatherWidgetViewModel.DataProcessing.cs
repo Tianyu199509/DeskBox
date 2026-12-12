@@ -130,7 +130,7 @@ public sealed partial class WeatherWidgetViewModel
             return;
         }
 
-        if ((_settingsService?.Settings.WeatherAutoLocation ?? true) &&
+        if ((_settingsService?.Settings.Weather.WeatherAutoLocation ?? true) &&
             state.LastLocation?.IsValid == true)
         {
             _latitude = state.LastLocation.Latitude;
@@ -143,24 +143,24 @@ public sealed partial class WeatherWidgetViewModel
 
     private bool CanUseCachedForecast(WeatherCachedForecast forecast)
     {
-        if (_settingsService is null || _settingsService.Settings.WeatherAutoLocation)
+        if (_settingsService is null || _settingsService.Settings.Weather.WeatherAutoLocation)
         {
             return true;
         }
 
-        AppSettings settings = _settingsService.Settings;
-        if (settings.WeatherLatitude != 0 || settings.WeatherLongitude != 0)
+        WeatherSettingsSlice weather = _settingsService.Settings.Weather;
+        if (weather.WeatherLatitude != 0 || weather.WeatherLongitude != 0)
         {
             return WeatherCacheStore.IsSameLocation(
-                settings.WeatherLatitude,
-                settings.WeatherLongitude,
+                weather.WeatherLatitude,
+                weather.WeatherLongitude,
                 forecast.Latitude,
                 forecast.Longitude);
         }
 
-        return !string.IsNullOrWhiteSpace(settings.WeatherCityName) &&
+        return !string.IsNullOrWhiteSpace(weather.WeatherCityName) &&
             string.Equals(
-                settings.WeatherCityName.Trim(),
+                weather.WeatherCityName.Trim(),
                 forecast.LocationName.Trim(),
                 StringComparison.OrdinalIgnoreCase);
     }
@@ -207,8 +207,8 @@ public sealed partial class WeatherWidgetViewModel
             return;
         }
 
-        var settings = _settingsService.Settings;
-        if (settings.WeatherAutoLocation)
+        WeatherSettingsSlice weather = _settingsService.Settings.Weather;
+        if (weather.WeatherAutoLocation)
         {
             if (_locationInitialized && now < _locationRetryNotBeforeUtc)
             {
@@ -251,10 +251,10 @@ public sealed partial class WeatherWidgetViewModel
             // Auto-location failed: if user has a saved city, use it.
             // Otherwise fall back to a well-known default so the widget still shows data.
             App.Log("[Weather] Auto-location failed, using saved city or default");
-            if (!string.IsNullOrWhiteSpace(settings.WeatherCityName))
+            if (!string.IsNullOrWhiteSpace(weather.WeatherCityName))
             {
                 var item = await _weatherService.ResolveCityAsync(
-                    settings.WeatherCityName,
+                    weather.WeatherCityName,
                     lang);
                 if (item is not null)
                 {
@@ -277,11 +277,11 @@ public sealed partial class WeatherWidgetViewModel
         }
         else
         {
-            if (settings.WeatherLatitude != 0 || settings.WeatherLongitude != 0)
+            if (weather.WeatherLatitude != 0 || weather.WeatherLongitude != 0)
             {
-                _latitude = settings.WeatherLatitude;
-                _longitude = settings.WeatherLongitude;
-                _locationName = settings.WeatherCityName;
+                _latitude = weather.WeatherLatitude;
+                _longitude = weather.WeatherLongitude;
+                _locationName = weather.WeatherCityName;
                 _locationInitialized = true;
                 _locationResolvedAtUtc = now;
                 IsUsingFallbackLocation = false;
@@ -289,10 +289,10 @@ public sealed partial class WeatherWidgetViewModel
             else
             {
                 // Try to resolve the saved city name
-                if (!string.IsNullOrWhiteSpace(settings.WeatherCityName))
+                if (!string.IsNullOrWhiteSpace(weather.WeatherCityName))
                 {
                     var item = await _weatherService.ResolveCityAsync(
-                        settings.WeatherCityName,
+                        weather.WeatherCityName,
                         lang);
                     if (item is not null)
                     {
@@ -302,8 +302,8 @@ public sealed partial class WeatherWidgetViewModel
                         _locationInitialized = true;
                         _locationResolvedAtUtc = now;
                         IsUsingFallbackLocation = false;
-                        settings.WeatherLatitude = _latitude;
-                        settings.WeatherLongitude = _longitude;
+                        weather.WeatherLatitude = _latitude;
+                        weather.WeatherLongitude = _longitude;
                         _settingsService.SaveDebounced();
                     }
                 }
@@ -325,7 +325,7 @@ public sealed partial class WeatherWidgetViewModel
         int minutes = _settingsService is null
             ? 30
             : Math.Clamp(
-                _settingsService.Settings.WeatherRefreshIntervalMinutes,
+                _settingsService.Settings.Weather.WeatherRefreshIntervalMinutes,
                 SettingsService.WeatherRefreshMinMinutes,
                 SettingsService.WeatherRefreshMaxMinutes);
         return TimeSpan.FromMinutes(minutes);

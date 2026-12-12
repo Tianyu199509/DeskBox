@@ -24,6 +24,8 @@ public static class WeatherOptionKinds
     public const string DefaultViewToday = "Today";
     public const string DefaultViewWeek = "Week";
 
+    public const string LayoutAutomatic = "Auto";
+
     public const string SkinStandard = "Standard";
     public const string SkinRich = "Rich";
 

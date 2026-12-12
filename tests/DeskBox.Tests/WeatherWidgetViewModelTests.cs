@@ -1,3 +1,5 @@
+using DeskBox.Contracts;
+using DeskBox.Features.Weather;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
@@ -739,13 +741,45 @@ public sealed class WeatherWidgetViewModelTests
         try
         {
             var settings = new SettingsService(root);
-            using var vm = new WeatherWidgetViewModel(CreateConfig(), new WeatherService(),
+            settings.Settings.Weather.WeatherSkin = WeatherOptionKinds.SkinStandard;
+            var preferences = new FeatureWidgetsSettingsCoordinator(settings);
+            var editor = new WeatherSettingsViewModel(
+                preferences, key => key, (key, _) => key, error => throw error);
+            var config = CreateConfig();
+            WeatherWidgetViewModeSettings.WriteLayout(config, "Wide");
+            WeatherWidgetViewModeSettings.SetWeekView(config, true);
+            using var vm = new WeatherWidgetViewModel(config, new WeatherService(),
                 TestServices.CreateLocalizationService(), settings);
-            Features.Weather.WeatherWidgetContextMenuBuilder.ApplySkin(settings, "Rich");
+            using var other = new WeatherWidgetViewModel(CreateConfig(), new WeatherService(),
+                TestServices.CreateLocalizationService(), settings);
+            int notifications = 0;
+            settings.SettingsChanged += () => notifications++;
+
+            var choices = WeatherWidgetContextMenuBuilder.GetSkinOptions(preferences);
+            Assert.Equal("Weather.Skin.Standard", Assert.Single(choices, option => option.IsChecked).Label);
+            var rich = Assert.Single(choices, option => option.Label == "Weather.Skin.Rich");
+            rich.Select();
+            rich.Select();
+            Assert.Equal(1, notifications);
             Assert.True(vm.UsesRichSkin);
-            Assert.Equal("Rich", settings.Settings.WeatherSkin);
-            Features.Weather.WeatherWidgetContextMenuBuilder.ApplySkin(settings, "Standard");
+            Assert.True(other.UsesRichSkin);
+            Assert.Equal("Wide", vm.PreferredLayout);
+            Assert.True(vm.IsWeekView);
+            editor.Refresh();
+            Assert.Equal(WeatherOptionKinds.SkinRich, editor.SelectedSkin);
+            Assert.True(await settings.FlushPendingSaveAsync());
+
+            var restored = new SettingsService(root);
+            await restored.LoadAsync();
+            var reopened = WeatherWidgetContextMenuBuilder.GetSkinOptions(
+                new FeatureWidgetsSettingsCoordinator(restored));
+            Assert.Equal("Weather.Skin.Rich", Assert.Single(reopened, option => option.IsChecked).Label);
+
+            editor.SelectedSkin = WeatherOptionKinds.SkinStandard;
             Assert.False(vm.UsesRichSkin);
+            Assert.False(other.UsesRichSkin);
+            var updated = WeatherWidgetContextMenuBuilder.GetSkinOptions(preferences);
+            Assert.Equal("Weather.Skin.Standard", Assert.Single(updated, option => option.IsChecked).Label);
             Assert.True(await settings.FlushPendingSaveAsync());
         }
         finally

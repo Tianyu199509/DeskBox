@@ -129,13 +129,13 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
                 out bool persistedWeekView);
         IsWeekView = _hasViewModeOverride
             ? persistedWeekView
-            : settingsService?.Settings.WeatherDefaultView ==
+            : settingsService?.Settings.Weather.WeatherDefaultView ==
               SettingsService.WeatherDefaultViewWeek;
 
         if (_settingsService is not null)
         {
-            ApplyWeatherSettings(_settingsService.Settings);
-            CacheLocationSettings(_settingsService.Settings);
+            ApplyAppearance();
+            CacheLocationSettings(_settingsService.Settings.Weather);
             _settingsService.SettingsChanged += OnSettingsChanged;
         }
 
@@ -597,7 +597,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     public CornerRadius WidgetCornerRadius => new(
         WidgetCompactBoundsCalculator.ResolveOuterCornerRadius(
             WindowsCompatibilityService.ResolveEffectiveWidgetCornerPreference(
-                _settingsService?.Settings.WidgetCornerPreference)));
+                _settingsService?.Settings.WidgetShell.WidgetCornerPreference)));
 
     /// <summary>
     /// Selects the foreground theme that provides the stronger worst-case
@@ -766,25 +766,25 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     // ─── Private Methods ───────────────────────────────────────
 
-    private void ApplyWeatherSettings(AppSettings settings)
+    private void ApplyWeatherSettings(WeatherSettingsSlice weather)
     {
         bool changed = false;
 
-        if (_temperatureUnit != settings.WeatherTemperatureUnit)
+        if (_temperatureUnit != weather.WeatherTemperatureUnit)
         {
-            _temperatureUnit = settings.WeatherTemperatureUnit;
+            _temperatureUnit = weather.WeatherTemperatureUnit;
             changed = true;
         }
 
-        if (_windSpeedUnit != settings.WeatherWindSpeedUnit)
+        if (_windSpeedUnit != weather.WeatherWindSpeedUnit)
         {
-            _windSpeedUnit = settings.WeatherWindSpeedUnit;
+            _windSpeedUnit = weather.WeatherWindSpeedUnit;
             changed = true;
         }
 
-        if (_skin != settings.WeatherSkin)
+        if (_skin != weather.WeatherSkin)
         {
-            _skin = settings.WeatherSkin;
+            _skin = weather.WeatherSkin;
             OnPropertyChanged(nameof(UsesRichSkin));
             OnPropertyChanged(nameof(RichSkinVisibility));
             OnPropertyChanged(nameof(RainAnimationVisibility));
@@ -795,9 +795,9 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             UpdateRichSkinColors();
         }
 
-        if (_iconStyle != settings.WeatherIconStyle)
+        if (_iconStyle != weather.WeatherIconStyle)
         {
-            _iconStyle = WeatherOptionKinds.NormalizeIconStyle(settings.WeatherIconStyle);
+            _iconStyle = WeatherOptionKinds.NormalizeIconStyle(weather.WeatherIconStyle);
             changed = true;
             OnPropertyChanged(nameof(CurrentIcon));
             if (_weatherData?.Current is not null)
@@ -810,24 +810,20 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(WidgetCornerRadius));
 
         bool wasDetails = IsDetailsView;
-        changed |= _showForecast != settings.WeatherShowForecast ||
-            _showPrecipitation != settings.WeatherShowPrecipitation ||
-            _showUvIndex != settings.WeatherShowUvIndex;
-        _showForecast = settings.WeatherShowForecast;
-        _showSunrise = settings.WeatherShowSunrise;
-        _showUvIndex = settings.WeatherShowUvIndex;
-        _showPrecipitation = settings.WeatherShowPrecipitation;
-        _showHumidity = settings.WeatherShowHumidity;
-        _showWind = settings.WeatherShowWind;
-        _showPressure = settings.WeatherShowPressure;
-        if (_settingsService is not null)
-        {
-            TextSize = SettingsService.NormalizeTextSize(_settingsService.Settings.TextSize);
-        }
+        changed |= _showForecast != weather.WeatherShowForecast ||
+            _showPrecipitation != weather.WeatherShowPrecipitation ||
+            _showUvIndex != weather.WeatherShowUvIndex;
+        _showForecast = weather.WeatherShowForecast;
+        _showSunrise = weather.WeatherShowSunrise;
+        _showUvIndex = weather.WeatherShowUvIndex;
+        _showPrecipitation = weather.WeatherShowPrecipitation;
+        _showHumidity = weather.WeatherShowHumidity;
+        _showWind = weather.WeatherShowWind;
+        _showPressure = weather.WeatherShowPressure;
 
         if (!_hasViewModeOverride)
         {
-            IsWeekView = settings.WeatherDefaultView == SettingsService.WeatherDefaultViewWeek;
+            IsWeekView = weather.WeatherDefaultView == SettingsService.WeatherDefaultViewWeek;
             UpdateViewSwitchButton();
         }
 
@@ -873,11 +869,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             return;
         }
 
-        int minutes = Math.Clamp(
-            _settingsService.Settings.WeatherRefreshIntervalMinutes,
-            SettingsService.WeatherRefreshMinMinutes,
-            SettingsService.WeatherRefreshMaxMinutes);
-        _refreshTimer.Interval = TimeSpan.FromMinutes(minutes);
+        _refreshTimer.Interval = GetConfiguredRefreshInterval();
     }
 
     private void UpdateViewSwitchButton()
@@ -917,14 +909,14 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         // Detect location change and auto-refresh
         if (_settingsService is not null)
         {
-            var s = _settingsService.Settings;
-            bool locationChanged = s.WeatherAutoLocation != _lastWeatherAutoLocation ||
-                (!s.WeatherAutoLocation && (
-                    Math.Abs(s.WeatherLatitude - _lastWeatherLatitude) > 0.0001 ||
-                    Math.Abs(s.WeatherLongitude - _lastWeatherLongitude) > 0.0001 ||
-                    !string.Equals(s.WeatherCityName, _lastWeatherCityName, StringComparison.Ordinal)));
+            WeatherSettingsSlice weather = _settingsService.Settings.Weather;
+            bool locationChanged = weather.WeatherAutoLocation != _lastWeatherAutoLocation ||
+                (!weather.WeatherAutoLocation && (
+                    Math.Abs(weather.WeatherLatitude - _lastWeatherLatitude) > 0.0001 ||
+                    Math.Abs(weather.WeatherLongitude - _lastWeatherLongitude) > 0.0001 ||
+                    !string.Equals(weather.WeatherCityName, _lastWeatherCityName, StringComparison.Ordinal)));
 
-            CacheLocationSettings(s);
+            CacheLocationSettings(weather);
 
             if (locationChanged && _isWindowRevealCompleted)
             {
@@ -937,12 +929,12 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         }
     }
 
-    private void CacheLocationSettings(AppSettings settings)
+    private void CacheLocationSettings(WeatherSettingsSlice weather)
     {
-        _lastWeatherAutoLocation = settings.WeatherAutoLocation;
-        _lastWeatherLatitude = settings.WeatherLatitude;
-        _lastWeatherLongitude = settings.WeatherLongitude;
-        _lastWeatherCityName = settings.WeatherCityName;
+        _lastWeatherAutoLocation = weather.WeatherAutoLocation;
+        _lastWeatherLatitude = weather.WeatherLatitude;
+        _lastWeatherLongitude = weather.WeatherLongitude;
+        _lastWeatherCityName = weather.WeatherCityName;
     }
 
     private void OnLanguageChanged()

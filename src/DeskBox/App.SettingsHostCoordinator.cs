@@ -19,6 +19,9 @@ using WinRT.Interop;
 /// </summary>
 public partial class App
 {
+    internal FeatureWidgetsSettingsCoordinator FeatureWidgetsSettings =>
+        _featureWidgetsSettings ?? throw new InvalidOperationException("Feature widgets settings are not initialized.");
+
     private Process? _settingsHostProcess;
 
     // Deep review R13 (D5 adversarial hunt): "process alive" is true the
@@ -721,7 +724,7 @@ public partial class App
             ThemeService,
             LocalizationService,
             _todoSettings ?? throw new InvalidOperationException("Todo settings are not initialized."),
-            _featureWidgetsSettings ?? throw new InvalidOperationException("Feature widgets settings are not initialized."),
+            FeatureWidgetsSettings,
             _searchSettings ?? throw new InvalidOperationException("Search settings are not initialized."),
             _backupSettings ?? throw new InvalidOperationException("Backup settings are not initialized."),
             _backupRestoreActions ?? throw new InvalidOperationException("Backup restore actions are not initialized."),
