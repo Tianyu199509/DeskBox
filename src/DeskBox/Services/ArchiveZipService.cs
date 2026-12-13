@@ -438,7 +438,10 @@ public static class ArchiveZipService
                 {
                     try
                     {
-                        return Encoding.GetEncoding(0);
+                        // DeskBox opts into UTF-8 in app.manifest, so code page 0
+                        // here may differ from the legacy ACP used by the archiver.
+                        uint legacy = Kernel32NativeMethods.ResolveLegacyAnsiCodePage();
+                        return Encoding.GetEncoding((int)legacy);
                     }
                     catch (ArgumentException)
                     {
