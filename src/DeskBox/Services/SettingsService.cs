@@ -697,6 +697,8 @@ public const int DefaultSearchMaxResults = 100;
         settings.Music.MusicShowCapsuleLyrics = true;
         settings.Music.MusicSpectrumStyle = MusicSpectrumStyleAuto;
         settings.Music.MusicSpectrumLiveAudioCapture = false;
+settings.Weather.WeatherPlaces = [];
+settings.Weather.WeatherDefaultPlaceId = string.Empty;
 settings.WeatherAutoLocation = true;
 settings.WeatherCityName = string.Empty;
 settings.WeatherLatitude = 0;
@@ -1521,6 +1523,8 @@ settings.FocusClickedWidgetOnRaise = false;
         parsed.DesktopOrganization.DesktopOrganizationRules is null ||
         parsed.WidgetShell.WidgetCapsuleBarOrder is null ||
         parsed.WidgetShell.WidgetCapsuleFreePlacements is null ||
+        parsed.Weather.WeatherPlaces is null ||
+        parsed.Weather.WeatherPlaces.Any(place => place is null) ||
         parsed.Clipboard.ClipboardExcludedApps is null;
 
     public static void ApplyDefaultClipboardPreferences(
@@ -1608,6 +1612,7 @@ settings.FocusClickedWidgetOnRaise = false;
             return false;
         }
 
+        WeatherPlaceBook.Normalize(parsed.Weather);
         AppSettings before;
         bool appearanceOrAnimationOnly;
         lock (_lock)
@@ -4863,7 +4868,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
     internal static bool NormalizeWeatherSettings(AppSettings settings)
     {
-        bool changed = false;
+        bool changed = WeatherPlaceBook.Normalize(settings.Weather);
 
         string normalizedTempUnit = settings.WeatherTemperatureUnit is WeatherTemperatureUnitFahrenheit
             ? WeatherTemperatureUnitFahrenheit

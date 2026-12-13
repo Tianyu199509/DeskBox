@@ -33,12 +33,10 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     private bool _pendingForceRefresh;
     private bool _pendingUserTriggeredRefresh;
     private int _refreshRequestVersion;
+    private CancellationTokenSource? _activePlaceRequest;
 
     // Cached location settings for change detection
-    private bool _lastWeatherAutoLocation;
-    private double _lastWeatherLatitude;
-    private double _lastWeatherLongitude;
-    private string _lastWeatherCityName = string.Empty;
+    private (string Id, double Lat, double Lon, string Name) _lastLocation;
     private double _lastAvailableWidth = 300;
     private double _lastAvailableHeight = 200;
     private double _systemTextScaleFactor =
@@ -122,6 +120,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         _weatherService = weatherService;
         _localizationService = localizationService;
         _settingsService = settingsService;
+        Places = settingsService is null ? null : new WeatherPlaceBook(settingsService);
         _dispatcherQueue = dispatcherQueue ?? TryGetCurrentDispatcherQueue();
         _hasViewModeOverride =
             WeatherWidgetViewModeSettings.TryGetWeekView(
@@ -736,6 +735,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         }
 
         _isDisposed = true;
+        _activePlaceRequest?.Cancel();
         StopNetworkWatch();
         if (_refreshTimer is not null)
         {
@@ -914,31 +914,40 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         if (_settingsService is not null)
         {
             WeatherSettingsSlice weather = _settingsService.Settings.Weather;
-            bool locationChanged = weather.WeatherAutoLocation != _lastWeatherAutoLocation ||
-                (!weather.WeatherAutoLocation && (
-                    Math.Abs(weather.WeatherLatitude - _lastWeatherLatitude) > 0.0001 ||
-                    Math.Abs(weather.WeatherLongitude - _lastWeatherLongitude) > 0.0001 ||
-                    !string.Equals(weather.WeatherCityName, _lastWeatherCityName, StringComparison.Ordinal)));
+            if (_config.Metadata?.GetValueOrDefault(WeatherPlaceBook.SelectionKey) is { } id &&
+                id != WeatherPlaceBook.Automatic && Places?.Find(id) is null)
+            {
+                _config.Metadata.Remove(WeatherPlaceBook.SelectionKey);
+                _settingsService.UpdateWidget(_config, notifySubscribers: false);
+            }
 
+            var previous = _lastLocation;
             bool sourceChanged = _lastWeatherSource != weather.WeatherDataSource;
             CacheLocationSettings(weather);
-            if (locationChanged || sourceChanged)
+            if (sourceChanged || previous.Id != _lastLocation.Id ||
+                previous.Lat != _lastLocation.Lat || previous.Lon != _lastLocation.Lon)
             {
-                Interlocked.Increment(ref _refreshRequestVersion);
-                if (locationChanged) ClearLocation();
-                _automaticRefreshNotBeforeUtc = default;
-                if (_isWindowRevealCompleted) _ = RefreshAsync(forceRefresh: true);
+                _ = ReloadPlaceAsync();
             }
+            else if (previous.Name != _lastLocation.Name) UpdatePlaceName();
         }
     }
 
     private void CacheLocationSettings(WeatherSettingsSlice weather)
     {
-        _lastWeatherAutoLocation = weather.WeatherAutoLocation;
-        _lastWeatherLatitude = weather.WeatherLatitude;
-        _lastWeatherLongitude = weather.WeatherLongitude;
-        _lastWeatherCityName = weather.WeatherCityName;
+        _lastLocation = ActivePlace is { } place
+            ? (place.Id, place.Latitude, place.Longitude, PlaceName(place))
+            : AutoLocate ? (WeatherPlaceBook.Automatic, 0, 0, "")
+            : ("", weather.WeatherLatitude, weather.WeatherLongitude, weather.WeatherCityName);
         _lastWeatherSource = weather.WeatherDataSource;
+    }
+
+    private void UpdatePlaceName()
+    {
+        if (ActivePlace is not { } place) return;
+        _locationName = PlaceName(place);
+        LocationDisplay = _locationName;
+        if (_weatherData is not null) _weatherData.LocationName = _locationName;
     }
 
     private void OnLanguageChanged()
@@ -955,6 +964,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         }
 
         OnPropertyChanged(nameof(DisplayName));
+        UpdatePlaceName();
         OnPropertyChanged(nameof(LoadingText));
         OnPropertyChanged(nameof(RefreshTooltip));
         OnPropertyChanged(nameof(LocationFallbackTooltip));

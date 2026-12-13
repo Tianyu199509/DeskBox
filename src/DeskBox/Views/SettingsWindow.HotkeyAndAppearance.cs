@@ -25,6 +25,13 @@ namespace DeskBox.Views;
 
 public sealed partial class SettingsWindow
 {
+    private void WeatherPlaces_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.CancelWeatherCitySearch();
+        Controls.WidgetContents.WeatherPlaceFlyout.Show((FrameworkElement)sender,
+            new WeatherPlaceBook(_settingsService), _localizationService);
+    }
+
     private void WeatherCitySearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         // Suppress search when a city is being selected (SuggestionChosen → TextChanged → QuerySubmitted chain)
@@ -41,35 +48,16 @@ public sealed partial class SettingsWindow
 
     private void WeatherCitySearchBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
     {
-        if (args.SelectedItem is WeatherCitySearchResult result)
-        {
-            _isSelectingCity = true;
-            _weatherSettingsViewModel.SelectCity(result);
-            // Reset on next dispatch cycle, after TextChanged and QuerySubmitted have fired
-            DispatcherQueue.TryEnqueue(() => _isSelectingCity = false);
-        }
+        // Arrow navigation previews a result. Freeze this set while the user chooses.
+        if (args.SelectedItem is WeatherCitySearchResult) ViewModel.CancelWeatherCitySearch(clear: false);
     }
 
     private void WeatherCitySearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
-        // If a suggestion was chosen, SuggestionChosen already handled it
-        if (args.ChosenSuggestion is not null)
-        {
-            return;
-        }
-
-        if (DeskBox.Helpers.ImeCompositionGuard.IsComposingOrWithinGrace())
-        {
-            return;
-        }
-
-        // User pressed Enter without selecting a suggestion — pick the first match
-        if (!string.IsNullOrWhiteSpace(args.QueryText) && _weatherSettingsViewModel.HasCitySuggestions)
-        {
-            _isSelectingCity = true;
-            _weatherSettingsViewModel.TrySelectFirstCitySuggestion();
-            DispatcherQueue.TryEnqueue(() => _isSelectingCity = false);
-        }
+        if (ImeCompositionGuard.IsComposingOrWithinGrace()) return;
+        _isSelectingCity = true;
+        try { ViewModel.SubmitWeatherCity(args.QueryText, args.ChosenSuggestion as WeatherCitySearchResult); }
+        finally { _isSelectingCity = false; }
     }
 
     private void WeatherCitySearchBox_LostFocus(object sender, RoutedEventArgs e)
@@ -91,7 +79,7 @@ public sealed partial class SettingsWindow
                 return;
             }
 
-            _weatherSettingsViewModel.ClearCitySuggestions();
+            ViewModel.CancelWeatherCitySearch();
             _weatherSettingsViewModel.RestoreCitySearchText();
         });
     }

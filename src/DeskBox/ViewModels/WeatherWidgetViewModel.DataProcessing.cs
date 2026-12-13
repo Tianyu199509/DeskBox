@@ -82,7 +82,7 @@ public sealed partial class WeatherWidgetViewModel
         }
     }
 
-    private TimeSpan GetConfiguredRefreshInterval()
+    internal TimeSpan GetConfiguredRefreshInterval()
     {
         int minutes = _settingsService is null
             ? 30
@@ -625,7 +625,7 @@ public sealed partial class WeatherWidgetViewModel
         return dateStr;
     }
 
-    private string FormatTemperature(double celsius, bool abbreviated = false)
+    internal string FormatTemperature(double celsius, bool abbreviated = false)
     {
         if (!double.IsFinite(celsius)) return "—";
         double value = _temperatureUnit == SettingsService.WeatherTemperatureUnitFahrenheit

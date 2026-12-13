@@ -23,8 +23,27 @@ internal static class WeatherWidgetContextMenuBuilder
         Action relocate,
         Action<bool> setIpConsent,
         IFeatureWidgetsSettings preferences,
-        Func<string, string> localize)
+        Func<string, string> localize,
+        IEnumerable<(string Id, string Name, bool Selected)>? places = null,
+        Action<string>? selectPlace = null)
     {
+        if (places is not null && selectPlace is not null)
+        {
+            var locations = new MenuFlyoutSubItem
+            {
+                Text = localize("Weather.Places.Switch"), Icon = new FontIcon { Glyph = "\uE707" }
+            };
+            foreach (var (id, label, selected) in places)
+            {
+                var choice = new RadioMenuFlyoutItem
+                {
+                    Text = label, GroupName = "WeatherPlace", IsChecked = selected
+                };
+                choice.Click += (_, _) => selectPlace(id);
+                locations.Items.Add(choice);
+            }
+            menu.Items.Add(locations);
+        }
         var layout = new MenuFlyoutSubItem
         {
             Text = localize("Weather.Layout.Title"),

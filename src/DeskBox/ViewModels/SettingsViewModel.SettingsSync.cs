@@ -42,7 +42,7 @@ private void OnLanguageChanged()
     _quickCaptureSettingsEditor.RefreshLocalization();
     _todoSettings.RefreshLocalization();
     _weatherSettings.RefreshLocalization();
-    _weatherSettings.ClearCitySuggestions();
+    CancelWeatherCitySearch();
     // The performance editor's option tables and the decorative-animation
     // summary re-localize themselves (batch 50).
     _performanceSettings.RefreshLocalization();

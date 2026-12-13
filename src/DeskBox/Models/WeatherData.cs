@@ -178,6 +178,15 @@ public sealed class WeatherGeocodingItem
     [JsonPropertyName("admin1")]
     public string Admin1 { get; set; } = string.Empty;
 
+    [JsonPropertyName("country_code")]
+    public string CountryCode { get; set; } = string.Empty;
+    [JsonPropertyName("feature_code")]
+    public string FeatureCode { get; set; } = string.Empty;
+    [JsonPropertyName("timezone")]
+    public string Timezone { get; set; } = string.Empty;
+    [JsonPropertyName("population")]
+    public long Population { get; set; }
+
     public string DisplayName => string.IsNullOrWhiteSpace(Admin1)
         ? $"{Name}, {Country}"
         : $"{Name}, {Admin1}, {Country}";
@@ -196,13 +205,19 @@ public sealed partial class WeatherCitySearchResult
     public string Country { get; set; } = string.Empty;
     public string Admin1 { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Returns Visible when Admin1 has content and differs from Name.
-    /// </summary>
+    public int GeoId { get; set; }
+    public string Timezone { get; set; } = string.Empty;
+    public string CountryCode { get; set; } = string.Empty;
+    public string Level { get; set; } = string.Empty;
+    public string NameZh { get; set; } = string.Empty;
+    public string NameEn { get; set; } = string.Empty;
+    internal Dictionary<string, string> Translations { get; set; } = [];
+    internal int SearchScore { get; set; }
+    internal bool ExactMatch { get; set; }
+    internal long Population { get; set; }
+
     public Visibility Admin1Visibility =>
-        !string.IsNullOrEmpty(Admin1) && Admin1 != Name
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        RegionDisplay.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
     /// Secondary display line: "Admin1, Country" or just "Country".

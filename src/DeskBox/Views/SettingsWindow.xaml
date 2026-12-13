@@ -2333,6 +2333,16 @@
 
                                 <toolkit:SettingsCard
                                     HorizontalContentAlignment="Right"
+                                    svc:Localized.HeaderKey="Weather.Places.Title"
+                                    svc:Localized.DescriptionKey="Weather.Places.Description">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE728;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <Button svc:Localized.Key="Weather.Places.Manage" Click="WeatherPlaces_Click" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
                                     svc:Localized.DescriptionKey="Settings.Weather.CityName.Description"
                                     svc:Localized.HeaderKey="Settings.Weather.CityName.Title"
                                     Visibility="{Binding IsManualLocationSelected, Converter={StaticResource SettingsBoolToVisibilityConverter}}">

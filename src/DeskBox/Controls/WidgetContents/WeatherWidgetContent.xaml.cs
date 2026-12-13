@@ -485,8 +485,11 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         visual.StartAnimation("Translation", animation);
     }
 
-    private void CitySettings_Click(object sender, RoutedEventArgs e) =>
-        WidgetSettingsMenuHelper.OpenWeatherSettings();
+    private void CitySettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.Places is not { } places) WidgetSettingsMenuHelper.OpenWeatherSettings();
+        else WeatherPlaceFlyout.Show((FrameworkElement)sender, places, _viewModel.Strings, _viewModel);
+    }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
     {

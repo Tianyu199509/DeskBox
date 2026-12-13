@@ -337,9 +337,9 @@ public sealed class CustomWidgetWeatherSource
                     ? SearchCityOverride(trimmed, lang, cancellationToken)
                     : _weatherService.SearchCityAsync(trimmed, lang, cancellationToken))
                 .ConfigureAwait(false);
-            if (matches.Count > 0)
+            var local = CitySearchService.LocalSuggestions(trimmed, lang);
+            if (CitySearchService.UniqueExact(CitySearchService.Merge(trimmed, lang, local, matches)) is { } top)
             {
-                WeatherGeocodingItem top = matches[0];
                 string resolvedName = string.IsNullOrWhiteSpace(top.Name) ? trimmed : top.Name;
                 RecordBoundedGeoCache(cacheKey, top.Latitude, top.Longitude, resolvedName);
                 return (true, top.Latitude, top.Longitude, resolvedName);

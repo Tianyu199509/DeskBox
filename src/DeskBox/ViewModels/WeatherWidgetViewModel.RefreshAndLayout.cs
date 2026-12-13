@@ -70,6 +70,8 @@ public sealed partial class WeatherWidgetViewModel
 
         int requestVersion = Interlocked.Increment(ref _refreshRequestVersion);
 
+        using var request = new CancellationTokenSource();
+        _activePlaceRequest = request;
         _refreshWasUserTriggered = userTriggered;
         IsRefreshing = true;
         bool refreshSucceeded = false;
@@ -77,7 +79,8 @@ public sealed partial class WeatherWidgetViewModel
         {
             bool relocate = _relocateRequested;
             _relocateRequested = false;
-            bool located = await EnsureLocationAsync(requestVersion, relocate, userTriggered && !relocate);
+            bool located = await EnsureLocationAsync(requestVersion, relocate, userTriggered && !relocate)
+                .WaitAsync(request.Token);
             if (_isDisposed || requestVersion != Volatile.Read(ref _refreshRequestVersion))
             {
                 return;
@@ -97,7 +100,7 @@ public sealed partial class WeatherWidgetViewModel
                 _longitude,
                 _locationName,
                 forceRefresh: userTriggered || forceRefresh,
-                cacheDuration: cacheDuration, dataSource: Source);
+                cacheDuration: cacheDuration, dataSource: Source, cancellationToken: request.Token);
             if (_isDisposed || requestVersion != Volatile.Read(ref _refreshRequestVersion))
             {
                 return;
@@ -105,6 +108,7 @@ public sealed partial class WeatherWidgetViewModel
 
             if (fetched?.Current is not null)
             {
+                fetched.LocationName = _locationName;
                 _weatherData = fetched;
                 ApplyWeatherData(fetched);
                 HasData = true;
@@ -134,6 +138,7 @@ public sealed partial class WeatherWidgetViewModel
         }
         finally
         {
+            _activePlaceRequest = null;
             IsRefreshing = false;
 
             // Only show the toast for user-triggered refreshes (not auto-timer)

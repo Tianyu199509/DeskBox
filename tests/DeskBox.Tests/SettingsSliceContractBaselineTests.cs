@@ -539,6 +539,8 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetGroupSwitchAnimationStyle",
         "focusClickedWidgetOnRaise",
         "deletedWidgetIds",
+        "weatherPlaces",
+        "weatherDefaultPlaceId",
         "weatherAutoLocation",
         "weatherCityName",
         "weatherLatitude",

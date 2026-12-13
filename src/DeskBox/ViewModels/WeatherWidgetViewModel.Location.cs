@@ -74,9 +74,64 @@ public sealed partial class WeatherWidgetViewModel
         });
     }
 
-    internal bool AutoLocate => _settingsService?.Settings.Weather.WeatherAutoLocation ?? true;
+    internal WeatherPlaceBook? Places { get; }
+    internal LocalizationService Strings => _localizationService;
+    internal string SelectedPlaceId => Places?.CurrentId(_config) ?? WeatherPlaceBook.Automatic;
+    internal bool AutoLocate => SelectedPlaceId == WeatherPlaceBook.Automatic;
+    internal bool FollowsDefault => _config.Metadata?.ContainsKey(WeatherPlaceBook.SelectionKey) != true;
+    private WeatherPlace? ActivePlace => Places?.Find(SelectedPlaceId);
+    private string PlaceName(WeatherPlace p) => WeatherPlaceBook.Name(p, Strings.CurrentCultureName);
+
+    internal IEnumerable<(string Id, string Name, bool Selected)> PlaceOptions()
+    {
+        yield return (WeatherPlaceBook.Automatic, Strings.T("Weather.Places.Current"), !FollowsDefault && AutoLocate);
+        if (Places is not null)
+        {
+            foreach (var p in Places.Items)
+            {
+                string label = PlaceName(p);
+                if (p.Region.Length > 0) label += " · " + p.Region;
+                yield return (p.Id, label, !FollowsDefault && SelectedPlaceId == p.Id);
+            }
+        }
+        yield return ("", Strings.T("Weather.Places.Follow"), FollowsDefault);
+    }
+
+    internal void SelectPlace(string id)
+    {
+        if (_isDisposed || Places is null || _settingsService is null) return;
+        _config.Metadata ??= [];
+        if (id.Length == 0) _config.Metadata.Remove(WeatherPlaceBook.SelectionKey);
+        else if (id == WeatherPlaceBook.Automatic || Places.Find(id) is not null)
+            _config.Metadata[WeatherPlaceBook.SelectionKey] = id;
+        else return;
+
+        _settingsService.UpdateWidget(_config, notifySubscribers: false);
+        OnSettingsChanged();
+    }
+
+    private async Task ReloadPlaceAsync()
+    {
+        int version = Interlocked.Increment(ref _refreshRequestVersion);
+        _relocateRequested = _refreshPending = _pendingForceRefresh = _pendingUserTriggeredRefresh = false;
+        // Release the UI waiter immediately. Shared fetches may finish into their own cache.
+        _activePlaceRequest?.Cancel();
+        _consecutiveRefreshFailures = 0;
+        ShowRefreshStatus = false;
+        ClearLocation();
+        UpdatePlaceName();
+        await LoadCachedWeatherAsync();
+        if (_isDisposed || version != _refreshRequestVersion || !_isWindowRevealCompleted) return;
+        if (_isRefreshing) _refreshPending = true;
+        else
+        {
+            ScheduleRefresh();
+            await RefreshAsync();
+        }
+    }
+
     internal bool AllowIpLocation => _config.Metadata?.GetValueOrDefault(IpConsentKey) == "true";
-    private string Source => _settingsService?.Settings.Weather.WeatherDataSource ?? SettingsService.WeatherDataSourceMsn;
+    internal string Source => _settingsService?.Settings.Weather.WeatherDataSource ?? SettingsService.WeatherDataSourceMsn;
 
     internal void SetIpLocationConsent(bool enabled)
     {
@@ -107,6 +162,12 @@ public sealed partial class WeatherWidgetViewModel
         _weatherData = null;
         _forecastClock?.Stop();
         HasData = false;
+        DailyForecast.Clear();
+        HourlyForecast.Clear();
+        _cachedDailyForecastItemsSource = [];
+        _cachedHourlyForecastItemsSource = [];
+        OnPropertyChanged(nameof(DailyForecastItemsSource));
+        OnPropertyChanged(nameof(HourlyForecastItemsSource));
         LocationDisplay = string.Empty;
         CurrentTemperatureText = "--°";
         CurrentDescription = string.Empty;
@@ -144,6 +205,10 @@ public sealed partial class WeatherWidgetViewModel
             if (state.LastLocation is not { IsValid: true } fix || (fix.Source == "IP" && !AllowIpLocation)) return;
             SetLocation(fix.Latitude, fix.Longitude, fix.Name, fix.Source, fix.ResolvedAtUtc);
         }
+        else if (ActivePlace is { } place)
+        {
+            SetLocation(place.Latitude, place.Longitude, PlaceName(place), "Manual", DateTimeOffset.UtcNow);
+        }
         else if (preferences is not null && (preferences.WeatherLatitude != 0 || preferences.WeatherLongitude != 0))
         {
             SetLocation(preferences.WeatherLatitude, preferences.WeatherLongitude, preferences.WeatherCityName,
@@ -170,7 +235,12 @@ public sealed partial class WeatherWidgetViewModel
         if (weatherOnly && _locationInitialized) return true;
         var now = DateTimeOffset.UtcNow;
         WeatherSettingsSlice? preferences = _settingsService?.Settings.Weather;
-        if (preferences is { WeatherAutoLocation: false })
+        if (ActivePlace is { } place)
+        {
+            SetLocation(place.Latitude, place.Longitude, PlaceName(place), "Manual", now);
+            return true;
+        }
+        if (!AutoLocate && preferences is not null)
         {
             if (preferences.WeatherLatitude != 0 || preferences.WeatherLongitude != 0)
             {
@@ -233,7 +303,7 @@ public sealed partial class WeatherWidgetViewModel
         "IP" => "Weather.Location.IP",
         _ => "Weather.Location.Cache"
     });
-    public string CitySettingsLabel => _localizationService.T("Widget.Settings.Weather");
+    public string CitySettingsLabel => _localizationService.T("Weather.Places.Switch");
     public string LocationLabel => _localizationService.T("Settings.Weather.LocationMode.Title");
     public string SourceLabel => _localizationService.T("Settings.Weather.DataSource.Title");
     public string UpdatedLabel => _localizationService.T("Weather.Updated");

@@ -5,9 +5,12 @@ namespace DeskBox.Models;
 /// </summary>
 public sealed class WeatherSettingsSlice
 {
+    public List<WeatherPlace> WeatherPlaces { get; set; } = [];
+    public string WeatherDefaultPlaceId { get; set; } = string.Empty;
+
     // ─── Weather Widget Settings ───────────────────────────────────
     /// <summary>
-    /// Whether the weather widget uses auto location (IP-based).
+    /// Whether the default location follows the device. IP fallback requires explicit consent.
     /// </summary>
     public bool WeatherAutoLocation { get; set; } = true;
 

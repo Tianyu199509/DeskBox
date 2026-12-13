@@ -86,11 +86,7 @@ public sealed class WeatherService : IDisposable
 
         try
         {
-            string apiLanguage = NormalizeGeocodingLanguage(language);
-            string url = $"{GeocodingBaseUrl}?name={Uri.EscapeDataString(query)}&count=10&language={apiLanguage}&format=json";
-            await using Stream stream = await s_httpClient.GetStreamAsync(url, cancellationToken).ConfigureAwait(false);
-            var result = await DeserializeGeocodingResponseAsync(stream, cancellationToken).ConfigureAwait(false);
-            return result?.Results ?? [];
+            return await SearchCityCheckedAsync(query, language, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -101,6 +97,16 @@ public sealed class WeatherService : IDisposable
             App.Log($"[WeatherService] SearchCityAsync failed: {ex.GetType().Name}");
             return [];
         }
+    }
+
+    internal async Task<List<WeatherGeocodingItem>> SearchCityCheckedAsync(
+        string query, string language, CancellationToken cancellationToken)
+    {
+        string apiLanguage = NormalizeGeocodingLanguage(language);
+        string url = $"{GeocodingBaseUrl}?name={Uri.EscapeDataString(query)}&count=10&language={apiLanguage}&format=json";
+        await using Stream stream = await s_httpClient.GetStreamAsync(url, cancellationToken).ConfigureAwait(false);
+        var result = await DeserializeGeocodingResponseAsync(stream, cancellationToken).ConfigureAwait(false);
+        return result?.Results ?? [];
     }
 
     /// <summary>
@@ -228,8 +234,14 @@ public sealed class WeatherService : IDisposable
     /// </summary>
     public async Task<WeatherGeocodingItem?> ResolveCityAsync(string cityName, string language = "zh")
     {
+        var local = await Task.Run(() => CitySearchService.LocalSuggestions(cityName, language));
         var results = await SearchCityAsync(cityName, language);
-        return results.Count > 0 ? results[0] : null;
+        var match = CitySearchService.UniqueExact(CitySearchService.Merge(cityName, language, local, results));
+        return match is null ? null : new WeatherGeocodingItem
+        {
+            Id = match.GeoId, Name = match.Name, Latitude = match.Latitude, Longitude = match.Longitude,
+            Country = match.Country, Admin1 = match.Admin1, Timezone = match.Timezone, CountryCode = match.CountryCode
+        };
     }
 
     internal static string NormalizeGeocodingLanguage(string? language)

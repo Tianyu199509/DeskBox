@@ -739,6 +739,9 @@ public sealed class AppSettings
     public List<string> DeletedWidgetIds { get => WidgetLayout.DeletedWidgetIds; set => WidgetLayout.DeletedWidgetIds = value; }
 
     // ─── Weather Widget Settings ───────────────────────────────────
+    public List<WeatherPlace> WeatherPlaces { get => Weather.WeatherPlaces; set => Weather.WeatherPlaces = value; }
+    public string WeatherDefaultPlaceId { get => Weather.WeatherDefaultPlaceId; set => Weather.WeatherDefaultPlaceId = value; }
+
     /// <inheritdoc cref="WeatherSettingsSlice.WeatherAutoLocation"/>
     public bool WeatherAutoLocation { get => Weather.WeatherAutoLocation; set => Weather.WeatherAutoLocation = value; }
 

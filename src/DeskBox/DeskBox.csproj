@@ -446,6 +446,11 @@
     <Content Update="Assets\WidgetTitleIcons\*.svg">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Remove="Assets\Cities\places.tsv;Assets\Cities\NOTICE.txt" />
+    <Content Include="Assets\Cities\places.tsv;Assets\Cities\NOTICE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Update="Assets\Cities\cities.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

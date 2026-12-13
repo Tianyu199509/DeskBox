@@ -94,6 +94,7 @@
             </Border.Background>
         </Border>
 
+        <Grid Visibility="{x:Bind ViewModel.HasData, Mode=OneWay}">
         <!-- Mini: one open hero, with no nested cards or metric pills. -->
         <Grid
             x:Name="MiniLayout"
@@ -122,13 +123,17 @@
                     Spacing="4"
                     VerticalAlignment="Center"
                     Visibility="{x:Bind ViewModel.MiniLocationVisibility, Mode=OneWay}">
-                    <TextBlock
-                        FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis"
-                        TextWrapping="NoWrap" />
+                    <Button Padding="0" MinWidth="0" MinHeight="20" MaxWidth="120"
+                        Style="{StaticResource SubtleButtonStyle}" Click="CitySettings_Click"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.CitySettingsLabel, Mode=OneWay}">
+                        <TextBlock
+                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                    </Button>
                     <FontIcon
                         FontSize="10"
                         Foreground="{ThemeResource SystemFillColorCautionBrush}"
@@ -203,14 +208,18 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                    <TextBlock
-                        x:Name="CompactLocationText"
-                        FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis"
-                        TextWrapping="NoWrap" />
+                    <Button Padding="0" MinWidth="0" MinHeight="20" MaxWidth="120"
+                        Style="{StaticResource SubtleButtonStyle}" Click="CitySettings_Click"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.CitySettingsLabel, Mode=OneWay}">
+                        <TextBlock
+                            x:Name="CompactLocationText"
+                            FontSize="{x:Bind ViewModel.CaptionTextSize, Mode=OneWay}"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                    </Button>
                     <FontIcon
                         FontSize="10"
                         Foreground="{ThemeResource SystemFillColorCautionBrush}"
@@ -420,9 +429,16 @@
                         <Button Padding="0" MinWidth="0" MinHeight="22" VerticalAlignment="Center"
                             HorizontalAlignment="Left" Style="{StaticResource SubtleButtonStyle}"
                             Click="CitySettings_Click" ToolTipService.ToolTip="{x:Bind ViewModel.CitySettingsLabel, Mode=OneWay}">
-                            <TextBlock x:Name="ExpandedLocationText" VerticalAlignment="Center"
+                            <Grid ColumnSpacing="5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ExpandedLocationText" VerticalAlignment="Center"
                                 FontSize="{x:Bind ViewModel.ConditionTextSize, Mode=OneWay}" FontWeight="SemiBold"
                                 Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                <FontIcon Grid.Column="1" FontSize="9" Glyph="&#xE70D;" Opacity="0.7" />
+                            </Grid>
                         </Button>
                         <FontIcon Grid.Column="1" Glyph="&#xE7BA;" FontSize="11"
                             Foreground="{ThemeResource SystemFillColorCautionBrush}"
@@ -940,6 +956,8 @@
 
         </Grid>
 
+        </Grid>
+
         <Border
             x:Name="RefreshStatusToast"
             Margin="0,0,0,8"
@@ -1019,10 +1037,12 @@
                     TextAlignment="Center"
                     TextTrimming="CharacterEllipsis"
                     TextWrapping="Wrap" />
-                <Button
-                    HorizontalAlignment="Center"
-                    Click="RefreshButton_Click"
-                    Content="{x:Bind ViewModel.ErrorRetryText, Mode=OneWay}" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="6">
+                    <Button Click="RefreshButton_Click"
+                        Content="{x:Bind ViewModel.ErrorRetryText, Mode=OneWay}" />
+                    <Button Click="CitySettings_Click"
+                        Content="{x:Bind ViewModel.CitySettingsLabel, Mode=OneWay}" />
+                </StackPanel>
             </StackPanel>
         </Grid>
     </Grid>

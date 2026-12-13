@@ -780,7 +780,9 @@ public sealed partial class ContentWidgetWindow
                 weather.ViewModel.RequestRelocation,
                 weather.ViewModel.SetIpLocationConsent,
                 app.FeatureWidgetsSettings,
-                app.LocalizationService.T);
+                app.LocalizationService.T,
+                weather.ViewModel.PlaceOptions(),
+                weather.ViewModel.SelectPlace);
         }
         else if (CurrentContent is GlanceWidgetContentAdapter glance)
         {
