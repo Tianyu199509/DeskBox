@@ -1,5 +1,7 @@
 # 官方模板、工坊和 MCP 的共同验收流程
 
+新版独立包索引、跨版本二创和方案比较见[格子市场与多方案预览](widget-market-v2-and-remix.md)。
+
 ## 模板和兼容性
 
 工坊的官方列表使用客户端合并后的模板目录。项目进度、记账和课表分别使用 `deskbox.project`、`deskbox.ledger`、`deskbox.schedule`，和其他官方模板一样存放在 `src/DeskBox/Assets/CustomWidgets/Templates/`，每个目录包含清单和 14 种语言。AI 工具从同一资源提取独立示例，移除官方来源，使用 `custom.*`。以前创建的自定义格子继续使用其原有 ID 和存储目录。

@@ -63,10 +63,16 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         Measure();
         if (plan.AutoTest && plan.Steps.Count == 0 && Failure is null && Last is { Measured:true } first)
             Inferred = WidgetPreviewAcceptance.Infer(vm.Manifest,vm.State,id =>
-                first.Nodes.TryGetValue(id,out var node) && node.Visible && node.Enabled && node.HitTest &&
+                plan.VisitPages || first.Nodes.TryGetValue(id,out var node) && node.Visible && node.Enabled && node.HitTest &&
                 node.CoveredBy is null && !runtime.SkippedVisuals.Contains(id),
                 name=>vm.Collections.GetValueOrDefault(name) is null or {Count:0});
-        foreach (var step in Inferred.Count > 0 ? Inferred : plan.Steps)
+        var sequence=Inferred.Count>0 ? Inferred : plan.Steps;
+        if (plan.VisitPages)
+        {
+            sequence=WidgetDesignOptions.VisitPages(vm.Manifest,sequence);
+            if (sequence.Count>WidgetPreviewPlan.StepLimit) { Failure="too_many_steps"; return; }
+        }
+        foreach (var step in sequence)
         {
             ct.ThrowIfCancellationRequested();
             if (Failure is not null) break;

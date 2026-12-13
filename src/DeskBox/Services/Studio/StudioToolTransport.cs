@@ -974,7 +974,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolInspectCapabilities,
-            "Batch DeskBox pack IDs or search by query. Use query=composition for Component, computed formulas and shared events, query=design for WinUI.");
+            "Batch packs or search. query=composition for reusable nodes, formulas and events, design for WinUI, market or market/<id> for templates.");
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));

@@ -556,10 +556,26 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStringValue("plan");
         writer.WriteStringValue("composition");
         writer.WriteStringValue("reference");
+        writer.WriteStringValue("market");
+        writer.WriteStringValue("remix");
         writer.WriteStringValue("full");
         writer.WriteEndArray();
         writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'design' returns WinUI tokens and an example; 'full' includes the complete SKILL.md.");
         writer.WriteEndObject();
+        foreach (string key in new[]{"templateId","category","query","widgetId","extraWidgetId","mergeUpdate"})
+        {
+            writer.WriteStartObject(key);
+            writer.WriteString("type",key=="mergeUpdate"?"boolean":"string");
+            writer.WriteString("description",key switch
+            {
+                "templateId"=>"market: template to fork, omit to browse. remix: optional template to combine with widgetId.",
+                "category" or "query"=>"market: filter by category or search term.",
+                "widgetId"=>"remix: existing widget to fork or update.",
+                "extraWidgetId"=>"remix: combine a second local declarative widget.",
+                _=>"remix: three-way merge the latest official release, preserving user edits."
+            });
+            writer.WriteEndObject();
+        }
         foreach (string key in new[]{"referenceId","referenceBase64"})
         {
             writer.WriteStartObject(key);
@@ -956,6 +972,20 @@ public static partial class DeskBoxAgentCliEntry
                                 !string.IsNullOrWhiteSpace(detEl.GetString())
                     ? detEl.GetString()!.Trim()
                     : "compact";
+                if (detail is "market" or "remix")
+                {
+                    string? response = await SendToBridgeEnsuringAppAsync(w =>
+                    {
+                        w.WriteString("op",detail);
+                        foreach (string key in new[]{"templateId","category","query","widgetId","extraWidgetId","mergeUpdate"})
+                            if (argsEl.TryGetProperty(key,out var field))
+                            {
+                                w.WritePropertyName(key);
+                                field.WriteTo(w);
+                            }
+                    },pipeNameOverride,false,cancellationToken,directBridgeSender);
+                    return response is null ? BuildMcpTextToolResult(idEl,"Desktop host unavailable.",true) : BuildMcpBridgeResult(idEl,response);
+                }
                 if (detail == "reference")
                 {
                     string? reply = await SendToBridgeEnsuringAppAsync(w =>
@@ -1487,7 +1517,7 @@ public static partial class DeskBoxAgentCliEntry
                     string.IsNullOrWhiteSpace(stage.GetString()))
                     return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
                 if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
-                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "autoTest" or "referenceId" or "referenceBase64")))
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "autoTest" or "designs" or "referenceId" or "referenceBase64")))
                     return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
                 string? reply = await SendToBridgeEnsuringAppAsync(w =>
                 {
@@ -2024,6 +2054,30 @@ public static partial class DeskBoxAgentCliEntry
                 return IsBridgeOk(resp) ? 0 : 1;
             }
 
+            case "validate-market":
+            {
+                try
+                {
+                    string? file=GetFlagValue(args,"--file");
+                    if (file is null || new FileInfo(file).Length>WidgetMarketIndex.Limit)
+                        throw new InvalidDataException("Expected --file with a market index within 512 KiB.");
+                    string json=await File.ReadAllTextAsync(file);
+                    bool draft=args.Contains("--draft",StringComparer.Ordinal);
+                    using var document=JsonDocument.Parse(json,new JsonDocumentOptions { MaxDepth=12,AllowDuplicateProperties=false });
+                    var index=draft ? WidgetMarketIndex.ReadPayload(document.RootElement) : WidgetMarketIndex.Parse(json);
+                    string directory=Path.GetDirectoryName(Path.GetFullPath(file))!;
+                    foreach (var release in index.Releases)
+                    {
+                        string path=Path.Combine(directory,release.Path);
+                        if (new FileInfo(path).Length>4*1024*1024) throw new InvalidDataException("Package is too large.");
+                        await CustomWidgetRemoteCatalogService.ValidatePackageAsync(release,await File.ReadAllBytesAsync(path));
+                    }
+                    Console.WriteLine($"Validated {index.Releases.Count} packages, revision {index.Revision}. Mode: {(draft?"draft":"signed")}.");
+                    return 0;
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
+            }
+
             case "validate-catalog":
             {
                 try
@@ -2394,6 +2448,7 @@ Usage:
   DeskBox.exe widget schema                                Print manifest.schema.json
   DeskBox.exe widget list                                  List Custom Widgets
   DeskBox.exe widget get --id <id>                         Inspect widget manifest & state
+  DeskBox.exe widget validate-market --file <index.json> [--draft]   Verify local index and packages
   DeskBox.exe widget validate-catalog --file <catalog.json> [--draft]   Check a local inline catalog
   DeskBox.exe widget validate --file <manifest.json>       Validate manifest with runtime hints
   DeskBox.exe widget create --file <manifest.json>         Validate and STAGE a widget (desktop unchanged, prints stageId)

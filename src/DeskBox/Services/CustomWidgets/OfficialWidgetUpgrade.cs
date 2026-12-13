@@ -20,6 +20,7 @@ public sealed partial class CustomWidgetDataStore
             if (catalog.TryResolveNewerOfficialBundle(selected?.ManifestJson ?? existing,out var remote))
                 selected = remote;
             if (selected is null) return existing;
+            if (_useSharedSaveRelay) WidgetRemix.Remember(selected);
 
             string candidate = CustomWidgetManifestMetadataStamper.StampProvenance(
                 CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(selected.Id,selected.ManifestJson),

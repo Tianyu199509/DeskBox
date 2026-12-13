@@ -676,6 +676,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             if (WidgetEditConstraints.Read(briefMarkdown) is { Length:>0 } locks)
                 basePrompt += "\nUser-locked in this draft: " + string.Join(", ",locks) +
                     ". Keep those properties or entire #id subtrees unchanged. If incompatible, ask the user to unlock in the brief.";
+            if (!readOnly && WidgetDesignOptions.Requested(userMessage))
+                basePrompt += "\nBuild one working widget now with stable action IDs and a vertical Stack grouping content and controls. Studio will present independent native layout choices after generation.";
             if (structureOnly)
                 basePrompt += "\nNo image pixels sent. Only infer layout from the first local profile if available. Ask about text or content you cannot see.";
             if (reference is not null)
@@ -1643,7 +1645,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
                                 string? status = report["status"]?.GetValue<string>();
                                 if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
-                                    replay = plan with { Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
+                                    replay = plan with { Designs=false, Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
                                 roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
                                 toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
                                 UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);

@@ -18,6 +18,7 @@ internal static partial class WidgetPreviewRunner
 
     internal static async Task<JsonObject> RunAsync(WidgetPreviewBundle bundle, WidgetPreviewPlan plan, CancellationToken token)
     {
+        if (plan.Designs) return await WidgetDesignOptions.CompareAsync(bundle,plan,token).ConfigureAwait(false);
         if (plan.Revision is not null && plan.Revision != bundle.Revision)
             throw new ArgumentException("Preview revision changed. Read the current draft before testing.");
         if (UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return Unmeasured("no_ui_host");
@@ -39,7 +40,7 @@ internal static partial class WidgetPreviewRunner
                     foreach (string theme in new[] {"light","dark"})
                     {
                         // Compare the same initial snapshot. Avoid implying these extra layouts ran the actions.
-                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null, AutoTest = false };
+                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null, AutoTest = false, VisitPages=false };
                         var view = await RunOnUiAsync(bundle, options, deadline.Token);
                         view.Remove("nodes");
                         view.Remove("steps");

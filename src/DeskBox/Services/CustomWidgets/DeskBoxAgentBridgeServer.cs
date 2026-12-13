@@ -348,6 +348,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 "push_data" => await HandlePushDataAsync(root),
                 "capture_preview" => await HandleCapturePreviewAsync(root),
                 "test_widget" => await TestStagedWidgetAsync(root, cancellationToken),
+                "market" => await MarketAsync(root,cancellationToken),
+                "remix" => await RemixAsync(root,cancellationToken),
                 "analyze_reference" => await AnalyzeStudioReferenceAsync(root, cancellationToken),
                 "sync_icon" => await HandleSyncIconAsync(root),
                 _ => BuildErrorJson($"Unsupported operation '{op}'.")

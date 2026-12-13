@@ -80,7 +80,7 @@ internal static class WidgetPreviewAcceptance
         return steps;
     }
 
-    private static PreviewStep ToStep(JsonObject step)
+    internal static PreviewStep ToStep(JsonObject step)
     {
         using var parsed = JsonDocument.Parse(step.ToJsonString());
         return new PreviewStep(step["op"]!.ToString(),step["id"]?.ToString(),parsed.RootElement.Clone());

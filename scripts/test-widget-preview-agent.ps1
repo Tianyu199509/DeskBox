@@ -147,5 +147,19 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
         @{op='assert';collection='entries';count=0}
     )}
     if ($emptyRows.status -ne 'passed') { throw 'A trial leaked data into the next preview.' }
+    $official=Invoke-WidgetPreviewTool deskbox_get_widget_spec @{detail='market'} | ConvertFrom-Json
+    if (!($official.templates | Where-Object templateId -EQ 'project')) { throw 'Missing official project template' }
+    $copy=Invoke-WidgetPreviewTool deskbox_get_widget_spec @{detail='market';templateId='project'} | ConvertFrom-Json
+    $copyJson=$copy.manifestJson | ConvertFrom-Json
+    if ($copy.committed -or $copyJson.id -notlike 'user.fork-*' -or $copyJson.forkedFromId -ne 'deskbox.project') {
+        throw 'Market fork lost identity'
+    }
+    $designs=Invoke-WidgetPreviewCase 'design-options' @{stageId=$newStyle.stageId;designs=$true;steps=$verify}
+    $verified=@($designs.designOptions | Where-Object verified)
+    if ($verified.Count -lt 2 -or !($verified | Where-Object kind -EQ 'columns')) {
+        throw "Too few verified designs. Inspect $evidence"
+    }
+    $tabs=$verified | Where-Object kind -EQ 'pages'
+    if (!$tabs -or $tabs.assertions -lt 3) { throw 'Both tab visibility and original actions must be verified.' }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

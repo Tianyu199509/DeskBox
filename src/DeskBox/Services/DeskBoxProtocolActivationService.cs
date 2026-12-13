@@ -448,6 +448,10 @@ public static class DeskBoxProtocolActivationService
                     Localized.Format("CustomWidget.Protocol.TemplateNotFoundFormat", tplId));
             }
 
+            var ready = await CustomWidgetRemoteCatalogService.Shared.OpenMarketTemplateAsync(tplId,ct).ConfigureAwait(false);
+            if (ready is null)
+                return new DeskBoxProtocolResolvedBundle(null,null,null,null,CustomWidgetOriginKinds.Official,
+                    Localized.Format("CustomWidget.Protocol.TemplateNotFoundFormat",tplId));
             CustomWidgetTemplateBundle tplBundle = CustomWidgetTemplates.ResolveEffectiveTemplateBundle(tplId);
             string json = tplBundle.ManifestJson;
             if (!string.IsNullOrWhiteSpace(tplBundle.LogicJs))

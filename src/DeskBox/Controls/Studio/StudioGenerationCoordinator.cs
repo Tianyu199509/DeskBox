@@ -525,6 +525,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
         _shell.StageViewport.RefreshScriptErrorBannerChrome();
         _shell.ChatPanel.RefreshSuggestionChips();
+        if (isAi && !repairLoopOwnsReview && WidgetDesignOptions.Requested(displayPrompt ?? prompt))
+            _shell.DispatcherQueue.TryEnqueue(()=>_shell.StageViewport.OpenCreative());
 
         return true;
     }

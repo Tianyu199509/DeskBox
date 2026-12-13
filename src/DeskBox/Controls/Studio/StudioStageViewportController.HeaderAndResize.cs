@@ -306,6 +306,7 @@ internal sealed partial class StudioStageViewportController
                 _shell.ChatPanel.ConfirmAndClearCoCreationHistoryAsync);
         };
         sessionMoreBtn.Flyout = sessionMoreFlyout;
+        rightActions.Children.Add(CreativeButton(hasLiveManifest && !_session.IsAnyStudioJobRunning));
         rightActions.Children.Add(sessionMoreBtn);
 
         _shell.LocaleCenter.I18nHeaderIcon = new FontIcon

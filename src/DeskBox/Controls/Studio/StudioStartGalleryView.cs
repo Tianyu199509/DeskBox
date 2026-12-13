@@ -308,7 +308,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 LogicJs: mergedEntry.LogicJs,
                 Version: string.IsNullOrWhiteSpace(mergedEntry.Version) ? "1.0.0" : mergedEntry.Version,
                 IsRemoteOnly: false,
-                IsRemoteUpgraded: mergedEntry.IsRemoteUpgraded));
+                IsRemoteUpgraded: mergedEntry.IsRemoteUpgraded, Market:mergedEntry.Market, PackageRequired:mergedEntry.PackageRequired));
         }
 
         foreach (CustomWidgetCatalogEntry remote in mergedOfficial)
@@ -342,10 +342,12 @@ internal sealed class StudioStartGalleryView : IDisposable
                 LogicJs: remote.LogicJs,
                 Version: string.IsNullOrWhiteSpace(remote.Version) ? "1.0.0" : remote.Version,
                 IsRemoteOnly: true,
-                IsRemoteUpgraded: false));
+                IsRemoteUpgraded: false, Market:remote.Market, PackageRequired:remote.PackageRequired));
         }
 
-        return specs;
+        return specs.Select(s=>s.Market is { } meta && Enum.TryParse<TemplateGalleryCategory>(meta.Category,true,out var category)
+                ? s with { Category=category } : s)
+            .OrderByDescending(s=>s.Market?.Featured==true).ThenBy(s=>s.Market?.Order ?? 1000).ToList();
     }
 
     internal void ShowStartPage(string? idea)
@@ -852,7 +854,8 @@ internal sealed class StudioStartGalleryView : IDisposable
                         string desc = ResolveCardDescription(s);
                         return title.Contains(tplQuery, StringComparison.OrdinalIgnoreCase) ||
                                desc.Contains(tplQuery, StringComparison.OrdinalIgnoreCase) ||
-                               s.Id.Contains(tplQuery, StringComparison.OrdinalIgnoreCase);
+                               s.Id.Contains(tplQuery, StringComparison.OrdinalIgnoreCase) ||
+                               s.Market?.Tags.Any(t=>t.Contains(tplQuery,StringComparison.OrdinalIgnoreCase))==true;
                     }).ToList();
                 }
 
@@ -1493,28 +1496,42 @@ internal sealed class StudioStartGalleryView : IDisposable
                 : "CustomWidget.Workshop.Card.SourceBuiltIn");
         string tooltipHeader = $"{label} · v{cleanSpecVer} · {sourceLabel}";
 
-        void OpenTemplateInStudio()
+        async Task OpenAsync(bool fork, Button? place=null)
         {
+            if (spec.PackageRequired)
+            {
+                if (await CustomWidgetRemoteCatalogService.Shared.OpenMarketTemplateAsync(spec.Id) is not { } fetched)
+                    throw new InvalidDataException(_loc.T("CustomWidget.Workshop.Sync.StatusOffline"));
+                if (_shell.IsClosed || _session.Page!=StudioPage.Start || runId!=_galleryHydrationRunId) return;
+                spec=spec with { ManifestJson=fetched.ManifestJson,LogicJs=fetched.LogicJs,Locales=fetched.Locales,PackageRequired=false };
+            }
             if (spec.RequiresClientUpgrade || string.IsNullOrWhiteSpace(spec.ManifestJson))
             {
                 return;
             }
 
+            WidgetRemix.Remember(new(spec.Id,spec.ManifestJson,spec.Locales,spec.LogicJs));
+            if (place is not null)
+            {
+                await _shell.CommitAndWorkspace.PlaceTemplateDirectlyAsync(spec.ManifestJson,spec.Emoji,place,spec.Locales,spec.LogicJs);
+                return;
+            }
             _session.SelectedEmoji = WidgetTitleIconKindNames.FromCustomTemplateId(spec.Id) is not null
                 ? null
                 : (CustomWidgetTemplates.IsEmojiIcon(spec.Emoji) ? spec.Emoji : null);
             _session.PendingPrompt = string.Empty;
             _session.PendingDisplayPrompt = null;
+            var copy=fork ? CustomWidgetOnboardingHelper.CreateForkBundle(spec.ManifestJson,spec.LogicJs,spec.Locales,_loc.CurrentCultureName) : null;
             _session.AddRevision(
-                spec.ManifestJson,
+                copy?.ManifestJson ?? spec.ManifestJson,
                 _loc.Format("CustomWidget.Workshop.History.FromTemplate", label),
                 isAiChange: false,
                 source: "template",
                 isCommitted: false,
                 markDirty: false,
-                logicJs: spec.LogicJs,
+                logicJs: copy?.LogicJs ?? spec.LogicJs,
                 hasExplicitLogicJs: true,
-                locales: spec.Locales,
+                locales: copy?.Locales ?? spec.Locales,
                 hasExplicitLocales: true);
             _shell.StageViewport.ShowPreviewPage(justLoaded: true);
             _shell.DispatcherQueue.TryEnqueue(() => _shell.ChatPanel.RefineTextBox?.Focus(FocusState.Programmatic));
@@ -1526,8 +1543,10 @@ internal sealed class StudioStartGalleryView : IDisposable
             bodyText: cardBodyText,
             tooltip: string.IsNullOrWhiteSpace(cardBodyText) ? tooltipHeader : $"{tooltipHeader}\n{cardBodyText}",
             isEnabled: !spec.RequiresClientUpgrade,
-            onPrimaryClick: OpenTemplateInStudio);
+            onPrimaryClick: () => _ = StudioUiPrimitives.SafeInvokeAsync(_shell,"OpenMarketTemplate",()=>OpenAsync(false)));
 
+        if (spec.Market?.Featured==true)
+            rightMetaCluster.Children.Insert(0,CreateGalleryCardMetaBadge("★",accentForeground:true));
         if (!spec.RequiresClientUpgrade && (spec.IsRemoteOnly || spec.IsRemoteUpgraded))
         {
             rightMetaCluster.Children.Insert(0, CreateGalleryCardMetaBadge(
@@ -1566,7 +1585,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             previewWell.Child = CreateEmojiFallbackWellContent(spec.Emoji);
         }
 
-        if (!spec.RequiresClientUpgrade && !string.IsNullOrWhiteSpace(spec.ManifestJson))
+        if (!spec.RequiresClientUpgrade && (spec.PackageRequired || !string.IsNullOrWhiteSpace(spec.ManifestJson)))
         {
             Button? quickPlaceBtn = null;
             quickPlaceBtn = CreateHoverQuickIconButton(
@@ -1579,12 +1598,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 onClick: () => _ = StudioUiPrimitives.SafeInvokeAsync(
                     _shell,
                     "QuickPlaceTemplate",
-                    () => _shell.CommitAndWorkspace.PlaceTemplateDirectlyAsync(
-                        spec.ManifestJson,
-                        spec.Emoji,
-                        quickPlaceBtn!,
-                        spec.Locales,
-                        spec.LogicJs)));
+                    () => OpenAsync(false,quickPlaceBtn!)));
             container.Children.Add(quickPlaceBtn);
 
             string remixLabel = _loc.T("CustomWidget.Workshop.Card.RemixAction");
@@ -1597,7 +1611,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 Content = StudioUiPrimitives.CreateSmallIconLabel("\uE70F", remixLabel)
             };
             AutomationProperties.SetName(remixBtn, $"{label} — {remixLabel}");
-            remixBtn.Click += (_, _) => OpenTemplateInStudio();
+            remixBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell,"ForkMarketTemplate",()=>OpenAsync(true));
 
             var remixButtonHost = new Border
             {

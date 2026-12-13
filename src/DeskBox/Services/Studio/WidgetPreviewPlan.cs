@@ -7,11 +7,14 @@ namespace DeskBox.Services;
 internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, string? Sample,
     IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false, bool Refine = false)
 {
+    internal bool VisitPages { get; init; }
+    internal bool Designs { get; init; }
     internal bool AutoTest { get; init; }
     internal string? Brief { get; init; }
     internal WidgetReferenceProfile? Reference { get; init; }
     internal const int StepLimit = 24;
     internal const string Description = """
+        designs=true returns independent cards, responsive columns and tabbed drafts checked in four views. Keep original sidecars and review before restaging.
         autoTest=true infers safe local assertions when steps are omitted. MCP referenceId or referenceBase64 compares the first frame.
         Inspect a detached native WinUI preview. componentSource maps generated IDs to the source instance, definition and part. No steps = inspect actual controls, bounds, clipping and text truncation.
         refine=true compares adaptive layouts, visual hierarchy and safe fixes in four additional views plus relevant height checks. Read refinement.edit before restaging.
@@ -53,6 +56,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         Field("reviewMatrix", "boolean");
         Field("refine", "boolean");
         Field("autoTest", "boolean");
+        Field("designs","boolean");
         w.WriteStartObject("steps");
         w.WriteString("type", "array");
         w.WriteNumber("maxItems", StepLimit);
@@ -162,7 +166,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
             }
         }
         return new(Int(root,"width",200,1200), Int(root,"height",80,1200), theme, sample, steps,
-            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { AutoTest=Bool(root,"autoTest") };
+            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { AutoTest=Bool(root,"autoTest"), Designs=Bool(root,"designs") };
     }
 
     internal static string? String(JsonElement obj, string name, bool empty = false)

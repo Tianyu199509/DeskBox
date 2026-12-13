@@ -13,6 +13,7 @@ namespace DeskBox.Services;
 public sealed class CustomWidgetRemoteCatalogDocument
 {
     public int SchemaVersion { get; set; } = 2;
+    public bool MarketIndex { get; set; }
     public string UpdatedAtUtc { get; set; } = string.Empty;
     public List<CustomWidgetRemoteCatalogItemDto> Widgets { get; set; } = [];
 }
@@ -52,6 +53,7 @@ public sealed class CustomWidgetRemoteCatalogItemDto
 
 public sealed class CustomWidgetRemoteCatalogCacheMeta
 {
+    public bool MarketIndex {get;set;}
     public string? ETag { get; set; }
     public string? SourceUrl { get; set; }
     public string? HydratedByAppVersion { get; set; }
@@ -100,6 +102,8 @@ public sealed record CustomWidgetCatalogEntry
     public bool IsRemoteOnly { get; init; }
     public bool IsRemoteUpgraded { get; init; }
 
+    internal WidgetMarketRelease? Market { get; init; }
+    internal bool PackageRequired { get; init; }
     public bool RequiresClientUpgrade =>
         CustomWidgetManifestParser.RequiresNewerClient(MinSchemaVersion, MinAppVersion, out _);
 
@@ -397,6 +401,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
         lock (_snapshotLock)
         {
             _cachedRemoteItems = null;
+            _marketStamp=-1;
             _cachedMergedTemplates = null;
             _cachedCatalogFileStamp = (-1,-1);
         }
@@ -413,8 +418,9 @@ public sealed partial class CustomWidgetRemoteCatalogService
     internal CustomWidgetRemoteCatalogService(
         string? cacheDirectory,
         HttpMessageHandler? httpMessageHandler,
-        Func<CustomWidgetRemoteCatalogItemDto, string?, string?, CustomWidgetLocaleCatalog?, bool>? signatureVerifier)
+        Func<CustomWidgetRemoteCatalogItemDto, string?, string?, CustomWidgetLocaleCatalog?, bool>? signatureVerifier, string? marketPublicKey=null)
     {
+        _marketPublicKey=marketPublicKey;
         _cacheDirectory = string.IsNullOrWhiteSpace(cacheDirectory)
             ? Path.Combine(DeskBoxDataPathService.Current.DataDirectory, "cache", "widget-catalog")
             : cacheDirectory;
@@ -462,6 +468,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
 
     public IReadOnlyList<CustomWidgetCatalogEntry> GetMergedOfficialTemplates()
     {
+        var market=CurrentMarket();
         IReadOnlyList<CustomWidgetRemoteCatalogItemDto> remoteItems = EnsureSnapshotLoaded();
         lock (_snapshotLock)
         {
@@ -651,15 +658,18 @@ public sealed partial class CustomWidgetRemoteCatalogService
             });
         }
 
+        OverlayMarket(merged);
         lock (_snapshotLock)
         {
-            _cachedMergedTemplates = (remoteItems, merged);
+            if (ReferenceEquals(market,_marketIndex)) _cachedMergedTemplates = (remoteItems, merged);
         }
 
         return merged;
     }
 
-    internal bool IsDeprecated(string? templateId) =>
+    internal bool IsDeprecated(string? templateId) => CurrentMarket().Retired.Contains(NormalizeTemplateId(templateId)) || IsLegacyRetired(templateId);
+
+    private bool IsLegacyRetired(string? templateId) =>
         EnsureSnapshotLoaded().Any(item => item.Deprecated &&
             string.Equals(NormalizeTemplateId(item.Id),NormalizeTemplateId(templateId),StringComparison.OrdinalIgnoreCase) &&
             VerifyRemoteEntrySignature(item));
@@ -752,6 +762,24 @@ public sealed partial class CustomWidgetRemoteCatalogService
         }
 
         string normId = NormalizeTemplateId(existingId);
+        if (IsDeprecated(normId)) return false;
+        if (CurrentMarket().Releases.Count>0)
+        {
+            var card=GetMergedOfficialTemplates().FirstOrDefault(c=>c.Id.Equals(normId,StringComparison.OrdinalIgnoreCase));
+            if (card is { Market:not null, RequiresClientUpgrade:false } && IsStrictlyNewerVersion(card.Version,existingVersion))
+            {
+                if (card.PackageRequired)
+                {
+                    QueueMarketUpgrade(card);
+                    return false;
+                }
+                if (_openedPackages.TryGetValue(card.Market.Hash,out var package) && card.Version==card.Market.Version)
+                {
+                    upgradedBundle=package;
+                    return true;
+                }
+            }
+        }
         IReadOnlyList<CustomWidgetRemoteCatalogItemDto> remoteItems = EnsureSnapshotLoaded();
         CustomWidgetRemoteCatalogItemDto? match = remoteItems.FirstOrDefault(item =>
             string.Equals(NormalizeTemplateId(item.Id), normId, StringComparison.OrdinalIgnoreCase) &&
@@ -895,8 +923,16 @@ public sealed partial class CustomWidgetRemoteCatalogService
 
                     if (resp.StatusCode == HttpStatusCode.NotModified)
                     {
+                        if (meta.MarketIndex && await RefreshMarketAsync(ct).ConfigureAwait(false))
+                        {
+                            var after=BuildMergedTemplateFingerprints();
+                            CatalogUpdated?.Invoke(this,EventArgs.Empty);
+                            return new CustomWidgetCatalogSyncResult(CustomWidgetCatalogSyncStatus.Updated,
+                                CountFingerprintDiffs(beforeFingerprints,after),after.Count,DateTimeOffset.UtcNow,true);
+                        }
                         WriteCacheMeta(new CustomWidgetRemoteCatalogCacheMeta
                         {
+                            MarketIndex = meta.MarketIndex,
                             ETag = meta.ETag,
                             SourceUrl = url,
                             LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
@@ -1002,6 +1038,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
             return (false, 0, beforeFingerprints.Count);
         }
 
+        if (doc.MarketIndex) await RefreshMarketAsync(ct).ConfigureAwait(false);
         IReadOnlyList<CustomWidgetRemoteCatalogItemDto> previousVerifiedItems = EnsureSnapshotLoaded();
         var previousByNormId = new Dictionary<string, CustomWidgetRemoteCatalogItemDto>(StringComparer.OrdinalIgnoreCase);
         foreach (CustomWidgetRemoteCatalogItemDto prev in previousVerifiedItems)
@@ -1265,6 +1302,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
         var leanDoc = new CustomWidgetRemoteCatalogDocument
         {
             SchemaVersion = doc.SchemaVersion,
+            MarketIndex = doc.MarketIndex,
             UpdatedAtUtc = doc.UpdatedAtUtc,
             Widgets = acceptedWidgets.Select(w => persistedBundleItemIds.Contains(w.Id)
                 ? CloneWithoutHydratedArtifacts(w)
@@ -1276,6 +1314,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
         CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_catalogCachePath, normalizedCatalogJson);
         WriteCacheMeta(new CustomWidgetRemoteCatalogCacheMeta
         {
+            MarketIndex = doc.MarketIndex,
             ETag = anySubArtifactFetchFailed ? null : etag,
             SourceUrl = sourceUrl ?? PrimaryCatalogUrl,
             LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
@@ -1306,7 +1345,8 @@ public sealed partial class CustomWidgetRemoteCatalogService
         foreach (CustomWidgetCatalogEntry entry in entries)
         {
             var sb = new StringBuilder(256);
-            sb.Append(entry.Version).Append('|')
+            sb.Append(entry.Market is null ? 0 : CurrentMarket().Revision).Append('|')
+              .Append(entry.Version).Append('|')
               .Append(entry.IsRemoteOnly ? '1' : '0').Append('|')
               .Append(entry.IsRemoteUpgraded ? '1' : '0').Append('|')
               .Append(entry.RequiresClientUpgrade ? '1' : '0').Append('|')

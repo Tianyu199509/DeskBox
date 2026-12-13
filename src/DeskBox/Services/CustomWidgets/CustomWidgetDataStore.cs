@@ -450,6 +450,8 @@ public sealed partial class CustomWidgetDataStore
                             overrideBundle.ManifestJson)
                     }
                     : CustomWidgetTemplates.ResolveEffectiveTemplateBundle(defaultTemplateId);
+            if (_useSharedSaveRelay && (catalogOverride is null || ReferenceEquals(catalogOverride,CustomWidgetRemoteCatalogService.Shared)))
+                WidgetRemix.Remember(bundle);
             string templateJson = CustomWidgetManifestMetadataStamper.StampProvenance(
                 bundle.ManifestJson,
                 origin: CustomWidgetOriginKinds.Official,
