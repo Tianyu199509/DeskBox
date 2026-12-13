@@ -91,7 +91,7 @@ public sealed partial class FileWidgetSettingsSection
         try
         {
             foreach (string sample in new[] { Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),
-                         Path.Combine(AppContext.BaseDirectory, "DeskBox.dll") })
+                         Path.Combine(AppContext.BaseDirectory, "Strings", "en-US.json") })
             {
                 using var session = await ShellContextMenuProxy.QueryExtensionsAsync([sample], discovery.Token);
                 if (discovery.IsCancellationRequested) return;
@@ -198,16 +198,6 @@ public sealed partial class FileWidgetSettingsSection
         SaveMenu(new(_menu.Layout, updated.Concat(_menu.Entries.Where(e => !ids.Contains(e.Id))).ToArray()));
     }
 
-    private static string PreviewGlyph(string id) => id switch
-    {
-        "Common.Cut" => "\uE8C6", "Common.Copy" or "Widget.CopyPath" => "\uE8C8",
-        "Common.Paste" => "\uE77F", "Common.Rename" => "\uE8AC", "Widget.Menu.Share" => "\uE72D",
-        "Widget.MoveToRecycleBin" => "\uE74D", "Widget.Open" => "\uE8E5", "Widget.OpenWith" => "\uE8AF",
-        "Widget.ShowInExplorer" => "\uE838", "Widget.CompressTo" => FileItemMenuBuilder.ArchiveGlyph, "Widget.CreateShortcut" => "\uE71B",
-        "Widget.Stack.Start" => "\uE8B7", "Widget.MoveBackToDesktop" => "\uE74A", "Common.Properties" => "\uE946",
-        "Widget.MoreSystemOperations" => "\uE712", _ => "\uE74C"
-    };
-
     private void RenderPreview()
     {
         if (!IsFileMenuSubPageOpen) return;
@@ -220,7 +210,7 @@ public sealed partial class FileWidgetSettingsSection
         {
             string name = _menuApps.GetValueOrDefault(id) ?? MenuText(id);
             var line = new Grid { Padding = new Thickness(8, 6, 8, 6) };
-            var glyph = folder && id == "Widget.Open" ? "\uE8B7" : PreviewGlyph(id);
+            var glyph = FileItemMenuBuilder.GlyphFor(id, folder);
             line.Children.Add(new FontIcon { Glyph = glyph, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Left });
             line.Children.Add(new TextBlock { Text = name, Margin = new Thickness(28, 0, 24, 0),
                 TextTrimming = TextTrimming.CharacterEllipsis });
@@ -231,8 +221,17 @@ public sealed partial class FileWidgetSettingsSection
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
             var details = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(36, 0, 10, 6), Spacing = 6 };
             foreach (string child in children)
-                details.Children.Add(new TextBlock { Text = _menuApps.GetValueOrDefault(child) ?? MenuText(child),
-                    TextWrapping = TextWrapping.Wrap });
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.Children.Add(new FontIcon { Glyph = FileItemMenuBuilder.GlyphFor(child), FontSize = 14 });
+                var childName = new TextBlock { Text = _menuApps.GetValueOrDefault(child) ?? MenuText(child),
+                    TextWrapping = TextWrapping.Wrap };
+                Grid.SetColumn(childName, 1);
+                row.Children.Add(childName);
+                details.Children.Add(row);
+            }
             button.Click += (_, _) => details.Visibility = details.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
             panel.Children.Add(button);
             panel.Children.Add(details);
@@ -250,7 +249,7 @@ public sealed partial class FileWidgetSettingsSection
         {
             var grid = FileMenuPresentation.CreateToolbar(tools.Select(id => new MenuFlyoutItem
             {
-                Text = MenuText(id), Tag = new FileMenuPresentation.Command(id, PreviewGlyph(id), () => Task.CompletedTask)
+                Text = MenuText(id), Tag = new FileMenuPresentation.Command(id, FileItemMenuBuilder.GlyphFor(id), () => Task.CompletedTask)
             }).ToArray(), _menu.Layout, null);
             grid.IsHitTestVisible = false;
             foreach (var button in grid.Children.OfType<Button>()) button.IsTabStop = false;

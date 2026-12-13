@@ -10,6 +10,17 @@ namespace DeskBox.Tests;
 /// </summary>
 public sealed class ShellOpenWithSupportTests
 {
+    [Fact]
+    public async Task MissingIconLocation_FallsBackToAssociatedExecutable()
+    {
+        var exe = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+        if (!File.Exists(exe)) exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var app = new CachedOpenWithAppDescriptor(exe, "App", null, 0);
+        var bytes = await ShellOpenWithHelper.ResolveDescriptorIconPngBytesAsync(app, 20);
+        Assert.NotNull(bytes);
+        Assert.True(bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71 }));
+    }
+
     [Theory]
     [InlineData("F:\\工作文件\\FFWallpapersetup_2.5.5.1.exe", false)]
     [InlineData("E:\\box\\综合\\实时翻译.cmd", false)]

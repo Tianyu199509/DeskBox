@@ -74,19 +74,77 @@ public sealed class FileMenuPreferencesTests
     [Fact]
     public void ShellCommands_AttachChildrenBySessionTokenAndDeduplicateOverlappingItems()
     {
-        var items = ShellContextMenuProxy.ParseExtensions([
-            "1\t0\t1\tExample (&X)\texample\t",
-            "2\t1\t0\tA && B\tchild\t",
-            "3\t0\t0\tA && B\t\t",
-            "4\t0\t0\tPrevious versions\tpreviousversions\t"
+        var parsed = ShellContextMenuProxy.ParseExtensions([
+            "1\t0\t1\tExample (&X)\texample\t0102",
+            "2\t1\t0\tA && B\tchild\t0304",
+            "3\t0\t0\tA && B\texample-duplicate\t",
+            "4\t0\t0\tPrint\tprint\t"
         ]);
+        var items = ShellContextMenuProxy.SelectModernCommands(parsed, [@"C:\a.txt"], (_, _) => true);
         Assert.Equal(2, items.Count);
         Assert.Equal("Example", items[0].Label);
         Assert.Equal("shell:example", items[0].Id);
         Assert.False(items[0].IsSystem);
         Assert.Equal("A & B", Assert.Single(items[0].Children).Label);
         Assert.Equal(2, items[0].Children[0].Token);
+        Assert.Equal(new byte[] { 1, 2 }, items[0].Icon);
+        Assert.Equal(new byte[] { 3, 4 }, items[0].Children[0].Icon);
         Assert.True(items[1].IsSystem);
+        Assert.Equal(4, items[1].Token);
+    }
+
+    [Fact]
+    public void ModernMenu_FiltersLegacyAnonymousAndSelfCommandsWithoutMatchingTranslatedLabels()
+    {
+        var parsed = ShellContextMenuProxy.ParseExtensions([
+            "1\t0\t0\tA\tpreviousversions\t",
+            "2\t0\t0\tB\t\t0102",
+            "3\t0\t0\tC\t{8a7e4c10-5b92-4d3e-9a11-2f6c8b40e101}\t0102",
+            "4\t0\t0\tD\t{8A7E4C20-5B92-4D3E-9A11-2F6C8B40E201}\t0102",
+            "5\t0\t0\tE\twindows.share\t",
+            "6\t0\t0\tF\tlegacy\t0102",
+            "7\t0\t0\tG\t{318aceb2-a8b4-4790-aa38-1cc85b96facc}\t",
+            "8\t0\t0\tH\tregistered\t",
+            "9\t0\t0\tI\tpintohomefile\t",
+            "10\t0\t0\tJ\trotate90\t"
+        ]);
+        var items = ShellContextMenuProxy.SelectModernCommands(parsed, [@"C:\image.png"],
+            (_, verb) => verb == "registered" || Guid.TryParse(verb, out _));
+        Assert.Equal([7, 8, 9, 10], items.Select(i => i.Token));
+        Assert.False(items[0].IsSystem);
+        Assert.False(items[1].IsSystem);
+        Assert.NotNull(items[2].SystemGlyph);
+        Assert.NotEqual(items[2].SystemGlyph, items[3].SystemGlyph);
+    }
+
+    [Fact]
+    public void WildcardEditors_StayOnTextFilesAndCannotLeakAcrossMixedSelections()
+    {
+        var parsed = ShellContextMenuProxy.ParseExtensions([
+            "1\t0\t0\tA\t{ca6cc9f1-867a-481e-951e-a28c5e4f01ea}\t",
+            "2\t0\t0\tB\t{e6950302-61f0-4feb-97db-855e30d4a991}\t",
+            "3\t0\t0\tC\t{91050a55-b5aa-4030-bafb-e005c19ec52a}\t"
+        ]);
+        bool Registered(string _, string id) => id != parsed[2].Verb;
+        Assert.Equal(2, ShellContextMenuProxy.SelectModernCommands(parsed, ["a.txt", "b.ts"], Registered).Count);
+        Assert.Empty(ShellContextMenuProxy.SelectModernCommands(parsed, ["a.png"], Registered));
+        Assert.Empty(ShellContextMenuProxy.SelectModernCommands(parsed, ["a.txt", "b.PDF"], Registered));
+    }
+
+    [Theory]
+    [InlineData("Test.lnk")]
+    [InlineData("Test.URL")]
+    [InlineData("Test.exe")]
+    [InlineData("Test.cmd")]
+    public void ModernMenu_DoesNotOfferWildcardEditorsForShortcutOrExecutableSelections(string name)
+    {
+        var parsed = ShellContextMenuProxy.ParseExtensions([
+            "1\t0\t0\tGeneric editor\t{318aceb2-a8b4-4790-aa38-1cc85b96facc}\t0102",
+            "2\t0\t0\tText view\tregistered\t",
+            "3\t0\t0\tAdd to favorites\tpintohomefile\t"
+        ]);
+        Assert.Empty(ShellContextMenuProxy.SelectModernCommands(parsed, [name], (_, _) => true));
+        Assert.Empty(ShellContextMenuProxy.SelectModernCommands(parsed, ["file.txt", name], (_, _) => true));
     }
 
     [Theory]

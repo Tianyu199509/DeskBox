@@ -2,8 +2,8 @@
 //! IContextMenu can be invoked. Numeric Shell IDs never cross the pipe.
 use super::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, MFS_DISABLED, MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_BITMAP, MIIM_STATE, MIIM_STRING,
-    MIIM_SUBMENU,
+    GetCursorPos, MFS_CHECKED, MFS_DISABLED, MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_BITMAP,
+    MIIM_CHECKMARKS, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU,
 };
 use windows::core::PWSTR;
 
@@ -35,6 +35,24 @@ fn builtin(verb: &str) -> bool {
             | "empty"
             | "compress"
     ) || is_unsupported_non_explorer_shell_verb(verb)
+}
+
+// Do not enumerate delayed legacy trees such as Send To. Their children
+// include personal destinations. The separate classic menu remains intact.
+fn skip_root(verb: &str) -> bool {
+    verb.is_empty()
+        || builtin(verb)
+        || matches!(
+            verb,
+            "sendto"
+                | "windows.share"
+                | "previousversions"
+                | "restore"
+                | "openasuser"
+                | "runasuser"
+                | "compatibility"
+                | "troubleshoot"
+        )
 }
 
 fn field(s: &str) -> String {
@@ -87,7 +105,13 @@ impl Snapshot<'_> {
             let mut text = [0u16; 512];
             let mut info = MENUITEMINFOW {
                 cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_ID | MIIM_FTYPE | MIIM_STRING | MIIM_STATE | MIIM_BITMAP | MIIM_SUBMENU,
+                fMask: MIIM_ID
+                    | MIIM_FTYPE
+                    | MIIM_STRING
+                    | MIIM_STATE
+                    | MIIM_BITMAP
+                    | MIIM_CHECKMARKS
+                    | MIIM_SUBMENU,
                 dwTypeData: PWSTR(text.as_mut_ptr()),
                 cch: text.len() as u32,
                 ..Default::default()
@@ -106,7 +130,7 @@ impl Snapshot<'_> {
             let verb = shell_menu_item_verb(self.shell, info.wID)
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if label.is_empty() || (parent == 0 && builtin(&verb)) {
+            if label.is_empty() || (parent == 0 && skip_root(&verb)) {
                 continue;
             }
             let branch = !info.hSubMenu.is_invalid();
@@ -120,11 +144,16 @@ impl Snapshot<'_> {
             let id = self.commands.len() + 1;
             let start = self.rows.len();
             self.commands.push((!branch).then_some(info.wID));
-            let icon = if depth == 0 {
-                icon_hex(info.hbmpItem)
-            } else {
-                String::new()
-            };
+            // Shell extensions can supply distinct icons on every level,
+            // sometimes via SetMenuItemBitmaps rather than hbmpItem.
+            let mut icon = icon_hex(info.hbmpItem);
+            if icon.is_empty() {
+                icon = icon_hex(if info.fState.contains(MFS_CHECKED) {
+                    info.hbmpChecked
+                } else {
+                    info.hbmpUnchecked
+                });
+            }
             self.rows.push_str(&format!(
                 "{id}\t{parent}\t{}\t{label}\t{}\t{icon}\n",
                 u8::from(branch),
@@ -220,6 +249,21 @@ pub(super) fn run(paths: &[PathBuf]) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_branches_are_skipped_only_at_the_root() {
+        for verb in [
+            "",
+            "sendto",
+            "previousversions",
+            "windows.share",
+            "runasuser",
+        ] {
+            assert!(skip_root(verb));
+        }
+        assert!(!skip_root("rotate90"));
+        assert!(!skip_root("{abcd0000-1111-2222-3333-444455556666}"));
+    }
 
     #[test]
     fn shell_never_duplicates_destructive_builtin_actions() {

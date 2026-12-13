@@ -726,11 +726,17 @@ public sealed partial class FileSurfaceContent
         }
 
         var items = new List<MenuFlyoutItemBase>();
+        var iconPairs = new List<(MenuFlyoutItem Row, CachedOpenWithAppDescriptor App)>();
         foreach (CachedOpenWithAppDescriptor app in apps)
         {
             string capturedAssocName = app.AssocName;
             string capturedUiName = app.UiName;
-            var appItem = new MenuFlyoutItem { Text = capturedUiName };
+            var appItem = new MenuFlyoutItem
+            {
+                Text = capturedUiName,
+                Icon = new FontIcon { Glyph = "\uECAA" }
+            };
+            iconPairs.Add((appItem, app));
             appItem.Click += (_, _) =>
             {
                 if (!ShellOpenWithHelper.TryInvokeRecommendedApp(item.Path, capturedAssocName, capturedUiName))
@@ -752,7 +758,7 @@ public sealed partial class FileSurfaceContent
         var chooseApp = new MenuFlyoutItem
         {
             Text = T("Widget.OpenWith.ChooseApp"),
-            Icon = new FontIcon { Glyph = "" }
+            Icon = new FontIcon { Glyph = "\uE8A9" }
         };
         chooseApp.Click += (_, _) =>
         {
@@ -780,83 +786,36 @@ public sealed partial class FileSurfaceContent
         };
         items.Add(chooseApp);
 
-        bool disposed = false;
-
-        // Prefetch app icons in the background: extraction starts the moment
-        // the menu is built (right-click), so by the time the user hovers
-        // Open With the icons are already decoded — opening the menu itself
-        // never waits on icon I/O. Entries without an icon location stay
-        // text-only, matching the native menu's tolerance.
-        if (apps.Count > 0 &&
-            Root.DispatcherQueue is { } iconDispatcher)
-        {
-            var iconPairs = new List<(MenuFlyoutItem Item, CachedOpenWithAppDescriptor App)>();
-            int appIndex = 0;
-            foreach (MenuFlyoutItemBase entry in items)
+        // Reserve the icon column before the submenu opens. Some handlers only
+        // publish an executable name. A slow/broken handler must not stall others.
+        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
+        var dispatcher = Root.DispatcherQueue;
+        int size = (int)Math.Clamp(Math.Round(20 * (Root.XamlRoot?.RasterizationScale ?? 1)), 20, 48);
+        _ = Parallel.ForEachAsync(iconPairs, new ParallelOptions { MaxDegreeOfParallelism = 3 },
+            async (pair, _) =>
             {
-                if (entry is MenuFlyoutItem menuItem &&
-                    appIndex < apps.Count &&
-                    (!string.IsNullOrWhiteSpace(apps[appIndex].IconSourcePath) ||
-                     apps[appIndex].AssocName.Contains('!', StringComparison.Ordinal)))
+                try
                 {
-                    iconPairs.Add((menuItem, apps[appIndex]));
-                }
-
-                if (entry is MenuFlyoutItem)
-                {
-                    appIndex++;
-                }
-            }
-
-            if (iconPairs.Count > 0)
-            {
-                double rasterScale = Root.XamlRoot?.RasterizationScale ?? 1.0;
-                int targetPixelSize = (int)Math.Clamp(Math.Round(20.0 * rasterScale), 20, 48);
-                _ = Task.Run(async () =>
-                {
-                    foreach ((MenuFlyoutItem item2, CachedOpenWithAppDescriptor app)
-                             in iconPairs)
+                    if (lifetime.IsCancellationRequested) return;
+                    var bytes = await ShellOpenWithHelper.ResolveDescriptorIconPngBytesAsync(pair.App, size)
+                        .ConfigureAwait(false);
+                    if (bytes is null || lifetime.IsCancellationRequested) return;
+                    var image = await IconHelper.CreateBitmapImageAsync(dispatcher, bytes, size).ConfigureAwait(false);
+                    if (image is null || lifetime.IsCancellationRequested) return;
+                    dispatcher.TryEnqueue(() =>
                     {
-                        if (disposed)
-                        {
-                            return;
-                        }
+                        if (!lifetime.IsCancellationRequested)
+                            pair.Row.Icon = new ImageIcon { Source = image };
+                    });
+                }
+                catch (Exception ex) { App.Log($"[OpenWith] Icon unavailable: {ex.Message}"); }
+            });
 
-                        byte[]? png = await ShellOpenWithHelper
-                            .ResolveDescriptorIconPngBytesAsync(app, targetPixelSize)
-                            .ConfigureAwait(false);
-                        if (png is null || disposed)
-                        {
-                            continue;
-                        }
-
-                        Microsoft.UI.Xaml.Media.Imaging.BitmapImage? image =
-                            await IconHelper.CreateBitmapImageAsync(
-                                iconDispatcher,
-                                png,
-                                targetPixelSize);
-                        if (image is null || disposed)
-                        {
-                            continue;
-                        }
-
-                        iconDispatcher.TryEnqueue(() =>
-                        {
-                            if (disposed)
-                            {
-                                return;
-                            }
-
-                            item2.Icon = new ImageIcon { Source = image };
-                        });
-                    }
-                });
-            }
-        }
-
-        return new OpenWithMenuPayload(
-            items,
-            () => disposed = true);
+        return new OpenWithMenuPayload(items, () =>
+        {
+            lifetime.Cancel();
+            lifetime.Dispose();
+        });
     }
 
     private static bool CanExtractArchiveItem(WidgetItem item) =>

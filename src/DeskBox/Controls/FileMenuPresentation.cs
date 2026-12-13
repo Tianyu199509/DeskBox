@@ -5,6 +5,7 @@ using DeskBox.Services.DragDrop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
 using static DeskBox.Models.FileMenuPreferences;
 using static DeskBox.Helpers.ShellContextMenuProxy;
@@ -203,18 +204,23 @@ internal static class FileMenuPresentation
                 active = session;
                 if (session is null) return;
 
-                MenuFlyoutItemBase Build(ExtensionCommand command)
+                // Share the decoded image, never a parented XAML IconElement.
+                // A child can supply a more specific bitmap than its application.
+                MenuFlyoutItemBase Build(ExtensionCommand command, Task<BitmapImage?>? inherited = null)
                 {
+                    Task<BitmapImage?>? icon = command.Icon is { } bytes
+                        ? DecodeIconAsync(menu.DispatcherQueue, bytes, inherited, token)
+                        : inherited;
                     MenuFlyoutItemBase row;
                     if (command.Children.Count > 0)
                     {
-                        var sub = Submenu(command.Label, "\uE74C");
-                        foreach (var child in command.Children) sub.Items.Add(Build(child));
+                        var sub = new MenuFlyoutSubItem { Text = command.Label };
+                        foreach (var child in command.Children) sub.Items.Add(Build(child, icon));
                         row = sub;
                     }
                     else
                     {
-                        var leaf = new MenuFlyoutItem { Text = command.Label, Icon = new FontIcon { Glyph = "\uE74C" } };
+                        var leaf = new MenuFlyoutItem { Text = command.Label };
                         leaf.Click += async (_, _) =>
                         {
                             if (token.IsCancellationRequested || actions.CanInvokeExtension?.Invoke(selection) != true) return;
@@ -225,7 +231,17 @@ internal static class FileMenuPresentation
                         };
                         row = leaf;
                     }
-                    if (command.Icon is { } data) _ = SetIconAsync(row, data, token);
+                    if (command.SystemGlyph is { } glyph)
+                    {
+                        var symbol = new FontIcon { Glyph = glyph };
+                        if (command.Verb == "rotate270")
+                        {
+                            symbol.RenderTransformOrigin = new Windows.Foundation.Point(.5, .5);
+                            symbol.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = -1 };
+                        }
+                        SetIcon(row, symbol);
+                    }
+                    if (icon is not null) _ = SetIconAsync(row, icon, token);
                     return row;
                 }
 
@@ -256,15 +272,30 @@ internal static class FileMenuPresentation
         };
     }
 
-    private static async Task SetIconAsync(MenuFlyoutItemBase row, byte[] bytes, CancellationToken token)
+    private static async Task<BitmapImage?> DecodeIconAsync(Microsoft.UI.Dispatching.DispatcherQueue dispatcher,
+        byte[] data, Task<BitmapImage?>? inherited, CancellationToken token)
     {
         try
         {
-            var image = await IconHelper.CreateBitmapImageAsync(row.DispatcherQueue, bytes, 20);
-            if (image is null || token.IsCancellationRequested) return;
-            if (row is MenuFlyoutItem item) item.Icon = new ImageIcon { Source = image };
-            if (row is MenuFlyoutSubItem sub) sub.Icon = new ImageIcon { Source = image };
+            if (token.IsCancellationRequested) return null;
+            var image = await IconHelper.CreateBitmapImageAsync(dispatcher, data, 20);
+            if (image is not null) return image;
         }
-        catch { /* Keep the glyph on missing or unsupported Shell bitmaps. */ }
+        catch (Exception ex) { App.Log($"[FileMenu] Cannot decode extension icon: {ex.Message}"); }
+        return inherited is null ? null : await inherited;
+    }
+
+    private static async Task SetIconAsync(MenuFlyoutItemBase row, Task<BitmapImage?> icon, CancellationToken token)
+    {
+        var image = await icon;
+        if (image is null || token.IsCancellationRequested) return;
+        try { SetIcon(row, new ImageIcon { Source = image }); }
+        catch (Exception ex) { App.Log($"[FileMenu] Cannot display extension icon: {ex.Message}"); }
+    }
+
+    private static void SetIcon(MenuFlyoutItemBase row, IconElement icon)
+    {
+        if (row is MenuFlyoutItem item) item.Icon = icon;
+        if (row is MenuFlyoutSubItem sub) sub.Icon = icon;
     }
 }

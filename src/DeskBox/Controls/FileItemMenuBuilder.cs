@@ -67,6 +67,30 @@ public static class FileItemMenuBuilder
 {
     internal static string ArchiveGlyph => WindowsCompatibilityService.IsWindows11OrLater ? "\uF012" : "\uE7B8";
 
+    // The editor and the live menu use the same Fluent glyphs.
+    internal static string GlyphFor(string key, bool folder = false) => key switch
+    {
+        "Common.Cut" => "\uE8C6",
+        "Common.Copy" => "\uE8C8",
+        "Common.Paste" => "\uE77F",
+        "Common.Rename" => "\uE8AC",
+        "Widget.Menu.Share" => "\uE72D",
+        "Widget.MoveToRecycleBin" or "Widget.EmptyRecycleBin" => "\uE74D",
+        "Widget.Open" => folder ? "\uE8B7" : "\uE8A7",
+        "Widget.OpenWith" => "\uE7AC",
+        "Widget.ShowInExplorer" => "\uE8DA",
+        "Widget.RunAsAdministrator" => "\uEA18",
+        "Widget.CompressTo" or "Widget.ExtractAll" => ArchiveGlyph,
+        "Widget.CopyPath" => "\uE71B",
+        "Widget.CreateShortcut" => "\uE8E5",
+        "Widget.Stack.Start" => "\uE8A9",
+        "Widget.Stack.RemoveItem" => "\uE8BB",
+        "Widget.MoveBackToDesktop" => "\uE7F4",
+        "Common.Properties" => "\uE946",
+        "Widget.MoreSystemOperations" or "Widget.Menu.Classic" => "\uE712",
+        _ => "\uE74C"
+    };
+
     public static MenuFlyout CreateItemFlyout(
         WidgetItem item,
         FileItemMenuActions actions)
@@ -91,7 +115,6 @@ public static class FileItemMenuBuilder
             flyout.Items.Add(CreateRow(
                 actions,
                 "Widget.RunAsAdministrator",
-                "\uE7EF",
                 null,
                 async () => await actions.RunAsAdministratorAsync!(item)));
         }
@@ -102,7 +125,6 @@ public static class FileItemMenuBuilder
             flyout.Items.Add(CreateRow(
                 actions,
                 "Widget.ExtractAll",
-                ArchiveGlyph,
                 null,
                 async () => await actions.ExtractArchiveAsync!(item)));
         }
@@ -121,7 +143,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.CopyPath",
-            "\uE8C8",
             "Ctrl+Shift+C",
             () =>
             {
@@ -140,7 +161,6 @@ public static class FileItemMenuBuilder
             flyout.Items.Add(CreateRow(
                 actions,
                 "Widget.Stack.RemoveItem",
-                "\uE8FB",
                 null,
                 () =>
                 {
@@ -154,7 +174,6 @@ public static class FileItemMenuBuilder
             flyout.Items.Add(CreateRow(
                 actions,
                 "Widget.MoveBackToDesktop",
-                "\uE74A",
                 null,
                 async () => await actions.MoveItemsBackToDesktopAsync(
                     actions.GetSelectedItems())));
@@ -163,7 +182,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Common.Properties",
-            "\uE946",
             "Alt+Enter",
             () =>
             {
@@ -185,7 +203,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.Open",
-            "\uE8E5",
             null,
             async () =>
             {
@@ -203,7 +220,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.CopyPath",
-            "\uE8C8",
             "Ctrl+Shift+C",
             () =>
             {
@@ -216,7 +232,6 @@ public static class FileItemMenuBuilder
             flyout.Items.Add(CreateRow(
                 actions,
                 "Widget.Stack.Start",
-                "\uE8B7",
                 null,
                 () =>
                 {
@@ -231,7 +246,6 @@ public static class FileItemMenuBuilder
             flyout.Items.Add(CreateRow(
                 actions,
                 "Widget.MoveBackToDesktop",
-                "\uE74A",
                 null,
                 async () => await actions.MoveItemsBackToDesktopAsync(
                     actions.GetSelectedItems())));
@@ -250,15 +264,19 @@ public static class FileItemMenuBuilder
         if (realItems && selection is [{ IsFolder: true, IsShortcut: false } folder] &&
             actions.PasteIntoFolderAsync is { } paste)
         {
-            var row = CreateRow(actions, "Common.Paste", "\uE77F", "Ctrl+V", () => paste(folder));
+            var row = CreateRow(actions, "Common.Paste", "Ctrl+V", () => paste(folder));
             row.IsEnabled = actions.CanPasteFiles?.Invoke() == true;
             flyout.Items.Add(row);
         }
-        if (realItems && selection.All(item => !item.IsFolder) && actions.ShareAsync is { } share)
+        // The Shell enumerates wildcard file verbs on .lnk/.url as well.
+        // Keep a shortcut selection on the built-in commands and the classic escape.
+        bool directItems = realItems && !selection.Any(item =>
+            item.IsShortcut || (!item.IsFolder && ShortcutHelper.IsShortcutPath(item.Path)));
+        if (directItems && selection.All(item => !item.IsFolder) && actions.ShareAsync is { } share)
         {
-            flyout.Items.Add(CreateRow(actions, "Widget.Menu.Share", "\uE72D", null, () => share(selection)));
+            flyout.Items.Add(CreateRow(actions, "Widget.Menu.Share", null, () => share(selection)));
         }
-        FileMenuPresentation.Arrange(flyout, actions, realItems ? selection : []);
+        FileMenuPresentation.Arrange(flyout, actions, directItems ? selection : []);
     }
 
     private static void AddCutCopyRows(
@@ -268,14 +286,12 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Common.Cut",
-            "\uE8C6",
             "Ctrl+X",
             async () => await actions.CopySelectionToClipboardAsync(true)));
 
         flyout.Items.Add(CreateRow(
             actions,
             "Common.Copy",
-            "\uE8C8",
             "Ctrl+C",
             async () => await actions.CopySelectionToClipboardAsync(false)));
     }
@@ -287,7 +303,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.MoveToRecycleBin",
-            "\uE74D",
             "Delete",
             async () => await actions.DeleteItemsAsync(
                 actions.GetSelectedItems())));
@@ -306,7 +321,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.CreateShortcut",
-            "\uE71B",
             null,
             async () => await actions.CreateItemShortcutAsync!(item)));
     }
@@ -322,7 +336,6 @@ public static class FileItemMenuBuilder
         MenuFlyoutItem row = CreateRow(
             actions,
             "Common.Rename",
-            "\uE8AC",
             "F2",
             () =>
             {
@@ -375,12 +388,14 @@ public static class FileItemMenuBuilder
         WidgetItem item,
         FileItemMenuActions actions)
     {
-        flyout.Items.Add(CreateRow(
+        var open = CreateRow(
             actions,
             "Widget.Open",
-            item.IsFolder ? "\uE8B7" : "\uE8E5",
             "Enter",
-            async () => await actions.OpenItemAsync(item)));
+            async () => await actions.OpenItemAsync(item));
+        if (item.Icon is { } image) open.Icon = new ImageIcon { Source = image };
+        else if (item.IsFolder) open.Icon = new FontIcon { Glyph = GlyphFor("Widget.Open", folder: true) };
+        flyout.Items.Add(open);
     }
 
     private static void AddShowInExplorerRow(
@@ -391,7 +406,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.ShowInExplorer",
-            "\uE838",
             null,
             () =>
             {
@@ -423,7 +437,6 @@ public static class FileItemMenuBuilder
         MenuFlyoutItem row = CreateRow(
             actions,
             "Widget.EmptyRecycleBin",
-            "\uE74D",
             null,
             async () => await actions.EmptyRecycleBinAsync!());
         row.IsEnabled = !disableRow;
@@ -435,7 +448,8 @@ public static class FileItemMenuBuilder
         WidgetItem item,
         FileItemMenuActions actions)
     {
-        if (actions.GetOpenWithMenuItems is null)
+        if (actions.GetOpenWithMenuItems is null ||
+            actions.Preferences?.PlacementOf("Widget.OpenWith") == FileMenuPreferences.Hidden)
         {
             return;
         }
@@ -459,7 +473,6 @@ public static class FileItemMenuBuilder
             flyout,
             actions,
             "Widget.OpenWith",
-            "\uE8AF",
             payload.Items,
             payload.Dispose);
     }
@@ -475,7 +488,6 @@ public static class FileItemMenuBuilder
         MenuFlyout flyout,
         FileItemMenuActions actions,
         string localizationKey,
-        string glyph,
         IReadOnlyList<MenuFlyoutItemBase> submenuItems,
         Action? submenuClosed = null)
     {
@@ -483,7 +495,7 @@ public static class FileItemMenuBuilder
         {
             Tag = localizationKey,
             Text = actions.Localize(localizationKey),
-            Icon = new FontIcon { Glyph = glyph }
+            Icon = new FontIcon { Glyph = GlyphFor(localizationKey) }
         };
 
         foreach (MenuFlyoutItemBase entry in submenuItems)
@@ -549,7 +561,6 @@ public static class FileItemMenuBuilder
             flyout,
             actions,
             "Widget.CompressTo",
-            ArchiveGlyph,
             [zipItem, tarItem]);
     }
 
@@ -566,7 +577,6 @@ public static class FileItemMenuBuilder
         flyout.Items.Add(CreateRow(
             actions,
             "Widget.Menu.Classic",
-            "\uE712",
             "Shift + " + actions.Localize("Widget.Menu.RightClick"),
             async () => await actions.ShowSystemContextMenuAsync(item)));
     }
@@ -574,10 +584,10 @@ public static class FileItemMenuBuilder
     private static MenuFlyoutItem CreateRow(
         FileItemMenuActions actions,
         string localizationKey,
-        string glyph,
         string? acceleratorText,
         Func<Task> onClick)
     {
+        string glyph = GlyphFor(localizationKey);
         var row = new MenuFlyoutItem
         {
             Tag = new FileMenuPresentation.Command(localizationKey, glyph, onClick),

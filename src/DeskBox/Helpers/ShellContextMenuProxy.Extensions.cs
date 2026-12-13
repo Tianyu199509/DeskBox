@@ -1,5 +1,7 @@
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.ShellIntegration;
+using Microsoft.Win32;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -8,9 +10,22 @@ namespace DeskBox.Helpers;
 
 internal static partial class ShellContextMenuProxy
 {
-    internal sealed record ExtensionCommand(int Token, string Id, string Label, bool IsSystem, byte[]? Icon)
+    internal sealed record ExtensionCommand(int Token, string Verb, string Label, byte[]? Icon)
     {
+        public string Id { get; } = FileMenuPreferences.ExtensionPrefix + Verb;
         public List<ExtensionCommand> Children { get; } = [];
+        public string? SystemGlyph => Verb switch
+        {
+            "pintohome" => "\uE718",
+            "unpinfromhome" => "\uE77A",
+            "pintohomefile" => "\uE734",
+            "unpinfromhomefile" => "\uE735",
+            "setdesktopwallpaper" => "\uE91B",
+            "rotate90" or "rotate270" => "\uE7AD",
+            "print" => "\uE749",
+            _ => null
+        };
+        public bool IsSystem => SystemGlyph is not null;
     }
 
     internal sealed class ExtensionSession(Process child, IReadOnlyList<ExtensionCommand> items) : IDisposable
@@ -89,7 +104,7 @@ internal static partial class ShellContextMenuProxy
                 {
                     if (line == "done")
                     {
-                        var items = ParseExtensions(lines);
+                        var items = SelectModernCommands(ParseExtensions(lines), paths, HasExplorerCommandHandler);
                         RememberExtensions(items, paths);
                         return new ExtensionSession(process, items);
                     }
@@ -108,7 +123,6 @@ internal static partial class ShellContextMenuProxy
     {
         var roots = new List<ExtensionCommand>();
         var branches = new Dictionary<int, ExtensionCommand>();
-        var nested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int token = 0;
         foreach (var line in lines)
         {
@@ -119,25 +133,92 @@ internal static partial class ShellContextMenuProxy
                 fields[5].Length > 20000 || token > 128)
                 throw new InvalidDataException("Invalid menu item");
             string label = CleanLabel(fields[3]);
-            string verb = fields[4];
-            bool system = verb is "pintohome" or "unpinfromhome" or "pintohomefile" or "unpinfromhomefile"
-                or "previousversions" or "windows.share" or "sendto" or "pin" or "unpin" or "startpin"
-                or "startunpin" or "taskbarpin" or "taskbarunpin" or "restore" ||
-                (verb.Length == 0 && fields[5].Length == 0);
-            string key = verb.Length > 0 ? verb : label.ToLowerInvariant();
-            var entry = new ExtensionCommand(id, FileMenuPreferences.ExtensionPrefix + key,
-                label, system, fields[5].Length == 0 ? null : Convert.FromHexString(fields[5]));
+            string verb = fields[4].ToLowerInvariant();
+            var entry = new ExtensionCommand(id, verb, label,
+                fields[5].Length == 0 ? null : Convert.FromHexString(fields[5]));
             if (fields[2] == "1") branches.Add(id, entry);
             if (parent == 0) roots.Add(entry);
-            else
-            {
-                branches[parent].Children.Add(entry);
-                nested.Add(label);
-            }
+            else branches[parent].Children.Add(entry);
         }
 
-        return roots.Where(item => item.Children.Count > 0 || !nested.Contains(item.Label))
-            .DistinctBy(item => item.Label).ToArray();
+        return roots;
+    }
+
+    // IContextMenu includes legacy handlers, file-class verbs and targets
+    // contributed by Send To. Keep only known system commands and identifiable
+    // application commands here. Never rebuild or renumber invocation tokens.
+    internal static IReadOnlyList<ExtensionCommand> SelectModernCommands(
+        IReadOnlyList<ExtensionCommand> roots, string[] paths, Func<string, string, bool> registered)
+    {
+        if (paths.Length == 0 || paths.Any(ShortcutHelper.IsShortcutPath)) return [];
+        bool executable = paths.Any(path => ElevatedFileLauncher.ExecutableExtensions.Contains(Path.GetExtension(path)));
+        var result = new List<ExtensionCommand>();
+        var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in roots)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Label) || string.IsNullOrWhiteSpace(entry.Verb)) continue;
+            // Binary selections should not pick up wildcard text-edit verbs.
+            if (executable && entry.Children.Count == 0) continue;
+            if (!entry.IsSystem)
+            {
+                if (Guid.TryParse(entry.Verb, out var clsid) && (clsid == Guid.Empty || IsDeskBoxHandler(clsid)))
+                    continue;
+                if (IsWildcardTextEditor(entry.Verb) && paths.Any(IsBinaryDocument)) continue;
+                if (!registered(paths[0], entry.Verb)) continue;
+            }
+            if (labels.Add(entry.Label)) result.Add(entry);
+        }
+        // Some handlers publish the same command in their own submenu and
+        // at the root. A hidden or discarded branch must not mask an unrelated row.
+        var nested = result.SelectMany(item => item.Children).Select(child => child.Label)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return result.Where(item => item.Children.Count > 0 || !nested.Contains(item.Label)).ToArray();
+    }
+
+    // Both packaged editors register on * and are returned even for photos
+    // and archives. Use their canonical command IDs, independent of UI language.
+    private static bool IsWildcardTextEditor(string verb) => verb is
+        "{ca6cc9f1-867a-481e-951e-a28c5e4f01ea}" or // Windows Notepad
+        "{e6950302-61f0-4feb-97db-855e30d4a991}";  // Notepad++
+
+    private static bool IsBinaryDocument(string path) =>
+        // .ts can be TypeScript rather than a transport stream.
+        (IconHelper.IsMediaFile(path) && !path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase)) ||
+        Path.GetExtension(path).ToLowerInvariant() is
+            ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or
+            ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".cab" or ".iso" or
+            ".dll" or ".sys" or ".ico" or ".mp3" or ".aac" or ".wav" or ".flac" or ".m4a";
+
+    private static bool IsDeskBoxHandler(Guid id) =>
+        id == new Guid(ShellContextMenuConstants.DirectItemMenuClsid) ||
+        id == new Guid(ShellContextMenuConstants.StoreItemMenuClsid) ||
+        id == new Guid(ShellContextMenuConstants.DirectBackgroundMenuClsid) ||
+        id == new Guid(ShellContextMenuConstants.StoreBackgroundMenuClsid);
+
+    // Named verbs (e.g. file transfer providers) may have a registered
+    // ExplorerCommandHandler. An icon or a shell\command alone is not evidence.
+    private static bool HasExplorerCommandHandler(string path, string verb)
+    {
+        if (verb.IndexOfAny(['\\', '/', '\0']) >= 0) return false;
+        try
+        {
+            if (Guid.TryParse(verb, out var command))
+            {
+                using var registration = Registry.ClassesRoot.OpenSubKey($@"PackagedCom\ClassIndex\{command:B}");
+                return registration is not null;
+            }
+            string[] scopes = Directory.Exists(path)
+                ? ["Directory", "Folder", "AllFilesystemObjects"]
+                : ["*", "AllFilesystemObjects", $@"SystemFileAssociations\{Path.GetExtension(path)}"];
+            foreach (string scope in scopes)
+            {
+                using var key = Registry.ClassesRoot.OpenSubKey($@"{scope}\shell\{verb}");
+                if (Guid.TryParse(key?.GetValue("ExplorerCommandHandler") as string, out var id) &&
+                    id != Guid.Empty && !IsDeskBoxHandler(id)) return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        return false;
     }
 
     private static string CleanLabel(string label)
@@ -151,7 +232,7 @@ internal static partial class ShellContextMenuProxy
     // The settings window may run in a different process. Cache only top-level
     // names, never child labels (recent targets), paths, icons or invocation tokens.
     private static readonly object CatalogLock = new();
-    private static string CatalogPath => Path.Combine(DeskBoxDataPathService.Current.RootPath, "cache", "menu-apps.txt");
+    private static string CatalogPath => Path.Combine(DeskBoxDataPathService.Current.RootPath, "cache", "menu-apps-v2.txt");
 
     internal static Dictionary<string, string> ReadExtensionNames()
     {
