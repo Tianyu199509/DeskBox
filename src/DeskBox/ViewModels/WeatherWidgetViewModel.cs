@@ -77,7 +77,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     // Current weather display values
     private string _currentTemperatureText = "--\u00B0";
     private string _currentDescription = string.Empty;
-    private string _currentIconGlyph = "\uE706";
+    private string _currentIconGlyph = "\uE9CE";
     // Materialized lazily by the CurrentIcon getter: constructing an
     // SvgImageSource needs a live XAML runtime, which headless test hosts
     // do not have (the old eager field initializer made every view-model
@@ -100,7 +100,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     private bool _isDay = true;
     private bool _hasData;
     private bool _hasAttemptedRefresh;
-    private int _currentWeatherCode;
+    private int _currentWeatherCode = WeatherCodeMapper.UnknownCode;
     private WeatherCodeMapper.WeatherCondition _currentCondition = WeatherCodeMapper.WeatherCondition.Unknown;
 
     // Layout
@@ -144,7 +144,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         if (_dispatcherQueue is not null)
         {
             _refreshTimer = _dispatcherQueue.CreateTimer();
-            _refreshTimer.IsRepeating = true;
+            _refreshTimer.IsRepeating = false;
             _refreshTimer.Tick += RefreshTimer_Tick;
             UpdateRefreshInterval();
         }
@@ -327,8 +327,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     public Visibility LocationFallbackVisibility =>
         _isUsingFallbackLocation ? Visibility.Visible : Visibility.Collapsed;
 
-    public string LocationFallbackTooltip =>
-        _localizationService.T("Weather.LocationFallback");
+    public string LocationFallbackTooltip => LocationSourceText;
 
     public bool IsDay
     {
@@ -659,7 +658,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     public string LoadingText => _localizationService.T("Weather.Loading");
     public string ErrorTitle => _localizationService.T("Weather.Error.Title");
-    public string ErrorBody => _localizationService.T("Weather.Error.Body");
+    public string ErrorBody => _localizationService.T(_locationUnavailable ? "Weather.Location.Choose" : "Weather.Error.Body");
     public string ErrorRetryText => _localizationService.T("Weather.Error.Retry");
     public string HumidityLabel => _localizationService.T("Weather.Metric.Humidity");
     public string WindLabel => _localizationService.T("Weather.Metric.Wind");
@@ -737,6 +736,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         }
 
         _isDisposed = true;
+        StopNetworkWatch();
         if (_refreshTimer is not null)
         {
             _refreshTimer.Stop();
@@ -869,7 +869,10 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             return;
         }
 
-        _refreshTimer.Interval = GetConfiguredRefreshInterval();
+        if (_consecutiveRefreshFailures == 0 && _automaticRefreshNotBeforeUtc != default &&
+            _weatherData is { IsStale: false, FetchedAtUtc: var fetchedAt } && fetchedAt != default)
+            _automaticRefreshNotBeforeUtc = fetchedAt + GetConfiguredRefreshInterval();
+        ScheduleRefresh();
     }
 
     private void UpdateViewSwitchButton()
@@ -888,6 +891,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             return;
         }
 
+        CheckForDelayedWake();
         _ = RefreshAsync();
     }
 
@@ -916,15 +920,14 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
                     Math.Abs(weather.WeatherLongitude - _lastWeatherLongitude) > 0.0001 ||
                     !string.Equals(weather.WeatherCityName, _lastWeatherCityName, StringComparison.Ordinal)));
 
+            bool sourceChanged = _lastWeatherSource != weather.WeatherDataSource;
             CacheLocationSettings(weather);
-
-            if (locationChanged && _isWindowRevealCompleted)
+            if (locationChanged || sourceChanged)
             {
-                _locationInitialized = false;
-                _locationResolvedAtUtc = default;
-                _locationRetryNotBeforeUtc = default;
+                Interlocked.Increment(ref _refreshRequestVersion);
+                if (locationChanged) ClearLocation();
                 _automaticRefreshNotBeforeUtc = default;
-                _ = RefreshAsync(forceRefresh: true);
+                if (_isWindowRevealCompleted) _ = RefreshAsync(forceRefresh: true);
             }
         }
     }
@@ -935,6 +938,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         _lastWeatherLatitude = weather.WeatherLatitude;
         _lastWeatherLongitude = weather.WeatherLongitude;
         _lastWeatherCityName = weather.WeatherCityName;
+        _lastWeatherSource = weather.WeatherDataSource;
     }
 
     private void OnLanguageChanged()
@@ -966,6 +970,12 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(SunsetLabel));
         OnPropertyChanged(nameof(TodayViewText));
         OnPropertyChanged(nameof(WeekViewText));
+        OnPropertyChanged(nameof(LocationSourceText));
+        OnPropertyChanged(nameof(CitySettingsLabel));
+        OnPropertyChanged(nameof(LocationLabel));
+        OnPropertyChanged(nameof(SourceLabel));
+        OnPropertyChanged(nameof(UpdatedLabel));
+        OnPropertyChanged(nameof(ObservedLabel));
         OnPropertyChanged(nameof(DetailsLabel));
         OnPropertyChanged(nameof(SelectedPageLabel));
         OnPropertyChanged(nameof(PeakPrecipitationLabel));

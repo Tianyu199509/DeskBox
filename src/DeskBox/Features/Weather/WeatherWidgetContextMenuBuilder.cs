@@ -18,6 +18,10 @@ internal static class WeatherWidgetContextMenuBuilder
         MenuFlyout menu,
         string preferredLayout,
         Action<string> selectLayout,
+        bool autoLocation,
+        bool allowIpLocation,
+        Action relocate,
+        Action<bool> setIpConsent,
         IFeatureWidgetsSettings preferences,
         Func<string, string> localize)
     {
@@ -56,6 +60,24 @@ internal static class WeatherWidgetContextMenuBuilder
             style.Items.Add(item);
         }
         menu.Items.Add(style);
+        if (autoLocation)
+        {
+            var locate = new MenuFlyoutItem
+            {
+                Text = localize("Weather.Location.Relocate"),
+                Icon = new FontIcon { Glyph = "\uE81D" }
+            };
+            locate.Click += (_, _) => relocate();
+            menu.Items.Add(locate);
+            var consent = new ToggleMenuFlyoutItem
+            {
+                Text = localize("Weather.Location.Consent"),
+                IsChecked = allowIpLocation
+            };
+            ToolTipService.SetToolTip(consent, localize("Weather.Location.Disclosure"));
+            consent.Click += (_, _) => setIpConsent(consent.IsChecked);
+            menu.Items.Add(consent);
+        }
         menu.Items.Add(new MenuFlyoutSeparator());
     }
 

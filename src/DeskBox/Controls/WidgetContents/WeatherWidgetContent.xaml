@@ -151,7 +151,7 @@
 
             <Grid Grid.Row="1" ColumnSpacing="5" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1.15*" />
+                    <ColumnDefinition Width="0.85*" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Spacing="1">
@@ -417,11 +417,13 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ExpandedLocationText" VerticalAlignment="Center"
-                            FontSize="{x:Bind ViewModel.ConditionTextSize, Mode=OneWay}" FontWeight="SemiBold"
-                            Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
-                            ToolTipService.ToolTip="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
+                        <Button Padding="0" MinWidth="0" MinHeight="22" VerticalAlignment="Center"
+                            HorizontalAlignment="Left" Style="{StaticResource SubtleButtonStyle}"
+                            Click="CitySettings_Click" ToolTipService.ToolTip="{x:Bind ViewModel.CitySettingsLabel, Mode=OneWay}">
+                            <TextBlock x:Name="ExpandedLocationText" VerticalAlignment="Center"
+                                FontSize="{x:Bind ViewModel.ConditionTextSize, Mode=OneWay}" FontWeight="SemiBold"
+                                Text="{x:Bind ViewModel.LocationDisplay, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                        </Button>
                         <FontIcon Grid.Column="1" Glyph="&#xE7BA;" FontSize="11"
                             Foreground="{ThemeResource SystemFillColorCautionBrush}"
                             ToolTipService.ToolTip="{x:Bind ViewModel.LocationFallbackTooltip, Mode=OneWay}"
@@ -609,7 +611,7 @@
                                 ToolTipService.ToolTip="{Binding Description}">
                                 <Grid ColumnSpacing="4">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="1.15*" />
+                                        <ColumnDefinition Width="0.85*" />
                                         <ColumnDefinition Width="19" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" MinWidth="26" />
@@ -778,6 +780,55 @@
                                 FontSize="{x:Bind ViewModel.TitleTextSize, Mode=OneWay}" />
                         </StackPanel>
                     </Grid>
+                    <Border Height="1" Margin="0,4" Background="{ThemeResource WidgetLayerStrokeBrush}" />
+                    <Grid MinHeight="25" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.SourceLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.SourceLabel, Mode=OneWay}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.SourceText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid MinHeight="25" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.LocationLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.LocationLabel, Mode=OneWay}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.LocationSourceText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid MinHeight="25" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.ObservedLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.ObservedLabel, Mode=OneWay}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.ObservedText, Mode=OneWay}" />
+                    </Grid>
+                    <Grid MinHeight="25" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.UpdatedLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.UpdatedLabel, Mode=OneWay}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
+                            Text="{x:Bind ViewModel.UpdatedText, Mode=OneWay}" />
+                    </Grid>
                 </StackPanel>
             </ScrollViewer>
 
@@ -809,7 +860,7 @@
                                     ToolTipService.ToolTip="{Binding Description}">
                                     <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.15*" />
+                                            <ColumnDefinition Width="0.85*" />
                                             <ColumnDefinition Width="19" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />

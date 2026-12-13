@@ -29,7 +29,7 @@ public sealed partial class WeatherWidgetViewModel
 
         if (_isWindowRevealCompleted)
         {
-            _refreshTimer?.Start();
+            ScheduleRefresh();
             _ = RefreshAsync();
         }
     }
@@ -75,29 +75,40 @@ public sealed partial class WeatherWidgetViewModel
         bool refreshSucceeded = false;
         try
         {
-            await EnsureLocationAsync();
+            bool relocate = _relocateRequested;
+            _relocateRequested = false;
+            bool located = await EnsureLocationAsync(requestVersion, relocate, userTriggered && !relocate);
             if (_isDisposed || requestVersion != Volatile.Read(ref _refreshRequestVersion))
             {
+                return;
+            }
+
+            if (!located)
+            {
+                _locationUnavailable = true;
+                OnPropertyChanged(nameof(ErrorBody));
+                RegisterRefreshFailure();
                 return;
             }
 
             TimeSpan cacheDuration = GetConfiguredRefreshInterval();
-            _weatherData = await _weatherService.GetWeatherAsync(
+            var fetched = await _weatherService.GetWeatherAsync(
                 _latitude,
                 _longitude,
                 _locationName,
                 forceRefresh: userTriggered || forceRefresh,
-                cacheDuration: cacheDuration);
+                cacheDuration: cacheDuration, dataSource: Source);
             if (_isDisposed || requestVersion != Volatile.Read(ref _refreshRequestVersion))
             {
                 return;
             }
 
-            if (_weatherData?.Current is not null)
+            if (fetched?.Current is not null)
             {
-                ApplyWeatherData(_weatherData);
+                _weatherData = fetched;
+                ApplyWeatherData(fetched);
                 HasData = true;
-                refreshSucceeded = !_weatherData.IsStale;
+                refreshSucceeded = !fetched.IsStale;
                 if (refreshSucceeded)
                 {
                     RegisterRefreshSuccess(cacheDuration);
@@ -117,7 +128,8 @@ public sealed partial class WeatherWidgetViewModel
         }
         catch (Exception ex)
         {
-            App.Log($"[WeatherWidget] Refresh failed: {ex.Message}");
+            if (_isDisposed || requestVersion != _refreshRequestVersion) return;
+            App.Log($"[WeatherWidget] Refresh failed: {ex.GetType().Name}");
             RegisterRefreshFailure();
         }
         finally
@@ -132,6 +144,7 @@ public sealed partial class WeatherWidgetViewModel
             }
 
             _refreshWasUserTriggered = false;
+            ScheduleRefresh();
             if (_refreshPending && !_isDisposed)
             {
                 bool pendingUserTriggered = _pendingUserTriggeredRefresh;
@@ -147,7 +160,8 @@ public sealed partial class WeatherWidgetViewModel
     private void RegisterRefreshSuccess(TimeSpan refreshInterval)
     {
         _consecutiveRefreshFailures = 0;
-        _automaticRefreshNotBeforeUtc = DateTimeOffset.UtcNow + refreshInterval;
+        var fetchedAt = _weatherData?.FetchedAtUtc ?? default;
+        _automaticRefreshNotBeforeUtc = (fetchedAt == default ? DateTimeOffset.UtcNow : fetchedAt) + refreshInterval;
         MarkRefreshAttempted();
     }
 
@@ -156,7 +170,7 @@ public sealed partial class WeatherWidgetViewModel
         _consecutiveRefreshFailures++;
         TimeSpan delay = WeatherRefreshBackoffPolicy.GetFailureDelay(
             _consecutiveRefreshFailures);
-        _automaticRefreshNotBeforeUtc = DateTimeOffset.UtcNow + delay;
+        _automaticRefreshNotBeforeUtc = DateTimeOffset.UtcNow + delay + TimeSpan.FromSeconds(Random.Shared.Next(0, 12));
         App.Log(
             $"[WeatherWidget] Refresh backoff failures={_consecutiveRefreshFailures} " +
             $"delayMinutes={delay.TotalMinutes:0}");
@@ -235,6 +249,7 @@ public sealed partial class WeatherWidgetViewModel
             _pendingUserTriggeredRefresh = false;
             _refreshTimer?.Stop();
             _forecastClock?.Stop();
+            StopNetworkWatch();
         }
     }
 
@@ -246,7 +261,8 @@ public sealed partial class WeatherWidgetViewModel
         }
 
         _isWindowRevealCompleted = true;
-        _refreshTimer?.Start();
+        StartNetworkWatch();
+        ScheduleRefresh();
         AdvanceForecastClock();
         _ = RefreshAsync();
     }

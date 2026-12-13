@@ -16,6 +16,16 @@ internal sealed class WeatherCacheState
 
     [JsonPropertyName("lastForecast")]
     public WeatherCachedForecast? LastForecast { get; set; }
+
+    [JsonPropertyName("recentForecasts")]
+    public List<WeatherCachedForecast> RecentForecasts { get; set; } = [];
+
+    internal WeatherCachedForecast? Find(string source, double lat, double lon)
+    {
+        bool Matches(WeatherCachedForecast? item) => item?.IsValid == true &&
+            item.RequestedSource == source && item.Key == WeatherCacheStore.Key(source, lat, lon);
+        return Matches(LastForecast) ? LastForecast : RecentForecasts.FirstOrDefault(Matches);
+    }
 }
 
 internal sealed class WeatherCachedLocation
@@ -32,6 +42,9 @@ internal sealed class WeatherCachedLocation
     [JsonPropertyName("resolvedAtUtc")]
     public DateTimeOffset ResolvedAtUtc { get; set; }
 
+    public string Source { get; set; } = "Cache";
+    public double? AccuracyMeters { get; set; }
+
     public bool IsValid =>
         double.IsFinite(Latitude) &&
         double.IsFinite(Longitude) &&
@@ -42,6 +55,15 @@ internal sealed class WeatherCachedLocation
 
 internal sealed class WeatherCachedForecast
 {
+    internal const int CurrentParserVersion = 2;
+    public int ParserVersion { get; set; }
+    internal string Key => WeatherCacheStore.Key(RequestedSource, Latitude, Longitude);
+    internal bool NeedsRefresh(DateTimeOffset now, TimeSpan ttl) =>
+        ParserVersion != CurrentParserVersion || FetchedAtUtc > now || now - FetchedAtUtc >= ttl;
+
+    internal WeatherData Snapshot(string name, bool stale) =>
+        Data!.ForDisplay(name, ActualSource, FetchedAtUtc, ActualSource != RequestedSource, stale);
+
     [JsonPropertyName("latitude")]
     public double Latitude { get; set; }
 
@@ -69,7 +91,7 @@ internal sealed class WeatherCachedForecast
         Latitude is >= -90 and <= 90 &&
         Longitude is >= -180 and <= 180 &&
         FetchedAtUtc != default &&
-        Data?.Current is not null;
+        Data?.Current is { } current && double.IsFinite(current.Temperature);
 }
 
 internal sealed class WeatherCacheStore
@@ -82,6 +104,25 @@ internal sealed class WeatherCacheStore
     internal static int PathGateCount => s_pathGates.Count;
 
     public static WeatherCacheStore Current { get; } = new();
+
+    private readonly ConcurrentDictionary<string, Lazy<Task<WeatherCachedForecast?>>> _inFlight =
+        new(StringComparer.Ordinal);
+
+    internal static string Key(string source, double lat, double lon) =>
+        FormattableString.Invariant($"{source}/{lat:F4}/{lon:F4}");
+
+    internal async Task<WeatherCachedForecast?> FetchOnceAsync(string key,
+        Func<Task<WeatherCachedForecast?>> fetch, CancellationToken cancellationToken)
+    {
+        // Cancel only this waiter. The same bounded request may still be needed
+        // by a different widget. Remove the task even when every waiter cancels.
+        var shared = _inFlight.GetOrAdd(key, _ => new Lazy<Task<WeatherCachedForecast?>>(async () =>
+        {
+            try { return await fetch().ConfigureAwait(false); }
+            finally { _inFlight.TryRemove(key, out var removed); }
+        }));
+        return await shared.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     private readonly string _storePath;
     private readonly SemaphoreSlim _gate;
@@ -130,6 +171,16 @@ internal sealed class WeatherCacheStore
 
         return await UpdateAsync(state =>
         {
+            if (state.LastForecast is { } previous && previous.Key != forecast.Key)
+            {
+                state.RecentForecasts.Insert(0, previous);
+            }
+            state.RecentForecasts = state.RecentForecasts
+                .Where(f => f.Key != forecast.Key)
+                .DistinctBy(f => f.Key)
+                .Take(7)
+                .ToList();
+            forecast.ParserVersion = WeatherCachedForecast.CurrentParserVersion;
             state.LastForecast = forecast;
         });
     }
@@ -152,7 +203,11 @@ internal sealed class WeatherCacheStore
         {
             WeatherCacheState state = await LoadCoreAsync();
             update(state);
-            state.SchemaVersion = WeatherCacheState.CurrentSchemaVersion;
+            state.RecentForecasts = (state.RecentForecasts ?? [])
+            .Where(item => item?.IsValid == true).Take(7).ToList();
+        if (state.LastForecast is not null) WeatherForecastQuality.PrepareLegacy(state.LastForecast);
+        foreach (var item in state.RecentForecasts) WeatherForecastQuality.PrepareLegacy(item);
+        state.SchemaVersion = WeatherCacheState.CurrentSchemaVersion;
             await ResilientJsonStore.SaveAsync(
                 _storePath,
                 async tempPath =>
@@ -238,6 +293,10 @@ internal sealed class WeatherCacheStore
             state.LastForecast = null;
         }
 
+        state.RecentForecasts = (state.RecentForecasts ?? [])
+            .Where(item => item?.IsValid == true).Take(7).ToList();
+        if (state.LastForecast is not null) WeatherForecastQuality.PrepareLegacy(state.LastForecast);
+        foreach (var item in state.RecentForecasts) WeatherForecastQuality.PrepareLegacy(item);
         state.SchemaVersion = WeatherCacheState.CurrentSchemaVersion;
         return state;
     }
