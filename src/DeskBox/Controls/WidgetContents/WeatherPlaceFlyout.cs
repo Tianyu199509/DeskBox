@@ -15,21 +15,38 @@ namespace DeskBox.Controls.WidgetContents;
 internal sealed class WeatherPlaceFlyout(
     WeatherPlaceBook book, LocalizationService strings, WeatherWidgetViewModel? widget)
 {
-    private readonly StackPanel _body = new() { Width = 244, Spacing = 5 };
+    private readonly StackPanel _body = new() { Width = 256 };
     private readonly Flyout _popup = new() { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-    private readonly List<Button> _choices = [];
+    private readonly Dictionary<Grid, Action> _choices = [];
     private CancellationTokenSource? _pending;
     private CitySearchService? _search;
     private bool _closed;
     private bool _managing = widget is null;
     private string Language => strings.CurrentCultureName;
     private string Label(string key) => strings.T("Weather.Places." + key);
+    private static ResourceDictionary Resources => Application.Current.Resources;
+    private static double MenuFontSize => (double)Resources["DeskBoxMenuItemFontSize"];
 
     internal static void Show(FrameworkElement anchor, WeatherPlaceBook places, LocalizationService localization,
         WeatherWidgetViewModel? widget = null) => new WeatherPlaceFlyout(places, localization, widget).Open(anchor);
 
     private void Open(FrameworkElement anchor)
     {
+        var theme = NeutralInteractionBrush.ResolveEffectiveElementTheme(anchor);
+        var presenter = new Style(typeof(FlyoutPresenter))
+        {
+            BasedOn = (Style)Resources[typeof(FlyoutPresenter)],
+            Setters =
+            {
+                new Setter(Control.PaddingProperty, Resources["DeskBoxMenuPresenterPadding"]),
+                new Setter(Control.FontFamilyProperty, Resources["DeskBoxMenuFontFamily"]),
+                new Setter(FrameworkElement.RequestedThemeProperty, theme)
+            }
+        };
+        _popup.FlyoutPresenterStyle = presenter;
+        _popup.SystemBackdrop = new ThemedMenuAcrylicBackdrop();
+        _body.RequestedTheme = theme;
+        _body.FlowDirection = anchor.FlowDirection;
         _popup.Content = _body;
         _popup.ShouldConstrainToRootBounds = false;
         _popup.Closed += (_, _) =>
@@ -39,39 +56,57 @@ internal sealed class WeatherPlaceFlyout(
             _search?.Dispose();
             _search = null;
         };
-        _body.KeyDown += Navigate;
         ListPlaces();
         _popup.ShowAt(anchor);
-    }
-
-    private void Navigate(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key is not (VirtualKey.Down or VirtualKey.Up) || _choices.Count == 0 ||
-            ImeCompositionGuard.IsComposingOrWithinGrace()) return;
-        var current = FocusManager.GetFocusedElement(_body.XamlRoot) as Button;
-        int index = current is null ? -1 : _choices.IndexOf(current);
-        int next = index < 0 ? (e.Key == VirtualKey.Down ? 0 : _choices.Count - 1) :
-            Math.Clamp(index + (e.Key == VirtualKey.Down ? 1 : -1), 0, _choices.Count - 1);
-        e.Handled = _choices[next].Focus(FocusState.Keyboard);
-        _choices[next].StartBringIntoView();
-    }
-
-    private static Button Command(object content, Action invoke)
-    {
-        var button = new Button
-        {
-            Content = content, Padding = new Thickness(8, 5, 8, 5),
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left
-        };
-        button.Click += (_, _) => invoke();
-        return button;
     }
 
     private static TextBlock Line(string text, bool secondary = false) => new()
     {
         Text = text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
-        FontSize = secondary ? 11 : 14, Opacity = secondary ? 0.72 : 1
+        FontSize = secondary ? 12 : MenuFontSize, Opacity = secondary ? 0.72 : 1
     };
+
+    private static Grid IconRow(string glyph)
+    {
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 16 });
+        return grid;
+    }
+
+    private static Button Command(string label, string glyph, Action invoke, string? hint = null)
+    {
+        var grid = IconRow(glyph);
+        var text = Line(label);
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+        if (!string.IsNullOrWhiteSpace(hint))
+        {
+            var trailing = Line(hint, true);
+            trailing.MaxWidth = 98;
+            Grid.SetColumn(trailing, 2);
+            grid.Children.Add(trailing);
+        }
+        var button = new Button
+        {
+            Style = (Style)Resources["SubtleButtonStyle"],
+            Content = grid, MinHeight = (double)Resources["DeskBoxMenuItemMinHeight"],
+            Margin = new Thickness(4, 0, 4, 0), Padding = new Thickness(9, 4, 9, 4),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+        AutomationProperties.SetName(button, label);
+        button.Click += (_, _) => invoke();
+        return button;
+    }
+
+    private void Divide() => _body.Children.Add(new Border
+    {
+        Height = 1, Margin = new Thickness(0, 4, 0, 4),
+        Background = NeutralInteractionBrush.ResolveThemedResource("DividerStrokeColorDefaultBrush", _body)
+            ?? NeutralInteractionBrush.ResolveThemedResource(NeutralInteractionBrush.LineKey, _body)
+    });
 
     private void Reset()
     {
@@ -80,27 +115,33 @@ internal sealed class WeatherPlaceFlyout(
         _body.Children.Clear();
     }
 
-    private StackPanel ScrollList()
+    // Only ItemClick commits a place. Moving focus or restoring the current selection
+    // must not trigger a weather refresh or overwrite the user's choice.
+    private ListView PlaceList(string name, bool selectable)
     {
-        var panel = new StackPanel { Spacing = 3 };
-        _body.Children.Add(new ScrollViewer
+        var list = new ListView
         {
-            Content = panel, MaxHeight = 230, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-        });
-        return panel;
+            MaxHeight = 250, IsItemClickEnabled = true, SingleSelectionFollowsFocus = false,
+            SelectionMode = selectable ? ListViewSelectionMode.Single : ListViewSelectionMode.None
+        };
+        AutomationProperties.SetName(list, name);
+        list.ItemClick += (_, args) =>
+        {
+            // WinUI reports the content of an explicitly supplied ListViewItem.
+            var content = args.ClickedItem is ListViewItem container ? container.Content : args.ClickedItem;
+            if (content is Grid row && _choices.TryGetValue(row, out var select)) select();
+        };
+        _body.Children.Add(list);
+        return list;
     }
 
-    private Button Row(string title, string description, bool active, Action invoke, TextBlock? extra = null)
+    private static ListViewItem Row(string title, TextBlock description, string glyph, FrameworkElement? extra)
     {
-        var grid = new Grid { ColumnSpacing = 6 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        if (active) grid.Children.Add(new FontIcon { Glyph = "\uE73E", FontSize = 13 });
-        var labels = new StackPanel();
+        var grid = IconRow(glyph);
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         labels.Children.Add(Line(title));
-        if (description.Length > 0) labels.Children.Add(Line(description, true));
+        description.Visibility = description.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        labels.Children.Add(description);
         Grid.SetColumn(labels, 1);
         grid.Children.Add(labels);
         if (extra is not null)
@@ -108,13 +149,21 @@ internal sealed class WeatherPlaceFlyout(
             Grid.SetColumn(extra, 2);
             grid.Children.Add(extra);
         }
-        var button = Command(grid, invoke);
-        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        string text = string.Join(" · ", new[] { title, description }.Where(x => x.Length > 0));
-        AutomationProperties.SetName(button, text);
-        if (title.Length > 12 || description.Length > 16) ToolTipService.SetToolTip(button, text);
-        _choices.Add(button);
-        return button;
+        var item = new ListViewItem
+        {
+            Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(14, 6, 14, 6), MinHeight = 46
+        };
+        string text = description.Text.Length == 0 ? title : $"{title} · {description.Text}";
+        AutomationProperties.SetName(item, text);
+        if (title.Length > 12 || description.Text.Length > 16) ToolTipService.SetToolTip(item, text);
+        return item;
+    }
+
+    private void AddChoice(ListView list, ListViewItem item, Action invoke)
+    {
+        _choices[(Grid)item.Content] = invoke;
+        list.Items.Add(item);
     }
 
     private string Detail(WeatherPlace p) => string.Join(" · ", new[]
@@ -126,39 +175,66 @@ internal sealed class WeatherPlaceFlyout(
     {
         Reset();
         string selected = _managing ? book.DefaultId : widget!.SelectedPlaceId;
-        _body.Children.Add(Line(_managing ? Label("Manage") : Label("Switch")));
-        if (!_managing && widget!.FollowsDefault) _body.Children.Add(Line(Label("Follow"), true));
-        var list = ScrollList();
+        if (_managing)
+        {
+            var heading = Line(Label("Manage"));
+            heading.Margin = new Thickness(16, 8, 16, 8);
+            _body.Children.Add(heading);
+        }
+        var list = PlaceList(_managing ? Label("Manage") : Label("Switch"), !_managing);
         var cache = _managing ? null : WeatherCacheStore.Current.LoadAsync();
         void AddRow(WeatherPlace? place)
         {
             string id = place?.Id ?? WeatherPlaceBook.Automatic;
             string title = place is null ? Label("Current") : WeatherPlaceBook.Name(place, Language);
-            string detail = place is null ? "" : Detail(place);
-            var extra = Line(_managing ? id == book.DefaultId ? Label("Default") : "⋯" : "—", true);
-            list.Children.Add(Row(title, detail, selected == id, () =>
+            var detail = Line(place is null ? "" : Detail(place), true);
+            var extra = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 98 };
+            if (_managing)
+            {
+                extra.Orientation = Orientation.Horizontal;
+                extra.Spacing = 8;
+                if (selected == id) extra.Children.Add(Line(Label("Default"), true));
+                if (place is not null) extra.Children.Add(new FontIcon { Glyph = "\uE76C", FontSize = 11, Opacity = 0.7 });
+            }
+            else
+            {
+                var temperature = Line("—");
+                temperature.HorizontalAlignment = HorizontalAlignment.Right;
+                var note = Line(selected == id && widget!.FollowsDefault ? Label("Follow") : "", true);
+                note.HorizontalAlignment = HorizontalAlignment.Right;
+                note.Visibility = note.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                extra.Children.Add(temperature);
+                extra.Children.Add(note);
+                _ = PreviewAsync(cache!, place, detail, temperature, note);
+            }
+            var row = Row(title, detail, place is null ? "\uE81D" : "\uE707", extra);
+            AddChoice(list, row, () =>
             {
                 if (!_managing) { widget!.SelectPlace(id); _popup.Hide(); }
                 else if (place is null) { book.SetDefault(id); ListPlaces(); }
                 else Edit(place);
-            }, extra));
-            if (cache is not null) _ = PreviewAsync(cache, place, extra);
+            });
+            if (!_managing && selected == id) list.SelectedItem = row;
         }
         AddRow(null);
         foreach (var p in book.Items) AddRow(p);
+        if (list.SelectedItem is { } active) list.Loaded += (_, _) => list.ScrollIntoView(active);
+        Divide();
         if (!_managing && !widget!.FollowsDefault)
         {
-            list.Children.Add(Row(Label("Follow"), "", false,
-                () => { widget.SelectPlace(""); _popup.Hide(); }));
+            var target = book.Find(book.DefaultId);
+            _body.Children.Add(Command(Label("Follow"), "\uE895", () => { widget.SelectPlace(""); _popup.Hide(); },
+                target is null ? Label("Current") : WeatherPlaceBook.Name(target, Language)));
         }
-        _body.Children.Add(Command("＋  " + Label("Add"), Search));
+        _body.Children.Add(Command(Label("Add"), "\uE710", Search));
         if (!_managing)
-            _body.Children.Add(Command(Label("Manage"), () => { _managing = true; ListPlaces(); }));
+            _body.Children.Add(Command(Label("Manage"), "\uE713", () => { _managing = true; ListPlaces(); }));
         else if (widget is not null)
-            _body.Children.Add(Command(Label("Switch"), () => { _managing = false; ListPlaces(); }));
+            _body.Children.Add(Command(Label("Switch"), "\uE72B", () => { _managing = false; ListPlaces(); }));
     }
 
-    private async Task PreviewAsync(Task<WeatherCacheState> cache, WeatherPlace? p, TextBlock label)
+    private async Task PreviewAsync(Task<WeatherCacheState> cache, WeatherPlace? p, TextBlock detail,
+        TextBlock temperature, TextBlock note)
     {
         try
         {
@@ -166,28 +242,32 @@ internal sealed class WeatherPlaceFlyout(
             if (_closed || widget is null) return;
             var fix = state.LastLocation;
             if (p is null && (fix is not { IsValid: true } || fix.Source == "IP" && !widget.AllowIpLocation)) return;
+            if (p is null)
+            {
+                detail.Text = fix!.Name;
+                detail.Visibility = detail.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
             var entry = state.Find(widget.Source, p?.Latitude ?? fix!.Latitude, p?.Longitude ?? fix!.Longitude);
             var now = DateTimeOffset.Now;
-            var parts = new List<string>();
-            if (p is null) parts.Add(fix!.Name);
             string? zone = entry?.Data?.Timezone;
             if (string.IsNullOrEmpty(zone)) zone = p?.Timezone;
             if (!string.IsNullOrEmpty(zone) && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var tz))
             {
                 var there = TimeZoneInfo.ConvertTime(now, tz);
                 if (there.Offset != now.Offset)
-                    parts.Add(there.ToString(there.Date == now.Date ? "HH:mm" : "MM/dd HH:mm"));
+                    note.Text = there.ToString(there.Date == now.Date ? "HH:mm" : "MM/dd HH:mm");
             }
             if (entry?.Data?.Current is { } data)
             {
-                parts.Add(widget.FormatTemperature(data.Temperature, true));
+                temperature.Text = widget.FormatTemperature(data.Temperature, true);
                 if (entry.NeedsRefresh(now, widget.GetConfiguredRefreshInterval()))
-                    parts.Add("↻ " + entry.FetchedAtUtc.ToLocalTime().ToString("MM/dd HH:mm"));
+                {
+                    var updated = entry.FetchedAtUtc.ToLocalTime().ToString("MM/dd HH:mm");
+                    note.Text = "↻ " + updated;
+                    ToolTipService.SetToolTip(note, $"{strings.T("Weather.Updated")} {updated}");
+                }
             }
-            else parts.Add("—");
-            label.MaxWidth = 100;
-            label.TextAlignment = TextAlignment.Right;
-            label.Text = string.Join("\n", parts);
+            note.Visibility = note.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         catch (Exception ex) { App.Log($"[WeatherPlaces] Preview unavailable: {ex.GetType().Name}"); }
     }
@@ -195,48 +275,74 @@ internal sealed class WeatherPlaceFlyout(
     private void Edit(WeatherPlace p)
     {
         Reset();
-        _body.Children.Add(Line(WeatherPlaceBook.Name(p, Language, false)));
-        var alias = new TextBox { Text = p.Alias, MaxLength = 24, PlaceholderText = Label("Alias") };
+        var heading = Line(WeatherPlaceBook.Name(p, Language, false));
+        heading.Margin = new Thickness(16, 8, 16, 8);
+        _body.Children.Add(heading);
+        var alias = new TextBox
+        {
+            Text = p.Alias, MaxLength = 24, PlaceholderText = Label("Alias"),
+            Margin = new Thickness(12, 0, 12, 6)
+        };
         AutomationProperties.SetName(alias, Label("Alias"));
         _body.Children.Add(alias);
-        _body.Children.Add(Command(strings.T("Common.Save"), () => { book.Rename(p.Id, alias.Text); ListPlaces(); }));
+        void Save() { book.Rename(p.Id, alias.Text); ListPlaces(); }
+        alias.KeyDown += (_, e) =>
+        {
+            if (e.Key != VirtualKey.Enter || ImeCompositionGuard.IsComposingOrWithinGrace()) return;
+            e.Handled = true;
+            Save();
+        };
         if (p.Id != book.DefaultId)
-            _body.Children.Add(Command(Label("SetDefault"), () => { book.SetDefault(p.Id); ListPlaces(); }));
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            _body.Children.Add(Command(Label("SetDefault"), "\uE734", () => { book.SetDefault(p.Id); ListPlaces(); }));
         foreach (int delta in new[] { -1, 1 })
         {
-            var move = Command(delta < 0 ? "↑" : "↓", () => { book.Move(p.Id, delta); ListPlaces(); });
-            string name = strings.T(delta < 0 ? "QuickCapture.MoveUp" : "QuickCapture.MoveDown");
-            AutomationProperties.SetName(move, name);
-            ToolTipService.SetToolTip(move, name);
+            var name = strings.T(delta < 0 ? "QuickCapture.MoveUp" : "QuickCapture.MoveDown");
+            var move = Command(name, delta < 0 ? "\uE74A" : "\uE74B", () => { book.Move(p.Id, delta); ListPlaces(); });
             move.IsEnabled = (delta < 0 ? book.Items.FirstOrDefault() : book.Items.LastOrDefault())?.Id != p.Id;
-            actions.Children.Add(move);
+            _body.Children.Add(move);
         }
-        actions.Children.Add(Command(strings.T("Common.Delete"), () =>
+        _body.Children.Add(Command(strings.T("Common.Delete"), "\uE74D", () =>
         {
             Reset();
-            _body.Children.Add(Line(WeatherPlaceBook.Name(p, Language)));
-            _body.Children.Add(Command(Label("Confirm"), () => { book.Remove(p.Id); ListPlaces(); }));
-            Cancel();
+            var title = Line(WeatherPlaceBook.Name(p, Language));
+            title.Margin = new Thickness(16, 8, 16, 8);
+            _body.Children.Add(title);
+            _body.Children.Add(Command(Label("Confirm"), "\uE74D", () => { book.Remove(p.Id); ListPlaces(); }));
+            _body.Children.Add(Command(strings.T("Common.Cancel"), "\uE72B", ListPlaces));
         }));
-        _body.Children.Add(actions);
-        Cancel();
+        Divide();
+        var footer = new Grid { ColumnSpacing = 8, Margin = new Thickness(12, 6, 12, 8) };
+        footer.ColumnDefinitions.Add(new ColumnDefinition());
+        footer.ColumnDefinitions.Add(new ColumnDefinition());
+        var save = new Button
+        {
+            Content = strings.T("Common.Save"), Style = (Style)Resources["AccentButtonStyle"],
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        save.Click += (_, _) => Save();
+        var cancel = new Button { Content = strings.T("Common.Cancel"), HorizontalAlignment = HorizontalAlignment.Stretch };
+        cancel.Click += (_, _) => ListPlaces();
+        Grid.SetColumn(cancel, 1);
+        footer.Children.Add(save);
+        footer.Children.Add(cancel);
+        _body.Children.Add(footer);
     }
-
-    private void Cancel() => _body.Children.Add(Command(strings.T("Common.Cancel"), ListPlaces));
 
     private void Search()
     {
         Reset();
         var box = new TextBox { PlaceholderText = strings.T("Weather.CitySearch.Placeholder"), MaxLength = 150 };
+        box.Margin = new Thickness(10, 6, 10, 6);
         AutomationProperties.SetName(box, box.PlaceholderText);
         _body.Children.Add(box);
         var status = Line("", true);
         status.Visibility = Visibility.Collapsed;
         status.TextWrapping = TextWrapping.Wrap;
         _body.Children.Add(status);
-        var results = ScrollList();
-        Cancel();
+        status.Margin = new Thickness(14, 2, 14, 6);
+        var results = PlaceList(box.PlaceholderText, false);
+        Divide();
+        _body.Children.Add(Command(strings.T("Common.Cancel"), "\uE72B", ListPlaces));
         WeatherCitySearchResult? exact = null;
         void Pick(WeatherCitySearchResult item)
         {
@@ -255,14 +361,20 @@ internal sealed class WeatherPlaceFlyout(
         void Render(List<WeatherCitySearchResult> items)
         {
             _choices.Clear();
-            results.Children.Clear();
+            results.Items.Clear();
             foreach (var item in items)
-                results.Children.Add(Row(item.Name, item.RegionDisplay, book.Items.Any(p => WeatherPlaceBook.Same(p, item)),
-                    () => Pick(item)));
+            {
+                bool saved = book.Items.Any(p => WeatherPlaceBook.Same(p, item));
+                AddChoice(results, Row(item.Name, Line(item.RegionDisplay, true), saved ? "\uE73E" : "\uE707", null),
+                    () => Pick(item));
+            }
         }
         box.KeyDown += (_, e) =>
         {
+            if (ImeCompositionGuard.IsComposingOrWithinGrace()) return;
             if (e.Key == VirtualKey.Enter && exact is not null) Pick(exact);
+            if (e.Key == VirtualKey.Down && results.Items.Count > 0 && results.Items[0] is ListViewItem first)
+                e.Handled = first.Focus(FocusState.Keyboard);
         };
         box.TextChanged += async (_, _) =>
         {
@@ -279,7 +391,8 @@ internal sealed class WeatherPlaceFlyout(
                 _search ??= new CitySearchService();
                 var found = await _search.SuggestAsync(query, Language, book, Render, request.Token);
                 if (request.IsCancellationRequested || _closed) return;
-                if (FocusManager.GetFocusedElement(_body.XamlRoot) is Button button && _choices.Contains(button)) return;
+                if (FocusManager.GetFocusedElement(_body.XamlRoot) is ListViewItem { Content: Grid row } &&
+                    _choices.ContainsKey(row)) return;
                 Render(found.Items);
                 exact = CitySearchService.UniqueExact(found.Items);
                 status.Text = found.Offline ? Label("Offline") : found.Items.Count == 0 && CitySearchService.CanSearch(query)
