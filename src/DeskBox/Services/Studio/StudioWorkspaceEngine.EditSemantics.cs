@@ -351,7 +351,15 @@ public sealed partial class StudioWorkspaceEngine
                     }
                     else
                     {
-                        _manifestRoot[key] = kv.Value.DeepClone();
+                        if (key == "design" && _manifestRoot[key] is JsonObject currentDesign && kv.Value is JsonObject designChanges)
+                        {
+                            foreach (var (property, token) in designChanges)
+                            {
+                                if (token is null) currentDesign.Remove(property);
+                                else currentDesign[property] = token.DeepClone();
+                            }
+                        }
+                        else _manifestRoot[key] = kv.Value.DeepClone();
                         ctx.Touched.Add($"$.{key}");
                         _mutations.Add(new StudioMutationRecord("set", $"$.{key}", null, key));
                     }

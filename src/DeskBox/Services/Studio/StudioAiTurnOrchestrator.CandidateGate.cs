@@ -106,7 +106,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             CancellationToken cancellationToken,
             IReadOnlyDictionary<string, string>? failedProbeHosts = null,
             bool forbidSizeGrowth = false,
-            WidgetPreviewPlan? replay = null)
+            WidgetPreviewPlan? replay = null,
+            IReadOnlyList<string>? requiredIds = null)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -124,7 +125,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             providerId: providerId,
             effectiveModel: effectiveModel,
             runCompilerPipeline: true,
-            forbidSizeGrowth: forbidSizeGrowth);
+            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -151,6 +152,17 @@ internal sealed partial class StudioAiTurnOrchestrator
                 candidateTurn.Locales,
                 sampleForSmoke,
                 skipResolvedVerticalOverflow: overflowResolved).ConfigureAwait(false);
+            if (requiredIds is { Count: > 0 } && compilerResult.Manifest is { } manifest && gate.Facts is { } facts)
+            {
+                var missing = WidgetElementRequirements.Check(manifest, requiredIds);
+                if (missing.Count > 0)
+                {
+                    string note = string.Join("\n",missing.Select(x => x.Message));
+                    var group = new StudioAggregatedDiagnostic("element.required_id",missing.Count,requiredIds,note,note);
+                    gate = new(false,true,false,(gate.PreflightFeedback + "\n" + note).Trim(),
+                        facts with { BlockingGroups = [.. facts.BlockingGroups,group] });
+                }
+            }
             if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
                 gate = await ReviewNativeCandidateAsync(gate, new WidgetPreviewBundle(candidateTurn.ManifestJson,
                     effectiveTurnJs, candidateTurn.Locales ?? originalLocales), sampleForSmoke, replay, cancellationToken).ConfigureAwait(false);
@@ -298,10 +310,15 @@ internal sealed partial class StudioAiTurnOrchestrator
         string providerId,
         string effectiveModel,
         bool runCompilerPipeline = true,
-        bool forbidSizeGrowth = false)
+        bool forbidSizeGrowth = false,
+        IReadOnlyList<string>? requiredIds = null)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
+        if (isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) &&
+            string.IsNullOrWhiteSpace(candidateWorkspace.LogicJs) && requiredIds is { Count: > 0 } &&
+            candidateWorkspace.ManifestRoot is { } draft && WidgetElementRequirements.RestoreNamedKeys(draft,requiredIds))
+            wasAutoRepaired = true;
         string manifestJson = candidateWorkspace.GetManifestJson(indented: true) ?? string.Empty;
         string? effectiveLogicJs = candidateWorkspace.LogicJs;
 

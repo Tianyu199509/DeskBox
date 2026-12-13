@@ -83,6 +83,7 @@ internal sealed partial class StudioHealthRepairController
                             _session.EffectivePreviewCultureName);
                         receipt["nodeCount"] = inspection.Nodes.Count;
                         receipt["layoutFindings"] = inspection.Findings(12);
+                        receipt["visualReview"] = inspection.Visual.Json(samples:false);
                         receipt["layoutComplete"] = inspection.Measured && !inspection.Incomplete;
                     }
                     catch (Exception) { receipt["layoutComplete"] = false; }

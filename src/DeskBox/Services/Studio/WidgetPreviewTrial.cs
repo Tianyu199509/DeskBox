@@ -21,6 +21,8 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
     internal string? Failure { get; private set; }
     internal JsonArray Results { get; } = [];
     internal List<PreviewFinding> Findings { get; } = [];
+    internal List<WidgetVisualFinding> VisualFindings { get; } = [];
+    private readonly HashSet<(string Code, string Id)> _visualKeys = [];
     internal int Renders { get; private set; }
     internal int Assertions { get; private set; }
     internal bool Partial { get; private set; }
@@ -41,6 +43,8 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             Renders++;
             Partial |= Last.Incomplete;
             if (!Last.Measured) Failure ??= "unmeasured";
+            foreach (var issue in Last.Visual.Findings)
+                if (_visualKeys.Add((issue.Code,issue.Id))) VisualFindings.Add(issue);
             if (Last.Issues.Count > 0 && (RepairTarget is null ||
                 (!RepairTarget.Issues.Any(i => i.Blocking) && Last.Issues.Any(i => i.Blocking))))
             {
@@ -142,6 +146,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 result["line"] = error.ErrorLine;
             }
             if (Last is { Issues.Count: > 0 }) result["issues"] = Last.Findings(3);
+            if (Last is { Visual.Findings.Count: > 0 }) result["visualIssueCount"] = Last.Visual.Findings.Count;
             Results.Add((JsonNode)result);
         }
         if (plan.Focus is not null && !vm.Manifest.EnumerateAllNodes().Any(n => n.Id == plan.Focus)) Failure ??= "unknown_focus_id";
@@ -183,6 +188,16 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             ["renders"] = Renders, ["durationMs"] = Math.Round(ElapsedMs, 1),
             ["mode"] = "isolated_native_layout_and_semantic_actions"
         };
+        var review = Last?.Visual.Json(!summaryOnly,plan.Focus) ?? new JsonObject { ["status"] = "unmeasured" };
+        if (VisualFindings.Count > 0)
+        {
+            var findings = new JsonArray();
+            foreach (var f in VisualFindings.Take(16)) findings.Add((JsonNode)f.ToJson());
+            review["issues"] = findings;
+            review["issueCount"] = VisualFindings.Count;
+            review["status"] = "review";
+        }
+        report["visualReview"] = review;
         if (!summaryOnly)
         {
             report["trace"] = actions;

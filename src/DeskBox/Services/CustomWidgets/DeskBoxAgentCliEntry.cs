@@ -552,9 +552,10 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteString("type", "string");
         writer.WriteStartArray("enum");
         writer.WriteStringValue("compact");
+        writer.WriteStringValue("design");
         writer.WriteStringValue("full");
         writer.WriteEndArray();
-        writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'full' includes the complete SKILL.md.");
+        writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'design' returns WinUI tokens and an example; 'full' includes the complete SKILL.md.");
         writer.WriteEndObject();
         writer.WriteStartObject("includeSchema");
         writer.WriteString("type", "boolean");
@@ -661,6 +662,14 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStartObject("logicJs");
         writer.WriteString("type", "string");
         writer.WriteString("description", "Optional ES2023 logic.js sidecar module to compile and dry-run in QuickJS along with manifestJson.");
+        writer.WriteEndObject();
+        writer.WriteStartObject("requiredIds");
+        writer.WriteString("type", "array");
+        writer.WriteString("description", "Exact element IDs the user or a test expects to be reachable.");
+        writer.WriteNumber("maxItems",32);
+        writer.WriteStartObject("items");
+        writer.WriteString("type","string");
+        writer.WriteEndObject();
         writer.WriteEndObject();
         writer.WriteStartObject("sampleData");
         writer.WriteString("type", "object");
@@ -927,6 +936,9 @@ public static partial class DeskBoxAgentCliEntry
                                 !string.IsNullOrWhiteSpace(detEl.GetString())
                     ? detEl.GetString()!.Trim()
                     : "compact";
+                if (detail == "design")
+                    return BuildMcpTextToolResult(idEl, CustomWidgetDesign.Guide +
+                        (includeSchema ? "\n" + CustomWidgetTemplates.ManifestJsonSchema : ""), isError:false);
                 bool isCompact = !string.Equals(detail, "full", StringComparison.OrdinalIgnoreCase);
 
                 var sb = new StringBuilder();
@@ -956,20 +968,18 @@ public static partial class DeskBoxAgentCliEntry
                 sb.AppendLine();
                 if (isCompact)
                 {
-                    sb.AppendLine("Use schemaVersion 1 with root + elements. Keep logic.js and locales as sidecars.");
+                    sb.AppendLine("Use schemaVersion 1. " + CustomWidgetDesign.Core);
                     sb.AppendLine("Nodes: " + string.Join(" ", CustomWidgetManifestParser.AllSupportedNodeTypes.Order(StringComparer.Ordinal)));
-                    sb.AppendLine("Use deskbox_test_widget(stageId) for layout and tests. Grid/horizontal Stack: collapseBelow in DIP. Native tasks: deskbox_todo_*.");
-                    sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Neither needs a staged widget. Stage only when asked to create or edit.");
-                    sb.AppendLine("Refine pending drafts with baseStageId. Inspect previewReview using get_studio_context(stageId, includeManifest:false).");
+                    sb.AppendLine("Grid/horizontal Stack: collapseBelow in DIP. deskbox_test_widget(stageId): tests + visualReview.");
+                    sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Stage only requested edits.");
+                    sb.AppendLine("Refine via baseStageId. deskbox_get_studio_context(stageId): previewReview.");
                     sb.Append("- Available `capabilityId` slugs (")
                       .Append(CustomWidgetCapabilityRegistry.All.Count)
                       .Append("): ")
-                      .AppendLine(string.Join(", ", CustomWidgetCapabilityRegistry.All.Select(static c => $"`{c.Id}`")));
+                      .AppendLine(string.Join(", ", CustomWidgetCapabilityRegistry.All.Select(static c => c.Id)));
                     sb.AppendLine();
-                    sb.AppendLine("## Stage-by-Default & On-Demand Capabilities");
-                    sb.AppendLine("- `deskbox_get_capability_spec`: capabilityId or query. Full SKILL.md: detail=full.");
-                    sb.AppendLine("- `deskbox_get_studio_context`: open draft or stages.");
-                    sb.AppendLine("- Validate via `deskbox_validate_manifest`, then call `deskbox_upsert_widget` (STAGE-BY-DEFAULT: returns `stageId`, desktop unchanged). Only pass `commit: true` with the same `stageId` (`manifestJson` optional) after explicit user confirmation.");
+                    sb.AppendLine("deskbox_get_capability_spec: capabilityId or query. detail=design or full.");
+                    sb.AppendLine("deskbox_validate_manifest, then deskbox_upsert_widget (STAGE-BY-DEFAULT). Only commit: true with same stageId after explicit user confirmation.");
                 }
                 else
                 {
@@ -1071,6 +1081,9 @@ public static partial class DeskBoxAgentCliEntry
                     }
                 }
 
+                IReadOnlyList<string> requiredIds;
+                try { requiredIds = WidgetElementRequirements.ParseArgument(argsEl); }
+                catch (ArgumentException ex) { return BuildMcpTextToolResult(idEl, ex.Message, isError:true); }
                 string reportJson = DeskBoxAgentBridgeServer.BuildValidationReportJson(
                     manifestJson,
                     logicJs,
@@ -1079,7 +1092,7 @@ public static partial class DeskBoxAgentCliEntry
                     indented: true,
                     out bool isValid,
                     argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("sampleData", out var sample)
-                        ? sample.GetRawText() : null);
+                        ? sample.GetRawText() : null, requiredIds);
                 return BuildMcpTextToolResult(idEl, reportJson, isError: !isValid);
             }
 
@@ -1429,7 +1442,7 @@ public static partial class DeskBoxAgentCliEntry
                     string.IsNullOrWhiteSpace(stage.GetString()))
                     return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
                 if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
-                    "sampleData" or "focusId" or "repair" or "revision" or "steps")))
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "revision" or "steps")))
                     return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
                 string? reply = await SendToBridgeEnsuringAppAsync(w =>
                 {
@@ -1637,6 +1650,7 @@ public static partial class DeskBoxAgentCliEntry
         isError = false;
         bool wantZh = !string.IsNullOrWhiteSpace(language) &&
                       CustomWidgetRemotePromptService.IsChineseCulture(language);
+        if (!fullRef && CustomWidgetDesign.IsDesignQuery(query)) return CustomWidgetDesign.Guide;
         if (fullRef)
         {
             return CustomWidgetCapabilityRegistry.GenerateApiReferenceMarkdown(isChinese: wantZh);

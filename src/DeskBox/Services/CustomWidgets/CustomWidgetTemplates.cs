@@ -311,6 +311,16 @@ public static class CustomWidgetTemplates
             "icon": { "type": "string" },
             "minSize": { "$ref": "#/$defs/sizeSpec" },
             "defaultSize": { "$ref": "#/$defs/sizeSpec" },
+            "design": {
+              "type":"object","additionalProperties":false,
+              "properties":{
+                "density":{"enum":["compact","standard","comfortable"]},
+                "accent":{"enum":["system","violet","emerald","cyan","coral","amber"]},
+                "surface":{"enum":["default","subtle","clear"]},
+                "corners":{"enum":["system","soft","square"]},
+                "motion":{"enum":["system","reduced"]}
+              }
+            },
             "autoSize": {
               "oneOf": [
                 { "type": "boolean" },
@@ -712,7 +722,8 @@ public static class CustomWidgetTemplates
                 "when": { "type": ["string", "boolean"] },
                 "visible": { "type": ["string", "boolean"] },
                 "orientation": { "type": "string", "enum": ["vertical", "horizontal"] },
-                "spacing": { "type": "number" },
+                "spacing": { "oneOf":[{"type":"number"},{"enum":["none","xs","sm","md","lg","xl"]}] },
+                "gap": { "description":"Alias of spacing", "type": ["string","number"] },
                 "padding": { "type": ["string", "number"] },
                 "columns": { "type": ["string", "integer", "array"] },
                 "collapseBelow": { "type": "number", "minimum": 1, "maximum": 4096, "description": "Grid or horizontal Stack: reflow children vertically in source order below this container width in DIP." },
@@ -2277,6 +2288,12 @@ public static class CustomWidgetTemplates
                 compactRecording: compactRecording);
 
         var promptBuilder = new StringBuilder(4096);
+        if (referenceImageCount > 0 || CustomWidgetDesign.IsDesignRequest(userMessage))
+        {
+            promptBuilder.AppendLine(CustomWidgetDesign.ShortGuide);
+            if (hasExistingManifest)
+                promptBuilder.AppendLine("""For style-only edits, use edit_manifest directly. Example: {"patchRoot":{"design":{"accent":"cyan","surface":"subtle"}},"upsertElements":{"value":{"style":"hero"},"primary":{"variant":"accent"}}}. Substitute the actual IDs. Keep actions, bindings and size. No extra capability lookup is needed.""");
+        }
         promptBuilder.AppendLine(isChinese
             ? $"## 默认尺寸基准 (`{clampedWidth} × {clampedHeight}` px)：标准竖卡锚定 `{clampedWidth}` 宽（参考高 `{clampedHeight}`），仅宽屏/双栏再加宽；外观底板与字号梯队由宿主自动接管。"
             : $"## Default Size Baseline (`{clampedWidth} × {clampedHeight}` px): Anchor standard cards to `{clampedWidth}` width (ref height `{clampedHeight}`); widen only for horizontal/split layouts. Host owns backdrop surface and type ramp.");

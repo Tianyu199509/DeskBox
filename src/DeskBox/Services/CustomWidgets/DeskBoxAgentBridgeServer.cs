@@ -414,7 +414,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             extraDiagnostics: null,
             indented: false,
             out _,
-            root.TryGetProperty("sampleData", out var sample) ? sample.GetRawText() : null);
+            root.TryGetProperty("sampleData", out var sample) ? sample.GetRawText() : null,
+            WidgetElementRequirements.ParseArgument(root));
         return "{\"ok\":true,\"result\":" + reportJson + "}";
     }
 
@@ -502,7 +503,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         IReadOnlyList<CustomWidgetValidationDiagnostic>? extraDiagnostics,
         bool indented,
         out bool isValid,
-        string? sampleDataJson = null)
+        string? sampleDataJson = null,
+        IReadOnlyList<string>? requiredIds = null)
     {
         string syncedManifestJson = !string.IsNullOrWhiteSpace(logicJs)
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(rawManifestJson, logicJs)
@@ -518,6 +520,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             normalizeDom: true,
             autoWireCapabilities: true);
 
+        if (requiredIds is { Count: > 0 } && compiled.Manifest is not null)
+            extraDiagnostics = [.. extraDiagnostics ?? [], .. WidgetElementRequirements.Check(compiled.Manifest, requiredIds)];
         int extraErrorCount = extraDiagnostics?.Count(static d => d.IsError) ?? 0;
         isValid = compiled.Manifest is not null && !compiled.HasHardErrors && extraErrorCount == 0;
         bool validResult = isValid;

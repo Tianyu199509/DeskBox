@@ -506,14 +506,14 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 MaterializeInner(liveCtx);
                 slotHost.Visibility = Visibility.Visible;
-                DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
+                if (AllowMotion) DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
                 return;
             }
 
             if (wasCollapsed)
             {
                 slotHost.Visibility = Visibility.Visible;
-                DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
+                if (AllowMotion) DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
             }
 
             if (innerPatchers is { Count: > 0 })
@@ -1067,9 +1067,9 @@ public sealed partial class CustomWidgetNativeRenderer
             IsDark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(172, 255, 255, 255));
     }
 
-    private static TransitionCollection? CreateRepositionTransitions()
+    private TransitionCollection? CreateRepositionTransitions()
     {
-        if (!FluentMotionHelper.AreAnimationsEnabled)
+        if (!AllowMotion)
         {
             return null;
         }
@@ -1080,9 +1080,9 @@ public sealed partial class CustomWidgetNativeRenderer
         ];
     }
 
-    private static void AttachInteractiveSurfaceFeedback(Border surface, UIElement? hoverRevealTarget = null)
+    private void AttachInteractiveSurfaceFeedback(Border surface, UIElement? hoverRevealTarget = null)
     {
-        if (!FluentMotionHelper.AreAnimationsEnabled)
+        if (!AllowMotion)
         {
             return;
         }
@@ -1189,7 +1189,7 @@ public sealed partial class CustomWidgetNativeRenderer
         arcPath.Data = geom;
     }
 
-    private static void AnimateGaugeSweep(
+    private void AnimateGaugeSweep(
         Microsoft.UI.Xaml.Shapes.Path activePath,
         ref double currentSweep,
         double targetSweep,
@@ -1209,7 +1209,7 @@ public sealed partial class CustomWidgetNativeRenderer
         currentSweep = targetSweep;
         int myVersion = ++animVersionBox[0];
 
-        if (!FluentMotionHelper.AreAnimationsEnabled ||
+        if (!AllowMotion ||
             activePath.XamlRoot is null ||
             Math.Abs(targetSweep - startSweep) < 1.5)
         {
@@ -1273,11 +1273,11 @@ public sealed partial class CustomWidgetNativeRenderer
         }
     }
 
-    private static void TryAnimateTextChange(TextBlock tb)
+    private void TryAnimateTextChange(TextBlock tb)
     {
         try
         {
-            if (tb.XamlRoot is null || !FluentMotionHelper.AreAnimationsEnabled)
+            if (tb.XamlRoot is null || !AllowMotion)
             {
                 return;
             }

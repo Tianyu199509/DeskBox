@@ -5,11 +5,12 @@ namespace DeskBox.Services;
 
 /// <summary>Bounded, replayable inputs. A trial never holds a reference to a desktop widget.</summary>
 internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, string? Sample,
-    IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision)
+    IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false)
 {
     internal const int StepLimit = 24;
     internal const string Description = """
         Inspect a detached native WinUI preview. No steps = inspect actual controls, bounds, clipping and text truncation.
+        visualReview separates measured evidence from estimates. reviewMatrix=true also inspects initial 280/480 DIP layouts in light/dark, without replaying actions on secondary views.
         Use stable element id. Example steps: [{"op":"click","id":"add"},{"op":"assert","state":"count","value":1},
         {"op":"resize","width":280},{"op":"assert","id":"main","visible":true}].
         input/select set a declared state binding with value. toggle accepts a boolean. submit uses onSubmit.
@@ -39,6 +40,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         Field("sampleData", "object");
         Field("focusId", "string");
         Field("repair", "boolean");
+        Field("reviewMatrix", "boolean");
         w.WriteStartObject("steps");
         w.WriteString("type", "array");
         w.WriteNumber("maxItems", StepLimit);
@@ -145,7 +147,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
             }
         }
         return new(Int(root,"width",200,1200), Int(root,"height",80,1200), theme, sample, steps,
-            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"));
+            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"));
     }
 
     internal static string? String(JsonElement obj, string name, bool empty = false)

@@ -1220,7 +1220,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     !IsInteractiveElement(colFe))
                 {
                     rightMetaFadeTarget = colFe;
-                    if (FluentMotionHelper.AreAnimationsEnabled)
+                    if (AllowMotion)
                     {
                         try
                         {
@@ -1297,7 +1297,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 IsHitTestVisible = false,
                 Child = hoverPanel
             };
-            if (isFlatRow && FluentMotionHelper.AreAnimationsEnabled)
+            if (isFlatRow && AllowMotion)
             {
                 try
                 {
@@ -2264,7 +2264,7 @@ public sealed partial class CustomWidgetNativeRenderer
         return new Border
         {
             CornerRadius = CornerMedium,
-            Padding = ScaleDefaultThickness(10, 8, 10, 8, EffectiveAppearance.DensityMultiplier),
+            Padding = ScaleDefaultThickness(10, 8, 10, 8, DesignSpacingScale),
             Background = ResolveCardBackground("default"),
             BorderThickness = CardBorderThickness,
             BorderBrush = CardStrokeBrush,

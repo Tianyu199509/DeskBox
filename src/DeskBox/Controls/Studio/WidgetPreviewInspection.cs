@@ -37,6 +37,7 @@ internal sealed class WidgetPreviewInspection
 {
     internal Dictionary<string, PreviewNode> Nodes { get; } = new(StringComparer.Ordinal);
     internal List<PreviewFinding> Issues { get; } = [];
+    internal WidgetVisualReview Visual { get; } = new();
     internal bool Incomplete { get; private set; }
     internal bool Measured { get; private set; }
     internal double Width { get; private set; }
@@ -60,7 +61,7 @@ internal sealed class WidgetPreviewInspection
     }
 
     internal static WidgetPreviewInspection Read(FrameworkElement root, CustomWidgetNativeRenderer renderer,
-        CustomWidgetManifest manifest, string culture)
+        CustomWidgetManifest manifest, string culture, bool visualOnly = false)
     {
         var report = new WidgetPreviewInspection { Width = root.ActualWidth, Height = root.ActualHeight };
         if (!root.IsLoaded || root.XamlRoot is null || report.Width < 1 || report.Height < 1) return report;
@@ -69,6 +70,7 @@ internal sealed class WidgetPreviewInspection
             .DistinctBy(n => n.Id).ToDictionary(n => n.Id!, StringComparer.Ordinal);
         int visited = 0;
         var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var labels = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
         var trimmed = new HashSet<string>(StringComparer.Ordinal);
         var elements = new List<(FrameworkElement Element, string Id, string? Parent)>();
         void Walk(DependencyObject current, string? owner, int depth)
@@ -84,7 +86,7 @@ internal sealed class WidgetPreviewInspection
             {
                 if (tb.IsTextTrimmed) trimmed.Add(owner);
                 string text = tb.Text ?? "";
-                if (text.Length > 0 && !texts.ContainsKey(owner)) texts.Add(owner, text);
+                if (text.Length > 0 && texts.TryAdd(owner, text)) labels[owner] = tb;
             }
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(current) && visited <= 6000; i++)
                 Walk(VisualTreeHelper.GetChild(current, i), owner, depth + 1);
@@ -122,7 +124,7 @@ internal sealed class WidgetPreviewInspection
                     element is ScrollViewer sv ? sv.ScrollableHeight : 0);
                 bool action = spec.OnClick.Count > 0 || spec.OnSubmit.Count > 0 ||
                     spec.Type is "Button" or "IconButton" or "CheckBox" or "Toggle" or "Input" or "Select";
-                if (action && shown && enabled && hit && !clipped &&
+                if (!visualOnly && action && shown && enabled && hit && !clipped &&
                     FindCoveringElement(element, root, byElement) is { } cover)
                 {
                     node = node with { CoveredBy = cover };
@@ -130,6 +132,7 @@ internal sealed class WidgetPreviewInspection
                         $"Center hit belongs to #{cover}. Check z-order and the overlay's input behavior."));
                 }
                 report.Nodes[id] = node;
+                report.Visual.Observe(node, spec, labels.GetValueOrDefault(id), root);
                 if (clipped && !inScroll)
                     report.Issues.Add(new("layout.clipped", id, parent, "Check fixed sizes and the parent's available width. Reflow horizontal content.", action));
                 if (node.Trimmed && shown)
@@ -141,6 +144,9 @@ internal sealed class WidgetPreviewInspection
             }
             catch (Exception) { report.Incomplete = true; }
         }
+
+        report.Visual.Evaluate(nodes, report.Height);
+        if (visualOnly) return report;
 
         // The Studio geometry probe already distinguishes text ancestors and scrollable viewports.
         var boxes = StudioPreviewGeometryProbe.CollectTextBoxes(root, byElement);

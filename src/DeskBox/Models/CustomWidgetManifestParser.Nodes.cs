@@ -397,6 +397,12 @@ public static partial class CustomWidgetManifestParser
         double? rawFlex = TryGetOptionalDouble(el, "flex");
         double? normalizedFlex = rawFlex is double fv && double.IsFinite(fv) && fv > 0 ? fv : null;
 
+        string spaceKey = el.TryGetProperty("spacing",out _) ? "spacing" : "gap";
+        string? rawSpacing = TryGetScalarAsString(el, spaceKey);
+        double? namedSpacing = CustomWidgetDesign.Space(rawSpacing);
+        if (rawSpacing is not null && namedSpacing is null && !rawSpacing.Contains("${", StringComparison.Ordinal) &&
+            !double.TryParse(rawSpacing, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            diagnostics.Add(new(path + "." + spaceKey,"Use a DIP number or none/xs/sm/md/lg/xl.",false,"design.invalid"));
         double breakpoint = 0;
         if (el.TryGetProperty("collapseBelow", out var threshold))
         {
@@ -419,13 +425,13 @@ public static partial class CustomWidgetManifestParser
             When = TryGetString(el, "$when") ?? TryGetString(el, "when") ?? TryGetScalarAsString(el, "visible"),
             Orientation = normalizedOrientation,
             Flex = normalizedFlex,
-            Spacing = GetDouble(el, "spacing", 8),
-            HasExplicitSpacing = el.TryGetProperty("spacing", out _),
+            Spacing = namedSpacing ?? GetDouble(el, spaceKey, 8),
+            HasExplicitSpacing = el.TryGetProperty(spaceKey, out _),
             ColumnSpacing = TryGetOptionalDouble(el, "columnSpacing"),
             RowSpacing = TryGetOptionalDouble(el, "rowSpacing"),
             Dir = normalizedDir,
-            Padding = TryGetScalarAsString(el, "padding"),
-            Margin = TryGetScalarAsString(el, "margin"),
+            Padding = CustomWidgetDesign.Length(TryGetScalarAsString(el, "padding")),
+            Margin = CustomWidgetDesign.Length(TryGetScalarAsString(el, "margin")),
             Columns = parsedColumns,
             Rows = parsedRows,
             Column = el.TryGetProperty("column", out _) ? GetInt(el, "column", 0) : GetInt(el, "col", 0),

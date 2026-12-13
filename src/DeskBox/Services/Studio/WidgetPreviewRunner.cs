@@ -28,7 +28,29 @@ internal static class WidgetPreviewRunner
         {
             await Gate.WaitAsync(deadline.Token).ConfigureAwait(false);
             entered = true;
-            return await UiDispatch.RunAsync(() => RunOnUiAsync(bundle, plan, deadline.Token)).ConfigureAwait(false);
+            return await UiDispatch.RunAsync(async () =>
+            {
+                var primary = await RunOnUiAsync(bundle, plan, deadline.Token);
+                if (plan.ReviewMatrix && primary["measured"]?.GetValue<bool>() == true &&
+                    primary["status"]?.ToString() != "blocked")
+                {
+                    var views = new JsonArray();
+                    foreach (int width in new[] {280,480})
+                    foreach (string theme in new[] {"light","dark"})
+                    {
+                        // Compare the same initial snapshot. Avoid implying these extra layouts ran the actions.
+                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false };
+                        var view = await RunOnUiAsync(bundle, options, deadline.Token);
+                        view.Remove("nodes");
+                        view.Remove("steps");
+                        view.Remove("trace");
+                        view["visualReview"]?.AsObject().Remove("samples");
+                        views.Add((JsonNode)view);
+                    }
+                    primary["visualMatrix"] = views;
+                }
+                return primary;
+            }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -89,8 +111,9 @@ internal static class WidgetPreviewRunner
         if (!plan.Repair || first.Trial.Last is not { Measured:true } || first.Runtime.Blocked is not null ||
             first.Trial.Partial || first.Runtime.SkippedVisuals.Count != 0) return result;
 
-        if (first.Trial.RepairTarget is not { } target) return result;
-        var patch = Suggest(bundle.Manifest, target.Issues, target.Nodes, first.Trial.RepairWidth);
+        var patch = first.Trial.RepairTarget is { } target
+            ? Suggest(bundle.Manifest, target.Issues, target.Nodes, first.Trial.RepairWidth)
+            : SuggestVisual(bundle.Manifest, first.Trial.VisualFindings);
         if (patch is null) return result;
         var candidate = bundle with { Manifest = patch.Value.Json };
         var compiled = CustomWidgetCompilerPipeline.Compile(candidate.Manifest, candidate.Logic, candidate.Locales,
@@ -99,7 +122,10 @@ internal static class WidgetPreviewRunner
         var second = await Run(candidate);
         bool improved = second.Trial.Failure is null && !second.Trial.Partial && second.Trial.Last is { Measured:true }
             && second.Runtime.SkippedVisuals.Count == 0 && second.Trial.Assertions >= first.Trial.Assertions
-            && Improves(first.Trial.Findings, second.Trial.Findings);
+            && (first.Trial.RepairTarget is not null
+                ? Improves(first.Trial.Findings, second.Trial.Findings)
+                : second.Trial.Findings.Count == 0 && second.Trial.VisualFindings.Count < first.Trial.VisualFindings.Count)
+            && second.Trial.VisualFindings.All(f => first.Trial.VisualFindings.Any(b => f.Id == b.Id && f.Code == b.Code));
         result["repairCheck"] = second.Trial.Report(second.Runtime, candidate.Revision, summaryOnly:true);
         if (improved)
         {
@@ -107,6 +133,32 @@ internal static class WidgetPreviewRunner
             result["instructions"] = "Replayed on an isolated copy only. Apply the proposed node to this revision and recheck other widths before committing.";
         }
         return result;
+    }
+
+    internal static (string Json, JsonObject Changes)? SuggestVisual(string raw, IReadOnlyList<WidgetVisualFinding> findings)
+    {
+        if (findings.Count == 0 || JsonNode.Parse(raw) is not JsonObject root ||
+            root["elements"] is not JsonObject elements) return null;
+        foreach (var finding in findings)
+        {
+            if (elements[finding.Id] is not JsonObject node) continue;
+            string? kind = node["type"]?.ToString();
+            switch (finding.Code)
+            {
+                case "contrast" when kind == "Text" && node["color"]?.ToString() is "muted" or "secondary":
+                    node["color"] = "default";
+                    break;
+                case "primary_actions" when kind == "Button" && node["variant"]?.ToString() == "accent":
+                    node["variant"] = "standard";
+                    break;
+                case "small_text" when kind == "Text" && node["fontSize"]?.GetValueKind() == System.Text.Json.JsonValueKind.Number:
+                    node.Remove("fontSize");
+                    break;
+                default: continue;
+            }
+            return (root.ToJsonString(),new JsonObject { [finding.Id] = node.DeepClone() });
+        }
+        return null;
     }
 
     internal static bool Improves(IReadOnlyList<PreviewFinding> before, IReadOnlyList<PreviewFinding> after) =>

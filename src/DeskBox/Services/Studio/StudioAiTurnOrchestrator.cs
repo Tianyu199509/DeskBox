@@ -581,10 +581,12 @@ internal sealed partial class StudioAiTurnOrchestrator
                                         !promptPack.SystemPromptOverride.Contains("finish_turn", StringComparison.Ordinal);
         bool useNativeTools = !_aiService.IsToolsUnsupportedRoute(resolved) && !supportsOverrideEnvelope;
 
+        string[] requestedIds = readOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
             : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
-                + (readOnly ? "" : "\nUse test_widget for interactive or layout edits. Assert, repair by id, retest before finish_turn. Report blocked checks." +
+                + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
+                + (readOnly ? "" : "\nOne visual focus and primary action. inspect_capabilities(query=design) for WinUI tokens. test_widget: check visualReview, assert, repair by id, retest. Report blocked checks." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -998,7 +1000,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 repairRoundsUsed: repairRoundsUsed,
                 cancellationToken: cancellationToken,
                 failedProbeHosts: failedProbeHosts,
-                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay);
+                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds);
 
         candidateTracker = readOnly ? null : new StudioCandidateTracker(
             workspace,
@@ -1613,7 +1615,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
                                 string? status = report["status"]?.GetValue<string>();
                                 if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
-                                    replay = plan with { Revision = null, Repair = false };
+                                    replay = plan with { Revision = null, Repair = false, ReviewMatrix = false };
                                 roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
                                 toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
                                 UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);

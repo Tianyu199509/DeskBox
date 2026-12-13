@@ -83,6 +83,8 @@
 | assert | state 或 computed 加 value | 核对状态或计算值 |
 | assert | collection 加 count，或 collection、index、field、value | 检查记录数量或指定行的字段 |
 
+`visualReview` 对排版、对齐、留白、强调层级与对比度另行检查。配合 `reviewMatrix: true` 可以一次比较深浅色和宽窄预览，详见[设计与视觉审查](widget-design-and-benchmark.md)。
+
 ## 在 Windows 上重复验收
 
 在交互式 Windows 桌面编译 x64 Debug 后，从仓库根目录使用 PowerShell 7.2 以上版本运行下列脚本。

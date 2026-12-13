@@ -422,6 +422,7 @@ public static partial class CustomWidgetManifestParser
                 Capabilities = capabilities,
                 MinSize = minSize,
                 DefaultSize = defaultSize,
+                Design = CustomWidgetDesign.Parse(root, diagnostics),
                 AutoSize = autoSize,
                 Settings = settings,
                 State = state,

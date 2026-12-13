@@ -380,6 +380,11 @@ public sealed partial class CustomWidgetNativeRenderer
     {
         btn.CornerRadius = CornerMedium;
         btn.FontWeight = FontWeights.SemiBold;
+        if (HasCustomAccent)
+        {
+            ApplyDesignAccent(btn);
+            return;
+        }
         if (Application.Current?.Resources is { } res &&
             res.TryGetValue("AccentButtonStyle", out object? accentObj) &&
             accentObj is Style accentStyle)
@@ -1007,8 +1012,8 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetEvaluationContext ctx)
     {
         Thickness defaultCardPadding = _parentGridColCount >= 4
-            ? ScaleDefaultThickness(6, 4, 6, 4, EffectiveAppearance.DensityMultiplier)
-            : ScaleDefaultThickness(12, 10, 12, 10, EffectiveAppearance.DensityMultiplier);
+            ? ScaleDefaultThickness(6, 4, 6, 4, DesignSpacingScale)
+            : ScaleDefaultThickness(12, 10, 12, 10, DesignSpacingScale);
         var inner = new StackPanel
         {
             Spacing = ResolveEffectiveSpacing(spec, isHorizontal: false),
@@ -1442,7 +1447,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             if (string.Equals(variant, "accent", StringComparison.OrdinalIgnoreCase))
             {
-                return GetBrush("TextOnAccentFillColorPrimaryBrush", IsDark ? Color.FromArgb(255, 16, 18, 22) : Colors.White);
+                return AccentTextBrush();
             }
             if (string.Equals(variant, "danger", StringComparison.OrdinalIgnoreCase))
             {
@@ -1564,7 +1569,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     {
                         lastResolvedIcon = nextIcon;
                         UpdateInlineIconGlyph(liveIconEl, nextIcon);
-                        FluentMotionHelper.PlayGlyphMorphTransition(liveIconEl);
+                        if (AllowMotion) FluentMotionHelper.PlayGlyphMorphTransition(liveIconEl);
                     }
                     liveIconEl.Visibility = string.IsNullOrWhiteSpace(nextIcon) ? Visibility.Collapsed : Visibility.Visible;
                 }
@@ -1615,6 +1620,11 @@ public sealed partial class CustomWidgetNativeRenderer
             if (!nextAccent)
             {
                 btn.ClearValue(FrameworkElement.StyleProperty);
+                if (HasCustomAccent)
+                {
+                    btn.Resources.Remove("ButtonForegroundPointerOver");
+                    btn.Resources.Remove("ButtonForegroundPressed");
+                }
                 btn.FontWeight = FontWeights.Normal;
             }
 
@@ -1746,7 +1756,7 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 btn.Click += (_, _) => FireAndForgetSafeUi(async () =>
                 {
-                    FluentMotionHelper.PlayGlyphMicroMotion(liveIconEl, lastResolvedIcon);
+                    if (AllowMotion) FluentMotionHelper.PlayGlyphMicroMotion(liveIconEl, lastResolvedIcon);
                     await ExecuteInteractiveClickWithPopoverAsync(spec, capturedCtx, btn);
                     if (hasDirectClipboardCopy)
                     {

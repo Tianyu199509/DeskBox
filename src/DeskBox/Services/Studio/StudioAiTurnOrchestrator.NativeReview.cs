@@ -36,8 +36,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             return new(false, true, false, (gate.PreflightFeedback + "\n" + reason).Trim(),
                 facts with { BlockingGroups = [.. facts.BlockingGroups, diagnostic] });
         }
-        if (report["failure"] is not null || report["issues"] is not JsonArray issues || issues.Count == 0)
-            return gate;
+        if (report["failure"] is not null || report["issues"] is not JsonArray issues) return gate;
         var blocking = facts.BlockingGroups.ToList();
         var soft = facts.SoftGroups.ToList();
         var reasons = new List<string>();
@@ -52,6 +51,19 @@ internal sealed partial class StudioAiTurnOrchestrator
             var group = new StudioAggregatedDiagnostic(code, 1, [id], hint, hint);
             (blocked ? blocking : soft).Add(group);
             reasons.Add($"[{code}] #{id} — {hint}");
+        }
+        if (report["visualReview"]?["issues"] is JsonArray visual)
+        {
+            // Heuristic judgments never force a new model round. Only measured legibility or hit-size failures do.
+            foreach (var issue in visual.OfType<JsonObject>().Where(i => i["confidence"]?.ToString() == "measured").Take(4))
+            {
+                string code = issue["code"]?.ToString() ?? "";
+                if (code is not ("visual.contrast" or "visual.target" or "visual.small_text")) continue;
+                string id = issue["id"]?.ToString() ?? "";
+                string hint = $"{issue["hint"]} ({issue["evidence"]})";
+                soft.Add(new StudioAggregatedDiagnostic(code,1,[id],hint,hint));
+                reasons.Add($"[{code}] #{id} — {hint}");
+            }
         }
         if (reasons.Count == 0) return gate;
         if (report["suggestedEdit"] is JsonObject patch)

@@ -1298,7 +1298,8 @@ public sealed partial class WidgetManager
                 tempRenderer = new CustomWidgetNativeRenderer(
                     vm,
                     bodyPlaceholder,
-                    () => textSize);
+                    () => textSize,
+                    appearanceProvider: static () => CustomWidgetHostAppearanceProfile.FromSettings(App.Current?.SettingsService?.Settings));
                 bodyElement = tempRenderer.BuildRootElement();
                 if (trial is not null)
                 {

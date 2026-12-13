@@ -682,6 +682,7 @@ public sealed record CustomWidgetManifest
         (int)DeskBox.Services.SettingsService.MinWidgetWidth,
         (int)DeskBox.Services.SettingsService.MinWidgetHeight);
     public CustomWidgetSizeSpec DefaultSize { get; init; } = new(360, 460);
+    public CustomWidgetDesign Design { get; init; } = CustomWidgetDesign.Default;
     public CustomWidgetAutoSizeSpec AutoSize { get; init; } = CustomWidgetAutoSizeSpec.None;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> I18n { get; init; } = EmptyI18nCatalog;
     public string? I18nBaseLocale { get; init; }

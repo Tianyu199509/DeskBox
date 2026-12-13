@@ -869,7 +869,7 @@ public static partial class StudioToolTransport
         WriteObjectProperty(
             writer,
             "patchRoot",
-            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize', 'autoSize').");
+            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize', 'autoSize', 'design').");
         WriteStringArrayProperty(
             writer,
             "removeRootKeys",
@@ -1005,7 +1005,7 @@ public static partial class StudioToolTransport
         {
             WriteWorkspaceMutationTools(writer, thoughtTitleDesc);
             WriteToolFunctionHeader(writer, ToolTestWidget,
-                """Test isolated WinUI layout/behavior. Optional steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),advance_time(ms),reload,assert(id,text/visible/trimmed/enabled or collection,count). repair suggests a replayed edit only.""");
+                """WinUI test. reviewMatrix: light/dark at 280/480 DIP. Steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),advance_time(ms),reload,assert(id,text/visible/trimmed/enabled or collection,count). repair suggests a replayed edit only.""");
             writer.WriteStartObject("properties");
             WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
             WidgetPreviewPlan.WriteProperties(writer, mcp: false);
