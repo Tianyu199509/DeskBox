@@ -24,6 +24,9 @@ public sealed partial class CustomWidgetNativeRenderer
     private int _cachedMetricSnapshotCount = -1;
     private Action<CustomWidgetEvaluationContext>[] _cachedMetricSnapshot = [];
     private readonly HashSet<FrameworkElement> _interactiveElements = [];
+    // During isolated replay a GC between layout and the visual-tree walk can recreate a
+    // WinRT wrapper. Keep only this frame's ID owners alive for reference-based inspection.
+    private Dictionary<string,FrameworkElement>? _trialElements;
     private readonly Dictionary<string, WeakReference<FrameworkElement>> _elementsById = new(StringComparer.OrdinalIgnoreCase);
     private bool _hasRetainedRoot;
     private int _buildingPairedSlotDepth;
@@ -198,6 +201,7 @@ public sealed partial class CustomWidgetNativeRenderer
             foreach (string id in staleIds)
             {
                 _elementsById.Remove(id);
+                _trialElements?.Remove(id);
             }
         }
     }
@@ -303,6 +307,8 @@ public sealed partial class CustomWidgetNativeRenderer
         if (!string.IsNullOrWhiteSpace(rawId) && element is not null)
         {
             _elementsById[rawId.Trim()] = new WeakReference<FrameworkElement>(element);
+            if (_viewModel.PreviewRuntime is not null)
+                (_trialElements??=new(StringComparer.OrdinalIgnoreCase))[rawId.Trim()]=element;
         }
     }
 
@@ -348,6 +354,7 @@ public sealed partial class CustomWidgetNativeRenderer
         _cachedMetricSnapshot = [];
         _interactiveElements.Clear();
         _elementsById.Clear();
+        _trialElements?.Clear();
         _hasRetainedRoot = false;
     }
 

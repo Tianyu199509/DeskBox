@@ -79,6 +79,11 @@ public sealed record CustomWidgetDesign(
     internal const string ShortGuide =
         """Use top-level design {density:"compact|standard|comfortable",accent:"system|violet|emerald|cyan|coral|amber|indigo|rose|teal",surface:"default|subtle|clear",corners:"system|soft|square",motion:"system|reduced|expressive",typography:"system|display|reading|numeric",icons:"system|compact|prominent",material:"system|outline|tinted|solid"}. spacing/padding/margin: none/xs/sm/md/lg/xl or DIP. One hero or title, body and caption, one main Button variant accent. Align related edges.""";
     internal const string Guide = ShortGuide + "\n" + """
+        Build and test a copy using test_widget editor.operations (up to 24). add(type,id,parent,index,text), move(id,parent,index),
+        copy(id,newId), remove(id), state(key,value), collection(key), formula(key,expression), bind(id,kind,key,prefix,suffix,field),
+        action(id,kind,key,value or from,field). Each entry includes op. Parent is an existing Stack/Card/Grid/Wrap ID. Index is zero-based.
+        Bind state, computed, collections, clock, calendar or deviceState. Local actions: state.set/increment/toggle, collection.append, event.emit.
+        Example: [{"op":"state","key":"n","value":0},{"op":"action","id":"add","kind":"state.increment","key":"n","value":1}].
         WinUI 3. Keep the host's material, system font settings, high contrast and reduced motion.
         For dashboards choose numeric typography, compact icons and outline cards. Use display and tinted cards for a focal metric.
         For long text use reading typography, comfortable density and solid cards. Material affects default Card surfaces only.

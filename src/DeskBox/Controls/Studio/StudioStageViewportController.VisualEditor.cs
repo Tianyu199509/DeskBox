@@ -18,11 +18,14 @@ internal sealed partial class StudioStageViewportController
 
     private async Task EditLayoutAsync()
     {
-        if (_shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning ||
-            _session.CurrentManifestJson is not {Length:>0} current) return;
+        if (_shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning) return;
+        bool blank=string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
+        if (blank && _session.IsEditMode) return;
         string T(string key)=>_loc.T("CustomWidget.Workshop.Editor."+key);
         string? target=_session.TargetWidgetId;
-        var source=new WidgetPreviewBundle(current,_session.CurrentLogicJs,_session.CurrentLocales);
+        var source=blank?WidgetVisualEdit.Blank(_loc.T("Common.NewWidget")):
+            new WidgetPreviewBundle(_session.CurrentManifestJson!,_session.CurrentLogicJs,_session.CurrentLocales);
+        string current=source.Manifest;
         var edit=new WidgetVisualEdit(source);
         var manifest=CustomWidgetManifestParser.Parse(current).Manifest!;
         string selected=edit.Root;
@@ -43,17 +46,22 @@ internal sealed partial class StudioStageViewportController
         var widths=new ComboBox { ItemsSource=new[]{"280 DIP","480 DIP"},SelectedIndex=1,Width=108 };
         var dark=new ToggleSwitch { IsOn=StudioUiPrimitives.GetStudioExplicitTheme(_shell)==ElementTheme.Dark,
             OnContent="☾",OffContent="☀",MinWidth=88 };
-        var modes=new ComboBox { ItemsSource=new[]{T("Node"),_loc.T("Settings.Nav.Appearance"),T("Order")},
+        var play=new ToggleButton { Content=BuilderLabel("Try"),MinWidth=54,Height=32 };
+        var modes=new ComboBox { ItemsSource=new[]{T("Node"),_loc.T("Settings.Nav.Appearance"),T("Order"),BuilderLabel("Bindings")},
             SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch };
         var rail=new StackPanel {Spacing=10,Children={selection,modes,
             new ScrollViewer { Height=Math.Clamp(_shell.ShellRootGrid.ActualHeight-426,236,356),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=fields }} };
         var canvas=new StackPanel {Spacing=12,Children={
-            new StackPanel { Orientation=Orientation.Horizontal,Spacing=16,Children={widths,dark} },preview,status}};
-        var surface=new Grid {ColumnSpacing=18,Width=Math.Clamp(_shell.ShellRootGrid.ActualWidth-140,500,800)};
+            new StackPanel { Orientation=Orientation.Horizontal,Spacing=8,Children={widths,dark,play} },preview,status}};
+        var tree=new StackPanel {Spacing=8};
+        var surface=new Grid {ColumnSpacing=16,Width=Math.Clamp(_shell.ShellRootGrid.ActualWidth-132,710,1050)};
+        surface.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(202)});
         surface.ColumnDefinitions.Add(new ColumnDefinition());
         surface.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(256)});
+        surface.Children.Add(tree);
+        Grid.SetColumn(canvas,1);
         surface.Children.Add(canvas);
-        Grid.SetColumn(rail,1);
+        Grid.SetColumn(rail,2);
         surface.Children.Add(rail);
         var dialog=new ContentDialog
         {
@@ -61,12 +69,14 @@ internal sealed partial class StudioStageViewportController
             Title=T("Title"),Content=surface,PrimaryButtonText=CreativeLabel("Apply"),CloseButtonText=_loc.T("Common.Cancel"),
             IsPrimaryButtonEnabled=false
         };
-        dialog.Resources["ContentDialogMaxWidth"]=900d;
+        dialog.Resources["ContentDialogMaxWidth"]=1120d;
         if (Application.Current.Resources.TryGetValue("DefaultContentDialogStyle",out var style) && style is Style dialogStyle)
             dialog.Style=dialogStyle;
         CustomWidgetViewModel? vm=null;
         CustomWidgetContent? content=null;
         WidgetPreviewBundle? candidate=null;
+        var undo=new List<(JsonObject Graph,string Selected)>();
+        var redo=new List<(JsonObject Graph,string Selected)>();
         void DisposeFrame()
         {
             preview.Child=null;
@@ -91,7 +101,7 @@ internal sealed partial class StudioStageViewportController
                 { IsUntrustedStagePreview=true,PreviewRuntime=new WidgetPreviewRuntime(),AllowPreviewHostStandIns=false };
                 vm.ApplyPreviewBundle(draft.Manifest,draft.Logic,draft.Locales,preserveRuntimeData:false);
                 if (_session.PreviewSampleDataJson is {Length:>0} sample) vm.ApplyPreviewSampleDataJson(sample);
-                content=new CustomWidgetContent(vm) {IsNodeSelectionEnabled=true,SelectedNodePath="#"+selected};
+                content=new CustomWidgetContent(vm) {IsNodeSelectionEnabled=play.IsChecked!=true,SelectedNodePath=play.IsChecked==true?null:"#"+selected};
                 content.NodePicked+=node=>
                 {
                     string next=SourceId(node.NodePath);
@@ -103,7 +113,7 @@ internal sealed partial class StudioStageViewportController
                 preview.Child=frame;
                 candidate=draft;
                 dialog.IsPrimaryButtonEnabled=edit.Changes().Count>0;
-                status.Text=T("Hint");
+                status.Text=BuilderLabel(play.IsChecked==true?"Testing":"Drag");
             }
             catch(Exception ex)
             {
@@ -112,25 +122,82 @@ internal sealed partial class StudioStageViewportController
             }
         }
         var debounce=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(140) };
-        debounce.Tick+=(_,_)=>{debounce.Stop();Render();};
+        void RefreshRail()=>BuildTreeRail(tree,edit,selected,()=>content,id=>Select(id,true),
+            task=>Change(task,false),()=>Travel(undo,redo),()=>Travel(redo,undo),undo.Count>0,redo.Count>0,status);
+        void RefreshGraph(string id,bool keepMode)
+        {
+            ids=edit.Elements.Select(p=>p.Key).ToArray();
+            building=true;
+            selection.ItemsSource=ids.Select(Label).ToList();
+            building=false;
+            Select(edit.Node(id) is null?edit.Root:id,keepMode);
+            Render();
+        }
+        void Travel(List<(JsonObject Graph,string Selected)> from,List<(JsonObject Graph,string Selected)> to)
+        {
+            if (closed || from.Count==0) return;
+            debounce.Stop();
+            to.Add((edit.Document.DeepClone().AsObject(),selected));
+            var saved=from[^1];
+            from.RemoveAt(from.Count-1);
+            edit.Restore(saved.Graph);
+            RefreshGraph(saved.Selected,true);
+        }
+        void Remember(JsonObject graph,string id)
+        {
+            if (JsonNode.DeepEquals(graph,edit.Document)) return;
+            if (undo.Count>=24) undo.RemoveAt(0);
+            undo.Add((graph,id));
+            redo.Clear();
+        }
+        void Change(Func<string> task,bool keepMode)
+        {
+            if(closed||building) return;
+            debounce.Stop();
+            var before=edit.Document.DeepClone().AsObject();
+            string old=selected;
+            try
+            {
+                string chosen=task();
+                edit.Build(null);
+                Remember(before,old);
+                RefreshGraph(chosen,keepMode);
+                status.Text=BuilderLabel("Applied")+" · #"+chosen;
+            }
+            catch(Exception ex)
+            {
+                edit.Restore(before);
+                Render();
+                status.Text=BuilderLabel("Invalid");
+                _hostBridge.Log($"[Editor] Operation rejected ({ex.GetType().Name}).");
+            }
+        }
+        debounce.Tick+=(_,_)=>{debounce.Stop();Render();RefreshRail();};
         void Update(Action action)
         {
             if (building || closed) return;
             debounce.Stop();
             dialog.IsPrimaryButtonEnabled=false;
             candidate=null;
-            try { action();debounce.Start(); }
+            try
+            {
+                var before=edit.Document.DeepClone().AsObject();
+                action();
+                Remember(before,selected);
+                debounce.Start();
+            }
             catch (ArgumentException) { status.Text=CreativeLabel("Unavailable"); }
         }
         void Select(string next,bool keepMode)
         {
             selected=next;
-            if (content is not null) content.SelectedNodePath="#"+selected;
+            if (content is not null && play.IsChecked!=true) content.SelectedNodePath="#"+selected;
             building=true;
             selection.SelectedIndex=Array.IndexOf(ids,selected);
             if (!keepMode) modes.SelectedIndex=0;
             building=false;
             BuildFields();
+            RefreshRail();
         }
         void Row(string label,FrameworkElement control)
         {
@@ -163,7 +230,8 @@ internal sealed partial class StudioStageViewportController
                 string id=selected;
                 var node=edit.Node(id)!;
                 string type=node["type"]!.ToString();
-                if (modes.SelectedIndex==1)
+                if (modes.SelectedIndex==3) BuildBindingFields(fields,edit,id,task=>Change(task,true));
+                else if (modes.SelectedIndex==1)
                 {
                     var presets=WidgetVisualEdit.Presets.Keys.ToArray();
                     var preset=new ComboBox
@@ -317,6 +385,7 @@ internal sealed partial class StudioStageViewportController
         modes.SelectionChanged+=(_,_)=>BuildFields();
         widths.SelectionChanged+=(_,_)=>Render();
         dark.Toggled+=(_,_)=>Render();
+        play.Click+=(_,_)=>Render();
         dialog.Opened+=(_,_)=>{Select(selected,true); Render();};
         _shell.IsDialogOpen=true;
         ContentDialogResult result;
@@ -329,8 +398,9 @@ internal sealed partial class StudioStageViewportController
             _shell.IsDialogOpen=false;
         }
         if (result!=ContentDialogResult.Primary || candidate is null || _shell.IsClosed) return;
-        if (_session.TargetWidgetId!=target || _session.IsAnyStudioJobRunning || _session.CurrentManifestJson is not { } now ||
-            new WidgetPreviewBundle(now,_session.CurrentLogicJs,_session.CurrentLocales).Revision!=source.Revision)
+        if (_session.TargetWidgetId!=target || _session.IsAnyStudioJobRunning || (blank ? !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) :
+                _session.CurrentManifestJson is not { } now ||
+                new WidgetPreviewBundle(now,_session.CurrentLogicJs,_session.CurrentLocales).Revision!=source.Revision))
         {
             _shell.ShowPageMessage(InfoBarSeverity.Warning,T("Title"),CreativeLabel("Conflict"),null);
             return;
@@ -338,7 +408,8 @@ internal sealed partial class StudioStageViewportController
         _session.AddRevision(candidate.Manifest,T("Title")+" · #"+selected,isAiChange:false,source:"manual",
             logicJs:candidate.Logic,hasExplicitLogicJs:true,locales:candidate.Locales,hasExplicitLocales:true);
         _session.PersistActiveDraftIfDirty();
-        ApplyLivePreviewUpdateInPlace();
+        if (blank) ShowPreviewPage(justLoaded:true);
+        else ApplyLivePreviewUpdateInPlace();
         _shell.ChatPanel.RefreshTargetNodePillChrome();
     }
 

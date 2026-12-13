@@ -972,6 +972,12 @@ internal sealed class StudioComposerCardBuilder
         flyout.Opening += (_, _) =>
         {
             flyout.Items.Clear();
+            if (_session.Page==StudioPage.Start && !_session.IsEditMode && string.IsNullOrWhiteSpace(_session.CurrentManifestJson))
+            {
+                var blank=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Builder.Blank"),Icon=new FontIcon {Glyph="\uE710"}};
+                blank.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
+                flyout.Items.Add(blank);
+            }
             var workPlan=new MenuFlyoutItem { Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"} };
             workPlan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan(readText());
             flyout.Items.Add(workPlan);

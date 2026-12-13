@@ -15,7 +15,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
     internal WidgetReferenceProfile? Reference { get; init; }
     internal const int StepLimit = 24;
     internal const string Description = """
-        editor={id,properties,order,design,preset} tests a presentation edit on a copy. order is the complete child ID list, preset is reading, focus or data. Review editorEdit before applying.
+        editor={id,properties,order,design,preset,operations} tests a presentation edit on a copy. order is the complete child ID list, preset is reading, focus or data. operations: add/move/copy/remove/state/collection/formula/bind/action. Review editorEdit before applying.
         designs=true returns independent cards, responsive columns and tabbed drafts checked in four views. Keep original sidecars and review before restaging.
         autoTest=true infers safe local assertions when steps are omitted. MCP referenceId or referenceBase64 compares the first frame.
         Inspect a detached native WinUI preview. componentSource maps generated IDs to the source instance, definition and part. No steps = inspect actual controls, bounds, clipping and text truncation.

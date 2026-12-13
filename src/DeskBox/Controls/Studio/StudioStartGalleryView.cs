@@ -392,6 +392,15 @@ internal sealed class StudioStartGalleryView : IDisposable
             VerticalAlignment = VerticalAlignment.Top
         };
 
+        var blankButton=new Button
+        {
+            Height=32,Padding=new Thickness(11,0,11,0),CornerRadius=new CornerRadius(6),
+            Content=StudioUiPrimitives.CreateSmallIconLabel("\uE710",_loc.T("CustomWidget.Workshop.Builder.Blank"))
+        };
+        AutomationProperties.SetName(blankButton,_loc.T("CustomWidget.Workshop.Builder.Blank"));
+        blankButton.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
+        startHeroActions.Children.Add(blankButton);
+
         var startImportPkgBtn = new Button
         {
             Height = 32,

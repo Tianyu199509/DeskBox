@@ -5,7 +5,7 @@ using DeskBox.Models;
 namespace DeskBox.Services;
 
 /// <summary>One editable copy of the authored graph. Never edit expanded instance children or runtime data.</summary>
-internal sealed class WidgetVisualEdit
+internal sealed partial class WidgetVisualEdit
 {
     internal static readonly IReadOnlyDictionary<string,string[]> Fields=new Dictionary<string,string[]>(StringComparer.Ordinal)
     {
@@ -30,7 +30,7 @@ internal sealed class WidgetVisualEdit
     };
     internal static readonly string[] DesignKeys=["density","accent","surface","corners","motion","typography","icons","material"];
     internal WidgetPreviewBundle Source {get;}
-    internal JsonObject Document {get;}
+    internal JsonObject Document {get;private set;}
     internal JsonObject Elements => Document["elements"]!.AsObject();
     internal string Root => Document["root"]!.ToString();
     internal JsonObject? Node(string id)=>Elements[id] as JsonObject;
@@ -144,10 +144,25 @@ internal sealed class WidgetVisualEdit
         Node(parent)!["children"]=list;
     }
 
+    internal void Restore(JsonObject snapshot) => Document=snapshot.DeepClone().AsObject();
+
     internal void Apply(JsonObject request)
     {
-        if (request.Any(p=>p.Key is not ("id" or "properties" or "design" or "preset" or "order")))
+        var original=Document;
+        Document=Document.DeepClone().AsObject();
+        try { ApplyCore(request); }
+        catch { Document=original; throw; }
+    }
+
+    private void ApplyCore(JsonObject request)
+    {
+        if (request.Any(p=>p.Key is not ("id" or "properties" or "design" or "preset" or "order" or "operations")))
             throw new ArgumentException("Unsupported editor option.");
+        if (request["operations"] is {} batch)
+        {
+            if(batch is not JsonArray {Count:>=1 and <=24} operations) throw new ArgumentException("Expected 1–24 operations.");
+            foreach(var op in operations) Execute(op as JsonObject??throw new ArgumentException("Expected an operation object."));
+        }
         string id=request["id"]?.ToString().TrimStart('#')??Root;
         if (Node(id) is null) throw new ArgumentException("Unknown source element.");
         if (request["preset"] is {} preset) Preset(preset.ToString());
@@ -171,11 +186,23 @@ internal sealed class WidgetVisualEdit
         var original=StudioWorkspaceEngine.ParsePermissiveJsonNode(Source.Manifest)!.AsObject();
         var result=new JsonObject();
         var nodes=new JsonObject();
+        var removed=new JsonArray();
+        foreach(var (id,_) in original["elements"]!.AsObject())
+            if (!Elements.ContainsKey(id)) removed.Add((JsonNode?)id);
+        if (removed.Count>0) result["removeElements"]=removed;
         foreach (var (id,n) in Elements)
-            if (!JsonNode.DeepEquals(original["elements"]![id],n)) nodes[id]=n!.DeepClone();
+        {
+            if (JsonNode.DeepEquals(original["elements"]![id],n)) continue;
+            var patch=n!.DeepClone().AsObject();
+            if (original["elements"]![id] is JsonObject old)
+                foreach (var (key,_) in old) if (!patch.ContainsKey(key)) patch[key]=null;
+            nodes[id]=patch;
+        }
         if (nodes.Count>0) result["upsertElements"]=nodes;
-        if (!JsonNode.DeepEquals(original["design"],Document["design"]))
-            result["patchRoot"]=new JsonObject { ["design"]=Document["design"]?.DeepClone() };
+        var root=new JsonObject();
+        foreach(string key in new[]{"design","root","state","collections","computed","sources"})
+            if (!JsonNode.DeepEquals(original[key],Document[key])) root[key]=Document[key]?.DeepClone();
+        if (root.Count>0) result["patchRoot"]=root;
         return result;
     }
 }

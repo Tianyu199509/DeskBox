@@ -175,5 +175,29 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     } | ConvertFrom-Json
     $replayed=Invoke-WidgetPreviewCase 'visual-editor-applied' @{stageId=$edited.stageId;steps=$verify}
     if ($replayed.status -ne 'passed' -or $replayed.assertions -ne 2) { throw 'Restaged edit broke original behavior.' }
+    $build = Invoke-WidgetPreviewCase 'builder' @{
+        stageId=$edited.stageId; height=520
+        editor=@{ operations=@(
+            @{op='add';parent='main';type='Card';id='work'}
+            @{op='add';parent='work';type='Text';id='minutes'}
+            @{op='formula';key='twice';expression='state.n * 2'}
+            @{op='bind';id='minutes';kind='computed';key='twice'}
+            @{op='move';id='start';parent='work'}
+            @{op='copy';id='start';newId='another'}
+            @{op='remove';id='start'}
+            @{op='action';id='another';kind='state.increment';key='n';value=25}
+        )}
+        steps=@(@{op='click';id='another'},@{op='assert';state='n';value=50},@{op='assert';id='minutes';text='100'})
+    }
+    if ($build.status -ne 'passed' -or $build.assertions -ne 2 -or !$build.editorEdit -or
+        $build.editorEdit.removeElements[0] -ne 'start') {throw "Builder preview failed. Inspect $evidence"}
+    $next=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$edited.stageId;patchRoot=$build.editorEdit.patchRoot;upsertElements=$build.editorEdit.upsertElements
+        removeElements=$build.editorEdit.removeElements
+    } | ConvertFrom-Json
+    $check=Invoke-WidgetPreviewCase 'builder-applied' @{
+        stageId=$next.stageId;height=520;steps=@(@{op='click';id='another'},@{op='assert';id='minutes';text='100'})
+    }
+    if ($check.status -ne 'passed' -or $check.assertions -ne 1) { throw "Builder round trip failed. Inspect $evidence" }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

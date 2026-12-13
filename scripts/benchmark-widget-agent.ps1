@@ -11,6 +11,8 @@ param(
     [Parameter(ParameterSetName='Live')][ValidateRange(1,3)][int]$Repeats=1,
     [Parameter(ParameterSetName='Live')][ValidateRange(1,48)][int]$RequestLimit=12,
     [Parameter(ParameterSetName='Live')][switch]$IncludeDesign,
+    [Parameter(ParameterSetName='Live')][switch]$Complex,
+    [Parameter(ParameterSetName='Live')][string]$ResumeComplex,
     [Parameter(ParameterSetName='Live')][ValidatePattern('^(read|timer|responsive|repair|style|edit)-(studio|mcp)$')][string]$Single,
     [Parameter(Mandatory,ParameterSetName='Replay')][string]$Replay,
     [switch]$CompareRefinement,
@@ -22,7 +24,8 @@ $benchDir = Join-Path $projectRoot ('.artifacts/widget-benchmark-' + [guid]::New
 [void][IO.Directory]::CreateDirectory($benchDir)
 if ($Live) {
     $candidates = $benchDir
-    @{provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
+    if ($Complex -and ($Single -or $Repeats -ne 1 -or $CompareRefinement)) { throw 'Use one complex run without Single or refinement.' }
+    @{complex=$Complex.IsPresent; provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $candidates 'run.json') -Encoding utf8
     $previousMode = $env:DESKBOX_RUN_MODEL_BENCHMARK
     $previousOutput = $env:DESKBOX_BENCH_OUTPUT
@@ -32,6 +35,26 @@ if ($Live) {
         $env:DESKBOX_BENCH_OUTPUT=$candidates
         $env:DESKBOX_DEV_DATA_ROOT=Join-Path $candidates 'generator'
         Write-Output "Live benchmark with $Provider. Provider request ceiling $RequestLimit. Evidence in $candidates"
+        if ($Complex) {
+            if ($ResumeComplex) {
+                $prior = (Resolve-Path -LiteralPath $ResumeComplex).Path
+                $old = Get-Content (Join-Path $prior 'complex.json') -Raw | ConvertFrom-Json
+                foreach ($turn in $old.turns) {
+                    if ($turn.route -notin 'studio','mcp' -or $turn.step -notin 1,2,3 -or
+                        (!$turn.passed -and $turn.failure -ne 'native_check_failed')) { continue }
+                    $base="$($turn.route)-$($turn.step)"
+                    Copy-Item -LiteralPath (Join-Path $prior "$base-candidate.json") -Destination (Join-Path $benchDir "$base-reuse.json")
+                }
+            }
+            & "$PSScriptRoot/Invoke-WidgetPreviewHost.ps1" -Executable $Executable -OutputDirectory $benchDir -Check {
+                dotnet test (Join-Path $projectRoot 'tests/DeskBox.Tests/DeskBox.Tests.csproj') --no-build --no-restore -p:Platform=x64 --filter 'FullyQualifiedName~WidgetAgentLiveBenchmark'
+                if ($LASTEXITCODE -ne 0) { throw 'Complex live generation did not finish.' }
+            }
+            $report=Get-Content (Join-Path $benchDir 'complex.json') -Raw | ConvertFrom-Json
+            $report.turns | Format-Table route,step,passed,requests,elapsedMs,failure
+            Write-Output "Complex benchmark evidence in $benchDir"
+            return
+        }
         dotnet test (Join-Path $projectRoot 'tests/DeskBox.Tests/DeskBox.Tests.csproj') --no-build --no-restore -p:Platform=x64 --filter 'FullyQualifiedName~WidgetAgentLiveBenchmark'
         if ($LASTEXITCODE -ne 0) { throw 'Live generation did not finish.' }
     } finally {

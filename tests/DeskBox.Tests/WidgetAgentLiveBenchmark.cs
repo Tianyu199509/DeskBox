@@ -8,7 +8,7 @@ using Xunit;
 namespace DeskBox.Tests;
 
 /// <summary>Manual live benchmark. No model or desktop access in ordinary CI.</summary>
-public sealed class WidgetAgentLiveBenchmark
+public sealed partial class WidgetAgentLiveBenchmark
 {
     private sealed class LiveOnlyAttribute : FactAttribute
     {
@@ -96,6 +96,11 @@ public sealed class WidgetAgentLiveBenchmark
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
         var ai = new DeskBoxAiService(credentials, prefs, client);
         var generator = new CustomWidgetAiGeneratorService(ai);
+        if (config.TryGetProperty("complex",out var complex) && complex.GetBoolean())
+        {
+            await ComplexAsync(root,provider,limit,handler,ai,generator);
+            return;
+        }
         var output = new List<object>();
         string file = Path.Combine(root,"generation.json");
         bool designCases = config.TryGetProperty("includeDesign", out var flag) && flag.GetBoolean();

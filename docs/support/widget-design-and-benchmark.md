@@ -94,3 +94,15 @@ dotnet build tests/DeskBox.Tests/DeskBox.Tests.csproj -p:Platform=x64
 ```powershell
 ./scripts/benchmark-widget-agent.ps1 -Replay ".artifacts/widget-benchmark-<已有结果目录>"
 ```
+
+## 多步骤真实模型基准
+
+先编译匹配的 x64 Debug 客户端与测试。以下命令使用已配置的内置模型，产生实际请求和费用。仅使用测试生成的清单、固定任务和公开能力说明。脚本会验证独立宿主的数据目录，禁止提交桌面格子。
+
+```powershell
+./scripts/benchmark-widget-agent.ps1 -Live -Provider deepseek -Complex -RequestLimit 12
+```
+
+工坊路径使用内置编排。MCP 路径由测试客户端读取公开契约并请求模型返回清单。两条路径均实际调用本地 MCP 暂存和原生检查。测试依次创建阅读记录、插入人工编辑、要求模型增加公式和清零操作，然后注入错误和模拟中断，从持久化草稿恢复并请求局部修复。每个模型步骤分别在 280 和 480 DIP、深色和浅色下重放固定动作。
+
+输出目录中的 complex.json 列出每个步骤的请求次数、模型、断言结果、耗时和错误。脚本进程成功仅代表基准运行完毕。检查是否有两条路径各三个已通过步骤。前一步未通过时，同一路径的后续步骤停止。需要复用之前的候选时，可以在相同命令中加 `-ResumeComplex <本地历史基准目录>`。只复用可信的合成测试输出。复用的清单可能作为下一步模型输入。复用步骤仍执行原生验收，标记 reused，不计作新生成。每次运行分别限制请求总数。
