@@ -740,6 +740,11 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteString("type", "string");
         writer.WriteString("description", "Valid canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root', semantic icon names). Required when creating or staging without incremental edits; optional when patching an existing widget with upsertElements/removeElements/patchRoot/removeRootKeys/scriptHunks or committing an existing stageId.");
         writer.WriteEndObject();
+        writer.WriteStartObject("request");
+        writer.WriteString("type", "string");
+        writer.WriteString("description", "Original user request on stage only. For appearance-only edits supply baseStageId or widgetId. DeskBox keeps data and behavior from that revision.");
+        writer.WriteNumber("maxLength",6000);
+        writer.WriteEndObject();
         writer.WriteStartObject("upsertElements");
         writer.WriteString("type", "object");
         writer.WriteString("description", "Optional canonical schemaVersion 1 Flat Element Graph dictionary of elementId -> node object to create or replace in root 'elements'.");
@@ -1279,6 +1284,13 @@ public static partial class DeskBoxAgentCliEntry
                     ((argsEl.TryGetProperty("baseStageId", out var stageArg) && (stageArg.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(stageArg.GetString()))) ||
                      (argsEl.TryGetProperty("baseRevision", out var revisionArg) && (revisionArg.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(revisionArg.GetString())))))
                     return BuildMcpTextToolResult(idEl, "Draft identifiers must be non-empty strings.", isError: true);
+                string? originalRequest=null;
+                if (argsEl.ValueKind==JsonValueKind.Object && argsEl.TryGetProperty("request",out var userRequest))
+                {
+                    if (commit || userRequest.ValueKind!=JsonValueKind.String || userRequest.GetString() is not { Length:>0 and <=6000 } words)
+                        return BuildMcpTextToolResult(idEl,"Pass request only while staging, as 1-6000 characters.",isError:true);
+                    originalRequest=words;
+                }
                 string? baseStageId = argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("baseStageId", out var bs) ? bs.GetString() : null;
                 string? baseRevision = argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("baseRevision", out var rv) ? rv.GetString() : null;
                 if ((baseStageId is not null && (commit || stageId is not null)) || (baseRevision is not null && baseStageId is null))
@@ -1312,6 +1324,7 @@ public static partial class DeskBoxAgentCliEntry
                     w =>
                     {
                         w.WriteString("op", baseStageId is null ? "upsert" : "restage");
+                        if (originalRequest is not null) w.WriteString("request",originalRequest);
                         if (baseStageId is not null) w.WriteString("baseStageId", baseStageId);
                         if (baseRevision is not null) w.WriteString("baseRevision", baseRevision);
                         if (!string.IsNullOrWhiteSpace(widgetId))
@@ -1752,7 +1765,8 @@ public static partial class DeskBoxAgentCliEntry
         if (!string.IsNullOrWhiteSpace(query))
         {
             var goal=WidgetCreationIntent.Read(query);
-            if (goal.PreferLocalPrimitives(query) && !goal.Records)
+            if (goal.AppearanceOnly) return goal.Guidance(editing:true);
+            if (goal.PreferLocalPrimitives(query) && (!goal.Records || goal.Total))
                 return goal.PrimitiveHint()+"\n"+goal.Guidance(editing:false);
             string? recipe = WidgetAuthoringRecipes.Choose(query);
             string? node = WidgetAuthoringRecipes.NodeName(query);

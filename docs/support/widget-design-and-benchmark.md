@@ -101,9 +101,13 @@ dotnet build tests/DeskBox.Tests/DeskBox.Tests.csproj -p:Platform=x64
 ./scripts/benchmark-widget-agent.ps1 -Live -Natural -Provider deepseek -RequestLimit 12
 ```
 
+单题复测可加 `-Single counter-mcp -RequestLimit 1`，对应路径可选 `studio` 或 `mcp`，题目标识可选 `reading`、`focus`、`expenses`、`counter`、`revise`。单题结果单独报告，不替换整轮得分。
+
 五条合成需求覆盖读书打卡、开关、支出记录、计数和修改已有格子。每条分别走内置 Agent 和 MCP。用户输入不含实现步骤、控件名称或编号。MCP 路径由测试程序读取公开规范、按原话查询能力、请求模型返回草稿，再调用真实暂存和预览工具。它没有模拟第三方客户端自主选择工具的过程。两条路径均不提交到桌面。
 
 结果保存在本次运行目录的 `natural.json`。按任务查看 `passed`、`visualClean`、`requests`、耗时与用量，内置路径另记是否追问。交互判定在生成前固定，要求 280 和 480 DIP 的深浅主题共四次原生预览均完成、没有阻塞问题且能提供所需证据。编辑任务检查初始分数、加分与清零，并要求有界面变化。视觉问题独立统计。脚本、外部数据源等超出本组纯本地测试范围时不回放。预算用完后跳过的任务单列。测试进程正常退出只表示评测完成，实际通过数看逐项结果。
+
+为保证与早期结果可比，`-Natural` 沿用原始暂存方式，单独把用户需求送入验收，评估模型产出的第一份可用草稿。需要验证 MCP 附带原话暂存时的自动视觉调整、连续修改保护、主动修改功能和动态文字切换，运行 `./scripts/test-widget-preview-agent.ps1`。这组原生回放不调用模型，不计入真实模型的通过率。
 
 ## 多步骤真实模型基准
 

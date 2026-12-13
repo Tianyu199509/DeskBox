@@ -126,7 +126,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             providerId: providerId,
             effectiveModel: effectiveModel,
             runCompilerPipeline: true,
-            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds);
+            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -136,7 +136,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         if (structurallyValid && compilerResult is not null)
         {
-            bool overflowResolved = !forbidSizeGrowth && TryResolveVerticalOverflowDeterministically(
+            bool overflowResolved = !forbidSizeGrowth && goal?.AppearanceOnly!=true && TryResolveVerticalOverflowDeterministically(
                 ref candidateTurn,
                 compilerResult,
                 effectiveTurnJs);
@@ -321,7 +321,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         string effectiveModel,
         bool runCompilerPipeline = true,
         bool forbidSizeGrowth = false,
-        IReadOnlyList<string>? requiredIds = null)
+        IReadOnlyList<string>? requiredIds = null,
+        bool appearanceOnly = false)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
@@ -331,6 +332,25 @@ internal sealed partial class StudioAiTurnOrchestrator
             wasAutoRepaired = true;
         string manifestJson = candidateWorkspace.GetManifestJson(indented: true) ?? string.Empty;
         string? effectiveLogicJs = candidateWorkspace.LogicJs;
+
+        bool protectedEdit=appearanceOnly && !isInitialCreation && !string.IsNullOrWhiteSpace(originalManifestJson);
+        if (protectedEdit)
+        {
+            try
+            {
+                string projected=WidgetAppearanceEdit.Apply(originalManifestJson!,manifestJson);
+                wasAutoRepaired |= !JsonNode.DeepEquals(JsonNode.Parse(projected),JsonNode.Parse(manifestJson)) ||
+                    effectiveLogicJs!=originalLogicJs;
+                manifestJson=projected;
+            }
+            catch (Exception ex) when (ex is ArgumentException or System.Text.Json.JsonException or InvalidOperationException)
+            {
+                // Fail the structural gate rather than fall back to an unguarded replacement.
+                manifestJson="{}";
+            }
+            effectiveLogicJs=originalLogicJs;
+            forbidSizeGrowth=true;
+        }
 
         manifestJson = WidgetAiI18nTranslationService.ExtractInlineManifestLocalesAndStrip(manifestJson, candidateWorkspace.Locales, out CustomWidgetLocaleCatalog? inlineLocales);
         CustomWidgetLocaleCatalog? effectiveLocales = WidgetAiI18nTranslationService.MergeLocaleCatalogs(originalLocales, candidateWorkspace.Locales ?? inlineLocales);
@@ -344,6 +364,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             effectiveLanguage,
             out effectiveLocales);
         effectiveLocales = WidgetAiI18nTranslationService.OverlayFreshTurnTranslations(effectiveLocales, inlineLocales);
+        if (protectedEdit) effectiveLocales=originalLocales;
         if (isInitialCreation && (originalLocales is null || originalLocales.IsEmpty))
         {
             effectiveLocales = PruneIncompleteInitialSecondaryLocales(effectiveLocales);
@@ -356,7 +377,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 isInitialCreation ? null : originalManifestJson);
         }
 
-        string? effectiveCapturedSample = !string.IsNullOrWhiteSpace(capturedSampleDataJson)
+        string? effectiveCapturedSample = protectedEdit ? null : !string.IsNullOrWhiteSpace(capturedSampleDataJson)
             ? capturedSampleDataJson
             : candidateWorkspace.ExtractedInlineSampleDataJson;
 
@@ -413,7 +434,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         string widgetTitle = ResolveHumanWidgetTitle(parseRes.Manifest, effectiveLocales, effectiveLanguage);
-        IReadOnlyList<string> finePills = isInitialCreation
+        IReadOnlyList<string> finePills = isInitialCreation || protectedEdit
             ? []
             : candidateWorkspace.BuildFineGrainedDiffPills(effectiveLanguage);
 

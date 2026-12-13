@@ -2394,7 +2394,7 @@ public static class CustomWidgetTemplates
         if (directLocal)
         {
             promptBuilder.AppendLine(goal.PrimitiveHint());
-            if (goal.Records && WidgetAuthoringRecipes.Choose(normalizedMessage) is { } recipe)
+            if (goal.Records && !goal.Total && WidgetAuthoringRecipes.Choose(normalizedMessage) is { } recipe)
                 promptBuilder.AppendLine(WidgetAuthoringRecipes.Guide(recipe));
         }
         else if (!string.IsNullOrWhiteSpace(blueprintBlock))

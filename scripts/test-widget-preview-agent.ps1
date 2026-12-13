@@ -218,5 +218,62 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
         stageId=$next.stageId;height=520;steps=@(@{op='click';id='another'},@{op='assert';id='minutes';text='100'})
     }
     if ($check.status -ne 'passed' -or $check.assertions -ne 1) { throw "Builder round trip failed. Inspect $evidence" }
+    # The host chooses a presentation only for a fresh, opt-in local draft. Neither path commits.
+    $polished=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        request='每次加 25 分钟'; manifestJson=($plain|ConvertTo-Json -Compress -Depth 12)
+    } | ConvertFrom-Json
+    if ($polished.committed -or !$polished.presentationRefined) { throw "Missing native first-draft review ($($polished.presentationReview)). Inspect $evidence" }
+    $result=Invoke-WidgetPreviewCase 'polished' @{
+        stageId=$polished.stageId;request='每次加 25 分钟';steps=$verify;reviewMatrix=$true
+    }
+    if ($result.status -ne 'passed' -or $result.goalReview.checked -notcontains 'increment_by_25' -or
+        $result.visualMatrix.Count -ne 4) {throw "A polished draft regressed. Inspect $evidence"}
+
+    # An accidental reset, broken event and static replacement for a binding must all be ignored on a cosmetic turn.
+    $revision=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$polished.stageId; request='只改字号，保留原来的功能和分数'
+        patchRoot=@{state=@{n=0};design=@{accent='emerald'}}
+        upsertElements=@{
+            duration=@{type='Text';fontSize=20;text='static'}
+            start=@{type='Button';text='Lost';onClick=@{type='state.set';key='n';value='0'}}
+        }
+    } | ConvertFrom-Json
+    if (!$revision.appearanceOnly -or $revision.committed) { throw 'Expected a protected appearance edit' }
+    $result=Invoke-WidgetPreviewCase 'appearance-guard' @{stageId=$revision.stageId;steps=$verify;reviewMatrix=$true}
+    if (!$result.complete -or $result.failure -or $result.assertions -ne 2) {throw "Lost the original binding or action. Inspect $evidence"}
+    $revision2=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$revision.stageId;request='只美化一下，保留原来的数据'
+        upsertElements=@{label=@{type='Text';style='caption'}}
+    } | ConvertFrom-Json
+    $second=Invoke-WidgetPreviewCase 'appearance-again' @{stageId=$revision2.stageId;steps=$verify}
+    if (!$second.complete -or $second.failure -or $second.assertions -ne 2) {throw 'Lost behavior after a second edit'}
+
+    # Ordinary functional edits are not frozen by the previous turn.
+    $functional=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$revision2.stageId;request='以后每次加 10 分钟'
+        upsertElements=@{start=@{type='Button';text='Add 10';onClick=@{type='state.increment';key='n';value=10}}}
+    } | ConvertFrom-Json
+    $result=Invoke-WidgetPreviewCase 'functional-again' @{stageId=$functional.stageId;request='以后每次加 10 分钟'}
+    if ($result.goalReview.checked -notcontains 'increment_by_10' -or $functional.committed) {throw 'Explicit behavior change was lost'}
+
+    # The mode name must actually follow the native toggle, not just render a static label.
+    $switch.root='body'
+    $switch.elements.body=@{type='Stack';children=@('mode','choice')}
+    $switch.elements.mode=@{type='Text';text="`${state.active ? 'Active' : 'Idle'}";style='hero'}
+    $switchStage=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        manifestJson=($switch|ConvertTo-Json -Compress -Depth 12);request='在两种状态之间来回切换'
+    } | ConvertFrom-Json
+    $labels=Invoke-WidgetPreviewCase 'bound-toggle' @{
+        stageId=$switchStage.stageId;steps=@(
+            @{op='assert';id='mode';text='Idle'},@{op='toggle';id='choice'},@{op='assert';id='mode';text='Active'},
+            @{op='toggle';id='choice'},@{op='assert';id='mode';text='Idle'}
+        )
+    }
+    if ($labels.failure -or $labels.assertions -ne 3) { throw "Switch label did not follow its state. Inspect $evidence" }
+    $target = $labels.nodes | Where-Object id -EQ 'choice'
+    if (!$target.hitTestVisible -or $target.visibleHeight -lt 32 -or
+        ($labels.visualReview.issues | Where-Object code -EQ 'visual.target')) {
+        throw "Native switch target is too small. Inspect $evidence"
+    }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

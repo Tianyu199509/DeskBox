@@ -7,6 +7,8 @@ namespace DeskBox.Services;
 /// <summary>Generate a brief before authoring and bounded, property-only alternatives after layout.</summary>
 internal static class WidgetVisualPlanner
 {
+    internal const string SurfaceHint = "Use WinUI theme colors and native control heights. For a short vertical card with a few controls, center the Stack vertically, padding 18 and spacing 16 DIP, one focal Text and aligned actions. Use spacing, not gap. No filler content or fixed spacer. Keep explicit sizes, manual choices and dense lists intact.";
+
     internal sealed record Proposal(string Name, string Manifest, JsonObject Nodes, JsonObject? RootPatch = null);
 
     internal static Proposal? MatchReference(string raw, WidgetReferenceProfile profile, Reading reading, string? focus, bool adjacent = false)
@@ -123,6 +125,7 @@ internal static class WidgetVisualPlanner
         {
             ["width"] = width, ["height"] = height, ["requiredIds"] = ids,
             ["goal"]=goal.Describe(editing),
+            ["copy"]="Use the language of the original request for the widget name and every visible label and action unless the user asks for another. Keep existing translations. Use a stable custom.* widget ID unrelated to MCP tool names.",
             ["needsDecision"]=WidgetCreationIntent.NeedsDecision(text,editing),
             ["mode"] = editing ? "preserve existing IDs, actions, state and window size" : "create",
             ["focus"] = compare ? "equal-weight values with short labels" : "one dominant value or headline",
@@ -130,8 +133,8 @@ internal static class WidgetVisualPlanner
                 compact ? "single Stack, caption then key content" : "group related controls; keep edges aligned",
             ["action"] = interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
             ["reuse"] = repeated ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
-            ["data"] = simple ? goal.PrimitiveHint() : "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
-            ["verify"] = "test_widget(refine=true) with assertions; compare at 280/480 DIP, light/dark"
+            ["data"] = editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" : simple ? goal.PrimitiveHint() : "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
+            ["verify"] = "test_widget(request=<original words>, refine=true) with assertions. Replay pre-edit actions at 280/480 DIP in light and dark."
         };
     }
 
@@ -143,7 +146,13 @@ internal static class WidgetVisualPlanner
         var focal = emphasized ?? labels.FirstOrDefault(n => n.Text!.Contains("${",StringComparison.Ordinal)) ?? labels.FirstOrDefault();
         var commands = specs.Where(n => n.Type == "Button" && n.OnClick.Count > 0).ToArray();
         var primary = commands.FirstOrDefault(n=>n.Variant == "accent");
-        var main = primary ?? (commands.Length == 1 && commands[0].Variant == "standard" ? commands[0] : null);
+        // A positive increment or an append is a better primary action than a neighboring reset.
+        var positive = commands.Where(n=>n.Variant=="standard" && n.OnClick[0] is {Guard:null} a &&
+            (a.Type is "collection.append" or "collection.prepend" || a.Type=="state.increment" &&
+             int.TryParse(a.Value??"1",out int amount) && amount>0)).Take(2).ToArray();
+        var main = primary ?? (positive.Length==1 ? positive[0] :
+            commands.Length == 1 && commands[0].Variant == "standard" &&
+            commands[0].OnClick[0].Type is not ("collection.clear" or "collection.remove") ? commands[0] : null);
         var samples = measurement.Visual.Samples;
         double occupancy = samples.Count == 0 ? 0 : Math.Clamp(samples.Max(s=>s.Bounds.Bottom)/Math.Max(1,measurement.Height),0,1);
         return new(focal?.Id,main?.Id,manifest.View.Type == "Stack" && manifest.View.Orientation == "vertical" ? manifest.View.Id : null,

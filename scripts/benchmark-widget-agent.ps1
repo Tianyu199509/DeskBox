@@ -14,7 +14,7 @@ param(
     [Parameter(ParameterSetName='Live')][switch]$Complex,
     [Parameter(ParameterSetName='Live')][switch]$Natural,
     [Parameter(ParameterSetName='Live')][string]$ResumeComplex,
-    [Parameter(ParameterSetName='Live')][ValidatePattern('^(read|timer|responsive|repair|style|edit)-(studio|mcp)$')][string]$Single,
+    [Parameter(ParameterSetName='Live')][ValidatePattern('^(read|timer|responsive|repair|style|edit|reading|focus|expenses|counter|revise)-(studio|mcp)$')][string]$Single,
     [Parameter(Mandatory,ParameterSetName='Replay')][string]$Replay,
     [switch]$CompareRefinement,
     [string]$Executable = (Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe')
@@ -26,7 +26,10 @@ $benchDir = Join-Path $projectRoot ('.artifacts/widget-benchmark-' + [guid]::New
 if ($Live) {
     $candidates = $benchDir
     if ($Complex -and ($Single -or $Repeats -ne 1 -or $CompareRefinement)) { throw 'Use one complex run without Single or refinement.' }
-    if ($Natural -and ($Complex -or $Single -or $ResumeComplex -or $Repeats -ne 1 -or $CompareRefinement -or $IncludeDesign)) { throw 'Run Natural separately.' }
+    if ($Single -and ($Natural.IsPresent -ne ($Single -cmatch '^(reading|focus|expenses|counter|revise)-(studio|mcp)$'))) {
+        throw 'The requested task does not belong to this suite.'
+    }
+    if ($Natural -and ($Complex -or $ResumeComplex -or $Repeats -ne 1 -or $CompareRefinement -or $IncludeDesign)) { throw 'Run Natural separately.' }
     @{natural=$Natural.IsPresent; complex=$Complex.IsPresent; provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $candidates 'run.json') -Encoding utf8
     $previousMode = $env:DESKBOX_RUN_MODEL_BENCHMARK

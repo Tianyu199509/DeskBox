@@ -37,7 +37,7 @@ internal static class WidgetAdaptiveLayout
                 if (reading.Flow==id && children.Count>1)
                 {
                     string key = body["gap"] is not null ? "gap" : "spacing";
-                    if (body[key]?.ToString().Contains("${",StringComparison.Ordinal)!=true)
+                    if (body[key] is null)
                     {
                         double spare = height * (1-reading.Occupancy);
                         body[key]=spare / (children.Count+1) > 32 ? "lg" : "md";
@@ -47,7 +47,7 @@ internal static class WidgetAdaptiveLayout
                     text["type"]?.ToString()=="Text" && text["style"] is null && text["fontSize"] is null &&
                     (focus is null || focus==label))
                 {
-                    text["style"]="title";
+                    text["style"]=text["text"]?.ToString().Contains("${",StringComparison.Ordinal)==true ? "hero" : "title";
                     edits[label]=text.DeepClone();
                 }
                 if (!reading.HasPrimary && reading.Primary is { } command && nodes[command] is JsonObject button &&
@@ -69,7 +69,7 @@ internal static class WidgetAdaptiveLayout
                     if (node["horizontalAlignment"] is not null || node["width"] is not null) continue;
                     if (node["type"]?.ToString()=="Stack" && node["children"] is JsonArray nested &&
                         !nested.All(part=>nodes[part!.ToString()]?["type"]?.ToString() is "Text" or "Badge" or "Button" or "Icon")) continue;
-                    node["horizontalAlignment"]="center";
+                    node["horizontalAlignment"]=name=="spotlight" && node["type"]?.ToString()=="Button" ? "stretch" : "center";
                     if (node["type"]?.ToString()=="Text" && node["textAlignment"] is null) node["textAlignment"]="center";
                     edits[key]=node.DeepClone();
                 }

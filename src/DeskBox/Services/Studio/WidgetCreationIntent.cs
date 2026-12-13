@@ -11,6 +11,8 @@ namespace DeskBox.Services;
 internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool Toggle, bool Records,
     bool Total, bool KeepData, bool Styling, bool Timer)
 {
+    internal bool AppearanceOnly { get; init; }
+
     private static bool Has(string text,params string[] words) =>
         words.Any(s=>text.Contains(s,StringComparison.OrdinalIgnoreCase));
 
@@ -44,14 +46,15 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
                 int.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out var parsed)?parsed:0;
             if (n>0 && !Has(q,"每次不同","每次输入","不要加","不要增加","增加一个按钮","增加一个","add a button")) amount=n;
         }
+        bool visualOnly=WidgetAppearanceEdit.Requested(q);
         return new(amount,
             Has(q,"清零","归零","reset to zero","reset button","clear the count") && !Has(q,"不要清零","不用清零","自动清零","每天清零"),
             Has(q,"切换","开关","toggle","switch between","暂停和继续"),
             Has(q,"记录每","记账","记下","每笔","每一笔","支出","历史记录","记一笔","账单","清单","log my","expense","track my"),
             Has(q,"合计","总计","总额","汇总","总共","总支出","total","sum up"),
             Has(q,"保留","不要动","不要改","不丢","不变","原来","keep","preserve","without losing"),
-            CustomWidgetDesign.IsDesignRequest(q) || Has(q,"丑","好看","漂亮","清爽","更简洁","更高级","换个风格","beautif","prettier","cleaner"),
-            Has(q,"计时","番茄钟","timer","pomodoro","countdown"));
+            visualOnly || CustomWidgetDesign.IsDesignRequest(q) || Has(q,"丑","好看","漂亮","清爽","更简洁","更高级","换个风格","beautif","prettier","cleaner"),
+            Has(q,"计时","番茄钟","timer","pomodoro","countdown")) { AppearanceOnly=visualOnly };
     }
 
     // Limit examples, never the user's actual task or explicit capability pins.
@@ -68,9 +71,11 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         {
             "Start with the smallest local native interaction requested. Do not invent features. Unless asked, omit sources, timers, script, computed formulas, imports, extra settings and statistics."
         };
-        if (Delta.HasValue) hint.Add("Declare numeric state with initial value 0 unless specified. One label and one primary button suffice for counting. Use the exact requested step.");
-        if (Toggle) hint.Add("""For a local binary mode use {"type":"Toggle","title":"…","bind":"state.flag"} with boolean state and meaningful onLabel/offLabel. No extra handler or second switch.""");
+        if (Delta.HasValue) hint.Add("Declare numeric state with initial value 0 unless specified. One hero readout with units. Use the exact requested step. Use a full-width accent Button and a separate standard reset only when requested. Avoid duplicate readouts or unrequested charts.");
+        if (Toggle) hint.Add("""A binary mode is one boolean. Declare "state":{"flag":false}. Use a Text {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"} and one {"type":"Toggle","title":"Active","bind":"state.flag"}. Adapt both labels. The native control writes the value. No handlers, second switch, time source, pomodoro or onLabel/offLabel.""");
         if (Records && Total) hint.Add("""Use Table with allowAdd, a text column and a numeric column, both editable. Put "aggregate":"sum" on the numeric column. The native footer recomputes after edits. No duplicate total, sample rows or JavaScript expressions.""");
+        if (Records && Total) hint.Add("""Declare "collections":{"rows":{"maxItems":500}} and bind a single node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"label","header":"Item","type":"text","editable":true,"width":"*"},{"key":"amount","header":"Value","type":"number","editable":true,"width":"*","aggregate":"sum"}]}. Adapt labels, fields and units. No separate computed expression. Omit import unless explicitly requested.""");
+        hint.Add("""Use the user's language throughout, including name, button text and reset. Use "text" and "horizontalAlignment":"stretch" for stacked actions. Never use a tool name as a widget ID.""");
         return string.Join(" ",hint);
     }
 
@@ -78,8 +83,14 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     {
         var lines=new List<string> {
             editing ? "Make the smallest requested edit. Keep the rest, including bindings, stored values, action behavior and user styling." :
-                "Build one usable native preview now. Choose controls, hierarchy, density and layout yourself. Pick sensible reversible defaults."
+                "Build one native preview. Choose controls and reversible defaults."
         };
+        if (editing && AppearanceOnly)
+        {
+            lines.Add("Appearance-only. Reuse exact root and element IDs, same types and tree. Change scalar visual fields only. Preserve all labels, state defaults, collections, bindings, actions, logic, locales and dimensions. Do not replace a working node with an example.");
+            lines.Add(WidgetVisualPlanner.SurfaceHint);
+            return string.Join(" ",lines);
+        }
         if (Delta is int delta) lines.Add($"A single activation must add exactly {delta} to the displayed value. Use a Button with onClick {{\"type\":\"state.increment\",\"key\":\"n\",\"value\":{delta}}} and a Text bound via ${{state.n}} (adapt key to match declared numeric state). Check the visible result.");
         if (Reset) lines.Add("Use state.set with the same key and value 0 on a visible reset button. Check after an increment that the same value returns to zero.");
         if (Toggle) lines.Add("For a binary switch, prefer a native Toggle with title and bind=state.flag referencing a declared boolean. Show both states clearly and check the round trip.");
@@ -87,6 +98,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         if (Total) lines.Add("Derive totals from real records or state. For a Table, set aggregate=sum directly on the numeric column. Do not use JavaScript in computed.");
         if (Timer) lines.Add("For timed behavior use elapsed time, include start, pause and restart. Verify progress, do not fake a static clock.");
         if (Styling) lines.Add("Design for the use case. Keep important content legible at compact widths. Compare layouts privately, present one result unless asked.");
+        if (Styling || !editing && (Delta.HasValue || Toggle || Records)) lines.Add(WidgetVisualPlanner.SurfaceHint);
         lines.Add("Verify the user's promised outcome. Do not ask for IDs, component types, design tokens or a plan. Reply briefly in their language with what to try and any unverified dependency.");
         return string.Join(" ",lines);
     }
@@ -240,7 +252,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     internal JsonObject Describe(bool editing) => new()
     {
         ["createDirectly"]=!editing,["increment"]=Delta,["reset"]=Reset,["toggle"]=Toggle,["records"]=Records,
-        ["total"]=Total,["preserveExisting"]=editing||KeepData,["appearance"]=Styling,["timer"]=Timer,
+        ["total"]=Total,["preserveExisting"]=editing||KeepData,["appearance"]=Styling,["appearanceOnly"]=editing && AppearanceOnly,["timer"]=Timer,
         ["guidance"]=Guidance(editing)
     };
 }

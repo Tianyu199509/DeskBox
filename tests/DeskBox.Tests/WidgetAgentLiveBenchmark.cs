@@ -98,7 +98,8 @@ public sealed partial class WidgetAgentLiveBenchmark
         var generator = new CustomWidgetAiGeneratorService(ai);
         if (config.TryGetProperty("natural",out var natural) && natural.GetBoolean())
         {
-            await NaturalAsync(root,provider,limit,handler,ai,generator);
+            await NaturalAsync(root,provider,limit,handler,ai,generator,
+                config.TryGetProperty("single", out var selectedTask) ? selectedTask.GetString() : null);
             return;
         }
         if (config.TryGetProperty("complex",out var complex) && complex.GetBoolean())

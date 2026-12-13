@@ -1236,6 +1236,13 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             return BuildErrorJson("Use the restage operation for conditional draft edits.");
         string? baseStageId = null;
         string? checkedRevision = null;
+        string? appearanceBaseline=null;
+        string? request=ReadOptionalString(root,"request");
+        if (root.TryGetProperty("request",out _) && (commit || request is not {Length:>0 and <=6000}))
+            return BuildErrorJson("request is only valid for staging, 1-6000 characters.");
+        bool appearanceOnly=request is not null && WidgetAppearanceEdit.Requested(request);
+        if (appearanceOnly && (hasCallerLogicJs || hasCallerLocales || root.TryGetProperty("scriptHunks",out _) || resizeToDefault))
+            return BuildErrorJson("Appearance-only changes must omit script, locales and resize. Send only the visual patch.");
         if (restage)
         {
             baseStageId = ReadOptionalString(root, "baseStageId");
@@ -1255,7 +1262,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 (active && requestedRevision is null && checkedRevision != ReadOptionalString(context, "stageRevision")))
                 return BuildErrorJson($"Preview changed (current revision: {checkedRevision ?? "unavailable"}). Read get_studio_context and retry with its revision.");
             bool usePreview = active && requestedRevision is not null;
-            if (!hasCallerManifest) manifestJson = usePreview ? ReadOptionalString(context, "manifestJson") ?? "" : parent.ManifestJson;
+            appearanceBaseline = usePreview ? ReadOptionalString(context, "manifestJson") : parent.ManifestJson;
+            if (!hasCallerManifest) manifestJson = appearanceBaseline ?? "";
             if (string.IsNullOrWhiteSpace(manifestJson)) return BuildErrorJson("Draft contents unavailable. Refresh Studio context.");
             if (!hasCallerLogicJs)
             {
@@ -1448,6 +1456,23 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             }
         }
 
+        if (appearanceOnly)
+        {
+            string? prior = restage ? appearanceBaseline : existingDiskManifest;
+            if (string.IsNullOrWhiteSpace(prior))
+                return BuildErrorJson("For appearance-only edits provide baseStageId or widgetId to preserve the current draft.");
+            try
+            {
+                manifestJson=WidgetAppearanceEdit.Apply(prior,manifestJson);
+                if (manifestJson==prior)
+                    return BuildErrorJson("No matching visual changes. Reuse current element IDs, types and visual fields.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or JsonException or InvalidOperationException)
+            {
+                return BuildErrorJson("Cannot verify the visual change. Refresh the draft and use an element patch.");
+            }
+        }
+
         string effectiveManifestJson = updateLogicJs
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, logicJs)
             : manifestJson;
@@ -1525,6 +1550,19 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             string manifestToStage = !string.IsNullOrWhiteSpace(compiled.NormalizedManifestJson)
                 ? compiled.NormalizedManifestJson
                 : effectiveManifestJson;
+            // Opt in only on a new draft. Never rewrite an existing or approved revision here.
+            string reviewStatus="not_applicable";
+            if (!restage && existingTarget is null && request is not null && string.IsNullOrWhiteSpace(validationLogicJs) &&
+                compiled.Manifest is {Script:null,Sources.Count:0})
+            {
+                var review=await WidgetDraftReview.ImproveAsync(new(manifestToStage,null,validationLocales),request,CancellationToken.None);
+                reviewStatus=review.Status;
+                if (review.Manifest is { } improved)
+                {
+                    if (await CheckLocksAsync(improved,true) is null) manifestToStage=improved;
+                    else reviewStatus="locked";
+                }
+            }
             bool preserveCommunityStageOrigin = string.Equals(
                 compiled.Manifest.Origin,
                 CustomWidgetOriginKinds.Community,
@@ -1563,6 +1601,12 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 writer.WriteBoolean("staged", true);
                 writer.WriteBoolean("committed", false);
                 writer.WriteString("stageId", newStageId);
+                if (appearanceOnly) writer.WriteBoolean("appearanceOnly",true);
+                if (request is not null)
+                {
+                    writer.WriteBoolean("presentationRefined",reviewStatus=="verified");
+                    writer.WriteString("presentationReview",reviewStatus);
+                }
                 if (!string.IsNullOrWhiteSpace(widgetId))
                 {
                     writer.WriteString("widgetId", widgetId);

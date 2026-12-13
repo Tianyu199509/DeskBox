@@ -1969,6 +1969,9 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             IsOn = isOn,
             MinWidth = 0,
+            // With both content labels removed the native switch can shrink to the 20 DIP track.
+            // Size the control itself, not just its containing row. Respect explicit constraints.
+            MinHeight = Math.Min(spec.Height ?? 32, spec.MaxHeight ?? 32),
             OnContent = null,
             OffContent = null,
             VerticalAlignment = VerticalAlignment.Center

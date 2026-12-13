@@ -23,7 +23,7 @@ public sealed partial class WidgetAgentLiveBenchmark
     ];
 
     private static async Task NaturalAsync(string root,string provider,int limit,Guard guard,DeskBoxAiService ai,
-        CustomWidgetAiGeneratorService generator)
+        CustomWidgetAiGeneratorService generator,string? single)
     {
         var expected=Path.GetFullPath(Path.Combine(root,"data-root","data","custom-widgets"));
         var host=await Rpc("deskbox_list_widgets",new {});
@@ -38,13 +38,14 @@ public sealed partial class WidgetAgentLiveBenchmark
         foreach(var scenario in tasks)
         foreach(string route in new[]{"studio","mcp"})
         {
+            if (!string.IsNullOrEmpty(single) && single!=scenario.Name+"-"+route) continue;
             string request=scenario.Prompt;
             var previous=scenario.Baseline?.Previous;
             string key=route+"-"+scenario.Name;
             var row=new JsonObject { ["route"]=route,["step"]=scenario.Name,["prompt"]=request,["passed"]=false };
             results.Add((JsonNode)row);
             int start=guard.Sends;
-            int remaining=tasks.Length*2-results.Count;
+            int remaining=string.IsNullOrEmpty(single)?tasks.Length*2-results.Count:0;
             int budget=Math.Clamp(limit-start-remaining,1,2);
             guard.MaxForCase=start+budget;
             var timer=Stopwatch.StartNew();
