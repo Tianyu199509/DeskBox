@@ -615,6 +615,20 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         List<AiChatImagePart> imageParts = LoadTurnReferenceImageParts(referenceImages);
+        bool structureOnly = referenceImages?.Any(att => att is {StructureOnly:true}) == true;
+        WidgetReferenceProfile? reference = null;
+        if (imageParts.Count > 0 && (!readOnly || structureOnly))
+        {
+            try
+            {
+                reference = await StudioImageAttachmentProcessor.AnalyzeReferenceAsync(imageParts[0].Base64Data, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                App.Log($"[StudioAI] Layout extraction unavailable ({ex.GetType().Name}).");
+            }
+        }
+        if (structureOnly) imageParts.Clear();
         bool hasInitialMultimodalTurn = imageParts.Count > 0;
 
         int estimatedWorkspacePromptChars =
@@ -633,7 +647,9 @@ internal sealed partial class StudioAiTurnOrchestrator
             if (discussion)
             {
                 return StudioDiscussionTurn.UserPrompt(userMessage, targetNodePath, currentManifestJson,
-                    currentLogicJs, promptBrief, recentMessages, budget, effectiveLanguage);
+                    currentLogicJs, promptBrief, recentMessages, budget, effectiveLanguage) +
+                    (WidgetPerformanceMonitor.Requested(userMessage) ? "\n" + runtimeTraceSummary : "") +
+                    (reference is not null ? "\nFirst image structure estimate: " + reference.Describe().ToJsonString() : "");
             }
             string basePrompt = BuildStudioUserPromptForTurn(
                 userMessage,
@@ -657,6 +673,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                 runtimeTraceSummary: runtimeTraceSummary,
                 alreadyInjectedCapabilityIds: null,
                 referenceImageCount: imageParts.Count);
+            if (WidgetEditConstraints.Read(briefMarkdown) is { Length:>0 } locks)
+                basePrompt += "\nUser-locked in this draft: " + string.Join(", ",locks) +
+                    ". Keep those properties or entire #id subtrees unchanged. If incompatible, ask the user to unlock in the brief.";
+            if (structureOnly)
+                basePrompt += "\nNo image pixels sent. Only infer layout from the first local profile if available. Ask about text or content you cannot see.";
+            if (reference is not null)
+                basePrompt += "\nFirst image structure estimate. Only use as a design target if requested. Check test_widget referenceComparison and refine near the largest difference. " + reference.Describe().ToJsonString();
             basePrompt += isChinese
                 ? "\n用 addConfirmed / addRejected 记下用户本轮明示的长期决定或否决项。对已同意的复杂修改，按依赖顺序完成可验证的步骤；本轮能完成的继续做。用 briefUpdates 的 addNextSteps 留下本轮尚未完成的明确需求，completeSteps 引用已实现步骤原文，addOpenQuestions 记录仍需验证或决定的事项。用户改口时用 removeNotes 精确引用被替代的旧条目，保留固定约束。"
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
@@ -1002,7 +1025,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 failedProbeHosts: failedProbeHosts,
                 forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds,
                 allowVisualRefinement: !readOnly && isInitialTurn && string.IsNullOrWhiteSpace(targetNodePath) &&
-                    referenceImages is not { Count: > 0 } && !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown));
+                    (referenceImages is not { Count: > 0 } || (reference is { HasSignal:true } && WidgetVisualPlanner.IsDesignTarget(userMessage))) &&
+                    !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown), reference: reference, briefMarkdown: briefMarkdown);
 
         candidateTracker = readOnly ? null : new StudioCandidateTracker(
             workspace,
@@ -1613,6 +1637,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                                     throw new InvalidOperationException("Testing needs an editable draft and at most four tests per turn.");
                                 using var options = System.Text.Json.JsonDocument.Parse(tc.ArgumentsJson);
                                 var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson);
+                                if (reference is not null)
+                                    plan = plan with {Reference=reference, Theme=options.RootElement.TryGetProperty("theme",out _) ? plan.Theme : reference.Dark ? "dark" : "light"};
                                 var bundle = new WidgetPreviewBundle(workspace.GetManifestJson(indented:false)!, workspace.LogicJs, workspace.Locales);
                                 var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
                                 string? status = report["status"]?.GetValue<string>();

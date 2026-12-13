@@ -647,7 +647,7 @@ public static class CustomWidgetAgentConnectorService
 
             void TryAdd(DeskBox.Models.StudioReferenceImageAttachment? att)
             {
-                if (att is null)
+                if (att is null || att.StructureOnly)
                 {
                     return;
                 }
@@ -750,7 +750,7 @@ public static class CustomWidgetAgentConnectorService
         string wName = string.IsNullOrWhiteSpace(targetWidgetName) ? wid : targetWidgetName.Trim();
         IReadOnlyList<DeskBox.Models.StudioReferenceImageAttachment> effectiveRefImages =
             referenceImages is { Count: > 0 }
-                ? referenceImages.Where(static r => r is not null && !string.IsNullOrWhiteSpace(r.FullFilePath) && File.Exists(r.FullFilePath)).ToList()
+                ? referenceImages.Where(static r => r is not null && !r.StructureOnly && !string.IsNullOrWhiteSpace(r.FullFilePath) && File.Exists(r.FullFilePath)).ToList()
                 : (!string.IsNullOrWhiteSpace(manifestFilePath)
                     ? ReadPersistedDraftReferenceImages(Path.GetDirectoryName(manifestFilePath))
                     : []);

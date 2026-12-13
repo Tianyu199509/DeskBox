@@ -411,6 +411,7 @@ internal sealed class StudioSessionController
         if (!string.IsNullOrWhiteSpace(BriefMarkdown))
         {
             writer.WriteString("briefMarkdown", BriefMarkdown);
+            WidgetEditConstraints.WriteScopes(writer,BriefMarkdown);
         }
 
         IReadOnlyList<StudioReferenceImageAttachment> contextImages = CollectContextReferenceImages();
@@ -1606,7 +1607,7 @@ internal sealed class StudioSessionController
 
         void TryAppend(StudioReferenceImageAttachment? candidate)
         {
-            if (candidate is null)
+            if (candidate is null || candidate.StructureOnly)
             {
                 return;
             }

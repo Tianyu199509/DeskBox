@@ -430,6 +430,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
     public UIElement BuildRootElement()
     {
+        long buildStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _activeOpenFlyouts.Clear();
         _activeInteractions.Clear();
         _liveMetricUpdaters.Clear();
@@ -504,6 +505,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
         AttachRootInspectionHandlers(rootStack);
         _hasRetainedRoot = true;
+        _viewModel.Performance.Record(WidgetPerformanceMonitor.Work.Build, buildStart);
         return rootStack;
     }
 

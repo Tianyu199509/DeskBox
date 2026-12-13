@@ -84,6 +84,7 @@ internal sealed partial class StudioHealthRepairController
                         receipt["nodeCount"] = inspection.Nodes.Count;
                         receipt["layoutFindings"] = inspection.Findings(12);
                         receipt["visualReview"] = inspection.Visual.Json(samples:false);
+                        receipt["performance"] = content.ViewModel.DescribePerformance();
                         receipt["layoutComplete"] = inspection.Measured && !inspection.Incomplete;
                     }
                     catch (Exception) { receipt["layoutComplete"] = false; }

@@ -2051,6 +2051,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             writer.WriteNumber("width", Math.Max(0, img.Width));
             writer.WriteNumber("height", Math.Max(0, img.Height));
             writer.WriteNumber("byteLength", Math.Max(0, img.ByteLength));
+            if (img.StructureOnly) writer.WriteBoolean("structureOnly",true);
             if (!string.IsNullOrWhiteSpace(img.DisplayName))
             {
                 writer.WriteString("displayName", TruncateLine(img.DisplayName, 80));
@@ -2133,7 +2134,7 @@ public sealed partial class CustomWidgetStudioSessionStore
                 Height: height,
                 ByteLength: byteLength,
                 DisplayName: displayName,
-                FullFilePath: fullFilePath));
+                FullFilePath: fullFilePath) { StructureOnly = GetBoolOrDefault(el,"structureOnly") });
         }
 
         return list;

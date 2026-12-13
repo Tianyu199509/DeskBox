@@ -13,6 +13,9 @@ namespace DeskBox.Services;
 /// <summary>One in-memory run on the UI thread. Every target must exist in this particular rendering.</summary>
 internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifestJson)
 {
+    internal WidgetReferenceProfile? Reference => plan.Reference;
+    internal JsonObject? Performance { get; set; }
+    internal WidgetReferenceMatch? Match { get; set; }
     internal int MaxWidth => Maximum("width");
     internal int MaxHeight => Maximum("height");
     internal WidgetPreviewInspection? Last { get; private set; }
@@ -198,6 +201,8 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             review["status"] = "review";
         }
         report["visualReview"] = review;
+        if (!summaryOnly && Performance is not null) report["performance"] = Performance;
+        if (Match is not null) report["referenceComparison"] = Match.ToJson();
         if (!summaryOnly)
         {
             report["trace"] = actions;

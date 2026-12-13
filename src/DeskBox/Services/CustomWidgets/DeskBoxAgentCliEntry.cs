@@ -555,10 +555,18 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStringValue("design");
         writer.WriteStringValue("plan");
         writer.WriteStringValue("composition");
+        writer.WriteStringValue("reference");
         writer.WriteStringValue("full");
         writer.WriteEndArray();
         writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'design' returns WinUI tokens and an example; 'full' includes the complete SKILL.md.");
         writer.WriteEndObject();
+        foreach (string key in new[]{"referenceId","referenceBase64"})
+        {
+            writer.WriteStartObject(key);
+            writer.WriteString("type","string");
+            writer.WriteString("description","detail=reference: a Studio attachment ID or an encoded PNG/JPEG up to 800 KiB.");
+            writer.WriteEndObject();
+        }
         writer.WriteStartObject("request");
         writer.WriteString("type","string");
         writer.WriteString("description","Task description for detail=plan. Use detail=composition for component, formula and event examples.");
@@ -618,7 +626,7 @@ public static partial class DeskBoxAgentCliEntry
         // 1c. deskbox_get_studio_context
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_get_studio_context");
-        writer.WriteString("description", "Read live Widget Workshop (Studio) context when collaborating with the user: whether Workshop is open, active widgetId/name, user-selected target node path, capsule vs expanded viewport focus, pinned capabilities, design brief, pasted/recent referenceImages (id, path, mimeType, width, height, displayName), active draft manifest.json, and pending stageIds.");
+        writer.WriteString("description", "Read live Widget Workshop (Studio) context when collaborating with the user: whether Workshop is open, active widgetId/name, user-selected target node path, capsule vs expanded viewport focus, pinned capabilities, design brief and user locks (locked), pasted/recent referenceImages (id, path, mimeType, width, height, displayName), active draft manifest.json, and pending stageIds.");
         writer.WritePropertyName("inputSchema");
         writer.WriteStartObject();
         writer.WriteString("type", "object");
@@ -640,7 +648,7 @@ public static partial class DeskBoxAgentCliEntry
         // 2. deskbox_list_widgets
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_list_widgets");
-        writer.WriteString("description", "List all Custom Widgets in DeskBox (widgetId, name, icon, workspace directory, manifest.json path), or pass 'widgetId' to inspect one widget's full manifest.json and live runtime state (including sourceStatus/sourceError, displayMode, collectionCounts, and sampleItems).");
+        writer.WriteString("description", "List all Custom Widgets in DeskBox (widgetId, name, icon, workspace directory, manifest.json path), or pass 'widgetId' to inspect one widget's full manifest.json and live runtime state (including sourceStatus/sourceError, displayMode, collectionCounts, and sampleItems). Read performance for script/timer/rebuild costs and process-wide CPU/memory deltas (repeat after 5-120s).");
         writer.WritePropertyName("inputSchema");
         writer.WriteStartObject();
         writer.WriteString("type", "object");
@@ -948,6 +956,20 @@ public static partial class DeskBoxAgentCliEntry
                                 !string.IsNullOrWhiteSpace(detEl.GetString())
                     ? detEl.GetString()!.Trim()
                     : "compact";
+                if (detail == "reference")
+                {
+                    string? reply = await SendToBridgeEnsuringAppAsync(w =>
+                    {
+                        w.WriteString("op","analyze_reference");
+                        foreach (string key in new[]{"referenceId","referenceBase64"})
+                            if (argsEl.TryGetProperty(key,out var value))
+                            {
+                                w.WritePropertyName(key);
+                                value.WriteTo(w);
+                            }
+                    },pipeNameOverride,false,cancellationToken,directBridgeSender);
+                    return reply is null ? BuildMcpTextToolResult(idEl,"Desktop host unavailable.",true) : BuildMcpBridgeResult(idEl,reply);
+                }
                 if (detail == "plan")
                 {
                     int w = argsEl.TryGetProperty("width",out var wp) && wp.ValueKind == JsonValueKind.Number && wp.TryGetInt32(out var width) ? Math.Clamp(width,200,1200) : 280;
@@ -1001,7 +1023,7 @@ public static partial class DeskBoxAgentCliEntry
                       .Append("): ")
                       .AppendLine(string.Join(", ", CustomWidgetCapabilityRegistry.All.Select(static c => c.Id)));
                     sb.AppendLine();
-                    sb.AppendLine("deskbox_get_capability_spec: query or capabilityId. detail=plan/design/full.");
+                    sb.AppendLine("deskbox_get_capability_spec: query or capabilityId. Widget spec detail=plan/design/reference/full.");
                     sb.AppendLine("deskbox_validate_manifest, then deskbox_upsert_widget (STAGE-BY-DEFAULT). Only commit: true with same stageId after explicit user confirmation.");
                 }
                 else
@@ -1465,7 +1487,7 @@ public static partial class DeskBoxAgentCliEntry
                     string.IsNullOrWhiteSpace(stage.GetString()))
                     return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
                 if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
-                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps")))
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "referenceId" or "referenceBase64")))
                     return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
                 string? reply = await SendToBridgeEnsuringAppAsync(w =>
                 {

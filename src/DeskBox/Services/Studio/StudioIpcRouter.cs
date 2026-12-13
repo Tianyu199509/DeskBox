@@ -272,6 +272,12 @@ internal sealed class StudioIpcRouter
                     return (true, null, null);
                 }
 
+                case StudioIpcMethods.ReadWidgetPerformance:
+                {
+                    if (string.IsNullOrWhiteSpace(payload)) return (false,null,"WidgetId is required.");
+                    return (true,await _getInProcessBridge().ReadWidgetPerformanceAsync(payload),null);
+                }
+
                 case StudioIpcMethods.CommitAgentStage:
                 {
                     if (string.IsNullOrWhiteSpace(payload))

@@ -1862,6 +1862,49 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
         stack.Children.Add(editor);
 
+        var choices = new Grid { ColumnSpacing = 6 };
+        choices.ColumnDefinitions.Add(new ColumnDefinition());
+        choices.ColumnDefinitions.Add(new ColumnDefinition());
+        choices.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        choices.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var scopes = new[] { "layout", "style", "behavior", "" };
+        var boxes = new List<CheckBox>();
+        foreach (string label in new[] { "Layout", "Style", "Behavior", "Selection" })
+        {
+            int index = boxes.Count;
+            var box = new CheckBox
+            {
+                Content = new TextBlock { Text = _loc.T("CustomWidget.Workshop.Lock." + label), TextWrapping = TextWrapping.Wrap },
+                MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            Grid.SetRow(box,index / 2);
+            Grid.SetColumn(box,index % 2);
+            boxes.Add(box);
+            choices.Children.Add(box);
+            box.Click += (_, _) =>
+            {
+                if (scopes[index].Length == 0) return;
+                editor.Text = WidgetEditConstraints.Toggle(editor.Text, scopes[index], box.IsChecked == true,
+                    !_loc.CurrentCultureName.StartsWith("zh",StringComparison.OrdinalIgnoreCase));
+                RefreshLocks();
+            };
+        }
+        stack.Children.Add(choices);
+
+        void RefreshLocks()
+        {
+            var active = WidgetEditConstraints.Read(editor.Text);
+            bool full = CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text).PinnedConstraints.Count >=
+                CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection;
+            for (int i=0; i<scopes.Length; i++)
+            {
+                bool locked = active.Contains(scopes[i],StringComparer.Ordinal);
+                boxes[i].IsChecked = locked;
+                boxes[i].IsEnabled = scopes[i].Length > 0 && (!full || locked);
+            }
+        }
+        editor.TextChanged += (_,_) => RefreshLocks();
+
         void CommitBriefText()
         {
             string trimmed = editor.Text?.Trim() ?? string.Empty;
@@ -1872,7 +1915,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
             _session.BriefMarkdown = trimmed;
             _session.StampCurrentBrief();
-            if (_session.UncommittedEditCount == 0 && !string.IsNullOrWhiteSpace(_session.BriefMarkdown))
+            if (_session.UncommittedEditCount == 0 && (_session.IsEditMode || !string.IsNullOrWhiteSpace(_session.BriefMarkdown)))
             {
                 _session.UncommittedEditCount = 1;
             }
@@ -1932,7 +1975,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         StudioUiPrimitives.BindFlyoutToStudioTheme(_shell, flyout, stack);
         flyout.Opening += (_, _) =>
         {
+            scopes[3] = "";
+            if (_session.SelectedTargetNode is { } picked && _session.CurrentManifestJson is { Length:>0 } raw &&
+                CustomWidgetManifestParser.Parse(raw).Manifest is { } manifest &&
+                StudioManifestInspector.FindManifestNodeByPath(manifest,picked.NodePath)?.Id is { Length:>0 } id)
+            {
+                if (manifest.ComponentOrigins?.TryGetValue(id,out var origin) == true) id = origin.InstanceId;
+                if (JsonNode.Parse(raw)?["elements"]?[id] is JsonObject) scopes[3] = "#" + id;
+            }
+            ToolTipService.SetToolTip(boxes[3],scopes[3]);
             editor.Text = _session.BriefMarkdown;
+            RefreshLocks();
             pin.IsEnabled = _session.ChatMessages.Any(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) &&
                             CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text).PinnedConstraints.Count < CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection;
         };

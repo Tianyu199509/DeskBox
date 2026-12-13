@@ -7,6 +7,42 @@ namespace DeskBox.Services;
 
 public sealed partial class DeskBoxAgentBridgeServer
 {
+    private static async Task<WidgetReferenceProfile?> ReadReferenceAsync(JsonElement root, JsonElement context, CancellationToken ct)
+    {
+        string? id = WidgetPreviewPlan.String(root,"referenceId");
+        string? encoded = WidgetPreviewPlan.String(root,"referenceBase64");
+        if (id is not null && encoded is not null) throw new ArgumentException("Choose one reference source.");
+        if (id is not null)
+        {
+            if (context.ValueKind != JsonValueKind.Object || !context.TryGetProperty("referenceImages",out var images) ||
+                images.ValueKind != JsonValueKind.Array) throw new ArgumentException("Open the Studio draft with this attachment.");
+            foreach (var item in images.EnumerateArray())
+            {
+                if (ReadOptionalString(item,"id") != id || ReadOptionalString(item,"path") is not { } path) continue;
+                // Only resolve IDs from the host's attachment inventory. No client-supplied paths.
+                var att = new StudioReferenceImageAttachment(id,Path.GetFileName(path),ReadOptionalString(item,"mimeType") ?? "image/png",
+                    0,0,0,FullFilePath:path);
+                encoded = StudioImageAttachmentProcessor.TryLoadAsChatImagePart(att,Path.GetDirectoryName(path))?.Base64Data;
+                break;
+            }
+            if (encoded is null) throw new ArgumentException("Reference not found in this Studio session.");
+        }
+        if (encoded is null) return null;
+        return await StudioImageAttachmentProcessor.AnalyzeReferenceAsync(encoded,ct);
+    }
+
+    private async Task<string> AnalyzeStudioReferenceAsync(JsonElement root,CancellationToken ct)
+    {
+        var context = root.TryGetProperty("referenceId",out _) ? await ReadPreviewContextAsync(false) : default;
+        var reference = await ReadReferenceAsync(root,context,ct);
+        if (reference is null) return BuildErrorJson("Provide referenceId or referenceBase64.");
+        return BuildSuccessJson(writer =>
+        {
+            writer.WritePropertyName("reference");
+            reference.Describe().WriteTo(writer);
+        });
+    }
+
     private async Task<string> TestStagedWidgetAsync(JsonElement request, CancellationToken token)
     {
         string? stageId = WidgetPreviewPlan.String(request, "stageId");
@@ -17,6 +53,8 @@ public sealed partial class DeskBoxAgentBridgeServer
         var manager = _widgetManagerProvider();
         if (manager is null) return BuildErrorJson("Desktop host unavailable.");
         var context = await ReadPreviewContextAsync(includeManifest: plan.Revision is not null);
+        if (await ReadReferenceAsync(request,context,token) is { } image)
+            plan = plan with { Reference = image, Theme = request.TryGetProperty("theme",out _) ? plan.Theme : image.Dark ? "dark" : "light" };
         bool active = string.Equals(ReadOptionalString(context, "pendingPreviewStageId"), stageId, StringComparison.OrdinalIgnoreCase);
         string manifest = stage.ManifestJson;
         string? logic = stage.LogicJs;

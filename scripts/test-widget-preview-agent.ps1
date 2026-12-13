@@ -102,5 +102,28 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     if ($checked.status -ne 'passed' -or $checked.assertions -ne 2 -or $checked.visualMatrix.Count -ne 4) {
         throw "Visual improvement did not preserve the original actions. Inspect $evidence"
     }
+    $frame = @{ stageId=$newStyle.stageId; width=320; height=268; theme='light' }
+    $png = Invoke-WidgetPreviewTool deskbox_capture_widget_preview $frame -Image
+    $profile = Invoke-WidgetPreviewTool deskbox_get_widget_spec @{ detail='reference'; referenceBase64=$png } | ConvertFrom-Json
+    if (!$profile.reference.usable -or $profile.reference.bands.Count -lt 2) { throw 'Missing native image structure' }
+    $same = Invoke-WidgetPreviewCase 'reference' ($frame + @{ referenceBase64=$png; steps=$verify })
+    if (!$same.referenceComparison -or $same.referenceComparison.distance -gt 0.01 -or $same.assertions -ne 2) {
+        throw 'A matching reference should compare the initial frame before actions.'
+    }
+    $timer = @{
+        schemaVersion=1; id='custom.replay-clock'; name='Clock'; state=@{n=0}; script=@{tickIntervalMs=1000}
+        root='time'; elements=@{time=@{type='Text';text='${state.n}'}}
+    }
+    $clock = (Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        manifestJson=($timer | ConvertTo-Json -Depth 8 -Compress)
+        logicJs='export function onTick(ctx) { ctx.state.n = Number(ctx.state.n)+1; }'
+    }) | ConvertFrom-Json
+    $run = Invoke-WidgetPreviewCase 'profile' @{stageId=$clock.stageId;steps=@(
+        @{op='advance_time';ms=1000}, @{op='advance_time';ms=1000}, @{op='assert';state='n';value=2}
+    )}
+    if ($run.status -ne 'passed' -or $run.performance.ticks -ne 2 -or $run.performance.fullBuilds -lt 1 -or
+        $run.performance.scriptCalls -lt 2 -or $run.performance.Contains('hostProcess')) {
+        throw "Unexpected performance evidence. Inspect $evidence"
+    }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

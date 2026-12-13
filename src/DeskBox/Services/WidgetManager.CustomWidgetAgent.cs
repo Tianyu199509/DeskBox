@@ -27,7 +27,10 @@ public sealed record CustomWidgetLiveRuntimeSnapshot(
     Dictionary<string, string> State,
     Dictionary<string, int> CollectionCounts,
     IReadOnlyDictionary<string, JsonElement> StateJson,
-    IReadOnlyDictionary<string, List<Dictionary<string, JsonElement>>> SampleItemsJson);
+    IReadOnlyDictionary<string, List<Dictionary<string, JsonElement>>> SampleItemsJson)
+{
+    public System.Text.Json.Nodes.JsonObject? Performance { get; init; }
+}
 
 public sealed record CustomWidgetPreviewCaptureResult(
     byte[]? PngBytes,
@@ -808,6 +811,17 @@ public sealed partial class WidgetManager
         string.Equals(key, "lastError", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(key, "updatedAt", StringComparison.OrdinalIgnoreCase);
 
+    internal async Task<string?> ReadWidgetPerformanceAsync(string widgetId)
+    {
+        if (!HasUiThreadAccess())
+            return await RunOnUiThreadAsync(() => ReadWidgetPerformanceAsync(widgetId));
+
+        var config = ResolveCustomWidgetConfig(widgetId);
+        if (config is null) return null;
+        var vm = FindLiveCustomWidgetAdapters(config.Id).FirstOrDefault()?.ViewModel;
+        return vm?.DescribePerformance(live:true).ToJsonString();
+    }
+
     public async Task<CustomWidgetLiveRuntimeSnapshot?> TryGetCustomWidgetLiveSnapshotAsync(
         string widgetIdOrTemplateId)
     {
@@ -895,7 +909,7 @@ public sealed partial class WidgetManager
             State: stateCopy,
             CollectionCounts: countsCopy,
             StateJson: stateJsonCopy,
-            SampleItemsJson: samplesJsonCopy);
+            SampleItemsJson: samplesJsonCopy) { Performance = vm.DescribePerformance(live:true) };
     }
 
     public async Task<(byte[]? PngBytes, int Width, int Height, string? Error)> CaptureCustomWidgetPreviewPngAsync(
@@ -1358,6 +1372,12 @@ public sealed partial class WidgetManager
 
             if (trial is not null && tempRenderer is not null)
             {
+                if (trial.Reference is { HasSignal:true } reference)
+                {
+                    var shot = await RenderElementToPngAsync(frameBorder,isDarkTheme,compositeOpaqueBackdrop:false);
+                    if (shot.PngBytes is not { Length:>0 }) throw new InvalidOperationException("Reference capture unavailable.");
+                    trial.Match = reference.Compare(await StudioImageAttachmentProcessor.AnalyzePixelsAsync(shot.PngBytes,cancellation));
+                }
                 await trial.ExecuteAsync(vm, tempRenderer, bodyPlaceholder, frameBorder, stageHost, cancellation);
                 return new CustomWidgetPreviewCaptureResult(null, 0, 0, frameWidth, frameHeight, 0, false, null);
             }

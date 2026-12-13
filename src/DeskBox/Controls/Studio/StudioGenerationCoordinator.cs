@@ -327,6 +327,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         IReadOnlyList<string>? planChecklist = null,
         bool repairLoopOwnsReview = false)
     {
+        if (WidgetEditConstraints.Check(_session.BriefMarkdown, _session.CurrentManifestJson, _session.CurrentLogicJs,
+            normalizedManifestJson, hasExplicitLogicJs ? nextLogicJs : _session.CurrentLogicJs) is { } conflict)
+        {
+            _shell.ShowPageMessage(InfoBarSeverity.Warning, _loc.T("CustomWidget.Workshop.Lock.Blocked"), conflict, null);
+            return false;
+        }
         bool editSystemComposed = !string.IsNullOrWhiteSpace(prompt) &&
                                   (!string.IsNullOrWhiteSpace(displayPrompt) || _session.IsSystemComposedPrompt(prompt));
         if (!suppressUserPromptMessage && !string.IsNullOrWhiteSpace(prompt))
@@ -795,6 +801,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
 
         StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? directProviderId);
+        bool structureOnly = false;
         if (channel == StudioAiChannelKind.DirectApi)
         {
             if (directProviderId is null)
@@ -831,7 +838,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                         return;
                     }
 
-                    if (decision != NonVisionSendDecision.Proceed)
+                    structureOnly = decision == NonVisionSendDecision.StructureOnly;
+                    if (!structureOnly && decision != NonVisionSendDecision.Proceed)
                     {
                         CancelPendingContinuationOnEarlyAbort();
                         return;
@@ -876,7 +884,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             return;
         }
 
-        List<StudioReferenceImageAttachment> directImages = isSystemComposed ? [] : [.. composerImages];
+        List<StudioReferenceImageAttachment> directImages = isSystemComposed ? [] :
+            [.. composerImages.Select(img => structureOnly ? img with { StructureOnly=true } : img)];
         await RunDirectGenerationAsync(
             directProviderId!,
             trimmed,
@@ -1017,10 +1026,36 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         (int defaultWidgetWidth, int defaultWidgetHeight) = _hostBridge.GetDefaultWidgetSize();
         string? runtimeTraceSummary = _shell.StageViewport.PreviewVm?.RuntimeTrace.FormatForAiPrompt(6);
+        bool checkPerformance = WidgetPerformanceMonitor.Requested(prompt);
+        if (_shell.StageViewport.PreviewVm?.DescribePerformance() is { } performance &&
+            (checkPerformance || performance["issues"] is System.Text.Json.Nodes.JsonArray { Count: > 0 }))
+            runtimeTraceSummary += "\nPreview diagnostics: " + performance.ToJsonString();
         AiCallTelemetrySnapshot telemetryBefore = DeskBoxAiService.Shared.GetTelemetrySnapshot();
         string? lastAppliedProgressiveManifest = null;
         try
         {
+            if (checkPerformance && _session.TargetWidgetId is { Length:>0 } target)
+            {
+                try
+                {
+                    async Task<string?> ReadLiveAsync() =>
+                        await _hostBridge.ReadWidgetPerformanceAsync(target).WaitAsync(TimeSpan.FromSeconds(2),cts.Token);
+
+                    string? live = await ReadLiveAsync();
+                    if (live is not null && System.Text.Json.Nodes.JsonNode.Parse(live)?["hostProcess"] is
+                        System.Text.Json.Nodes.JsonObject host && host["cpuPercent"] is null)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(5100),cts.Token);
+                        live = await ReadLiveAsync();
+                    }
+                    runtimeTraceSummary += "\nLive widget diagnostics (hostProcess is shared, not per-widget): " + (live ?? "unavailable");
+                }
+                catch (Exception ex) when (!cts.IsCancellationRequested)
+                {
+                    _hostBridge.Log($"[Studio] Performance unavailable ({ex.GetType().Name}).");
+                }
+                cts.Token.ThrowIfCancellationRequested();
+            }
             StudioTurnResult result = await CustomWidgetAiGeneratorService.Shared.RunStudioTurnAsync(
                 providerId: providerId,
                 userMessage: prompt,

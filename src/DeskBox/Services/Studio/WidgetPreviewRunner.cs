@@ -39,7 +39,7 @@ internal static partial class WidgetPreviewRunner
                     foreach (string theme in new[] {"light","dark"})
                     {
                         // Compare the same initial snapshot. Avoid implying these extra layouts ran the actions.
-                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false };
+                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null };
                         var view = await RunOnUiAsync(bundle, options, deadline.Token);
                         view.Remove("nodes");
                         view.Remove("steps");
@@ -99,12 +99,14 @@ internal static partial class WidgetPreviewRunner
                 textSize, trial, ct);
             ct.ThrowIfCancellationRequested();
             if (capture.Error is not null) throw new InvalidOperationException(capture.Error);
+            trial.Performance = vm.DescribePerformance();
             trial.ElapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             return (trial, runtime);
         }
 
         var first = await Run(bundle,plan);
         var result = first.Trial.Report(first.Runtime, bundle.Revision);
+        if (plan.Reference is not null) result["reference"] = plan.Reference.Describe();
         result["theme"] = plan.Theme;
         result["width"] = width;
         result["height"] = height;
@@ -122,7 +124,8 @@ internal static partial class WidgetPreviewRunner
             plan.Sample, runOnInitDryRun: false, normalizeDom: false, autoWireCapabilities: false);
         if (compiled.HasHardErrors) return result;
         var second = await Run(candidate,plan);
-        bool improved = second.Trial.Failure is null && !second.Trial.Partial && second.Trial.Last is { Measured:true }
+        bool improved = (first.Trial.Match is null || second.Trial.Match?.Distance <= first.Trial.Match.Distance) &&
+            second.Trial.Failure is null && !second.Trial.Partial && second.Trial.Last is { Measured:true }
             && second.Runtime.SkippedVisuals.Count == 0 && second.Trial.Assertions >= first.Trial.Assertions
             && (first.Trial.RepairTarget is not null
                 ? Improves(first.Trial.Findings, second.Trial.Findings)

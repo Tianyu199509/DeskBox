@@ -9,12 +9,12 @@ internal sealed partial class StudioAiTurnOrchestrator
     // No XAML host (CLI validation, tests) means no evidence, not a failed widget.
     private static async Task<(TwoTierGateEvaluation Gate, StudioTurnResult Turn)> ReviewNativeCandidateAsync(
         TwoTierGateEvaluation gate, StudioTurnResult turn, WidgetPreviewBundle bundle, string? sample,
-        WidgetPreviewPlan? replay, bool refine, CancellationToken token)
+        WidgetPreviewPlan? replay, bool refine, CancellationToken token, WidgetReferenceProfile? reference)
     {
         if (gate.HasBlockingFailure || UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return (gate,turn);
         try
         {
-            var plan = (replay ?? new WidgetPreviewPlan(0, 0, "light", sample, [], true, null, null)) with { Refine = refine };
+            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Refine = refine, Reference = reference };
             JsonObject result = await WidgetPreviewRunner.RunAsync(bundle, plan, token).ConfigureAwait(false);
             var reviewed = ApplyNativeFindings(gate,result);
             if (refine && reviewed.IsClean && result["refinement"] is JsonObject comparison &&

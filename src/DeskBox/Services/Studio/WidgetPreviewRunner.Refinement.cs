@@ -27,13 +27,23 @@ internal static partial class WidgetPreviewRunner
         result["refinement"] = summary;
         var variants = WidgetVisualPlanner.Propose(bundle.Manifest,reading,original.VisualFindings,plan.Focus)
             .DistinctBy(p => p.Manifest).Take(2).ToList();
+        if (plan.Reference is { HasSignal:true } image && original.Match is not null)
+        {
+            summary["originalDistance"] = original.Match.ToJson()["distance"]!.DeepClone();
+            if (WidgetVisualPlanner.MatchReference(bundle.Manifest,image,reading,plan.Focus) is { } matching)
+            {
+                var adjacent = WidgetVisualPlanner.MatchReference(bundle.Manifest,image,reading,plan.Focus,adjacent:true);
+                variants = new[] { matching,adjacent }.OfType<WidgetVisualPlanner.Proposal>()
+                    .Concat(variants).DistinctBy(p=>p.Manifest).Take(2).ToList();
+            }
+        }
         if (variants.Count == 0) { summary["reason"] = "no_safe_edits"; return; }
         var baselines = new List<(WidgetPreviewPlan Plan,WidgetPreviewTrial Trial)>();
         foreach (int width in new[] {280,480})
         foreach (string theme in new[] {"light","dark"})
         {
             var view = plan with { Width = width, Height = height, Theme = theme, Repair = false,
-                ReviewMatrix = false, Refine = false, Steps = [], Focus = null };
+                ReviewMatrix = false, Refine = false, Steps = [], Focus = null, Reference = null };
             var baseline = await run(bundle,view);
             if (baseline.Trial.Failure is not null || baseline.Trial.Partial || baseline.Runtime.SkippedVisuals.Count > 0)
             {
@@ -45,13 +55,14 @@ internal static partial class WidgetPreviewRunner
 
         int baseIssues = original.VisualFindings.Count + baselines.Sum(b => b.Trial.VisualFindings.Count);
         int baseDeficits = WidgetVisualPlanner.Deficits(reading);
+        double bestDistance = original.Match?.Distance ?? 0;
         int bestIssues = baseIssues, bestDeficits = baseDeficits;
         int bestChanges = int.MaxValue, bestSparse = WidgetVisualPlanner.SparseFlow(reading);
         summary["originalVisualFindingsAcrossViews"] = baseIssues;
         WidgetVisualPlanner.Proposal? winner = null;
         foreach (var proposed in variants)
         {
-            var info = new JsonObject { ["name"] = proposed.Name, ["accepted"] = false };
+            var info = new JsonObject { ["name"] = proposed.Name, ["index"] = alternatives.Count, ["accepted"] = false };
             alternatives.Add((JsonNode)info);
             var compiled = CustomWidgetCompilerPipeline.Compile(proposed.Manifest,bundle.Logic,bundle.Locales,
                 plan.Sample,runOnInitDryRun:false,normalizeDom:false,autoWireCapabilities:false);
@@ -63,6 +74,12 @@ internal static partial class WidgetPreviewRunner
             {
                 info["reason"] = "interaction_or_layout_regression";
                 continue;
+            }
+            if (original.Match is { } before)
+            {
+                if (replay.Trial.Match is not { } after) { info["reason"] = "missing_frame"; continue; }
+                info["comparison"] = after.ToJson();
+                if (after.Distance >= before.Distance - 0.00001) { info["reason"] = "no_reference_improvement"; continue; }
             }
             var next = WidgetVisualPlanner.Read(compiled.Manifest,replay.Trial.Last!);
             info["plan"] = WidgetVisualPlanner.Describe(next);
@@ -84,7 +101,7 @@ internal static partial class WidgetPreviewRunner
             if (checkedViews != baselines.Count) { info["reason"] = "viewport_regression"; continue; }
             int deficits = WidgetVisualPlanner.Deficits(next);
             info["visualFindingsAcrossViews"] = issues;
-            if (issues > baseIssues || deficits > baseDeficits || (issues == baseIssues && deficits == baseDeficits))
+            if (issues > baseIssues || deficits > baseDeficits || (original.Match is null && issues == baseIssues && deficits == baseDeficits))
             {
                 info["reason"] = "no_measured_improvement";
                 continue;
@@ -92,7 +109,10 @@ internal static partial class WidgetPreviewRunner
             info["accepted"] = true;
             info["changedNodes"] = proposed.Nodes.Count;
             int sparse = WidgetVisualPlanner.SparseFlow(next);
-            if ((issues,deficits,sparse,proposed.Nodes.Count).CompareTo((bestIssues,bestDeficits,bestSparse,bestChanges)) >= 0) continue;
+            double distance = replay.Trial.Match?.Distance ?? 0;
+            if ((distance,issues,deficits,sparse,proposed.Nodes.Count).CompareTo((bestDistance,bestIssues,bestDeficits,bestSparse,bestChanges)) >= 0) continue;
+            bestDistance = distance;
+            summary["selectedIndex"] = alternatives.Count - 1;
             bestSparse = sparse;
             winner = proposed;
             bestIssues = issues;
@@ -102,7 +122,9 @@ internal static partial class WidgetPreviewRunner
         if (winner is null) { summary["reason"] = "keep_original"; return; }
         summary["selection"] = winner.Name;
         summary["edit"] = new JsonObject { ["upsertElements"] = winner.Nodes };
-        summary["reason"] = bestIssues < baseIssues ? "fewer_visual_findings" : "clearer_hierarchy";
+        if (winner.RootPatch is not null) summary["edit"]!["patchRoot"] = winner.RootPatch;
+        if (original.Match is not null) summary["selectedDistance"] = Math.Round(bestDistance,5);
+        summary["reason"] = original.Match is not null ? "closer_to_reference" : bestIssues < baseIssues ? "fewer_visual_findings" : "clearer_hierarchy";
         summary["reviewedRevision"] = bundle.Revision;
     }
 }

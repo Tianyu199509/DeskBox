@@ -12,7 +12,7 @@ $application = $null
 $rpc = $null
 $sequence = 0
 
-function Invoke-WidgetPreviewTool([string]$Name, [hashtable]$Arguments) {
+function Invoke-WidgetPreviewTool([string]$Name, [hashtable]$Arguments, [switch]$Image) {
     $script:sequence++
     $request = @{jsonrpc='2.0'; id=$script:sequence; method='tools/call'; params=@{name=$Name; arguments=$Arguments}}
     $rpc.StandardInput.WriteLine(($request | ConvertTo-Json -Compress -Depth 32))
@@ -22,6 +22,11 @@ function Invoke-WidgetPreviewTool([string]$Name, [hashtable]$Arguments) {
     $response = $line | ConvertFrom-Json -AsHashtable -Depth 64
     if ($response.id -ne $script:sequence -or $response.error -or $response.result.isError) {
         throw "MCP call failed ($Name) $line"
+    }
+    if ($Image) {
+        $imagePart = $response.result.content | Where-Object type -EQ 'image' | Select-Object -First 1
+        if (!$imagePart.data) { throw "No image in $Name response" }
+        return $imagePart.data
     }
     return $response.result.content[0].text
 }

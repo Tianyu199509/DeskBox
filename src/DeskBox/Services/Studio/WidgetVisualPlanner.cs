@@ -7,9 +7,61 @@ namespace DeskBox.Services;
 /// <summary>Generate a brief before authoring and bounded, property-only alternatives after layout.</summary>
 internal static class WidgetVisualPlanner
 {
-    internal sealed record Proposal(string Name, string Manifest, JsonObject Nodes);
+    internal sealed record Proposal(string Name, string Manifest, JsonObject Nodes, JsonObject? RootPatch = null);
+
+    internal static Proposal? MatchReference(string raw, WidgetReferenceProfile profile, Reading reading, string? focus, bool adjacent = false)
+    {
+        if (!profile.HasSignal || JsonNode.Parse(raw) is not JsonObject root || root["elements"] is not JsonObject elements)
+            return null;
+
+        var changes = new JsonObject();
+        JsonObject? rootPatch = null;
+        if (focus is null && profile.Accent != "system" && (root["design"] is null or JsonObject))
+        {
+            if (root["design"] is not JsonObject) root["design"] = new JsonObject();
+            if (root["design"]!["accent"]?.ToString() != profile.Accent)
+            {
+                root["design"]!["accent"] = profile.Accent;
+                rootPatch = new JsonObject { ["design"] = new JsonObject { ["accent"] = profile.Accent } };
+            }
+        }
+        void Change(string? id, string key, string value)
+        {
+            if (id is null || (focus is not null && id != focus) || elements[id] is not JsonObject node ||
+                node["type"]?.ToString() == "Component" || node[key]?.ToString() == value ||
+                node[key]?.ToString().Contains("${",StringComparison.Ordinal) == true) return;
+            node[key] = value;
+            changes[id] = node.DeepClone();
+        }
+        if (profile.Bands.Count > 1)
+        {
+            // Ink bounds differ from the element bounds. Replay a neighboring spacing token too.
+            static string Neighbor(string token) => token switch
+            {
+                "xs" => "sm", "sm" => "md", "md" => "lg", "lg" => "xl", _ => "lg"
+            };
+            Change(reading.Flow,"spacing",adjacent ? Neighbor(profile.Gap) : profile.Gap);
+            if (profile.Inset > 0)
+            {
+                string padding = profile.Inset switch { <=1=>"sm", <=3=>"md", <=5=>"lg", _=>"xl" };
+                Change(reading.Flow,"padding",adjacent ? Neighbor(padding) : padding);
+            }
+        }
+        if (!reading.HasEmphasis && profile.Bands.Any(b=>b.Node == "Text.hero")) Change(reading.Focal,"style","hero");
+        if (profile.Bands.Any(b=>b.Node == "Button"))
+        {
+            Change(reading.Primary,"variant","accent");
+            Change(reading.Primary,"horizontalAlignment","stretch");
+        }
+        return changes.Count == 0 && rootPatch is null ? null : new("reference",root.ToJsonString(),changes,rootPatch);
+    }
     internal sealed record Reading(string? Focal, string? Primary, string? Flow, bool HasEmphasis,
         bool HasPrimary, double Occupancy);
+
+    internal static bool IsDesignTarget(string? message) =>
+        !string.IsNullOrWhiteSpace(message) && new[] { "参考", "仿照", "照着", "还原", "类似", "复刻", "模仿", "按图",
+            "like this", "match", "recreate", "reference", "based on", "similar", "replicate" }
+            .Any(x=>message.Contains(x,StringComparison.OrdinalIgnoreCase));
 
     internal static bool PreserveExplicitStyle(string? prompt, string? brief)
     {
@@ -23,10 +75,19 @@ internal static class WidgetVisualPlanner
     internal static string? ApplyVerified(WidgetPreviewBundle bundle, JsonObject comparison)
     {
         if (comparison["reviewedRevision"]?.ToString() != bundle.Revision ||
-            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm") ||
+            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm" or "reference") ||
             comparison["edit"]?["upsertElements"] is not JsonObject edits ||
             JsonNode.Parse(bundle.Manifest) is not JsonObject root || root["elements"] is not JsonObject elements)
             return null;
+        if (comparison["edit"]?["patchRoot"] is JsonObject patch)
+        {
+            if (comparison["selection"]?.ToString() != "reference" || patch.Count != 1 ||
+                patch["design"] is not JsonObject design || design.Count != 1 ||
+                design["accent"]?.ToString() is not ("violet" or "cyan" or "emerald" or "coral" or "amber")) return null;
+            root["design"] ??= new JsonObject();
+            if (root["design"] is not JsonObject existing) return null;
+            existing["accent"] = design["accent"]!.DeepClone();
+        }
         foreach (var (id,edit) in edits)
         {
             if (elements[id] is not JsonObject node || edit is not JsonObject proposed) return null;

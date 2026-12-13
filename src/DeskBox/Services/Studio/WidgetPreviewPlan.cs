@@ -7,8 +7,10 @@ namespace DeskBox.Services;
 internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, string? Sample,
     IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false, bool Refine = false)
 {
+    internal WidgetReferenceProfile? Reference { get; init; }
     internal const int StepLimit = 24;
     internal const string Description = """
+        Optional referenceId from Studio or referenceBase64 (PNG/JPEG up to 800 KiB) compares the initial rendered frame. Use refine for measured alternatives.
         Inspect a detached native WinUI preview. componentSource maps generated IDs to the source instance, definition and part. No steps = inspect actual controls, bounds, clipping and text truncation.
         refine=true compares hierarchy and spacing alternatives against this draft and validates recommendations in four additional views. Read refinement.edit before restaging.
         visualReview separates measured evidence from estimates. reviewMatrix=true also inspects initial 280/480 DIP layouts in light/dark, without replaying actions on secondary views.
@@ -33,7 +35,12 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
             w.WriteString("type", type);
             w.WriteEndObject();
         }
-        if (mcp) Field("stageId", "string");
+        if (mcp)
+        {
+            Field("stageId", "string");
+            Field("referenceId","string");
+            Field("referenceBase64","string");
+        }
         Field("revision", "string");
         Field("width", "integer");
         Field("height", "integer");

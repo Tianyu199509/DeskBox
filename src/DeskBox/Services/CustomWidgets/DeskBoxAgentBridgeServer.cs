@@ -348,6 +348,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 "push_data" => await HandlePushDataAsync(root),
                 "capture_preview" => await HandleCapturePreviewAsync(root),
                 "test_widget" => await TestStagedWidgetAsync(root, cancellationToken),
+                "analyze_reference" => await AnalyzeStudioReferenceAsync(root, cancellationToken),
                 "sync_icon" => await HandleSyncIconAsync(root),
                 _ => BuildErrorJson($"Unsupported operation '{op}'.")
             };
@@ -670,6 +671,11 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             writer.WriteBoolean("visible", vis);
         }
         writer.WriteBoolean("liveLoaded", liveSnapshot?.LiveLoaded == true);
+        if (liveSnapshot?.Performance is { } performance)
+        {
+            writer.WritePropertyName("performance");
+            performance.WriteTo(writer);
+        }
         writer.WriteString("displayMode", liveSnapshot?.DisplayMode ?? "offline");
         writer.WriteString("directory", directory);
         writer.WriteString("manifestPath", manifestPath);
@@ -953,6 +959,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
 
         return BuildSuccessJson(writer =>
         {
+            WidgetEditConstraints.WriteScopes(writer, WidgetEditConstraints.ReadStored(config.Id).Brief);
             WriteWidgetInspectionBodyJson(
                 writer,
                 config.Id,
@@ -1025,7 +1032,11 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         {
             w.WriteString("stageId", stage.StageId);
             w.WriteString("widgetId", stage.WidgetId);
-            if (active) w.WriteString("revision", ReadOptionalString(context, "revision"));
+            if (active)
+            {
+                w.WriteString("revision", ReadOptionalString(context, "revision"));
+                WidgetEditConstraints.WriteScopes(w,ReadOptionalString(context,"briefMarkdown"));
+            }
             w.WritePropertyName("previewReview");
             if (active && context.TryGetProperty("previewReview", out var receipt))
                 receipt.WriteTo(w);
@@ -1459,6 +1470,36 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             return BuildErrorJson(firstErr);
         }
 
+        // Read only host-owned constraints. A client cannot supply replacement pins in its patch.
+        async Task<string?> CheckLocksAsync(string proposed, bool refresh)
+        {
+            var snapshot = await ReadPreviewContextAsync(includeManifest:true);
+            string? pendingId = baseStageId ?? stageId;
+            bool sameStage = pendingId is not null && string.Equals(pendingId,
+                ReadOptionalString(snapshot,"pendingPreviewStageId"),StringComparison.OrdinalIgnoreCase);
+            string? activeId = ReadOptionalString(snapshot,"targetWidgetId");
+            bool sameWidget = existingTarget is not null && string.Equals(existingTarget.Id,activeId,StringComparison.OrdinalIgnoreCase);
+            bool sameDraft = existingTarget is null && activeId is null &&
+                string.Equals(compiled.Manifest.Id, ReadOptionalString(snapshot,"manifestId"), StringComparison.OrdinalIgnoreCase);
+            if ((sameStage || sameWidget || sameDraft) && ReadOptionalString(snapshot,"manifestJson") is { } current)
+                return WidgetEditConstraints.Check(ReadOptionalString(snapshot,"briefMarkdown"), current,
+                    ReadOptionalString(snapshot,"logicJs"), proposed, validationLogicJs);
+
+            if (existingTarget is null || existingStore is null) return null;
+            var (brief, draft) = WidgetEditConstraints.ReadStored(existingTarget.Id);
+            if (WidgetEditConstraints.Read(brief).Length == 0) return null;
+            if (draft is not null)
+                return WidgetEditConstraints.Check(brief, draft.ManifestJson, draft.LogicJs, proposed, validationLogicJs);
+            string? prior = refresh ? await existingStore.TryReadExistingManifestJsonAsync() : existingDiskManifest;
+            string? priorJs = refresh ? await existingStore.ReadLogicJsOrNullAsync() : existingDiskLogicJs;
+            if (string.IsNullOrWhiteSpace(prior)) return "Cannot verify the locked widget.";
+            return WidgetEditConstraints.Check(brief, prior, priorJs, proposed, validationLogicJs);
+        }
+
+        if ((existingTarget is not null || baseStageId is not null || commit || _studioContextProvider is not null) &&
+            await CheckLocksAsync(compiled.NormalizedManifestJson ?? effectiveManifestJson, false) is { } locked)
+            return BuildErrorJson(locked);
+
         CustomWidgetManifest? previousManifest = !string.IsNullOrWhiteSpace(existingDiskManifest)
             ? CustomWidgetManifestParser.Parse(existingDiskManifest).Manifest
             : null;
@@ -1691,6 +1732,11 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         GlanceWidgetInstanceInfo info;
         try
         {
+            if (await CheckLocksAsync(manifestToCommit, true) is { } changedLock)
+            {
+                CustomWidgetAgentStageStore.AbortCommit(stageId!);
+                return BuildErrorJson(changedLock);
+            }
             info = await manager.UpsertCustomWidgetFromAgentAsync(
                 widgetId,
                 manifestToCommit,

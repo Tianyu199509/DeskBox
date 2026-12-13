@@ -732,6 +732,11 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     /// or unconfirmed Studio stage preview) where side-effecting local file/command/LAN sources must not auto-run.
     /// </summary>
     public bool IsUntrustedStagePreview { get; set; }
+    internal WidgetPerformanceMonitor Performance { get; } = new();
+    internal System.Text.Json.Nodes.JsonObject DescribePerformance(bool live = false) =>
+        Performance.Snapshot(_manifest.Script?.TickIntervalMs ?? 0, ResolveEffectiveScriptTickIntervalMs(),
+            PreviewRuntime is not null, includeHost: live);
+
     internal WidgetPreviewRuntime? PreviewRuntime { get; init; }
 
     /// <summary>

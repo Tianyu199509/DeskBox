@@ -389,6 +389,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
     public bool TryPatchRetainedTree()
     {
+        long patchStart = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!_hasRetainedRoot)
         {
             return false;
@@ -433,6 +434,7 @@ public sealed partial class CustomWidgetNativeRenderer
             PatchOpenPopovers(ctx, rebuildEmptyBodies: false);
         }
 
+        _viewModel.Performance.Record(WidgetPerformanceMonitor.Work.Patch, patchStart);
         return true;
     }
 

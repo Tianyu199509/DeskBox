@@ -108,7 +108,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             bool forbidSizeGrowth = false,
             WidgetPreviewPlan? replay = null,
             IReadOnlyList<string>? requiredIds = null,
-            bool allowVisualRefinement = false)
+            bool allowVisualRefinement = false, WidgetReferenceProfile? reference = null, string? briefMarkdown = null)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -167,7 +167,15 @@ internal sealed partial class StudioAiTurnOrchestrator
             if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
                 (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
                     new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
-                    sampleForSmoke, replay, allowVisualRefinement && isInitialCreation, cancellationToken).ConfigureAwait(false);
+                    sampleForSmoke, replay, allowVisualRefinement && isInitialCreation, cancellationToken, reference).ConfigureAwait(false);
+            if (WidgetEditConstraints.Check(briefMarkdown, originalManifestJson, originalLogicJs,
+                    candidateTurn.ManifestJson, effectiveTurnJs) is { } conflict)
+            {
+                var group = new StudioAggregatedDiagnostic("design.locked",1,[],conflict,conflict);
+                var lockedFacts = gate.Facts ?? BuildStructuralFacts(candidateTurn);
+                gate = new(false,true,false,(gate.PreflightFeedback + "\n" + conflict).Trim(),
+                    lockedFacts with { BlockingGroups = [.. lockedFacts.BlockingGroups,group] });
+            }
             App.Log(
                 $"[StudioAI] Validate mode=studio kind={candidateTurn.Kind} repair={repairRoundsUsed} structural=true manifestId={candidateTurn.ParseResult?.Manifest?.Id ?? "(none)"} diags={candidateTurn.ParseResult?.Diagnostics.Count ?? 0} preflightChars={gate.PreflightFeedback?.Length ?? 0}");
             return (gate, candidateTurn);

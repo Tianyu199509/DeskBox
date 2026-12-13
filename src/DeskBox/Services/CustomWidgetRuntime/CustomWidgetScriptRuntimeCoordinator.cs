@@ -316,11 +316,14 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             TimeoutMs = timeoutMs
         };
 
+        long scriptStart = System.Diagnostics.Stopwatch.GetTimestamp();
         CustomWidgetScriptExecutionResult res = CustomWidgetScriptEngine.Execute(
             _compiledScript,
             functionName,
             input,
             requireExport);
+        _vm.Performance.Record(functionName == "onTick" ? WidgetPerformanceMonitor.Work.Tick :
+            WidgetPerformanceMonitor.Work.Script, scriptStart, !res.IsSuccess);
 
         if (!res.IsSuccess)
         {
