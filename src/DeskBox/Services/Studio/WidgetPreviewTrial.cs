@@ -13,6 +13,7 @@ namespace DeskBox.Services;
 /// <summary>One in-memory run on the UI thread. Every target must exist in this particular rendering.</summary>
 internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifestJson)
 {
+    internal IReadOnlyList<PreviewStep> Inferred { get; private set; } = [];
     internal WidgetReferenceProfile? Reference => plan.Reference;
     internal JsonObject? Performance { get; set; }
     internal WidgetReferenceMatch? Match { get; set; }
@@ -60,7 +61,12 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             else if (vm.LastScriptError is not null) Failure = "script_error";
         }
         Measure();
-        foreach (var step in plan.Steps)
+        if (plan.AutoTest && plan.Steps.Count == 0 && Failure is null && Last is { Measured:true } first)
+            Inferred = WidgetPreviewAcceptance.Infer(vm.Manifest,vm.State,id =>
+                first.Nodes.TryGetValue(id,out var node) && node.Visible && node.Enabled && node.HitTest &&
+                node.CoveredBy is null && !runtime.SkippedVisuals.Contains(id),
+                name=>vm.Collections.GetValueOrDefault(name) is null or {Count:0});
+        foreach (var step in Inferred.Count > 0 ? Inferred : plan.Steps)
         {
             ct.ThrowIfCancellationRequested();
             if (Failure is not null) break;
@@ -202,6 +208,17 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         }
         report["visualReview"] = review;
         if (!summaryOnly && Performance is not null) report["performance"] = Performance;
+        if (plan.AutoTest && !summaryOnly)
+        {
+            var tested = new JsonArray();
+            foreach (var item in Inferred.Where(s=>s.Op!="assert"))
+                tested.Add((JsonNode)new JsonObject { ["op"]=item.Op, ["id"]=item.Id });
+            report["acceptance"] = new JsonObject
+            {
+                ["source"]=plan.Steps.Count>0 ? "explicit" : Inferred.Count>0 ? "inferred" : "no_safe_interaction",
+                ["planned"]=tested, ["scope"]="Local state and collection checks only. Other interactions remain unverified."
+            };
+        }
         if (Match is not null) report["referenceComparison"] = Match.ToJson();
         if (!summaryOnly)
         {

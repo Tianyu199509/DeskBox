@@ -586,7 +586,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
             : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
                 + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
-                + (readOnly ? "" : "\nUse inspect_capabilities(query=design or composition). test_widget: assert, refine, edit by id, retest. Report blocked checks." +
+                + (readOnly ? "" : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -1636,7 +1636,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 if (readOnly || !workspace.HasManifest || ++previewChecks > 4)
                                     throw new InvalidOperationException("Testing needs an editable draft and at most four tests per turn.");
                                 using var options = System.Text.Json.JsonDocument.Parse(tc.ArgumentsJson);
-                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson);
+                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson) with {Brief=briefMarkdown};
                                 if (reference is not null)
                                     plan = plan with {Reference=reference, Theme=options.RootElement.TryGetProperty("theme",out _) ? plan.Theme : reference.Dark ? "dark" : "light"};
                                 var bundle = new WidgetPreviewBundle(workspace.GetManifestJson(indented:false)!, workspace.LogicJs, workspace.Locales);

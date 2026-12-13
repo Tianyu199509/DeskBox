@@ -91,7 +91,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 var menu = new MenuFlyout();
                 foreach (string option in col.Choices)
                 {
-                    var item = new MenuFlyoutItem { Text = option };
+                    var item = new MenuFlyoutItem { Text = TableChoiceLabel(col, option, ctx) };
                     item.Click += (_, _) => FireAndForgetSafeUi(() => CommitCell(option, picker));
                     menu.Items.Add(item);
                 }
@@ -133,7 +133,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 if (record is null) continue;
                 panel.Children.Add(TableText(header, true));
                 var text = TableText(string.IsNullOrWhiteSpace(col.Format)
-                    ? WidgetTableData.Display(col, value, TableCulture(ctx.CultureName))
+                    ? col.CellType == "status" ? TableChoiceLabel(col,value,ctx) : WidgetTableData.Display(col, value, TableCulture(ctx.CultureName))
                     : CustomWidgetExpressionEvaluator.Interpolate(col.Format, ctx));
                 text.TextWrapping = TextWrapping.Wrap;
                 text.MaxLines = 0;
@@ -151,9 +151,9 @@ public sealed partial class CustomWidgetNativeRenderer
             else if (col.CellType == "status" && col.Choices.Count > 0)
             {
                 var picker = new ComboBox { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch };
-                foreach (var option in col.Choices) picker.Items.Add(option);
-                picker.SelectedItem = record is null ? col.Choices[0] : value;
-                inputs.Add((col, () => picker.SelectedItem as string ?? value));
+                foreach (var option in col.Choices) picker.Items.Add(TableChoiceLabel(col, option, ctx));
+                picker.SelectedIndex = record is null ? 0 : col.Choices.ToList().IndexOf(value);
+                inputs.Add((col, () => picker.SelectedIndex >= 0 ? col.Choices[picker.SelectedIndex] : value));
                 panel.Children.Add(picker);
             }
             else
@@ -221,6 +221,10 @@ public sealed partial class CustomWidgetNativeRenderer
         return flyout;
     }
 
+    // Option IDs stay stable across language changes, including in filters and persisted edits.
+    private static string TableChoiceLabel(CustomWidgetTableColumnSpec col, string option, CustomWidgetEvaluationContext ctx) =>
+        ctx.I18n.TryGetValue(col.Field + "_" + option,out var label) ? label : option;
+
     private void ShowTableFilters(FrameworkElement anchor, IReadOnlyList<CustomWidgetTableColumnSpec> columns,
         IReadOnlyList<WidgetTableFilter> active, CustomWidgetEvaluationContext ctx, Action<IReadOnlyList<WidgetTableFilter>> apply)
     {
@@ -235,8 +239,8 @@ public sealed partial class CustomWidgetNativeRenderer
                 IReadOnlyList<string> options = column.CellType == "checkbox" ? ["true", "false"] : column.Choices;
                 var picker = new ComboBox { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch };
                 picker.Items.Add(Tr("Search.Tab.All"));
-                foreach (string option in options) picker.Items.Add(option);
-                picker.SelectedIndex = prior.Lower.Length == 0 ? 0 : picker.Items.IndexOf(prior.Lower);
+                foreach (string option in options) picker.Items.Add(TableChoiceLabel(column, option, ctx));
+                picker.SelectedIndex = prior.Lower.Length == 0 ? 0 : options.ToList().IndexOf(prior.Lower) + 1;
                 inputs.Add(() => new(column, picker.SelectedIndex > 0 ? options[picker.SelectedIndex - 1] : "", ""));
                 panel.Children.Add(picker);
                 continue;

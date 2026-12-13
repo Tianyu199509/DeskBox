@@ -125,5 +125,27 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
         $run.performance.scriptCalls -lt 2 -or $run.performance.Contains('hostProcess')) {
         throw "Unexpected performance evidence. Inspect $evidence"
     }
+    $autonomous = Invoke-WidgetPreviewCase 'auto-counter' @{stageId=$newStyle.stageId;autoTest=$true}
+    if ($autonomous.status -ne 'passed' -or $autonomous.assertions -lt 1 -or $autonomous.acceptance.source -ne 'inferred') {
+        throw "A safe increment was not verified. Inspect $evidence"
+    }
+    $rows = @{
+        schemaVersion=1;id='custom.auto-table';name='Rows';root='entries';collections=@{entries=@{maxItems=10}}
+        elements=@{entries=@{type='Table';collection='entries';allowAdd=$true;columns=@(
+            @{key='title';header='Title';editable=$true}
+        )}}
+    }
+    $tableStage=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        manifestJson=($rows | ConvertTo-Json -Compress -Depth 12)
+    } | ConvertFrom-Json
+    $autoRows=Invoke-WidgetPreviewCase 'auto-rows' @{stageId=$tableStage.stageId;autoTest=$true}
+    if ($autoRows.status -ne 'passed' -or $autoRows.assertions -ne 2 -or
+        ($autoRows.acceptance.planned.op -join ',') -ne 'table_add,table_edit') {
+        throw "Missing autonomous table checks. Inspect $evidence"
+    }
+    $emptyRows=Invoke-WidgetPreviewCase 'untouched-rows' @{stageId=$tableStage.stageId;steps=@(
+        @{op='assert';collection='entries';count=0}
+    )}
+    if ($emptyRows.status -ne 'passed') { throw 'A trial leaked data into the next preview.' }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

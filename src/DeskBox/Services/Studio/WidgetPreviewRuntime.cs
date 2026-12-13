@@ -82,6 +82,27 @@ internal sealed class WidgetPreviewRuntime
         string type = node.Type.ToLowerInvariant();
         switch (step.Op)
         {
+            case "table_add" or "table_edit":
+            {
+                if (type!="table") return "wrong_control_type";
+                var name = CustomWidgetTableValidation.CollectionName(node);
+                if (!CustomWidgetTableValidation.CanWrite(vm.Manifest,name)) return "read_only_collection";
+                var column = node.TableColumns.FirstOrDefault(c=>c.Field==step.Args.GetProperty("field").GetString());
+                if (column is not {Editable:true} || !WidgetTableData.TryNormalize(column,step.Value,out string cellValue))
+                    return "invalid_table_value";
+                CustomWidgetRecord? original=null;
+                if (step.Op=="table_edit")
+                {
+                    original=vm.Collections.GetValueOrDefault(name)?.Where(r=>!r.IsDeleted)
+                        .ElementAtOrDefault(step.Args.GetProperty("index").GetInt32())?.Clone();
+                    if (original is null) return "missing_table_row";
+                }
+                else if (!node.TableAllowAdd) return "table_add_disabled";
+                var record=original?.Clone() ?? new CustomWidgetRecord();
+                record.Fields[column.Field]=cellValue;
+                if (await vm.CommitTableAsync(name,[record],original) is null) return "table_write_failed";
+                break;
+            }
             case "click":
                 if (node.OnClick.Count == 0) return "no_click_handler";
                 await vm.ExecuteActionsAsync(node.OnClick, ctx);

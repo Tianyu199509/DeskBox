@@ -4,6 +4,8 @@
 
 参考图布局分析、按区域锁定和性能数据的使用方式见[参考图、创作保护与性能诊断](widget-reference-locks-performance.md)。
 
+[官方模板和自动验收](widget-market-and-acceptance.md)介绍自动推导断言、表格编辑、多个布局方案比较和发布检查。
+
 ## 使用方式
 
 1. 在工坊写入一份草稿。外部客户端先调用 `deskbox_upsert_widget` 暂存，保存返回的 `stageId`。

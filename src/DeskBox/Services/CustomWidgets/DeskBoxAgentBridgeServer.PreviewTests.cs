@@ -61,6 +61,7 @@ public sealed partial class DeskBoxAgentBridgeServer
         string? locales = stage.LocalesJson;
         if (active)
         {
+            plan = plan with { Brief=ReadOptionalString(context,"briefMarkdown") };
             string? current = ReadOptionalString(context, "revision");
             if (string.IsNullOrEmpty(current) || current != (plan.Revision ?? ReadOptionalString(context, "stageRevision")))
                 return BuildErrorJson("Studio preview changed. Read the current revision before testing.");
@@ -71,12 +72,14 @@ public sealed partial class DeskBoxAgentBridgeServer
                 locales = context.TryGetProperty("locales", out var cat) ? cat.GetRawText() : null;
             }
         }
-        if ((!active || plan.Revision is null) && !string.IsNullOrWhiteSpace(stage.WidgetId) &&
-            (!stage.HasLogicJs || !stage.HasLocales))
+        if ((!active || plan.Revision is null) && !string.IsNullOrWhiteSpace(stage.WidgetId))
         {
             string? id = await UiDispatch.RunAsync(() => Task.FromResult(manager.ResolveCustomWidgetConfig(stage.WidgetId)?.Id));
             if (id is not null)
             {
+                if (!active)
+                    plan = plan with { Brief=string.Equals(id,ReadOptionalString(context,"targetWidgetId"),StringComparison.OrdinalIgnoreCase)
+                        ? ReadOptionalString(context,"briefMarkdown") : WidgetEditConstraints.ReadStored(id).Brief };
                 var existing = CustomWidgetDataStore.ForWidget(id);
                 if (!stage.HasLogicJs) logic = existing.ReadLogicJsOrNull();
                 if (!stage.HasLocales) locales = existing.ReadLocaleCatalog()?.SerializeToCanonicalJson();

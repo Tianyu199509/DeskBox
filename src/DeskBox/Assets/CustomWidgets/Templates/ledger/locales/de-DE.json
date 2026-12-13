@@ -1,0 +1,8 @@
+{
+  "widgetName": "Ausgaben & Budget",
+  "widgetDescription": "Ausgaben erfassen, importieren und summieren",
+  "hint": "Hinweis anzeigen",
+  "name": "Posten",
+  "day": "Datum",
+  "amount": "Betrag"
+}

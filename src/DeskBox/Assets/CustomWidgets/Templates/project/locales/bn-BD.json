@@ -1,0 +1,12 @@
+{
+  "widgetName": "প্রকল্পের অগ্রগতি",
+  "widgetDescription": "কাজ দিন, অবস্থা বদলান ও সময় যোগ করুন",
+  "hint": "পরামর্শ দেখান",
+  "task": "কাজ",
+  "owner": "দায়িত্ব",
+  "hours": "ঘণ্টা",
+  "status": "অবস্থা",
+  "status_waiting": "বাকি",
+  "status_active": "চলছে",
+  "status_done": "শেষ"
+}

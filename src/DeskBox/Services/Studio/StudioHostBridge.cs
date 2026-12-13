@@ -75,6 +75,8 @@ internal interface IStudioHostBridge
 
     bool TryReadAgentStage(string stageId, out AgentStageBundle? bundle, out string error);
 
+    Task NotifyCatalogChangedAsync() => Task.CompletedTask;
+
     Task<string?> ReadWidgetPerformanceAsync(string widgetId) => Task.FromResult<string?>(null);
 
     Task<string> CommitAgentStageAsync(string stageId);

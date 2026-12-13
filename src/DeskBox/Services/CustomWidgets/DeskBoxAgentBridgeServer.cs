@@ -950,7 +950,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         }
 
         CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(config.Id);
-        string manifestJson = await store.ReadOrCreateManifestJsonAsync();
+        string? manifestJson = await store.TryReadExistingManifestJsonAsync();
+        if (string.IsNullOrWhiteSpace(manifestJson)) return BuildErrorJson("Widget manifest unavailable.");
         CustomWidgetManifest? parsedManifest = CustomWidgetManifestParser.Parse(manifestJson).Manifest;
         string? logicJs = await store.ReadLogicJsOrNullAsync();
         CustomWidgetLocaleCatalog? locales = await store.ReadLocaleCatalogAsync();

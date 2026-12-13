@@ -1,0 +1,12 @@
+{
+  "widgetName": "项目进度表",
+  "widgetDescription": "分配任务、修改状态，自动合计工时",
+  "hint": "显示使用提示",
+  "task": "任务",
+  "owner": "负责人",
+  "hours": "工时",
+  "status": "状态",
+  "status_waiting": "待开始",
+  "status_active": "进行中",
+  "status_done": "已完成"
+}

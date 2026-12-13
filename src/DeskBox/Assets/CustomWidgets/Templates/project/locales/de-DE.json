@@ -1,0 +1,12 @@
+{
+  "widgetName": "Projektplan",
+  "widgetDescription": "Aufgaben zuweisen, Status ändern und Stunden summieren",
+  "hint": "Hinweis anzeigen",
+  "task": "Aufgabe",
+  "owner": "Zuständig",
+  "hours": "Stunden",
+  "status": "Status",
+  "status_waiting": "Offen",
+  "status_active": "Aktiv",
+  "status_done": "Fertig"
+}

@@ -1487,7 +1487,7 @@ public static partial class DeskBoxAgentCliEntry
                     string.IsNullOrWhiteSpace(stage.GetString()))
                     return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
                 if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
-                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "referenceId" or "referenceBase64")))
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "autoTest" or "referenceId" or "referenceBase64")))
                     return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
                 string? reply = await SendToBridgeEnsuringAppAsync(w =>
                 {
@@ -2024,6 +2024,25 @@ public static partial class DeskBoxAgentCliEntry
                 return IsBridgeOk(resp) ? 0 : 1;
             }
 
+            case "validate-catalog":
+            {
+                try
+                {
+                    string? file=GetFlagValue(args,"--file");
+                    if (file is null || !File.Exists(file) || new FileInfo(file).Length>512*1024)
+                        throw new InvalidDataException("Specify an existing --file no larger than 512 KiB.");
+                    bool draft=args.Contains("--draft",StringComparer.Ordinal);
+                    int count=CustomWidgetRemoteCatalogService.ValidatePublication(await File.ReadAllTextAsync(file),draft);
+                    Console.WriteLine($"Validated {count} entries. Mode: {(draft ? "draft" : "signed")}.");
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex.Message);
+                    return 1;
+                }
+            }
+
             case "validate":
             {
                 string? file = GetFlagValue(args, "--file");
@@ -2375,6 +2394,7 @@ Usage:
   DeskBox.exe widget schema                                Print manifest.schema.json
   DeskBox.exe widget list                                  List Custom Widgets
   DeskBox.exe widget get --id <id>                         Inspect widget manifest & state
+  DeskBox.exe widget validate-catalog --file <catalog.json> [--draft]   Check a local inline catalog
   DeskBox.exe widget validate --file <manifest.json>       Validate manifest with runtime hints
   DeskBox.exe widget create --file <manifest.json>         Validate and STAGE a widget (desktop unchanged, prints stageId)
   DeskBox.exe widget update --id <id> --file <manifest>    Validate and STAGE an update (desktop unchanged, prints stageId)

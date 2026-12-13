@@ -79,6 +79,7 @@ public static class CustomWidgetCompilerPipeline
             }
         }
 
+        if (normalizeDom) workingManifestJson = WidgetFeatureRequirements.Stamp(workingManifestJson);
         CustomWidgetWorkspaceValidationResult validation = CustomWidgetScriptValidator.ValidateWorkspaceBundle(
             workingManifestJson,
             workingLogicJs,

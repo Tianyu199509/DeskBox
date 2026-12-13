@@ -39,7 +39,7 @@ internal static partial class WidgetPreviewRunner
                     foreach (string theme in new[] {"light","dark"})
                     {
                         // Compare the same initial snapshot. Avoid implying these extra layouts ran the actions.
-                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null };
+                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null, AutoTest = false };
                         var view = await RunOnUiAsync(bundle, options, deadline.Token);
                         view.Remove("nodes");
                         view.Remove("steps");
@@ -106,6 +106,8 @@ internal static partial class WidgetPreviewRunner
 
         var first = await Run(bundle,plan);
         var result = first.Trial.Report(first.Runtime, bundle.Revision);
+        if (first.Trial.Inferred.Count > 0)
+            plan = plan with { Steps=first.Trial.Inferred, AutoTest=false };
         if (plan.Reference is not null) result["reference"] = plan.Reference.Describe();
         result["theme"] = plan.Theme;
         result["width"] = width;
@@ -118,7 +120,8 @@ internal static partial class WidgetPreviewRunner
         var patch = first.Trial.RepairTarget is { } target
             ? Suggest(bundle.Manifest, target.Issues, target.Nodes, first.Trial.RepairWidth)
             : SuggestVisual(bundle.Manifest, first.Trial.VisualFindings);
-        if (patch is null) return result;
+        if (patch is null || WidgetEditConstraints.Check(plan.Brief,bundle.Manifest,bundle.Logic,patch.Value.Json,bundle.Logic) is not null)
+            return result;
         var candidate = bundle with { Manifest = patch.Value.Json };
         var compiled = CustomWidgetCompilerPipeline.Compile(candidate.Manifest, candidate.Logic, candidate.Locales,
             plan.Sample, runOnInitDryRun: false, normalizeDom: false, autoWireCapabilities: false);
@@ -150,6 +153,9 @@ internal static partial class WidgetPreviewRunner
             string? kind = node["type"]?.ToString();
             switch (finding.Code)
             {
+                case "contrast" when kind == "Badge" && node["textColor"] is null && node["color"] is null:
+                    node["textColor"] = "default";
+                    break;
                 case "contrast" when kind == "Text" && node["color"]?.ToString() is "muted" or "secondary":
                     node["color"] = "default";
                     break;
@@ -189,7 +195,7 @@ internal static partial class WidgetPreviewRunner
             {
                 string? type = container["type"]?.ToString();
                 if (container["collapseBelow"] is null &&
-                    (type is "Row" or "HStack" || type == "Stack" && container["orientation"]?.ToString() == "horizontal" ||
+                    (type is "Row" or "HStack" || type == "Stack" && (container["orientation"] ?? container["direction"])?.ToString() == "horizontal" ||
                     type == "Grid" && container["columns"]?.ToString().Contains(',') == true))
                 {
                     int minimum = measured.TryGetValue(parent, out var owner)

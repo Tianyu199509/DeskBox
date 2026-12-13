@@ -349,7 +349,7 @@ public static partial class CustomWidgetPackageService
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
 
         CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(widgetId);
-        string rawManifestJson = await store.ReadOrCreateManifestJsonAsync();
+        string rawManifestJson = await store.TryReadExistingManifestJsonAsync() ?? throw new FileNotFoundException("Widget manifest unavailable.");
         string? rawLogicJs = await store.ReadLogicJsOrNullAsync();
         CustomWidgetLocaleCatalog? locales = await store.ReadLocaleCatalogAsync();
         return await ExportSharePackageFromBundleAsync(
@@ -395,6 +395,7 @@ public static partial class CustomWidgetPackageService
             sanitizedLogicJs = rawLogicJs;
         }
 
+        sanitizedJson = WidgetFeatureRequirements.Stamp(sanitizedJson);
         string? dir = Path.GetDirectoryName(destinationPath);
         if (!string.IsNullOrWhiteSpace(dir))
         {
@@ -784,6 +785,7 @@ public static partial class CustomWidgetPackageService
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(rawManifestJson, effectiveLogicJs)
             : rawManifestJson;
 
+        if (markExternalAsCommunity) manifestJson = WidgetFeatureRequirements.Stamp(manifestJson);
         if (!enforceBundledLocales && effectiveLocales is not { HasAnyLocale: true })
         {
             effectiveLocales = TryResolveBuiltInTemplateLocales(manifestJson);

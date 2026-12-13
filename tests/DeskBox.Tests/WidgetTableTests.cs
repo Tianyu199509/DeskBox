@@ -50,11 +50,12 @@ public sealed class WidgetTableTests
     public void Gallery_IsUsableWithoutGeneratedCode()
     {
         var loc = new LocalizationService(new SettingsService());
-        var cards = WidgetAuthoringRecipes.Gallery(loc).ToArray();
+        var cards = DeskBox.Controls.Studio.StudioStartGalleryView.BuildWorkshopGallerySpecs(CustomWidgetRemoteCatalogService.Shared,loc)
+            .Where(card=>card.Id is "project" or "ledger" or "schedule").ToArray();
         Assert.Equal(3, cards.Length);
         foreach (var card in cards)
         {
-            var report = CustomWidgetCompilerPipeline.Compile(card.ManifestJson);
+            var report = CustomWidgetCompilerPipeline.Compile(card.ManifestJson,card.LogicJs,card.Locales);
             Assert.False(report.HasHardErrors, string.Join(", ", report.HardDiagnostics.Select(x => x.Message)));
             Assert.DoesNotContain("CustomWidget.Table.", card.ManifestJson);
         }

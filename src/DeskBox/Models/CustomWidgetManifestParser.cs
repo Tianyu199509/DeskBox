@@ -248,6 +248,15 @@ public static partial class CustomWidgetManifestParser
                     Code: "UnsupportedSchemaVersion"));
             }
 
+            if (root.TryGetProperty("requiredFeatures",out var requiredFeatures) &&
+                (requiredFeatures.ValueKind!=JsonValueKind.Array || requiredFeatures.EnumerateArray().Any(f =>
+                    f.ValueKind!=JsonValueKind.String || !DeskBox.Services.WidgetFeatureRequirements.Supports(f.GetString()!))))
+            {
+                diagnostics.Add(new("$.requiredFeatures",DeskBox.Services.Localized.Format(
+                    "CustomWidget.ClientUpgrade.AppTooOld","requiredFeatures"), IsError:true,
+                    Code:CustomWidgetDiagnosticCodes.IncompatibleAppVersion));
+            }
+
             if (minSchemaVersion is { } reqSchema && reqSchema > CurrentSchemaVersion)
             {
                 diagnostics.Add(new(

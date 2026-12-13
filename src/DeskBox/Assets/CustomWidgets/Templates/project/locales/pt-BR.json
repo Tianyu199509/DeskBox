@@ -1,0 +1,12 @@
+{
+  "widgetName": "Plano do projeto",
+  "widgetDescription": "Atribua tarefas, mude o status e some horas",
+  "hint": "Mostrar dica",
+  "task": "Tarefa",
+  "owner": "Responsável",
+  "hours": "Horas",
+  "status": "Status",
+  "status_waiting": "Pendente",
+  "status_active": "Em curso",
+  "status_done": "Feito"
+}

@@ -345,6 +345,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     private void OnRemoteCatalogUpdated(object? sender, EventArgs e)
     {
+        _ = _hostBridge.NotifyCatalogChangedAsync();
         if (_isClosed)
         {
             return;

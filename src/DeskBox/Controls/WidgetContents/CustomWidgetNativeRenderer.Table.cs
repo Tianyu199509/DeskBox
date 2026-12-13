@@ -313,7 +313,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 var row = ctx.WithItem(rec, originalIndex);
                 string[] cells = columns.Select(c => !string.IsNullOrWhiteSpace(c.Format)
                     ? CustomWidgetExpressionEvaluator.Interpolate(c.Format, row)
-                    : WidgetTableData.Display(c, rec.GetField(c.Field), culture)).ToArray();
+                    : c.CellType == "status" ? TableChoiceLabel(c,rec.GetField(c.Field),row) : WidgetTableData.Display(c, rec.GetField(c.Field), culture)).ToArray();
                 string?[] colors = columns.Select(c => c.Color is null ? null : CustomWidgetExpressionEvaluator.Interpolate(c.Color, row)).ToArray();
                 string key = rec.Id;
                 if (!slots.TryGetValue(key, out var slot) || nextSlots.ContainsKey(key) || !cells.SequenceEqual(slot.Values) ||

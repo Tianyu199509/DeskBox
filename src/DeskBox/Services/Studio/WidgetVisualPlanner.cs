@@ -75,7 +75,7 @@ internal static class WidgetVisualPlanner
     internal static string? ApplyVerified(WidgetPreviewBundle bundle, JsonObject comparison)
     {
         if (comparison["reviewedRevision"]?.ToString() != bundle.Revision ||
-            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm" or "reference") ||
+            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm" or "reference" or "balanced" or "spotlight" or "split" or "repair") ||
             comparison["edit"]?["upsertElements"] is not JsonObject edits ||
             JsonNode.Parse(bundle.Manifest) is not JsonObject root || root["elements"] is not JsonObject elements)
             return null;
@@ -94,9 +94,14 @@ internal static class WidgetVisualPlanner
             foreach (var (field,value) in proposed)
                 if (!JsonNode.DeepEquals(value,node[field]))
                 {
-                    if (field is not ("style" or "spacing" or "padding" or "variant" or "horizontalAlignment")) return null;
+                    if (field is not ("style" or "spacing" or "padding" or "variant" or "horizontalAlignment" or "verticalAlignment" or "gap" or "orientation" or "collapseBelow"
+                        or "textAlignment" or "wrapText" or "maxLines" or "color" or "textColor")) return null;
+                    if (field is "orientation" or "collapseBelow" && comparison["selection"]?.ToString() is not ("split" or "repair")) return null;
                     node[field] = value?.DeepClone();
                 }
+            if (comparison["selection"]?.ToString()=="repair" && !proposed.ContainsKey("fontSize") &&
+                node["fontSize"]?.GetValueKind()==System.Text.Json.JsonValueKind.Number)
+                node.Remove("fontSize");
             if (!JsonNode.DeepEquals(node,proposed)) return null;
         }
         return root.ToJsonString();

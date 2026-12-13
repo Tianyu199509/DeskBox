@@ -857,7 +857,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             rawJson = await _store.ReadOrCreateManifestJsonAsync(
                 defaultTemplateId,
                 _remoteCatalogService,
-                createIfMissing: false);
+                createIfMissing: false, applyOfficialUpdates: false);
             if (_isDisposed)
             {
                 return;
@@ -956,7 +956,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             string rawJson = await _store.ReadOrCreateManifestJsonAsync(
                 defaultTemplateId,
                 _remoteCatalogService,
-                createIfMissing: false);
+                createIfMissing: false, applyOfficialUpdates: !_isPreviewOnly);
             if (string.IsNullOrWhiteSpace(rawJson) || _isDisposed)
             {
                 App.LogVerbose($"[CustomWidget] Reload skipped for {Config.Id}: manifest missing on disk or disposed.");

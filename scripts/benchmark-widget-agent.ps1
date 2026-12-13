@@ -13,6 +13,7 @@ param(
     [Parameter(ParameterSetName='Live')][switch]$IncludeDesign,
     [Parameter(ParameterSetName='Live')][ValidatePattern('^(read|timer|responsive|repair|style|edit)-(studio|mcp)$')][string]$Single,
     [Parameter(Mandatory,ParameterSetName='Replay')][string]$Replay,
+    [switch]$CompareRefinement,
     [string]$Executable = (Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe')
 )
 $ErrorActionPreference = 'Stop'
@@ -66,6 +67,31 @@ if ($cases.Count -lt $planned) { Write-Warning "Only $($cases.Count) of $planned
             if ($bundle.locales) { $proposal.locales = ($bundle.locales | ConvertFrom-Json -AsHashtable) }
             $stage = (Invoke-WidgetPreviewTool deskbox_upsert_widget $proposal) | ConvertFrom-Json -AsHashtable
             if (!$stage.stageId -or $stage.committed) { throw 'Not a pending stage.' }
+            if ($CompareRefinement) {
+                $originalViews = [Collections.Generic.List[object]]::new()
+                $outcome.originalViews = $originalViews
+                foreach ($width in @(280,480)) {
+                    foreach ($theme in @('light','dark')) {
+                        $before = Invoke-WidgetPreviewCase "$name-before-$width-$theme" @{
+                            stageId=$stage.stageId;width=$width;height=300;theme=$theme;steps=$bundle.steps
+                        }
+                        $originalViews.Add([ordered]@{
+                            width=$width;theme=$theme;status=$before.status;complete=$before.complete;assertions=$before.assertions
+                            visualIssues=@($before.visualReview.issues | ForEach-Object code)
+                        })
+                    }
+                }
+                $comparison = Invoke-WidgetPreviewCase "$name-candidates" @{
+                    stageId=$stage.stageId;width=280;height=300;theme='light';steps=$bundle.steps;refine=$true
+                }
+                $outcome.selection = $comparison.refinement.selection
+                if ($comparison.refinement.edit) {
+                    $next = @{baseStageId=$stage.stageId;upsertElements=$comparison.refinement.edit.upsertElements}
+                    if ($comparison.refinement.edit.patchRoot) { $next.patchRoot=$comparison.refinement.edit.patchRoot }
+                    $stage=(Invoke-WidgetPreviewTool deskbox_upsert_widget $next) | ConvertFrom-Json -AsHashtable
+                    if (!$stage.stageId -or $stage.committed) { throw 'Not a pending revision.' }
+                }
+            }
             foreach ($width in @(280,480)) {
                 foreach ($theme in @('light','dark')) {
                     $params = @{stageId=$stage.stageId;width=$width;height=300;theme=$theme;steps=$bundle.steps;repair=$true}
@@ -115,6 +141,14 @@ $totals = [ordered]@{
     views=$views.Count
     nativeRepairTrials=@($views | Where-Object repairTried).Count
     nativeRepairImprovements=@($views | Where-Object repairVerified).Count
+}
+if ($CompareRefinement) {
+    $paired=@($rows | Where-Object { $_.views.Count -eq 4 -and $_.originalViews.Count -eq 4 })
+    $totals.pairedCandidates=$paired.Count
+    $totals.refined=@($paired | Where-Object { $_.selection -and $_.selection -ne 'original' }).Count
+    $totals.beforeFindings=@($paired.originalViews.visualIssues | Where-Object { $_ }).Count
+    $totals.afterFindings=@($paired.views.visualIssues | Where-Object { $_ }).Count
+    $totals.unresolved=@($paired | Where-Object { !$_.passed }).Count
 }
 $totals | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $benchDir 'summary.json') -Encoding utf8
 $rows | Format-Table task,route,round,compiled,passed,visuallyClean,requests,generationMs,failure

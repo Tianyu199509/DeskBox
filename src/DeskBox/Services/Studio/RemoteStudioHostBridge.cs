@@ -371,6 +371,16 @@ internal sealed class RemoteStudioHostBridge : IStudioHostBridge
     public bool TryReadAgentStage(string stageId, out AgentStageBundle? bundle, out string error) =>
         CustomWidgetAgentStageStore.TryReadBundle(stageId, out bundle, out error);
 
+    public async Task NotifyCatalogChangedAsync()
+    {
+        try
+        {
+            var (ok, _, error) = await _client.RequestAsync(StudioIpcMethods.CatalogChanged);
+            if (!ok) _log($"[Studio] Catalog notification failed: {error}");
+        }
+        catch (Exception ex) { _log($"[Studio] Catalog notification unavailable ({ex.GetType().Name})."); }
+    }
+
     public async Task<string?> ReadWidgetPerformanceAsync(string widgetId)
     {
         var (ok, json, _) = await _client.RequestAsync(StudioIpcMethods.ReadWidgetPerformance,widgetId);

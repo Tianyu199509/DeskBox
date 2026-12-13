@@ -1,0 +1,10 @@
+{
+  "widgetName": "Emploi du temps",
+  "widgetDescription": "Exemple d’emploi du temps sur cinq jours",
+  "hint": "Afficher le conseil",
+  "mon": "lun.",
+  "tue": "mar.",
+  "wed": "mer.",
+  "thu": "jeu.",
+  "fri": "ven."
+}

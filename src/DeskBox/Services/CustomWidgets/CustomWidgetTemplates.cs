@@ -57,6 +57,10 @@ public static class CustomWidgetTemplates
     public const string WeatherDeskTemplateId = "weather-desk";
     public const string TodoAgendaTemplateId = "todo-agenda";
 
+    public const string ProjectTemplateId = "project";
+    public const string LedgerTemplateId = "ledger";
+    public const string ScheduleTemplateId = "schedule";
+
     private static readonly BuiltInTemplateMetadata[] BuiltInTemplateCatalog =
     [
         new(SystemPulseTemplateId, "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "📊", "#2563EB", "CustomWidget.Template.SystemPulse.Tag", "\uE9D9"),
@@ -72,6 +76,9 @@ public static class CustomWidgetTemplates
         new(HydrationStarterId, "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "💧", "#0EA5E9", "", "\uEB42"),
         new(AiInboxStarterId, "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "✨", "#8B5CF6", "", "\uE8F2"),
         new(NewsRssStarterId, "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "📰", "#F59E0B", "", "\uE90A"),
+        new(ProjectTemplateId, "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", "📋", "#0E7490", "", "\uE8FC"),
+        new(LedgerTemplateId, "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", "🧾", "#0E7490", "", "\uE8C7"),
+        new(ScheduleTemplateId, "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", "🗓️", "#0E7490", "", "\uE8F1"),
         new(AgentHudTemplateId, "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "🤖", "#3B82F6", "", "\uE99A")
     ];
 
@@ -296,6 +303,7 @@ public static class CustomWidgetTemplates
             "name": { "type": "string", "minLength": 1 },
             "version": { "type": "string" },
             "minAppVersion": { "type": "string" },
+            "requiredFeatures": { "type":"array", "items":{"type":"string"} },
             "origin": { "type": "string", "enum": ["official", "local", "package", "community", "agent", "ai"] },
             "isCustomized": { "type": "boolean" },
             "forkedFromId": { "type": "string" },
@@ -1435,7 +1443,7 @@ public static class CustomWidgetTemplates
                     resolvedId,
                     manifestJson,
                     remoteBundle.Locales ?? fallbackBundle.Locales,
-                    !string.IsNullOrWhiteSpace(remoteBundle.LogicJs) ? remoteBundle.LogicJs : fallbackBundle.LogicJs);
+                    remoteBundle.LogicJs);
             }
 
             return new CustomWidgetTemplateBundle(resolvedId, manifestJson, remoteBundle.Locales, remoteBundle.LogicJs);

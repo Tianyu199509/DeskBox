@@ -167,7 +167,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
                 (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
                     new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
-                    sampleForSmoke, replay, allowVisualRefinement && isInitialCreation, cancellationToken, reference).ConfigureAwait(false);
+                    sampleForSmoke, replay, allowVisualRefinement && isInitialCreation, cancellationToken, reference, briefMarkdown).ConfigureAwait(false);
             if (WidgetEditConstraints.Check(briefMarkdown, originalManifestJson, originalLogicJs,
                     candidateTurn.ManifestJson, effectiveTurnJs) is { } conflict)
             {

@@ -1,0 +1,10 @@
+{
+  "widgetName": "Grade de horários",
+  "widgetDescription": "Exemplo de horário de cinco dias",
+  "hint": "Mostrar dica",
+  "mon": "seg.",
+  "tue": "ter.",
+  "wed": "qua.",
+  "thu": "qui.",
+  "fri": "sex."
+}

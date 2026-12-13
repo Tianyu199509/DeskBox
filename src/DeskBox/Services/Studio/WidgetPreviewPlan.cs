@@ -7,17 +7,19 @@ namespace DeskBox.Services;
 internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, string? Sample,
     IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false, bool Refine = false)
 {
+    internal bool AutoTest { get; init; }
+    internal string? Brief { get; init; }
     internal WidgetReferenceProfile? Reference { get; init; }
     internal const int StepLimit = 24;
     internal const string Description = """
-        Optional referenceId from Studio or referenceBase64 (PNG/JPEG up to 800 KiB) compares the initial rendered frame. Use refine for measured alternatives.
+        autoTest=true infers safe local assertions when steps are omitted. MCP referenceId or referenceBase64 compares the first frame.
         Inspect a detached native WinUI preview. componentSource maps generated IDs to the source instance, definition and part. No steps = inspect actual controls, bounds, clipping and text truncation.
-        refine=true compares hierarchy and spacing alternatives against this draft and validates recommendations in four additional views. Read refinement.edit before restaging.
+        refine=true compares adaptive layouts, visual hierarchy and safe fixes in four additional views plus relevant height checks. Read refinement.edit before restaging.
         visualReview separates measured evidence from estimates. reviewMatrix=true also inspects initial 280/480 DIP layouts in light/dark, without replaying actions on secondary views.
         Use stable element id. Example steps: [{"op":"click","id":"add"},{"op":"assert","state":"count","value":1},
         {"op":"resize","width":280},{"op":"assert","id":"main","visible":true}].
         input/select set a declared state binding with value. toggle accepts a boolean. submit uses onSubmit.
-        drag uses List id plus from/to row indices. scroll uses id and offset in DIP.
+        table_add(id,field,value) appends one test row, table_edit also takes a zero-based collection index. drag uses List id plus from/to row indices. scroll uses id and offset in DIP.
         advance_time uses ms, advances the test clock and runs one onTick. reload rebuilds with in-memory data.
         Assert state or computed with value, collection with count or index/field/value, or id with text, visible, enabled, trimmed.
         Tests exercise local widget actions, not OS pointer events. Host operations are blocked. Repair returns a verified local
@@ -25,7 +27,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         """;
 
     internal static readonly string[] Operations =
-        ["click", "input", "toggle", "select", "submit", "drag", "scroll", "resize", "advance_time", "reload", "assert"];
+        ["click", "input", "toggle", "select", "submit", "drag", "table_add", "table_edit", "scroll", "resize", "advance_time", "reload", "assert"];
 
     internal static void WriteProperties(Utf8JsonWriter w, bool mcp)
     {
@@ -50,6 +52,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         Field("repair", "boolean");
         Field("reviewMatrix", "boolean");
         Field("refine", "boolean");
+        Field("autoTest", "boolean");
         w.WriteStartObject("steps");
         w.WriteString("type", "array");
         w.WriteNumber("maxItems", StepLimit);
@@ -128,6 +131,9 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
                     if (targets != 1 || !(nodeAssertion || countAssertion || rowAssertion || valueAssertion))
                         throw new ArgumentException("An assertion needs exactly one target and its expected value.");
                 }
+                if (op is "table_edit" or "table_add" && (!keys.Contains("field") || !keys.Contains("value") ||
+                    (op == "table_edit" && !keys.Contains("index"))))
+                    throw new ArgumentException("Table actions need field and value. Editing also needs index.");
                 if (op is "input" or "select" && !keys.Contains("value"))
                     throw new ArgumentException("A value is required.");
                 if (op == "resize" && !keys.Overlaps(["width","height"]))
@@ -156,7 +162,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
             }
         }
         return new(Int(root,"width",200,1200), Int(root,"height",80,1200), theme, sample, steps,
-            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine"));
+            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { AutoTest=Bool(root,"autoTest") };
     }
 
     internal static string? String(JsonElement obj, string name, bool empty = false)
@@ -192,6 +198,8 @@ internal sealed record PreviewStep(string Op, string? Id, JsonElement Args)
         "advance_time" => key == "ms",
         "reload" => false,
         "drag" => key is "id" or "from" or "to",
+        "table_add" => key is "id" or "field" or "value",
+        "table_edit" => key is "id" or "field" or "value" or "index",
         "scroll" => key is "id" or "offset",
         "assert" => key is "id" or "state" or "collection" or "computed" or "text" or "value" or "visible" or "enabled" or "trimmed" or "count" or "index" or "field",
         "input" or "select" or "toggle" => key is "id" or "value",

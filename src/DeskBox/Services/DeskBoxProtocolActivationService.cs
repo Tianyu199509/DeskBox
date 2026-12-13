@@ -593,6 +593,7 @@ public static class DeskBoxProtocolActivationService
         string norm = templateId.StartsWith("deskbox.", StringComparison.OrdinalIgnoreCase)
             ? templateId["deskbox.".Length..]
             : templateId;
+        if (CustomWidgetRemoteCatalogService.Shared.IsDeprecated(norm)) return false;
         if (CustomWidgetTemplates.IsKnownBuiltInTemplate(norm))
         {
             return true;

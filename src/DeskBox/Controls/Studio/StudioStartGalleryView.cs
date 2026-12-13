@@ -231,6 +231,9 @@ internal sealed class StudioStartGalleryView : IDisposable
             (CustomWidgetTemplates.DevToolboxTemplateId, "🛠️", "CustomWidget.Template.DevToolbox.Name", "CustomWidget.Template.DevToolbox.Description", string.Empty, TemplateGalleryCategory.Tools),
             (CustomWidgetTemplates.SystemPulseTemplateId, "📊", "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "CustomWidget.AiWizard.Chip.Monitor.Prompt", TemplateGalleryCategory.Live),
             (CustomWidgetTemplates.AiPulseTemplateId, "🧠", "CustomWidget.Template.AiPulse.Name", "CustomWidget.Template.AiPulse.Description", string.Empty, TemplateGalleryCategory.Ai),
+            (CustomWidgetTemplates.ProjectTemplateId, "📋", "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", string.Empty, TemplateGalleryCategory.Tools),
+            (CustomWidgetTemplates.LedgerTemplateId, "🧾", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", string.Empty, TemplateGalleryCategory.Tools),
+            (CustomWidgetTemplates.ScheduleTemplateId, "🗓️", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", string.Empty, TemplateGalleryCategory.Tools),
             (CustomWidgetTemplates.AgentHudTemplateId, "🤖", "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "CustomWidget.Studio.Starter.AgentHud.Prompt", TemplateGalleryCategory.Ai)
         ];
 
@@ -342,8 +345,6 @@ internal sealed class StudioStartGalleryView : IDisposable
                 IsRemoteUpgraded: false));
         }
 
-        foreach (var example in WidgetAuthoringRecipes.Gallery(loc))
-            if (!mergedByNormId.ContainsKey(example.Id)) specs.Add(example);
         return specs;
     }
 

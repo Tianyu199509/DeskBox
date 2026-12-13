@@ -9,25 +9,33 @@ internal sealed partial class StudioAiTurnOrchestrator
     // No XAML host (CLI validation, tests) means no evidence, not a failed widget.
     private static async Task<(TwoTierGateEvaluation Gate, StudioTurnResult Turn)> ReviewNativeCandidateAsync(
         TwoTierGateEvaluation gate, StudioTurnResult turn, WidgetPreviewBundle bundle, string? sample,
-        WidgetPreviewPlan? replay, bool refine, CancellationToken token, WidgetReferenceProfile? reference)
+        WidgetPreviewPlan? replay, bool refine, CancellationToken token, WidgetReferenceProfile? reference, string? briefMarkdown)
     {
         if (gate.HasBlockingFailure || UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return (gate,turn);
         try
         {
-            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Refine = refine, Reference = reference };
+            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Refine = refine, Reference = reference, Brief=briefMarkdown, AutoTest = replay is null || replay.AutoTest };
             JsonObject result = await WidgetPreviewRunner.RunAsync(bundle, plan, token).ConfigureAwait(false);
             var reviewed = ApplyNativeFindings(gate,result);
-            if (refine && reviewed.IsClean && result["refinement"] is JsonObject comparison &&
+            if (refine && result["refinement"] is JsonObject comparison &&
                 WidgetVisualPlanner.ApplyVerified(bundle, comparison) is { } updated)
             {
+                updated=WidgetFeatureRequirements.Stamp(updated);
                 var check = CustomWidgetCompilerPipeline.Compile(updated,bundle.Logic,bundle.Locales,sample,
                     runOnInitDryRun:false,normalizeDom:false,autoWireCapabilities:false);
                 if (!check.HasHardErrors && !check.HasActionableSoftIssues)
                 {
+                    // Resolve the original diagnostics against a fresh replay of the exact final bundle.
+                    var confirmation = await WidgetPreviewRunner.RunAsync(bundle with { Manifest=updated },
+                        plan with { Refine=false, Repair=false, Revision=null, ReviewMatrix=false },token).ConfigureAwait(false);
+                    if (confirmation["complete"]?.GetValue<bool>()!=true || confirmation["failure"] is not null ||
+                        confirmation["assertions"]?.GetValue<int>()!=result["assertions"]?.GetValue<int>()) return (reviewed,turn);
+                    var verified=ApplyNativeFindings(gate,confirmation);
+                    if (!verified.IsClean) return (reviewed,turn);
                     var parsed = check.ValidationResult.ToParseResult();
                     if (parsed.Manifest is not null && bundle.Locales is { HasAnyLocale:true })
                         parsed = parsed with { Manifest = parsed.Manifest.WithLocales(bundle.Locales) };
-                    return (reviewed, turn with { ManifestJson=updated, ParseResult=parsed, WasAutoRepaired=true });
+                    return (verified, turn with { ManifestJson=updated, ParseResult=parsed, WasAutoRepaired=true });
                 }
             }
             return (reviewed,turn);

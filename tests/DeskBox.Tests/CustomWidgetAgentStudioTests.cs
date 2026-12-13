@@ -15,7 +15,7 @@ public sealed class CustomWidgetAgentStudioTests
     [Fact]
     public void StudioStarters_And_ManifestJsonSchema_AreAllValidWithoutDiagnostics()
     {
-        Assert.Equal(14, CustomWidgetTemplates.Presets.Count);
+        Assert.Equal(17, CustomWidgetTemplates.Presets.Count);
         Assert.Contains(CustomWidgetTemplates.Presets, p => p.Id == CustomWidgetTemplates.AiInboxStarterId);
         Assert.Contains(CustomWidgetTemplates.Presets, p => p.Id == CustomWidgetTemplates.HydrationStarterId);
         Assert.Contains(CustomWidgetTemplates.Presets, p => p.Id == CustomWidgetTemplates.NewsRssStarterId);
@@ -1479,7 +1479,7 @@ public sealed class CustomWidgetAgentStudioTests
     [Fact]
     public void AllThirteenOfficialTemplatesAndStarters_ParseCleanly_And_RenderLocalizedCopyInChineseAndEnglish()
     {
-        Assert.Equal(14, CustomWidgetTemplates.BuiltInTemplateIds.Count);
+        Assert.Equal(17, CustomWidgetTemplates.BuiltInTemplateIds.Count);
 
         foreach (string templateId in CustomWidgetTemplates.BuiltInTemplateIds)
         {
@@ -1590,11 +1590,11 @@ public sealed class CustomWidgetAgentStudioTests
         Directory.CreateDirectory(cacheDir);
         try
         {
-            // 1. Valid modular remote override (promptVersion = 3 > BuiltInPromptVersion = 2)
+            // 1. Valid modular remote override (promptVersion = 4 > BuiltInPromptVersion = 3)
             const string validRemoteJson = """
             {
               "schemaVersion": 1,
-              "promptVersion": 3,
+              "promptVersion": 4,
               "minAppVersion": "0.1.0",
               "systemPromptZh": "OTA 中文架构师 (\"kind\", write_bundle, finish_turn, {{TARGET_LANGUAGE}}) :: {{EXTRA_DESIGN_RULES}}\n{{SKILL_MARKDOWN}}",
               "systemPromptEn": "OTA System Architect (\"kind\", write_bundle, finish_turn, {{TARGET_LANGUAGE}}) :: {{EXTRA_DESIGN_RULES}}\n{{SKILL_MARKDOWN}}",
@@ -1617,7 +1617,7 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.True(await onlineService.RefreshInBackgroundAsync(force: true));
             CustomWidgetEffectivePromptPack pack = onlineService.GetEffectivePromptPack();
             Assert.True(pack.IsRemoteOverride);
-            Assert.Equal(3, pack.PromptVersion);
+            Assert.Equal(4, pack.PromptVersion);
             Assert.Contains("OTA_RULE_42", pack.ExtraDesignRules, StringComparison.Ordinal);
             Assert.Contains("OTA_RULE_42", pack.SkillMarkdown, StringComparison.Ordinal);
             Assert.Single(pack.CapabilityPatches);
@@ -1631,7 +1631,8 @@ public sealed class CustomWidgetAgentStudioTests
             string zhStudioWithOta = CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(
                 uiLanguage: "zh-CN",
                 promptPack: pack);
-            Assert.Contains("OTA 中文架构师", zhStudioWithOta, StringComparison.Ordinal);
+            Assert.DoesNotContain("OTA 中文架构师", zhStudioWithOta, StringComparison.Ordinal);
+            Assert.Contains("OTA_RULE_42", zhStudioWithOta, StringComparison.Ordinal);
 
             // 2. Offline cold start hydrates from persisted disk cache (prompts.v1.json)
             var coldOfflineService = new CustomWidgetRemotePromptService(
@@ -1642,7 +1643,7 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.False(await coldOfflineService.RefreshInBackgroundAsync(force: true));
             CustomWidgetEffectivePromptPack hydratedPack = coldOfflineService.GetEffectivePromptPack();
             Assert.True(hydratedPack.IsRemoteOverride);
-            Assert.Equal(3, hydratedPack.PromptVersion);
+            Assert.Equal(4, hydratedPack.PromptVersion);
 
             // 3. Reject downgrade (promptVersion <= BuiltInPromptVersion), future schemaVersion, future minAppVersion, invalid SkillMarkdown, and empty-id CapabilityPatches
             Assert.False(onlineService.IsValidCompatibleOverride(new CustomWidgetRemotePromptDocument
@@ -2906,7 +2907,7 @@ public sealed class CustomWidgetAgentStudioTests
                 tempCacheDir,
                 new StubAiHttpMessageHandler((_, _) => throw new HttpRequestException("offline")));
             IReadOnlyList<CustomWidgetCatalogEntry> official = catalog.GetMergedOfficialTemplates();
-            Assert.Equal(14, official.Count);
+            Assert.Equal(17, official.Count);
             Assert.Contains(official, e => e.Id == CustomWidgetTemplates.WorldClockTemplateId);
             Assert.Contains(official, e => e.Id == CustomWidgetTemplates.DevToolboxTemplateId);
             Assert.Contains(official, e => e.Id == CustomWidgetTemplates.FocusDialTemplateId);

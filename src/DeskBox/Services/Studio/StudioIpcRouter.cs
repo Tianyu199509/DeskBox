@@ -272,6 +272,10 @@ internal sealed class StudioIpcRouter
                     return (true, null, null);
                 }
 
+                case StudioIpcMethods.CatalogChanged:
+                    CustomWidgetRemoteCatalogService.Shared.InvalidateFromStudio();
+                    return (true,null,null);
+
                 case StudioIpcMethods.ReadWidgetPerformance:
                 {
                     if (string.IsNullOrWhiteSpace(payload)) return (false,null,"WidgetId is required.");

@@ -362,7 +362,7 @@ public sealed record CustomWidgetCatalogSyncResult(
 /// Fetches, validates, caches, and merges the official DeskBox Custom Widget remote
 /// template catalog (<c>catalog.v1.json</c>) with silent offline fallback to built-in presets.
 /// </summary>
-public sealed class CustomWidgetRemoteCatalogService
+public sealed partial class CustomWidgetRemoteCatalogService
 {
     public const string PrimaryCatalogUrl = "https://deskbox.fun/widgets/catalog.v1.json";
     public const string MirrorCatalogUrl = "https://raw.githubusercontent.com/Tianyu199509/DeskBox/main/catalog/widgets.v1.json";
@@ -391,6 +391,17 @@ public sealed class CustomWidgetRemoteCatalogService
     private long _lastRefreshAttemptUtcTicks;
 
     public event EventHandler? CatalogUpdated;
+
+    internal void InvalidateFromStudio()
+    {
+        lock (_snapshotLock)
+        {
+            _cachedRemoteItems = null;
+            _cachedMergedTemplates = null;
+            _cachedCatalogFileStamp = (-1,-1);
+        }
+        CatalogUpdated?.Invoke(this,EventArgs.Empty);
+    }
 
     public CustomWidgetRemoteCatalogService(
         string? cacheDirectory = null,
@@ -647,6 +658,11 @@ public sealed class CustomWidgetRemoteCatalogService
 
         return merged;
     }
+
+    internal bool IsDeprecated(string? templateId) =>
+        EnsureSnapshotLoaded().Any(item => item.Deprecated &&
+            string.Equals(NormalizeTemplateId(item.Id),NormalizeTemplateId(templateId),StringComparison.OrdinalIgnoreCase) &&
+            VerifyRemoteEntrySignature(item));
 
     public bool TryGetRemoteTemplateBundle(string? templateId, out CustomWidgetTemplateBundle? bundle)
     {
@@ -1187,6 +1203,12 @@ public sealed class CustomWidgetRemoteCatalogService
                     item.LogicJs = null;
                 }
 
+                if (!WidgetFeatureRequirements.MeetsFloor(upgradedManifest,item.MinAppVersion))
+                {
+                    if (previousByNormId.TryGetValue(normItemId,out var prior)) acceptedWidgets.Add(prior);
+                    continue;
+                }
+
                 // Verify cryptographic signature BEFORE executing QuickJS dry-run or overwriting cached bundle artifacts.
                 if (!_signatureVerifier(item, upgradedManifest, item.LogicJs, extractedLocales))
                 {
@@ -1237,17 +1259,8 @@ public sealed class CustomWidgetRemoteCatalogService
             }
         }
 
-        // Preserve bundle cache indicators for any retained previously-hydrated items.
-        foreach (CustomWidgetRemoteCatalogItemDto retained in acceptedWidgets)
-        {
-            string safeKey = SanitizeCacheKey(NormalizeTemplateId(retained.Id));
-            if (!string.IsNullOrWhiteSpace(safeKey) &&
-                Directory.Exists(Path.Combine(_bundlesCacheDirectory, safeKey)))
-            {
-                persistedBundleItemIds.Add(retained.Id);
-            }
-        }
-
+        // Only strip payloads actually persisted in this sync. A directory from a prior
+        // release is not evidence that its contents belong to a new signed entry.
         Directory.CreateDirectory(_cacheDirectory);
         var leanDoc = new CustomWidgetRemoteCatalogDocument
         {
@@ -1530,6 +1543,8 @@ public sealed class CustomWidgetRemoteCatalogService
 
     private void HydrateFromBundleArtifactCache(CustomWidgetRemoteCatalogItemDto item)
     {
+        if (item.Deprecated || !string.IsNullOrWhiteSpace(item.ManifestJson) ||
+            CustomWidgetManifestParser.RequiresNewerClient(item.MinSchemaVersion,item.MinAppVersion,out _)) return;
         try
         {
             string safeKey = SanitizeCacheKey(NormalizeTemplateId(item.Id));
@@ -1678,6 +1693,7 @@ public sealed class CustomWidgetRemoteCatalogService
             return false;
         }
 
+        if (!WidgetFeatureRequirements.MeetsFloor(manifestJson,dto.MinAppVersion)) return false;
         bool manifestDeclaresScript = ManifestDeclaresScript(manifestJson);
         string? resolvedLogic = !string.IsNullOrWhiteSpace(dto.LogicJs)
             ? dto.LogicJs
