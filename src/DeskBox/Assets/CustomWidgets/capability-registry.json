@@ -1933,6 +1933,13 @@
       "triggerTokenPrefixes": [],
       "triggerKeywords": [
         "表格",
+        "明细表",
+        "账单",
+        "进度表",
+        "库存",
+        "datagrid",
+        "datatable",
+        "spreadsheet",
         "多列",
         "排序",
         "饼图",
@@ -1963,8 +1970,8 @@
         {
           "name": "Table (collection, columns, sortable, striped, onRowClick)",
           "kind": "Component",
-          "descriptionZh": "原生多列表格，支持点击表头排序、斑马纹与行点击事件（上下文含 `$item.*`）",
-          "descriptionEn": "Multi-column native table with header click sorting, striped rows, and `onRowClick` (`$item.*`)"
+          "descriptionZh": "原生多列表格，支持排序、搜索、列编辑、合计、导入与行点击（上下文含 `$item.*`）",
+          "descriptionEn": "Native sortable and searchable table with column editors, totals, import and `onRowClick` (`$item.*`)"
         },
         {
           "name": "DonutChart (collection, titleField, valueField, centerTitle, centerValue)",

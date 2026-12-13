@@ -703,7 +703,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     Padding = ResolveEffectiveRootSafePadding(spec.Padding),
                     Child = element
                 };
-                element = nodeKind is RenderNodeKind.List or RenderNodeKind.ItemsGrid
+                element = nodeKind is RenderNodeKind.List or RenderNodeKind.ItemsGrid or RenderNodeKind.Table
                     ? safeFrame
                     : new ScrollViewer
                     {
@@ -765,6 +765,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
         static bool IsStretchCollectionSpec(CustomWidgetNodeSpec c) =>
             string.Equals(c.Type, "List", StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(c.Type, "Table", StringComparison.OrdinalIgnoreCase) && !c.Height.HasValue && !c.MaxHeight.HasValue) ||
             (string.Equals(c.Type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) &&
              !c.Height.HasValue &&
              !c.MaxHeight.HasValue &&

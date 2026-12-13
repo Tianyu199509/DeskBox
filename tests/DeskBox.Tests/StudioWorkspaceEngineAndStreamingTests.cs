@@ -581,7 +581,7 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
     }
 
     [Fact]
-    public async Task McpUpsertWidget_SupportsFlatManifestEditsAndScriptHunks_WhileKeepingEightMcpTools()
+    public async Task McpUpsertWidget_SupportsFlatManifestEditsAndScriptHunks_WithTodoTools()
     {
         string listReq = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
         string? listResp = await DeskBoxAgentCliEntry.HandleMcpRpcMessageAsync(listReq, pipeNameOverride: "unused");
@@ -589,7 +589,7 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
         using (JsonDocument listDoc = JsonDocument.Parse(listResp!))
         {
             JsonElement tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-            Assert.Equal(8, tools.GetArrayLength());
+            Assert.Equal(12, tools.GetArrayLength());
             JsonElement upsertTool = tools.EnumerateArray().First(static t => t.GetProperty("name").GetString() == "deskbox_upsert_widget");
             JsonElement props = upsertTool.GetProperty("inputSchema").GetProperty("properties");
             Assert.True(props.TryGetProperty("upsertElements", out _));

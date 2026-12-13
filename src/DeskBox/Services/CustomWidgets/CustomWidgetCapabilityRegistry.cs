@@ -716,7 +716,7 @@ public static partial class CustomWidgetCapabilityRegistry
             "script" or "logic.js" or "logic-js" => "script-sandbox",
             "canvas" or "svg" => "vector-canvas",
             "popover" or "popovers" or "markdown" => "popover-and-markdown",
-            "chart" or "charts" or "donutchart" or "table" => "data-charts-and-tables",
+            "chart" or "charts" or "donutchart" or "table" or "datagrid" or "datatable" => "data-charts-and-tables",
             "datepicker" or "timepicker" or "colorpicker" or "autosuggestinput" or "radiogroup" or "rating" or "styling" => "advanced-inputs-and-styling",
             "immersive" or "zstack" or "itemsgrid" or "selectorbar" or "flipview" or "splitview" or "splitbutton" or "dropdownbutton" or "infobar" or "infobadge" or "teachingtip" or "richtext" or "codeblock" or "radialgauge" => "rich-controls-and-shells",
             "mediaplayer" or "audio" or "audio.play" or "audio.cue" or "sound" or "whitenoise" => "native-media-and-audio",
@@ -891,10 +891,14 @@ public static partial class CustomWidgetCapabilityRegistry
         }
 
         string q = query.Trim().ToLowerInvariant();
+        var node = WidgetAuthoringRecipes.NodeName(q);
+        string? direct = WidgetAuthoringRecipes.ModuleForNode(node) ?? WidgetAuthoringRecipes.Intent(q);
         return source
             .Select(spec => (
                 Spec: spec,
-                Score: ScoreQueryMatch(spec, q)))
+                Score: (spec.Id == direct ? 100 : 0) +
+                    (node is not null && spec.TriggerNodeTypes.Contains(node, StringComparer.OrdinalIgnoreCase) ? 60 : 0) +
+                    ScoreQueryMatch(spec, q)))
             .Where(x => x.Score > 0)
             .OrderByDescending(x => x.Score)
             .Select(x => x.Spec)
@@ -903,7 +907,9 @@ public static partial class CustomWidgetCapabilityRegistry
 
     private static int ScoreQueryMatch(CustomWidgetCapabilitySpec spec, string q)
     {
-        int score = 0;
+        // A request may contain a keyword, not just be a prefix of a catalog entry.
+        int score = spec.TriggerKeywords.Any(k => k.Length >= 2 && q.Contains(k, StringComparison.OrdinalIgnoreCase)
+            && (k.Any(c => c > 127) || k.Length >= 4 || q.Split(' ').Contains(k, StringComparer.OrdinalIgnoreCase))) ? 10 : 0;
         if (spec.Id.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 10;
         if (spec.TitleZh.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 9;
         if (spec.TitleEn.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 9;
@@ -1084,11 +1090,12 @@ public static partial class CustomWidgetCapabilityRegistry
         string combined = $"{userPrompt ?? string.Empty}\n{briefMarkdown ?? string.Empty}".ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(combined))
         {
+            string? intent = WidgetAuthoringRecipes.Intent(combined);
             var scored = All
                 .Where(c => !excludedIds.Contains(c.Id))
                 .Select(c => (
                     Spec: c,
-                    Score: c.TriggerKeywords.Count(kw =>
+                    Score: (c.Id == intent ? 30 : 0) + c.TriggerKeywords.Count(kw =>
                         !(compactRecording && c.Id == "micro-charts" && (kw is "打卡" or "habit")) &&
                         combined.Contains(kw.ToLowerInvariant(), StringComparison.Ordinal)) * 3 +
                            c.TriggerSourceOrActionTypes.Count(a => combined.Contains(a.ToLowerInvariant(), StringComparison.Ordinal)) * 4))
@@ -1545,7 +1552,8 @@ public static partial class CustomWidgetCapabilityRegistry
                 TriggerTokenPrefixes: ReadStringList(item, "triggerTokenPrefixes"),
                 TriggerKeywords: ReadStringList(item, "triggerKeywords"),
                 Members: ReadMemberDocs(item, "members"),
-                CompactContractMarkdown: ReadReqString(item, "compactContractMarkdown"),
+                CompactContractMarkdown: ReadReqString(item, "compactContractMarkdown") +
+                    (ReadReqString(item, "id") == WidgetAuthoringRecipes.TableId ? "\n" + WidgetAuthoringRecipes.TableHelp : ""),
                 GoldenSnippetJson: ReadReqString(item, "goldenSnippetJson"))
             {
                 CompositionGroup = ReadReqString(item, "compositionGroup")

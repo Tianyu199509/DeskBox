@@ -16,6 +16,11 @@ description: Create, edit, preview, and update native DeskBox desktop widgets th
 
 # DeskBox widget workflow
 
+For native tasks, use deskbox_todo_list / deskbox_todo_add / deskbox_todo_update / deskbox_todo_remove.
+Use externalSource + externalId for idempotent sync and completed for explicit completion. Never write todo.json directly.
+For tabular records, query deskbox_get_capability_spec with "Table", "ledger" or "project tracker" for an executable example.
+Use deskbox_validate_manifest with sampleData and capture an expanded stage with width, height, theme and sampleData before proposing it.
+
 1. Discover the `deskbox` MCP tools and call `deskbox_get_widget_spec` before designing or changing a widget. That tool returns the current runtime specification. Use `deskbox_get_capability_spec` for individual capabilities, and call `deskbox_get_studio_context` to inspect any open Widget Workshop draft or selected node. Do not use a cached manifest schema as the authority.
 2. Read the existing widget before changing it. Validate the manifest with `deskbox_validate_manifest`.
 3. `deskbox_upsert_widget` is STAGE-BY-DEFAULT. Without `commit`, it returns a `stageId` and does not change the desktop. Present the proposed result for review.

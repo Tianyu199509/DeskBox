@@ -21,7 +21,9 @@ public sealed record AgentCommitApprovalRequest(
     bool OverwritesExisting,
     bool ClearsExistingData,
     bool DeclaresPrivilegedCapabilities,
-    string? WidgetName = null);
+    string? WidgetName = null,
+    string? TodoOperation = null,
+    bool TodoSessionGrant = false);
 
 /// <summary>
 /// Per-user, session-scoped Named Pipe bridge allowing external AI Agents (<c>DeskBox.exe --mcp</c>
@@ -29,7 +31,7 @@ public sealed record AgentCommitApprovalRequest(
 /// PNG previews, and push live telemetry to DeskBox Custom Widgets. External writes are staged by
 /// default; only an explicit commit (or the Workshop's user confirmation) changes the desktop.
 /// </summary>
-public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
+public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
 {
     private const int MaxConcurrentClients = 16;
     private static readonly TimeSpan ClientIdleTimeout = TimeSpan.FromMinutes(15);
@@ -206,6 +208,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                         NewLine = "\n"
                     };
 
+                    var todoSession = new TodoSession();
                     const int MaxBridgeRequestChars = 16 * 1024 * 1024;
                     while (!cancellationToken.IsCancellationRequested && stream.IsConnected)
                     {
@@ -225,7 +228,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                             continue;
                         }
 
-                        string responseJson = await DispatchRequestJsonAsync(line, cancellationToken).ConfigureAwait(false);
+                        string responseJson = await DispatchRequestJsonCoreAsync(line, false, cancellationToken, todoSession).ConfigureAwait(false);
                         await writer.WriteLineAsync(responseJson.AsMemory(), cancellationToken).ConfigureAwait(false);
                     }
                 }
@@ -267,7 +270,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
     private async Task<string> DispatchRequestJsonCoreAsync(
         string requestJson,
         bool trustedHostUiInitiated,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, TodoSession? todoSession = null)
     {
         try
         {
@@ -328,6 +331,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                     }
                 }),
 
+                "todo.list" or "todo.add" or "todo.update" or "todo.remove" =>
+                    await HandleTodoAsync(normalizedOp, root, todoSession, cancellationToken),
                 "mcp_hello" => HandleMcpHello(root),
                 "studio_context" => await HandleStudioContextAsync(root),
                 "validate" => HandleValidate(root),
@@ -407,7 +412,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             locales,
             extraDiagnostics: null,
             indented: false,
-            out _);
+            out _,
+            root.TryGetProperty("sampleData", out var sample) ? sample.GetRawText() : null);
         return "{\"ok\":true,\"result\":" + reportJson + "}";
     }
 
@@ -445,7 +451,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
-    internal const int McpContractVersion = 2;
+    internal const int McpContractVersion = 3;
 
     internal static void WriteCommonStudioContextHeader(
         Utf8JsonWriter writer,
@@ -494,7 +500,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         CustomWidgetLocaleCatalog? locales,
         IReadOnlyList<CustomWidgetValidationDiagnostic>? extraDiagnostics,
         bool indented,
-        out bool isValid)
+        out bool isValid,
+        string? sampleDataJson = null)
     {
         string syncedManifestJson = !string.IsNullOrWhiteSpace(logicJs)
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(rawManifestJson, logicJs)
@@ -503,7 +510,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             syncedManifestJson,
             logicJs,
             locales,
-            sampleDataJson: null,
+            sampleDataJson: sampleDataJson,
             cultureName: null,
             storePayload: null,
             runOnInitDryRun: true,
@@ -1881,6 +1888,30 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             _ => "expanded"
         };
 
+        int? previewWidth = null, previewHeight = null;
+        string? previewSample = null;
+        if (root.TryGetProperty("width", out var width))
+        {
+            if (width.ValueKind != JsonValueKind.Number || !width.TryGetInt32(out var value) || value is < 200 or > 640)
+                return BuildErrorJson("Preview width must be 200..640 DIP.");
+            previewWidth = value;
+        }
+        if (root.TryGetProperty("height", out var height))
+        {
+            if (height.ValueKind != JsonValueKind.Number || !height.TryGetInt32(out var value) || value is < 64 or > 900)
+                return BuildErrorJson("Preview height must be 64..900 DIP.");
+            previewHeight = value;
+        }
+        if (root.TryGetProperty("sampleData", out var data))
+        {
+            if (data.ValueKind != JsonValueKind.Object || data.GetRawText().Length > WidgetTableImport.MaxChars)
+                return BuildErrorJson("Expected a preview sample object of at most 512K characters.");
+            previewSample = data.GetRawText();
+        }
+        if ((previewWidth.HasValue || previewHeight.HasValue || previewSample is not null) &&
+            (string.IsNullOrWhiteSpace(stageId) || effectiveMode != "expanded"))
+            return BuildErrorJson("Preview overrides require stageId and expanded mode.");
+
         if (string.IsNullOrWhiteSpace(stageId) &&
             effectiveMode != "live" &&
             (string.IsNullOrWhiteSpace(widgetId) ||
@@ -1914,7 +1945,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             widgetId,
             theme,
             effectiveMode,
-            stageId);
+            stageId, previewWidth, previewHeight, previewSample);
         if (capture.PngBytes is null || capture.PngBytes.Length == 0)
         {
             return BuildErrorJson(capture.Error ?? "Failed to capture widget preview.");

@@ -84,6 +84,7 @@ public static partial class CustomWidgetScriptValidator
             return new CustomWidgetWorkspaceValidationResult(parseResult, diagnostics, null);
         }
 
+        diagnostics.AddRange(CustomWidgetTableValidation.Check(manifest, sampleDataJson));
         ValidatePopoverTargets(manifest, logicJs, diagnostics);
 
         if (locales is not { HasAnyLocale: true } &&

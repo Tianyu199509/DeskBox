@@ -342,6 +342,8 @@ internal sealed class StudioStartGalleryView : IDisposable
                 IsRemoteUpgraded: false));
         }
 
+        foreach (var example in WidgetAuthoringRecipes.Gallery(loc))
+            if (!mergedByNormId.ContainsKey(example.Id)) specs.Add(example);
         return specs;
     }
 

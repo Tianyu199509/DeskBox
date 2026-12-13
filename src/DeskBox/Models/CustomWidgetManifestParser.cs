@@ -1303,6 +1303,8 @@ public static partial class CustomWidgetManifestParser
             for (int i = 0; i < node.TableColumns.Count; i++)
             {
                 InspectExpression(node.TableColumns[i].Header, $"{path}.columns[{i}].header");
+                InspectExpression(node.TableColumns[i].Format, $"{path}.columns[{i}].format");
+                InspectExpression(node.TableColumns[i].Color, $"{path}.columns[{i}].color");
             }
 
             for (int i = 0; i < node.Series.Count; i++)

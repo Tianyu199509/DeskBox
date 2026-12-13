@@ -119,7 +119,15 @@ public sealed record CustomWidgetTableColumnSpec(
     string Width = "*",
     string Align = "left",
     string? Color = null,
-    string? Format = null);
+    string? Format = null)
+{
+    public string CellType { get; init; } = "text";
+    public bool Editable { get; init; }
+    public int Priority { get; init; }
+    public string? Aggregate { get; init; }
+    public IReadOnlyList<string> Choices { get; init; } = [];
+    public bool Numeric => CellType is "currency" or "number" or "percent" or "progress";
+}
 
 public sealed record CustomWidgetChartSeriesSpec(
     string Name,
@@ -416,6 +424,10 @@ public sealed record CustomWidgetNodeSpec
     public string? PinTrailingGroup { get; init; }
 
     // Table properties
+    public bool TableSearchable { get; init; }
+    public bool TableAllowAdd { get; init; }
+    public bool TableAllowImport { get; init; }
+    public int TablePageSize { get; init; }
     public IReadOnlyList<CustomWidgetTableColumnSpec> TableColumns { get; init; } = [];
     public bool ShowHeader { get; init; } = true;
     public bool Striped { get; init; }

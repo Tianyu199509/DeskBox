@@ -211,7 +211,7 @@ public static class CustomWidgetTemplates
           - `FileChip`: Interactive file attachment pill (`fileName`, `filePath`, `storageMode`).
           - `Popover` & Root `popovers`: Define `"popovers": { "detail": { "title": "...", "width": 300, "height": 240, "placement": "bottom", "root": "detail_root" } }` where `"root"` references an element ID inside `"elements"`, and open via `Button` (`"popover": "detail"`), `Popover` node (`"popoverId": "detail"`), or actions `popover.open` / `popover.close` / `popover.toggle`.
           - `Markdown`: Native GFM renderer (`text`, optional `bind` + `onChange` for interactive `- [x]` task list toggles).
-          - `Table`: Multi-column data grid (`collection`/`items`, `columns`: `[{ "key": "...", "header": "...", "width": "1*", "align": "left|right|center" }]`, `sortable`, `striped`, `onRowClick`).
+          - `Table`: Multi-column data grid (`collection`/`items`, `columns`: `[{ "key": "...", "header": "...", "width": "1*", "align": "left|right|center" }]`, `sortable`, `striped`, `searchable`, `pageSize`, `allowAdd`, `allowImport`, `onRowClick`). Use editable on individual columns only. Types: text, number, currency, percent, date, status (options), progress, checkbox. Use priority for adaptive layout, aggregate for sum/avg/count/min/max.
           - `DonutChart` & Multi-Series `Chart`: `DonutChart` (`collection`, `titleField`, `valueField`, `colorField`, `centerTitle`, `centerValue`, `showLegend`); `Chart` (`chartKind`: `line`|`bar`|`area`, `collection`, `xField`, `series`: `[{ "field": "...", "label": "...", "color": "#..." }]`, `showLegend`, `showGrid`).
           - `Canvas`: Pure native 2D vector surface (`viewBox`, static `elements` or dynamic `elementsSource`: `"${$computed.shapes}"` supporting `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` SVG `d`, `text`, `rotation`, and `onItemClick`/`onClick` passing `{ id, x, y }`).
           - `DatePicker`, `TimePicker`, `AutoSuggestInput`, `ColorPicker`, `RadioGroup`, `Rating`: Rich native WinUI 3 inputs bound via `bind`/`value` + `onChange`.
@@ -618,8 +618,24 @@ public static class CustomWidgetTemplates
                 "subtitle": { "type": "string" }
               }
             },
+            "tableColumn": {
+              "type":"object",
+              "anyOf":[{"required":["key"]},{"required":["field"]}],
+              "properties":{
+                "key":{"type":"string","minLength":1},"field":{"type":"string","minLength":1},
+                "header":{"type":"string"},"width":{"type":["string","number"]},"align":{"enum":["left","center","right"]},
+                "type":{"enum":["text","number","currency","percent","date","checkbox","progress","status"]},
+                "priority":{"type":"integer"},"editable":{"type":"boolean"},"options":{"type":"array","items":{"type":"string"}},
+                "aggregate":{"enum":["count","sum","avg","min","max"]},"color":{"type":"string"},"format":{"type":"string"}
+              }
+            },
             "nodeSpec": {
               "type": "object",
+              "allOf":[
+                {"if":{"properties":{"type":{"const":"Table"}}},
+                 "then":{"properties":{"columns":{"type":"array","items":{"oneOf":[{"type":"string"},{"$ref":"#/$defs/tableColumn"}]}},"editable":false}}},
+                {"if":{"properties":{"type":{"const":"ItemsGrid"}}},"then":{"properties":{"columns":{"type":["integer","string"]}}}}
+              ],
               "required": ["type"],
               "properties": {
                 "type": {
@@ -670,6 +686,7 @@ public static class CustomWidgetTemplates
                     "HeatmapGrid",
                     "CalendarGrid",
                     "DropZone",
+                    "RecycleBin",
                     "ControlTile",
                     "Divider",
                     "ProgressBar",
@@ -787,6 +804,10 @@ public static class CustomWidgetTemplates
                 "viewBox": { "type": "string" },
                 "elementsSource": { "type": "string" },
                 "elements": { "type": "array", "items": { "type": "object" } },
+                "searchable": { "type": "boolean" },
+                "allowAdd": { "type": "boolean" },
+                "allowImport": { "type": "boolean" },
+                "pageSize": { "type": "integer", "minimum": 1, "maximum": 200 },
                 "sortable": { "type": "boolean" },
                 "striped": { "type": "boolean" },
                 "showHeader": { "type": "boolean" },

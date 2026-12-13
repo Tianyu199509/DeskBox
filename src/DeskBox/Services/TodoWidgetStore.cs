@@ -121,6 +121,7 @@ public sealed class TodoWidgetStore
     }
 
     private bool _hasUnparseableFutureSchema;
+    internal bool IsReadOnly => _hasUnparseableFutureSchema;
 
     public async Task SaveAsync(TodoWidgetData data)
     {
@@ -830,6 +831,8 @@ public sealed class TodoWidgetStore
         return new TodoItem
         {
             Id = item.Id,
+            ExternalId = item.ExternalId,
+            ExternalSource = item.ExternalSource,
             Text = item.Text,
             IsCompleted = item.IsCompleted,
             IsImportant = item.IsImportant,

@@ -106,6 +106,15 @@ internal sealed partial class AgentCommitApprovalWindow : Window
             HeaderGlyphIcon.Glyph = "\uE7BA";
         }
 
+        if (request.TodoOperation is { } todo)
+        {
+            Title = TitleText.Text = localization.T("CustomWidget.TodoBridge.Title");
+            SubtitleText.Text = localization.T(request.TodoSessionGrant
+                ? "CustomWidget.TodoBridge.Session" : "CustomWidget.TodoBridge.Once");
+            ScopeReasonText.Text = localization.T("CustomWidget.TodoBridge." + todo[5..]);
+            ScopeGlyphIcon.Glyph = todo == "todo.remove" ? "\uE74D" : "\uE73E";
+        }
+
         UpdateTimeoutLabel();
 
         if (_appWindow.Presenter is OverlappedPresenter presenter)

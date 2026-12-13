@@ -915,12 +915,12 @@ public sealed partial class WidgetManager
         string widgetIdOrTemplateId,
         string? themeOverride = null,
         string? mode = null,
-        string? stageId = null)
+        string? stageId = null, int? previewWidth = null, int? previewHeight = null, string? previewSample = null)
     {
         if (!HasUiThreadAccess())
         {
             return await RunOnUiThreadAsync(() =>
-                CaptureCustomWidgetPreviewWithTelemetryAsync(widgetIdOrTemplateId, themeOverride, mode, stageId));
+                CaptureCustomWidgetPreviewWithTelemetryAsync(widgetIdOrTemplateId, themeOverride, mode, stageId, previewWidth, previewHeight, previewSample));
         }
 
         string effectiveMode = (mode ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -947,10 +947,10 @@ public sealed partial class WidgetManager
                 {
                     config = ResolveCustomWidgetConfig(explicitStage.WidgetId);
                 }
-                return await CaptureStagedBundlePreviewWithTelemetryAsync(explicitStage, config, themeOverride, effectiveMode);
+                return await CaptureStagedBundlePreviewWithTelemetryAsync(explicitStage, config, themeOverride, effectiveMode, previewWidth, previewHeight, previewSample);
             }
 
-            if (string.IsNullOrWhiteSpace(widgetIdOrTemplateId))
+            if (string.IsNullOrWhiteSpace(widgetIdOrTemplateId) || previewWidth.HasValue || previewHeight.HasValue || previewSample is not null)
             {
                 return new CustomWidgetPreviewCaptureResult(null, 0, 0, 0, 0, 0, false, stageErr);
             }
@@ -1134,7 +1134,7 @@ public sealed partial class WidgetManager
         AgentStageBundle stagedBundle,
         WidgetConfig? existingConfig,
         string? themeOverride,
-        string effectiveMode)
+        string effectiveMode, int? previewWidth = null, int? previewHeight = null, string? previewSample = null)
     {
         string rawStageManifestJson = stagedBundle.ManifestJson;
         CustomWidgetDataStore? existingStore = existingConfig is not null
@@ -1193,6 +1193,8 @@ public sealed partial class WidgetManager
                 ? effectiveManifest.DefaultSize.Height
                 : existingConfig.Height
         };
+        if (previewWidth.HasValue) tempConfig.Width = previewWidth.Value;
+        if (previewHeight.HasValue) tempConfig.Height = previewHeight.Value;
 
         bool isDarkTheme = string.Equals(themeOverride, "light", StringComparison.OrdinalIgnoreCase)
             ? false
@@ -1227,6 +1229,8 @@ public sealed partial class WidgetManager
                 await Task.Delay(100);
             }
 
+            if (previewSample is not null && !vm.ApplyPreviewSampleDataJson(previewSample))
+                return new CustomWidgetPreviewCaptureResult(null, 0, 0, 0, 0, 0, false, "No preview sample fields were applied.");
             return await CaptureSyntheticCustomWidgetFramePngAsync(
                 tempConfig,
                 vm,
