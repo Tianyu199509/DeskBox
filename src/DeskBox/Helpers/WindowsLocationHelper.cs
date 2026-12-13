@@ -7,7 +7,7 @@ namespace DeskBox.Helpers;
 /// <summary>
 /// Uses the Windows Geolocation API (Windows.Devices.Geolocation.Geolocator)
 /// to get the current device location.
-/// Falls back sequentially to HTTPS IP-based geolocation services.
+/// IP lookup is separate and only used when explicitly enabled.
 /// Returns null if all methods fail, allowing the caller to guide the user
 /// to manually select a city.
 /// </summary>
@@ -16,7 +16,10 @@ public static class WindowsLocationHelper
     private const string IpSbEndpointUrl = "https://api.ip.sb/geoip";
     private const string IpApiCoEndpointUrl = "https://ipapi.co/json/";
 
-    internal static readonly TimeSpan SuccessfulResultReuseDuration = TimeSpan.FromHours(6);
+    internal readonly record struct LocationFix(double Lat, double Lon, string Name,
+        DateTimeOffset SampledAtUtc, double AccuracyMeters);
+    internal static readonly TimeSpan SuccessfulResultReuseDuration =
+        Services.WeatherRefreshBackoffPolicy.LocationReuseDuration;
     internal static readonly TimeSpan FailedResultReuseDuration = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan DefaultProviderTimeout = TimeSpan.FromSeconds(4);
     private static readonly object s_locationGate = new();
@@ -37,93 +40,59 @@ public static class WindowsLocationHelper
         client.DefaultRequestHeaders.UserAgent.ParseAdd("DeskBox/1.0");
         return client;
     }
-    private static Task<(double Lat, double Lon, string Name)?>? s_inFlightLocationTask;
-    private static (double Lat, double Lon, string Name)? s_cachedLocation;
-    private static DateTimeOffset s_cachedLocationAtUtc;
+    private static Task<LocationFix?>? s_inFlightLocationTask;
+    private static LocationFix? s_cachedLocation;
     private static DateTimeOffset s_lastFailureAtUtc;
 
-    /// <summary>
-    /// Gets the current location using the Windows Geolocation API.
-    /// Returns (latitude, longitude, displayName) or null if all methods fail.
-    /// </summary>
-    public static Task<(double Lat, double Lon, string Name)?> GetLocationAsync(
-        Services.LocalizationService? localizationService = null,
-        bool forceRefresh = false)
+    public static async Task<(double Lat, double Lon, string Name)?> GetLocationAsync(
+        Services.LocalizationService? localizationService = null, bool forceRefresh = false)
+    {
+        var fix = await GetWindowsFixAsync(localizationService, forceRefresh).ConfigureAwait(false);
+        return fix is { } value ? (value.Lat, value.Lon, value.Name) : null;
+    }
+
+    internal static Task<LocationFix?> GetWindowsFixAsync(
+        Services.LocalizationService? localizationService, bool forceRefresh)
     {
         lock (s_locationGate)
         {
-            if (!forceRefresh &&
-                s_cachedLocation is { } cached &&
-                DateTimeOffset.UtcNow - s_cachedLocationAtUtc <= SuccessfulResultReuseDuration)
-            {
-                App.LogVerbose("[WindowsLocation] Reusing successful in-memory location");
-                return Task.FromResult<(double Lat, double Lon, string Name)?>(cached);
-            }
+            if (s_inFlightLocationTask is not null) return s_inFlightLocationTask;
+            var now = DateTimeOffset.UtcNow;
+            if (!forceRefresh && now - s_lastFailureAtUtc <= FailedResultReuseDuration)
+                return Task.FromResult<LocationFix?>(null);
+            if (!forceRefresh && s_cachedLocation is { } cached &&
+                now - cached.SampledAtUtc <= SuccessfulResultReuseDuration)
+                return Task.FromResult<LocationFix?>(cached);
 
-            if (!forceRefresh &&
-                s_lastFailureAtUtc != default &&
-                DateTimeOffset.UtcNow - s_lastFailureAtUtc <= FailedResultReuseDuration)
-            {
-                App.LogVerbose("[WindowsLocation] Reusing recent failed location result");
-                return Task.FromResult<(double Lat, double Lon, string Name)?>(null);
-            }
-
-            if (s_inFlightLocationTask is not null)
-            {
-                return s_inFlightLocationTask;
-            }
-
-            var completion = new TaskCompletionSource<
-                (double Lat, double Lon, string Name)?>(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
+            var completion = new TaskCompletionSource<LocationFix?>(TaskCreationOptions.RunContinuationsAsynchronously);
             s_inFlightLocationTask = completion.Task;
-            _ = ResolveAndCacheLocationAsync(localizationService, completion);
+            _ = ResolveAndCacheLocationAsync(localizationService, forceRefresh, completion);
             return completion.Task;
         }
     }
 
-    private static async Task ResolveAndCacheLocationAsync(
-        Services.LocalizationService? localizationService,
-        TaskCompletionSource<(double Lat, double Lon, string Name)?> completion)
+    private static async Task ResolveAndCacheLocationAsync(Services.LocalizationService? strings,
+        bool forceRefresh, TaskCompletionSource<LocationFix?> completion)
     {
+        LocationFix? result = null;
         try
         {
-            (double Lat, double Lon, string Name)? result =
-                await ResolveLocationAsync(localizationService).ConfigureAwait(false);
-            lock (s_locationGate)
-            {
-                if (result is not null)
-                {
-                    s_cachedLocation = result;
-                    s_cachedLocationAtUtc = DateTimeOffset.UtcNow;
-                    s_lastFailureAtUtc = default;
-                }
-                else
-                {
-                    s_lastFailureAtUtc = DateTimeOffset.UtcNow;
-                }
-
-                if (ReferenceEquals(s_inFlightLocationTask, completion.Task))
-                {
-                    s_inFlightLocationTask = null;
-                }
-            }
-
-            completion.TrySetResult(result);
+            result = await ResolveLocationAsync(strings, forceRefresh).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        finally
         {
             lock (s_locationGate)
             {
-                if (ReferenceEquals(s_inFlightLocationTask, completion.Task))
-                {
-                    s_inFlightLocationTask = null;
-                }
+                s_cachedLocation = result;
+                s_lastFailureAtUtc = result is null ? DateTimeOffset.UtcNow : default;
+                s_inFlightLocationTask = null;
             }
-
-            completion.TrySetException(ex);
+            completion.TrySetResult(result);
         }
     }
+
+    internal static Task<(double Lat, double Lon, string Name)?> GetIpLocationAsync(
+        Services.LocalizationService strings) => ResolveIpLocationCoreAsync(s_httpClient, strings);
 
     private static readonly TimeSpan GeolocationAccessTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan GeopositionHardTimeout = TimeSpan.FromSeconds(12);
@@ -172,8 +141,8 @@ public static class WindowsLocationHelper
         return await positionTask.ConfigureAwait(false);
     }
 
-    private static async Task<(double Lat, double Lon, string Name)?> ResolveLocationAsync(
-        Services.LocalizationService? localizationService)
+    private static async Task<LocationFix?> ResolveLocationAsync(
+        Services.LocalizationService? localizationService, bool forceRefresh)
     {
         // 1. Try Windows Geolocation API (requires user permission). Guard
         // RequestAccessAsync with a bounded timeout so a hung Win10 lfsvc or
@@ -193,7 +162,7 @@ public static class WindowsLocationHelper
 
                 Geoposition? position = await GetGeopositionWithTimeoutAsync(
                     () => geolocator.GetGeopositionAsync(
-                        maximumAge: TimeSpan.FromMinutes(10),
+                        maximumAge: forceRefresh ? TimeSpan.Zero : TimeSpan.FromMinutes(10),
                         timeout: TimeSpan.FromSeconds(10)).AsTask()).ConfigureAwait(false);
 
                 if (position is not null)
@@ -209,25 +178,25 @@ public static class WindowsLocationHelper
                             GetFallbackCurrentLocationName(localizationService),
                             localizationService);
 
-                        App.Log($"[WindowsLocation] Got GPS location lat={lat:F4} lon={lon:F4}");
-                        return (lat, lon, name);
+                        double accuracy = position.Coordinate.Accuracy;
+                        App.Log($"[WindowsLocation] Windows fix precision={(accuracy <= 1000 ? "local" : "coarse")}");
+                        return new LocationFix(lat, lon, name, position.Coordinate.Timestamp.ToUniversalTime(), accuracy);
                     }
                 }
 
-                App.Log("[WindowsLocation] GPS returned invalid or timed-out coordinates, trying IP fallback");
+                App.Log("[WindowsLocation] Windows position unavailable");
             }
             else
             {
-                App.Log($"[WindowsLocation] Access not allowed: {accessStatus}, trying IP fallback");
+                App.Log($"[WindowsLocation] Access not allowed: {accessStatus}");
             }
         }
         catch (Exception ex)
         {
-            App.Log($"[WindowsLocation] GPS failed: {ex.Message}, trying IP fallback");
+            App.Log($"[WindowsLocation] Windows positioning failed: {ex.GetType().Name}");
         }
 
-        // 2. Try sequential HTTPS IP geolocation services
-        return await ResolveIpLocationCoreAsync(s_httpClient, localizationService).ConfigureAwait(false);
+        return null;
     }
 
     /// <summary>
@@ -345,7 +314,7 @@ public static class WindowsLocationHelper
                 string? rawCity = TryGetNonEmptyString(root, "city")
                     ?? TryGetNonEmptyString(root, "region");
                 string cityName = NormalizeLocationName(lat, lon, rawCity, localizationService);
-                App.Log($"[WindowsLocation] {providerName}: lat={lat:F4} lon={lon:F4} city={cityName}");
+                App.Log($"[WindowsLocation] {providerName} returned a coarse location");
                 return (lat, lon, cityName);
             }
         }
@@ -355,7 +324,7 @@ public static class WindowsLocationHelper
         }
         catch (Exception ex)
         {
-            App.Log($"[WindowsLocation] {providerName} failed: {ex.Message}");
+            App.Log($"[WindowsLocation] {providerName} failed: {ex.GetType().Name}");
         }
 
         return null;
@@ -372,7 +341,7 @@ public static class WindowsLocationHelper
 
         try
         {
-            string? nearest = Services.CitySearchService.GetNearestCityName(lat, lon, language);
+            string? nearest = Services.CitySearchService.GetNearestCityName(lat, lon, language, maxDistanceKm: 35);
             if (!string.IsNullOrWhiteSpace(nearest))
             {
                 return nearest;
@@ -380,7 +349,7 @@ public static class WindowsLocationHelper
         }
         catch (Exception ex)
         {
-            App.Log($"[WindowsLocation] NormalizeLocationName lookup failed: {ex.Message}");
+            App.Log($"[WindowsLocation] NormalizeLocationName lookup failed: {ex.GetType().Name}");
         }
 
         if (!string.IsNullOrWhiteSpace(rawName))

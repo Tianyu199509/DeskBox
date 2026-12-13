@@ -58,7 +58,7 @@ public partial class SettingsViewModel
         }
         catch (Exception ex)
         {
-            App.Log($"[SettingsViewModel] Location status refresh failed: {ex.Message}");
+            App.Log($"[SettingsViewModel] Location status refresh failed: {ex.GetType().Name}");
             _weatherSettings.SetLocationStatus(
                 _localizationService.T("Settings.Weather.AutoLocation.Failed"));
         }
@@ -128,7 +128,7 @@ public partial class SettingsViewModel
             }
             catch (Exception ex)
             {
-                App.Log($"[SettingsViewModel] City search failed: {ex.Message}");
+                App.Log($"[SettingsViewModel] City search failed: {ex.GetType().Name}");
             }
         }
         finally
@@ -193,7 +193,7 @@ public partial class SettingsViewModel
         }
         catch (Exception ex)
         {
-            App.Log($"[SettingsViewModel] Failed to populate nearby cities: {ex.Message}");
+            App.Log($"[SettingsViewModel] Failed to populate nearby cities: {ex.GetType().Name}");
         }
     }
 }

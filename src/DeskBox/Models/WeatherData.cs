@@ -29,6 +29,30 @@ public sealed class WeatherData
     [JsonPropertyName("hourly")]
     public WeatherHourly? Hourly { get; set; }
 
+    // Origin for each substituted forecast slot is keyed by city-local ISO
+    // date or hour. The current observation always belongs to ActualSource.
+    public Dictionary<string, string> SupplementalSources { get; set; } = [];
+    public Dictionary<string, WeatherConditionSample> MsnConditions { get; set; } = [];
+
+    [JsonIgnore]
+    public DateTimeOffset FetchedAtUtc { get; set; }
+
+    [JsonIgnore]
+    public string ActualSource { get; set; } = string.Empty;
+
+    internal WeatherData ForDisplay(string name, string actualSource, DateTimeOffset fetchedAt,
+        bool fallback, bool stale)
+    {
+        // Lists are read-only after publication. Flags and labels belong to each consumer.
+        var copy = (WeatherData)MemberwiseClone();
+        copy.LocationName = name;
+        copy.ActualSource = actualSource;
+        copy.FetchedAtUtc = fetchedAt;
+        copy.IsFallback = fallback;
+        copy.IsStale = stale;
+        return copy;
+    }
+
     /// <summary>Display name resolved from geocoding or user input.</summary>
     [JsonIgnore]
     public string LocationName { get; set; } = string.Empty;
@@ -42,31 +66,33 @@ public sealed class WeatherData
     public bool IsFallback { get; set; }
 }
 
+public sealed record WeatherConditionSample(string Caption, string Alternate, string Symbol, int Icon);
+
 public sealed class WeatherCurrent
 {
     [JsonPropertyName("time")]
     public string Time { get; set; } = string.Empty;
 
     [JsonPropertyName("temperature_2m")]
-    public double Temperature { get; set; }
+    public double Temperature { get; set; } = double.NaN;
 
     [JsonPropertyName("relative_humidity_2m")]
-    public double Humidity { get; set; }
+    public double Humidity { get; set; } = double.NaN;
 
     [JsonPropertyName("apparent_temperature")]
-    public double ApparentTemperature { get; set; }
+    public double ApparentTemperature { get; set; } = double.NaN;
 
     [JsonPropertyName("weather_code")]
-    public int WeatherCode { get; set; }
+    public int WeatherCode { get; set; } = -1;
 
     [JsonPropertyName("wind_speed_10m")]
-    public double WindSpeed { get; set; }
+    public double WindSpeed { get; set; } = double.NaN;
 
     [JsonPropertyName("wind_direction_10m")]
-    public double WindDirection { get; set; }
+    public double WindDirection { get; set; } = double.NaN;
 
     [JsonPropertyName("pressure_msl")]
-    public double Pressure { get; set; }
+    public double Pressure { get; set; } = double.NaN;
 
     [JsonPropertyName("is_day")]
     public int IsDay { get; set; } = 1;
@@ -112,6 +138,9 @@ public sealed class WeatherHourly
 
     [JsonPropertyName("weather_code")]
     public List<int> WeatherCode { get; set; } = [];
+
+    [JsonPropertyName("is_day")]
+    public List<int> Daylight { get; set; } = [];
 }
 
 /// <summary>

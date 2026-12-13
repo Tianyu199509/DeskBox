@@ -775,6 +775,10 @@ public sealed partial class ContentWidgetWindow
                 flyout,
                 weather.ViewModel.PreferredLayout,
                 weather.ViewModel.SetPreferredLayout,
+                weather.ViewModel.AutoLocate,
+                weather.ViewModel.AllowIpLocation,
+                weather.ViewModel.RequestRelocation,
+                weather.ViewModel.SetIpLocationConsent,
                 app.FeatureWidgetsSettings,
                 app.LocalizationService.T);
         }

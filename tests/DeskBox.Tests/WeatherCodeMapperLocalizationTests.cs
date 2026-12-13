@@ -27,7 +27,7 @@ public sealed class WeatherCodeMapperLocalizationTests
     private static readonly int[] MappedCodes =
     [
         0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
-        71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99
+        71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99
     ];
 
     [Fact]
@@ -152,7 +152,7 @@ public sealed class WeatherCodeMapperLocalizationTests
     [InlineData(45, true, "fog")]
     [InlineData(48, false, "fog")]
     [InlineData(51, true, "drizzle")]
-    [InlineData(57, true, "drizzle")]
+    [InlineData(57, true, "sleet")]
     [InlineData(61, true, "rain")]
     [InlineData(66, true, "sleet")]
     [InlineData(67, true, "sleet")]
@@ -164,8 +164,8 @@ public sealed class WeatherCodeMapperLocalizationTests
     [InlineData(95, true, "thunderstorms")]
     [InlineData(96, true, "thunderstorms-hail")]
     [InlineData(99, true, "thunderstorms-hail")]
-    [InlineData(-1, true, "clear-day")]
-    [InlineData(-1, false, "clear-night")]
+    [InlineData(-1, true, "unknown")]
+    [InlineData(-1, false, "unknown")]
     public void GetIconUri_MapsWmoCodeToBundledSvg(
         int code, bool isDay, string fileName)
     {
@@ -184,11 +184,11 @@ public sealed class WeatherCodeMapperLocalizationTests
     [InlineData(86, true, "flat/partly-cloudy-day-snow")]
     [InlineData(96, true, "flat/thunderstorms-hail")]
     [InlineData(3, true, "line/overcast")]
-    [InlineData(-1, false, "flat/clear-night")]
+    [InlineData(-1, false, "unknown")]
     public void GetIconUri_MeteoconsStyles_UseMeteoconsNames(
         int code, bool isDay, string relativePath)
     {
-        string style = relativePath.Split('/')[0];
+        string style = code == -1 ? "flat" : relativePath.Split('/')[0];
         Assert.Equal(
             $"ms-appx:///Assets/WeatherIcons/{relativePath}.svg",
             WeatherCodeMapper.GetIconUri(code, isDay, style).ToString());
@@ -208,7 +208,7 @@ public sealed class WeatherCodeMapperLocalizationTests
     [InlineData(80, true, "fluent/rain-showers")]
     [InlineData(95, true, "fluent/thunderstorms")]
     [InlineData(96, true, "fluent/thunderstorms-hail")]
-    [InlineData(-1, false, "fluent/clear-night")]
+    [InlineData(-1, false, "unknown")]
     public void GetIconUri_FluentStyle_UsesFluentSubdirWithDeskBoxNames(
         int code, bool isDay, string relativePath)
     {

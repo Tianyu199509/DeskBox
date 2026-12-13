@@ -82,10 +82,15 @@ internal static class WidgetSettingsMenuHelper
                     string targetSection = kind == WidgetKind.Custom && !string.IsNullOrWhiteSpace(widgetId)
                         ? $"CustomWidgetSettings:select:{widgetId}"
                         : sectionTag;
-                    App.Current.ShowSettings(targetSection);
+                    OpenSettings(targetSection);
                 }
             }
         };
         return item;
     }
+
+    internal static void OpenWeatherSettings() =>
+        OpenSettings(GetSettingsSectionTag(WidgetKind.Weather)!);
+
+    private static void OpenSettings(string section) => App.Current.ShowSettings(section);
 }

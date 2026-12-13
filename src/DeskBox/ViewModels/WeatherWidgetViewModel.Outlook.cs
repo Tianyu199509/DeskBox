@@ -133,7 +133,9 @@ public sealed partial class WeatherWidgetViewModel
         HeroTemperature = FormatTemperature(data.Current!.Temperature, abbreviated: true);
         TodayRange = string.Empty;
         ConditionsSubtitle = string.Empty;
-        if (data.Daily is { TemperatureMax.Count: > 0, TemperatureMin.Count: > 0 } daily)
+        if (data.Daily is { Time.Count: > 0, TemperatureMax.Count: > 0, TemperatureMin.Count: > 0 } daily &&
+            daily.Time[0] == now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) &&
+            double.IsFinite(daily.TemperatureMin[0]) && double.IsFinite(daily.TemperatureMax[0]))
         {
             string low = FormatTemperature(daily.TemperatureMin[0], abbreviated: true);
             string high = FormatTemperature(daily.TemperatureMax[0], abbreviated: true);
@@ -217,7 +219,8 @@ public sealed partial class WeatherWidgetViewModel
         {
             return _localizationService.T("Weather.Brief.UV");
         }
-        isRange = days.TemperatureMin.Count > 0 && days.TemperatureMax.Count > 0;
+        isRange = days.TemperatureMin.Count > 0 && days.TemperatureMax.Count > 0 &&
+            double.IsFinite(days.TemperatureMin[0]) && double.IsFinite(days.TemperatureMax[0]);
         return isRange
             ? _localizationService.Format("Weather.Brief.Range",
                 FormatTemperature(days.TemperatureMin[0]), FormatTemperature(days.TemperatureMax[0]))

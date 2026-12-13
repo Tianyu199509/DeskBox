@@ -21,8 +21,8 @@ public sealed partial class WeatherWidgetViewModel
     private void ScheduleForecastClock()
     {
         _forecastClock?.Stop();
-        if (_isDisposed || !_isWindowRevealCompleted || !_showForecast ||
-            _dispatcherQueue is null || _weatherData?.Hourly is not { Time.Count: > 0 })
+        if (_isDisposed || !_isWindowRevealCompleted || _dispatcherQueue is null ||
+            _weatherData is null || (_weatherData.Hourly is null && _weatherData.Daily is null))
         {
             return;
         }
@@ -43,12 +43,9 @@ public sealed partial class WeatherWidgetViewModel
 
     private void AdvanceForecastClock()
     {
-        if (!_isDisposed && _isWindowRevealCompleted && _showForecast &&
-            _weatherData is { Current: not null, Hourly: { } hourly } data)
+        if (!_isDisposed && _isWindowRevealCompleted && _weatherData?.Current is not null)
         {
-            PopulateHourlyForecast(hourly, data.UtcOffsetSeconds, data.Timezone);
-            UpdateOutlook(data);
-            ScheduleForecastClock();
+            ApplyWeatherData(_weatherData);
         }
     }
 
@@ -73,249 +70,14 @@ public sealed partial class WeatherWidgetViewModel
         {
             _wasActiveBeforeHide = false;
             _isWindowRevealCompleted = true;
-            _refreshTimer?.Start();
+            StartNetworkWatch();
+            ScheduleRefresh();
             AdvanceForecastClock();
             if (!_hasData ||
                 _weatherData?.IsStale == true ||
                 DateTimeOffset.UtcNow >= _automaticRefreshNotBeforeUtc)
             {
                 _ = RefreshAsync();
-            }
-        }
-    }
-
-    private async Task LoadCachedWeatherAsync()
-    {
-        WeatherCacheState state = await _weatherService.LoadCacheStateAsync();
-        if (_isDisposed)
-        {
-            return;
-        }
-
-        WeatherCachedForecast? forecast = state.LastForecast;
-        if (forecast?.IsValid == true &&
-            forecast.Data is not null &&
-            CanUseCachedForecast(forecast))
-        {
-            _latitude = forecast.Latitude;
-            _longitude = forecast.Longitude;
-            _locationName = forecast.LocationName;
-            _locationInitialized = true;
-            _locationResolvedAtUtc = state.LastLocation?.IsValid == true &&
-                WeatherCacheStore.IsSameLocation(
-                    state.LastLocation.Latitude,
-                    state.LastLocation.Longitude,
-                    forecast.Latitude,
-                    forecast.Longitude)
-                    ? state.LastLocation.ResolvedAtUtc
-                    : default;
-
-            TimeSpan refreshInterval = GetConfiguredRefreshInterval();
-            bool isStale = DateTimeOffset.UtcNow - forecast.FetchedAtUtc >= refreshInterval;
-            forecast.Data.LocationName = forecast.LocationName;
-            forecast.Data.IsStale = isStale;
-            forecast.Data.IsFallback = !string.Equals(
-                forecast.RequestedSource,
-                forecast.ActualSource,
-                StringComparison.Ordinal);
-            _weatherData = forecast.Data;
-            ApplyWeatherData(forecast.Data);
-            HasData = true;
-            _automaticRefreshNotBeforeUtc = isStale
-                ? DateTimeOffset.MinValue
-                : forecast.FetchedAtUtc + refreshInterval;
-            App.Log(
-                $"[WeatherWidget] Restored cached forecast " +
-                $"location='{forecast.LocationName}' stale={isStale}");
-            return;
-        }
-
-        if ((_settingsService?.Settings.Weather.WeatherAutoLocation ?? true) &&
-            state.LastLocation?.IsValid == true)
-        {
-            _latitude = state.LastLocation.Latitude;
-            _longitude = state.LastLocation.Longitude;
-            _locationName = state.LastLocation.Name;
-            _locationInitialized = true;
-            _locationResolvedAtUtc = state.LastLocation.ResolvedAtUtc;
-        }
-    }
-
-    private bool CanUseCachedForecast(WeatherCachedForecast forecast)
-    {
-        if (_settingsService is null || _settingsService.Settings.Weather.WeatherAutoLocation)
-        {
-            return true;
-        }
-
-        WeatherSettingsSlice weather = _settingsService.Settings.Weather;
-        if (weather.WeatherLatitude != 0 || weather.WeatherLongitude != 0)
-        {
-            return WeatherCacheStore.IsSameLocation(
-                weather.WeatherLatitude,
-                weather.WeatherLongitude,
-                forecast.Latitude,
-                forecast.Longitude);
-        }
-
-        return !string.IsNullOrWhiteSpace(weather.WeatherCityName) &&
-            string.Equals(
-                weather.WeatherCityName.Trim(),
-                forecast.LocationName.Trim(),
-                StringComparison.OrdinalIgnoreCase);
-    }
-
-    private async Task EnsureLocationAsync()
-    {
-        string lang = _localizationService.CurrentCultureName;
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-
-        if (_settingsService is null)
-        {
-            if (_locationInitialized &&
-                now - _locationResolvedAtUtc < WeatherRefreshBackoffPolicy.LocationReuseDuration)
-            {
-                return;
-            }
-
-            // No settings service: try auto-detect, fall back to a well-known default.
-            var autoLoc = await WindowsLocationHelper.GetLocationAsync(_localizationService);
-            if (autoLoc is not null)
-            {
-                _latitude = autoLoc.Value.Lat;
-                _longitude = autoLoc.Value.Lon;
-                _locationName = RefineLocationName(autoLoc.Value.Lat, autoLoc.Value.Lon, autoLoc.Value.Name, lang);
-                _locationInitialized = true;
-                _locationResolvedAtUtc = now;
-                _locationRetryNotBeforeUtc = default;
-                IsUsingFallbackLocation = false;
-                await _weatherService.SaveResolvedLocationAsync(
-                    _latitude,
-                    _longitude,
-                    _locationName,
-                    now);
-            }
-            else
-            {
-                _latitude = 39.9042;
-                _longitude = 116.4074;
-                _locationName = _localizationService.T("Weather.LocationFallbackCity");
-                _locationInitialized = true;
-                _locationRetryNotBeforeUtc = now + WeatherRefreshBackoffPolicy.LocationFailureDelay;
-                IsUsingFallbackLocation = true;
-            }
-            return;
-        }
-
-        WeatherSettingsSlice weather = _settingsService.Settings.Weather;
-        if (weather.WeatherAutoLocation)
-        {
-            if (_locationInitialized && now < _locationRetryNotBeforeUtc)
-            {
-                return;
-            }
-
-            if (_locationInitialized &&
-                !IsUsingFallbackLocation &&
-                now - _locationResolvedAtUtc < WeatherRefreshBackoffPolicy.LocationReuseDuration)
-            {
-                return;
-            }
-
-            // Try Windows location API + multi-source IP fallback
-            var result = await WindowsLocationHelper.GetLocationAsync(_localizationService);
-            if (result is not null)
-            {
-                _latitude = result.Value.Lat;
-                _longitude = result.Value.Lon;
-                _locationName = RefineLocationName(result.Value.Lat, result.Value.Lon, result.Value.Name, lang);
-                _locationInitialized = true;
-                _locationResolvedAtUtc = now;
-                _locationRetryNotBeforeUtc = default;
-                IsUsingFallbackLocation = false;
-                await _weatherService.SaveResolvedLocationAsync(
-                    _latitude,
-                    _longitude,
-                    _locationName,
-                    now);
-                return;
-            }
-
-            _locationRetryNotBeforeUtc = now + WeatherRefreshBackoffPolicy.LocationFailureDelay;
-            if (_locationInitialized)
-            {
-                App.Log("[Weather] Auto-location failed, retaining cached location");
-                return;
-            }
-
-            // Auto-location failed: if user has a saved city, use it.
-            // Otherwise fall back to a well-known default so the widget still shows data.
-            App.Log("[Weather] Auto-location failed, using saved city or default");
-            if (!string.IsNullOrWhiteSpace(weather.WeatherCityName))
-            {
-                var item = await _weatherService.ResolveCityAsync(
-                    weather.WeatherCityName,
-                    lang);
-                if (item is not null)
-                {
-                    _latitude = item.Latitude;
-                    _longitude = item.Longitude;
-                    _locationName = item.DisplayName;
-                    _locationInitialized = true;
-                    _locationResolvedAtUtc = now;
-                    IsUsingFallbackLocation = false;
-                    return;
-                }
-            }
-
-            // Last resort: use a neutral default so the widget renders something.
-            _latitude = 39.9042;
-            _longitude = 116.4074;
-            _locationName = _localizationService.T("Weather.LocationFallbackCity");
-            _locationInitialized = true;
-            IsUsingFallbackLocation = true;
-        }
-        else
-        {
-            if (weather.WeatherLatitude != 0 || weather.WeatherLongitude != 0)
-            {
-                _latitude = weather.WeatherLatitude;
-                _longitude = weather.WeatherLongitude;
-                _locationName = weather.WeatherCityName;
-                _locationInitialized = true;
-                _locationResolvedAtUtc = now;
-                IsUsingFallbackLocation = false;
-            }
-            else
-            {
-                // Try to resolve the saved city name
-                if (!string.IsNullOrWhiteSpace(weather.WeatherCityName))
-                {
-                    var item = await _weatherService.ResolveCityAsync(
-                        weather.WeatherCityName,
-                        lang);
-                    if (item is not null)
-                    {
-                        _latitude = item.Latitude;
-                        _longitude = item.Longitude;
-                        _locationName = item.DisplayName;
-                        _locationInitialized = true;
-                        _locationResolvedAtUtc = now;
-                        IsUsingFallbackLocation = false;
-                        weather.WeatherLatitude = _latitude;
-                        weather.WeatherLongitude = _longitude;
-                        _settingsService.SaveDebounced();
-                    }
-                }
-
-                if (!_locationInitialized)
-                {
-                    _latitude = 39.9042;
-                    _longitude = 116.4074;
-                    _locationName = _localizationService.T("Weather.LocationFallbackCity");
-                    _locationInitialized = true;
-                    IsUsingFallbackLocation = true;
-                }
             }
         }
     }
@@ -339,6 +101,10 @@ public sealed partial class WeatherWidgetViewModel
         }
 
         var current = data.Current;
+        var today = ResolveTargetCityNow(data.UtcOffsetSeconds, data.Timezone, null).Date;
+        if (data.FetchedAtUtc != default)
+            data.Daily = WeatherForecastQuality.FromDate(data.Daily, today);
+        UpdateProvenance(data);
 
         IsDay = current.IsDay == 1;
         CurrentWeatherCode = current.WeatherCode;
@@ -350,13 +116,13 @@ public sealed partial class WeatherWidgetViewModel
 
         ApparentTemperatureText = _localizationService.Format("Weather.FeelsLike", FormatTemperature(current.ApparentTemperature, abbreviated: true));
 
-        HumidityValueText = $"{(int)current.Humidity}%";
+        HumidityValueText = current.Humidity is >= 0 and <= 100 ? $"{(int)current.Humidity}%" : "—";
         HumidityText = _localizationService.Format("Weather.HumidityLabel", HumidityValueText);
 
         WindValueText = FormatWindSpeed(current.WindSpeed);
         WindText = $"{WindValueText} {GetWindDirectionText(current.WindDirection)}";
 
-        PressureValueText = $"{(int)current.Pressure} hPa";
+        PressureValueText = current.Pressure > 0 ? $"{(int)current.Pressure} hPa" : "—";
         PressureText = _localizationService.Format("Weather.PressureLabel", PressureValueText);
 
         LocationDisplay = string.IsNullOrWhiteSpace(data.LocationName)
@@ -366,50 +132,33 @@ public sealed partial class WeatherWidgetViewModel
         // Daily forecast
         if (data.Daily is not null)
         {
-            PopulateDailyForecast(data.Daily);
-            if (data.Daily.UvIndexMax.Count == 0)
-            {
-                UvIndexText = UvIndexValueText = string.Empty;
-            }
-            if (data.Daily.PrecipitationProbabilityMax.Count == 0)
-            {
-                PrecipitationText = PrecipitationValueText = string.Empty;
-            }
-
-            if (data.Daily.UvIndexMax.Count > 0)
-            {
-                double uv = data.Daily.UvIndexMax[0];
-                UvIndexValueText = $"{uv:0}";
-                UvIndexText = _localizationService.Format("Weather.UVLabel", UvIndexValueText);
-            }
-
-            if (data.Daily.PrecipitationProbabilityMax.Count > 0)
-            {
-                double precip = data.Daily.PrecipitationProbabilityMax[0];
-                PrecipitationValueText = $"{(int)precip}%";
-                PrecipitationText = _localizationService.Format("Weather.PrecipChance", PrecipitationValueText);
-            }
-
-            SunriseText = data.Daily.Sunrise.Count > 0 ? FormatTime(data.Daily.Sunrise[0]) : string.Empty;
-            SunsetText = data.Daily.Sunset.Count > 0 ? FormatTime(data.Daily.Sunset[0]) : string.Empty;
+            PopulateDailyForecast(data.Daily, today);
         }
         else
         {
             DailyForecast.Clear();
             _cachedDailyForecastItemsSource = [];
             OnPropertyChanged(nameof(DailyForecastItemsSource));
-            UvIndexValueText = string.Empty;
-            UvIndexText = string.Empty;
-            PrecipitationValueText = string.Empty;
-            PrecipitationText = string.Empty;
-            SunriseText = string.Empty;
-            SunsetText = string.Empty;
         }
+
+        var day = data.Daily;
+        bool hasToday = day is { Time.Count: > 0 } && day.Time[0] ==
+            today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        UvIndexValueText = hasToday && day!.UvIndexMax.Count > 0 && double.IsFinite(day.UvIndexMax[0])
+            ? $"{day.UvIndexMax[0]:0}" : "—";
+        UvIndexText = _localizationService.Format("Weather.UVLabel", UvIndexValueText);
+        PrecipitationValueText = hasToday && day!.PrecipitationProbabilityMax.Count > 0 &&
+            day.PrecipitationProbabilityMax[0] is >= 0 and <= 100
+            ? $"{(int)day.PrecipitationProbabilityMax[0]}%" : "—";
+        PrecipitationText = PrecipitationValueText == "—" ? string.Empty :
+            _localizationService.Format("Weather.PrecipChance", PrecipitationValueText);
+        SunriseText = hasToday && day!.Sunrise.Count > 0 ? FormatTime(day.Sunrise[0]) : string.Empty;
+        SunsetText = hasToday && day!.Sunset.Count > 0 ? FormatTime(day.Sunset[0]) : string.Empty;
 
         // Hourly forecast
         if (data.Hourly is not null)
         {
-            PopulateHourlyForecast(data.Hourly, data.UtcOffsetSeconds, data.Timezone);
+            PopulateHourlyForecast(data.Hourly, data.UtcOffsetSeconds, data.Timezone, data.Daily);
         }
         else
         {
@@ -463,7 +212,7 @@ public sealed partial class WeatherWidgetViewModel
                 (Color.FromArgb(0xFF, 0x3C, 0x52, 0x66), Color.FromArgb(0xFF, 0x52, 0x68, 0x78)),
             WeatherCodeMapper.WeatherCondition.Rain or WeatherCodeMapper.WeatherCondition.Drizzle =>
                 (Color.FromArgb(0xFF, 0x40, 0x5D, 0x79), Color.FromArgb(0xFF, 0x18, 0x2B, 0x42)),
-            WeatherCodeMapper.WeatherCondition.Snow =>
+            WeatherCodeMapper.WeatherCondition.Snow or WeatherCodeMapper.WeatherCondition.Sleet =>
                 (Color.FromArgb(0xFF, 0x4B, 0x69, 0x7A), Color.FromArgb(0xFF, 0x5C, 0x72, 0x7E)),
             WeatherCodeMapper.WeatherCondition.Thunderstorm =>
                 (Color.FromArgb(0xFF, 0x25, 0x21, 0x3E), Color.FromArgb(0xFF, 0x51, 0x4B, 0x74)),
@@ -486,7 +235,7 @@ public sealed partial class WeatherWidgetViewModel
         OnPropertyChanged(nameof(RichBackdropBottomColor));
     }
 
-    private void PopulateDailyForecast(WeatherDaily daily)
+    private void PopulateDailyForecast(WeatherDaily daily, DateTime today)
     {
         int count = Math.Min(daily.Time.Count, 7);
         bool requiresItemsSourceRefresh =
@@ -497,29 +246,29 @@ public sealed partial class WeatherWidgetViewModel
         double weekMin = double.MaxValue, weekMax = double.MinValue;
         for (int i = 0; i < count; i++)
         {
-            double tMax = i < daily.TemperatureMax.Count ? daily.TemperatureMax[i] : 0;
-            double tMin = i < daily.TemperatureMin.Count ? daily.TemperatureMin[i] : 0;
+            double tMax = i < daily.TemperatureMax.Count ? daily.TemperatureMax[i] : double.NaN;
+            double tMin = i < daily.TemperatureMin.Count ? daily.TemperatureMin[i] : double.NaN;
             if (tMax > weekMax) weekMax = tMax;
             if (tMin < weekMin) weekMin = tMin;
         }
         double weekRange = weekMax - weekMin;
-        if (weekRange < 1) weekRange = 1; // avoid division by zero
+        if (!double.IsFinite(weekRange) || weekRange < 1) weekRange = 1; // avoid division by zero
 
         string lang = _localizationService.CurrentCultureName;
         for (int i = 0; i < count; i++)
         {
             string dateStr = i < daily.Time.Count ? daily.Time[i] : string.Empty;
-            int wmoCode = i < daily.WeatherCode.Count ? daily.WeatherCode[i] : 0;
-            double tempMax = i < daily.TemperatureMax.Count ? daily.TemperatureMax[i] : 0;
-            double tempMin = i < daily.TemperatureMin.Count ? daily.TemperatureMin[i] : 0;
-            double precipProb = i < daily.PrecipitationProbabilityMax.Count ? daily.PrecipitationProbabilityMax[i] : 0;
+            int wmoCode = i < daily.WeatherCode.Count ? daily.WeatherCode[i] : -1;
+            double tempMax = i < daily.TemperatureMax.Count ? daily.TemperatureMax[i] : double.NaN;
+            double tempMin = i < daily.TemperatureMin.Count ? daily.TemperatureMin[i] : double.NaN;
+            double precipProb = i < daily.PrecipitationProbabilityMax.Count ? daily.PrecipitationProbabilityMax[i] : double.NaN;
 
             string dayLabel;
-            if (i == 0)
+            if (dateStr == today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
             {
                 dayLabel = _localizationService.T("Weather.Today");
             }
-            else if (i == 1)
+            else if (dateStr == today.AddDays(1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
             {
                 dayLabel = _localizationService.T("Weather.Tomorrow");
             }
@@ -528,14 +277,15 @@ public sealed partial class WeatherWidgetViewModel
                 dayLabel = ParseDateToDayLabel(dateStr, lang);
             }
 
-            double barOffset = Math.Clamp((tempMin - weekMin) / weekRange, 0, 1);
-            double barWidth = Math.Clamp((tempMax - tempMin) / weekRange, 0.04, 1); // minimum visible width
+            bool validRange = double.IsFinite(tempMin) && double.IsFinite(tempMax) && tempMax >= tempMin;
+            double barOffset = validRange ? Math.Clamp((tempMin - weekMin) / weekRange, 0, 1) : 0;
+            double barWidth = validRange ? Math.Clamp((tempMax - tempMin) / weekRange, 0.04, 1) : 0; // minimum visible width
             string iconGlyph = WeatherCodeMapper.GetGlyph(wmoCode, isDay: true);
             ImageSource? icon = CreateIcon(wmoCode, isDay: true);
             string description = WeatherCodeMapper.GetDescription(wmoCode, _localizationService);
             string tempMaxText = FormatTemperature(tempMax, abbreviated: true);
             string tempMinText = FormatTemperature(tempMin, abbreviated: true);
-            string precipitationText = _showPrecipitation && i < daily.PrecipitationProbabilityMax.Count
+            string precipitationText = _showPrecipitation && precipProb is >= 0 and <= 100
                 ? $"{(int)precipProb}%" : string.Empty;
 
             if (i < DailyForecast.Count)
@@ -663,7 +413,8 @@ public sealed partial class WeatherWidgetViewModel
     private void PopulateHourlyForecast(
         WeatherHourly hourly,
         int? utcOffsetSeconds = null,
-        string? timezone = null)
+        string? timezone = null,
+        WeatherDaily? daily = null)
     {
         DateTimeOffset utcNow = DateTimeOffset.UtcNow;
         var cityNow = ResolveTargetCityNow(utcOffsetSeconds, timezone, utcNow);
@@ -684,16 +435,16 @@ public sealed partial class WeatherWidgetViewModel
             }
 
             string timeStr = hourly.Time[idx];
-            double temp = idx < hourly.Temperature.Count ? hourly.Temperature[idx] : 0;
-            double precip = idx < hourly.PrecipitationProbability.Count ? hourly.PrecipitationProbability[idx] : 0;
-            int wmoCode = idx < hourly.WeatherCode.Count ? hourly.WeatherCode[idx] : 0;
+            double temp = idx < hourly.Temperature.Count ? hourly.Temperature[idx] : double.NaN;
+            double precip = idx < hourly.PrecipitationProbability.Count ? hourly.PrecipitationProbability[idx] : double.NaN;
+            int wmoCode = idx < hourly.WeatherCode.Count ? hourly.WeatherCode[idx] : -1;
 
             string hourLabel = FormatHourLabel(timeStr);
             if (_localizationService.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
             {
                 hourLabel = hourLabel.Replace(":00", _localizationService.CurrentCultureName == "zh-TW" ? "時" : "时", StringComparison.Ordinal);
             }
-            bool isDaytime = IsDaytimeHour(timeStr);
+            bool isDaytime = IsDaytimeHour(timeStr, daily, idx < hourly.Daylight.Count ? hourly.Daylight[idx] : -1);
             string temperatureText = FormatTemperature(temp, abbreviated: true);
             string precipitationText = precip > 0 ? $"{(int)precip}%" : "";
             string iconGlyph = WeatherCodeMapper.GetGlyph(wmoCode, isDaytime);
@@ -811,33 +562,24 @@ public sealed partial class WeatherWidgetViewModel
         string? timezone,
         DateTimeOffset? utcNowOverride)
     {
-        DateTimeOffset utcNow = (utcNowOverride ?? DateTimeOffset.UtcNow).ToUniversalTime();
-        if (utcOffsetSeconds is int offsetSec and >= -18 * 3600 and <= 18 * 3600)
-        {
-            return utcNow.ToOffset(TimeSpan.FromSeconds(offsetSec));
-        }
-
-        if (!string.IsNullOrWhiteSpace(timezone) &&
-            TimeZoneInfo.TryFindSystemTimeZoneById(timezone, out TimeZoneInfo? tz))
-        {
-            return TimeZoneInfo.ConvertTime(utcNow, tz);
-        }
-
-        return utcNowOverride?.ToLocalTime() ?? DateTimeOffset.Now;
+        return WeatherForecastQuality.CityTime(utcNowOverride ?? DateTimeOffset.UtcNow, utcOffsetSeconds, timezone);
     }
 
-    private static bool IsDaytimeHour(string isoTime)
+    internal static bool IsDaytimeHour(string isoTime, WeatherDaily? daily, int explicitDay = -1)
     {
-        if (DateTimeOffset.TryParse(
-                isoTime,
-                System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None,
-                out DateTimeOffset dt))
+        if (explicitDay is 0 or 1) return explicitDay == 1;
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        if (!DateTimeOffset.TryParse(isoTime, culture, System.Globalization.DateTimeStyles.None, out var slot))
+            return true;
+        int index = daily?.Time.IndexOf(slot.ToString("yyyy-MM-dd", culture)) ?? -1;
+        if (daily is not null && index >= 0 && index < daily.Sunrise.Count && index < daily.Sunset.Count &&
+            DateTimeOffset.TryParse(daily.Sunrise[index], culture, System.Globalization.DateTimeStyles.None, out var rise) &&
+            DateTimeOffset.TryParse(daily.Sunset[index], culture, System.Globalization.DateTimeStyles.None, out var set) &&
+            rise.TimeOfDay < set.TimeOfDay)
         {
-            return dt.Hour >= 6 && dt.Hour < 19;
+            return slot.TimeOfDay >= rise.TimeOfDay && slot.TimeOfDay < set.TimeOfDay;
         }
-
-        return true;
+        return slot.Hour >= 6 && slot.Hour < 19;
     }
 
     private static string FormatHourLabel(string isoTime)
@@ -885,6 +627,7 @@ public sealed partial class WeatherWidgetViewModel
 
     private string FormatTemperature(double celsius, bool abbreviated = false)
     {
+        if (!double.IsFinite(celsius)) return "—";
         double value = _temperatureUnit == SettingsService.WeatherTemperatureUnitFahrenheit
             ? celsius * 9 / 5 + 32
             : celsius;
@@ -895,6 +638,7 @@ public sealed partial class WeatherWidgetViewModel
 
     private string FormatWindSpeed(double kmh)
     {
+        if (!double.IsFinite(kmh)) return "—";
         double value;
         string unit;
         if (_windSpeedUnit == SettingsService.WeatherWindSpeedUnitMs)
@@ -918,32 +662,10 @@ public sealed partial class WeatherWidgetViewModel
 
     private string GetWindDirectionText(double direction)
     {
+        if (direction is not (>= 0 and <= 360)) return string.Empty;
         string[] keys = ["Weather.Wind.N", "Weather.Wind.NE", "Weather.Wind.E", "Weather.Wind.SE", "Weather.Wind.S", "Weather.Wind.SW", "Weather.Wind.W", "Weather.Wind.NW"];
         int index = (int)Math.Round(direction / 45) % 8;
         return _localizationService.T(keys[index]);
     }
 
-    /// <summary>
-    /// P2-1: Refines the IP-location city name by looking up the nearest city
-    /// in the local database. If a close match is found (within 80 km),
-    /// returns the localized database name; otherwise keeps the original.
-    /// </summary>
-    private static string RefineLocationName(double lat, double lon, string originalName, string language)
-    {
-        try
-        {
-            var nearest = Services.CitySearchService.GetNearestCityName(lat, lon, language);
-            if (!string.IsNullOrEmpty(nearest))
-            {
-                App.Log($"[Weather] Refined location name: '{originalName}' → '{nearest}'");
-                return nearest;
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[Weather] RefineLocationName failed: {ex.Message}");
-        }
-
-        return originalName;
-    }
 }
