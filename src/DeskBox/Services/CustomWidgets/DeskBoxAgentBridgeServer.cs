@@ -1039,6 +1039,12 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             {
                 w.WriteString("revision", ReadOptionalString(context, "revision"));
                 WidgetEditConstraints.WriteScopes(w,ReadOptionalString(context,"briefMarkdown"));
+                foreach (string field in new[] { "workPlan","selectedNode" })
+                    if (context.TryGetProperty(field,out var value))
+                    {
+                        w.WritePropertyName(field);
+                        value.WriteTo(w);
+                    }
             }
             w.WritePropertyName("previewReview");
             if (active && context.TryGetProperty("previewReview", out var receipt))

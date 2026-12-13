@@ -302,6 +302,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
                     _session.RevisionIndex = _session.Revisions.Count - 1;
                 }
 
+                _session.RestoreRevisionPlan();
                 _session.ChatMessages.AddRange(loaded.ChatMessages);
                 _session.PendingRecoveryDraft = loaded.PendingDraft;
                 _session.WasReconciledExternalOnOpen = loaded.WasReconciledWithExternalEdit;
@@ -521,6 +522,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
         _session.PendingAgentStageManifest = _session.CurrentManifestJson;
         _session.PendingStageRevision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256;
+        if (_session.WorkPlan?.Active is {Reason:"awaiting_mcp"} &&
+            _session.WorkPlan.Active.Before!=_session.PendingStageRevision)
+            DispatcherQueue.TryEnqueue(()=>_ = _generation.RunWorkPlanAsync(false,verifyOnly:true));
         UpdateWindowTitle();
         ShowPageMessage(
             InfoBarSeverity.Informational,

@@ -22,6 +22,17 @@ internal static partial class WidgetPreviewRunner
         if (plan.Revision is not null && plan.Revision != bundle.Revision)
             throw new ArgumentException("Preview revision changed. Read the current draft before testing.");
         if (UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return Unmeasured("no_ui_host");
+        if (plan.Editor is { } properties)
+        {
+            var edit=new WidgetVisualEdit(bundle);
+            edit.Apply(properties);
+            var candidate=edit.Build(plan.Brief);
+            var report=await RunAsync(candidate,plan with {Editor=null,Revision=null,AutoTest=true,ReviewMatrix=true,Refine=false,Repair=false},token)
+                .ConfigureAwait(false);
+            report["sourceRevision"]=bundle.Revision;
+            if (WidgetDesignOptions.Verified(report)) report["editorEdit"]=edit.Changes();
+            return report;
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         bool entered = false;

@@ -6,6 +6,8 @@
 
 [官方模板和自动验收](widget-market-and-acceptance.md)介绍自动推导断言、表格编辑、多个布局方案比较和发布检查。
 
+[可视化编辑与任务计划](widget-visual-editor-and-work-plan.md)介绍编辑副本、调整顺序、查看工坊计划和复验当前修订。
+
 ## 使用方式
 
 1. 在工坊写入一份草稿。外部客户端先调用 `deskbox_upsert_widget` 暂存，保存返回的 `stageId`。

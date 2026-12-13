@@ -692,6 +692,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                     : basePrompt;
             }
 
+            basePrompt += "\nProvide 2-6 concrete implementation steps in planChecklist for complex requests. Each step should produce a usable revision and have an observable outcome. Preserve stable element IDs. Do not include planning, reporting or verification-only steps.";
             string targetLanguageDesc = CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage);
             return $"{basePrompt}\n\n{StudioProcessTracePlanner.BuildPhaseConfirmationPromptDirective(isChinese, targetLanguageDesc)}";
         }
@@ -1645,7 +1646,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
                                 string? status = report["status"]?.GetValue<string>();
                                 if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
-                                    replay = plan with { Designs=false, Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
+                                    replay = plan with { Editor=null, Designs=false, Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
                                 roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
                                 toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
                                 UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);

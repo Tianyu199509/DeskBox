@@ -525,6 +525,18 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             _suggestionChipsPanel.Children.Add(chip);
         }
 
+        if (_session.WorkPlan is {Complete:false} plan)
+        {
+            var resumePlan = new Button
+            {
+                Content=StudioUiPrimitives.CreateSmallIconLabel("\uE9D5",
+                    _loc.Format("CustomWidget.Workshop.Plan.Progress",plan.Next,plan.Items.Count)),
+                Height=28,Padding=new Thickness(8,0,8,0),IsEnabled=!_session.IsAnyStudioJobRunning
+            };
+            ToolTipService.SetToolTip(resumePlan,plan.Active!.Title);
+            resumePlan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan();
+            _suggestionChipsPanel.Children.Add(resumePlan);
+        }
         var nextStep = _session.CurrentBrief.NextSteps.FirstOrDefault();
         if (nextStep is not null)
         {

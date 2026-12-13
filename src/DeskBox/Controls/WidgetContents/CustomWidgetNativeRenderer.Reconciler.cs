@@ -1293,14 +1293,14 @@ public sealed partial class CustomWidgetNativeRenderer
                 new System.Numerics.Vector2(0.2f, 1.0f));
 
             Vector3KeyFrameAnimation slideAnim = compositor.CreateVector3KeyFrameAnimation();
-            slideAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, -3f, 0f));
+            slideAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, Design.Motion=="expressive" ? -5f : -3f, 0f));
             slideAnim.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, decelerate);
-            slideAnim.Duration = TimeSpan.FromMilliseconds(150);
+            slideAnim.Duration = TimeSpan.FromMilliseconds(Design.ChangeMilliseconds);
 
             ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
             opacityAnim.InsertKeyFrame(0f, 0.38f);
             opacityAnim.InsertKeyFrame(1f, 1f, decelerate);
-            opacityAnim.Duration = TimeSpan.FromMilliseconds(150);
+            opacityAnim.Duration = slideAnim.Duration;
 
             visual.StartAnimation("Translation", slideAnim);
             visual.StartAnimation("Opacity", opacityAnim);

@@ -323,10 +323,13 @@ public static class CustomWidgetTemplates
               "type":"object","additionalProperties":false,
               "properties":{
                 "density":{"enum":["compact","standard","comfortable"]},
-                "accent":{"enum":["system","violet","emerald","cyan","coral","amber"]},
+                "accent":{"enum":["system","violet","emerald","cyan","coral","amber","indigo","rose","teal"]},
                 "surface":{"enum":["default","subtle","clear"]},
                 "corners":{"enum":["system","soft","square"]},
-                "motion":{"enum":["system","reduced"]}
+                "motion":{"enum":["system","reduced","expressive"]},
+                "typography":{"enum":["system","reading","numeric","display"]},
+                "icons":{"enum":["system","compact","prominent"]},
+                "material":{"enum":["system","outline","tinted","solid"]}
               }
             },
             "autoSize": {

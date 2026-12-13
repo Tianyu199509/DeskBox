@@ -2834,7 +2834,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                FrameworkElement tabIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(tabIcon) ? "\uE71D" : tabIcon, 12);
+                FrameworkElement tabIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(tabIcon) ? "\uE71D" : tabIcon, Design.IconSize(12));
                 tabIconEl.Visibility = string.IsNullOrWhiteSpace(tabIcon) ? Visibility.Collapsed : Visibility.Visible;
                 row.Children.Add(tabIconEl);
                 if (hasDynamicTabIcon && rawTabIcon is not null)

@@ -1610,7 +1610,7 @@ public sealed partial class CustomWidgetNativeRenderer
             var innerGrid = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
             innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            iconEl = CreateInlineIconElement(icon ?? string.Empty, 10.5, tb.Foreground);
+            iconEl = CreateInlineIconElement(icon ?? string.Empty, Design.IconSize(10.5), tb.Foreground);
             iconEl.Visibility = string.IsNullOrWhiteSpace(icon) ? Visibility.Collapsed : Visibility.Visible;
             Grid.SetColumn(iconEl, 0);
             Grid.SetColumn(tb, 1);

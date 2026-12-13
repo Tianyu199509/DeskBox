@@ -32,7 +32,7 @@ using ToolkitControls = CommunityToolkit.WinUI.Controls;
 
 namespace DeskBox.Controls.Studio;
 
-internal sealed class StudioGenerationCoordinator : IDisposable
+internal sealed partial class StudioGenerationCoordinator : IDisposable
 {
     private readonly CustomWidgetStudioWindow _shell;
     private LocalizationService _loc => _shell.Localization;
@@ -525,7 +525,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
         _shell.StageViewport.RefreshScriptErrorBannerChrome();
         _shell.ChatPanel.RefreshSuggestionChips();
-        if (isAi && !repairLoopOwnsReview && WidgetDesignOptions.Requested(displayPrompt ?? prompt))
+        if (isAi && _planRun is null && !repairLoopOwnsReview && WidgetDesignOptions.Requested(displayPrompt ?? prompt))
             _shell.DispatcherQueue.TryEnqueue(()=>_shell.StageViewport.OpenCreative());
 
         return true;
@@ -730,15 +730,24 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             receiptSummary,
             carriedImages);
 
-        await BeginGenerationAsync(composedPrompt);
+        if (confirmedChecklist.Count is >=2 and <=StudioWorkPlan.Limit &&
+            confirmedChecklist.All(s=>!string.IsNullOrWhiteSpace(s) && s.Length<=600) &&
+            _session.WorkPlan is not { Complete:false } && !_session.IsAnyStudioJobRunning)
+        {
+            _session.SaveWorkPlan(StudioWorkPlan.Create(confirmedChecklist,_session.ActiveRevision));
+            await RunWorkPlanAsync(continuous:true,confirmedRequest:composedPrompt);
+        }
+        else await BeginGenerationAsync(composedPrompt);
     }
 
     internal async Task BeginGenerationAsync(
         string? idea,
         string? displayPrompt = null,
         bool isFromInspirationOrTemplate = false,
-        StudioRequestBudget? requestBudget = null)
+        StudioRequestBudget? requestBudget = null,
+        bool planOnly = false)
     {
+        if (_planRun is not null && !ReferenceEquals(_planAllowance,requestBudget)) return;
         void CancelPendingContinuationOnEarlyAbort()
         {
             if (_session.ActivePlanContinuation is { } pendingCont)
@@ -766,6 +775,13 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         {
             CancelPendingContinuationOnEarlyAbort();
             _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty, _loc.T("CustomWidget.Workshop.EmptyIdea"), null);
+            return;
+        }
+
+        if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
+            _session.WorkPlan is {Complete:false} && trimmed.ToLowerInvariant() is "继续" or "继续下一步" or "繼續" or "continue")
+        {
+            await RunWorkPlanAsync(continuous:false);
             return;
         }
 
@@ -896,7 +912,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             directImages,
             isPreviewComposer,
             isFromInspirationOrTemplate,
-            requestBudget);
+            requestBudget,planOnly);
     }
 
     private async Task RunDirectGenerationAsync(
@@ -907,10 +923,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         IReadOnlyList<StudioReferenceImageAttachment>? attachedImages = null,
         bool fromPreviewComposer = true,
         bool isFromInspirationOrTemplate = false,
-        StudioRequestBudget? requestBudget = null)
+        StudioRequestBudget? requestBudget = null,
+        bool planOnly = false)
     {
-        CancelGeneration();
-        var cts = new CancellationTokenSource();
+        CancelCurrentTurn();
+        var cts = _planRun is null ? new CancellationTokenSource() :
+            CancellationTokenSource.CreateLinkedTokenSource(_planRun.Token);
         _generationCts = cts;
 
         string? normalizedDisplayPrompt = string.IsNullOrWhiteSpace(displayPrompt) ? null : displayPrompt.Trim();
@@ -965,6 +983,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             isProposalStarter: prompt == _loc.T("CustomWidget.Workshop.Start.ComparePrompt") ||
                 prompt == _loc.T("CustomWidget.Workshop.Review.PlanPrompt"));
 
+        if (planOnly) turnIntent=StudioTurnIntent.Confirm;
+        if (_planRun is not null) turnIntent=StudioTurnIntent.Edit;
         ResolvedAiInvocation baseResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
         AiProviderCredentialEntry? credEntry = CustomWidgetAiCredentialStore.Shared.Get(baseResolved.Preset.Id);
         AiThinkingMode? uiThinkingOverride = StudioAiTurnOrchestrator.ResolveAdaptiveStudioThinkingOverride(
@@ -1229,7 +1249,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     result.LogicJsPatchMode,
                     result.LogicJs);
                 CustomWidgetLocaleCatalog? mergedTurnLocales = result.Locales ?? currentLocales;
-                ApplyValidatedEditTurn(
+                bool appliedStep = ApplyValidatedEditTurn(
                     result.ManifestJson,
                     result.ParseResult,
                     continuation is not null ? null : prompt,
@@ -1257,7 +1277,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     referenceImages: effectiveAttachedImages,
                     suppressUserPromptMessage: continuation is not null,
                     planChecklist: effectiveChecklist,
-                    repairLoopOwnsReview: requestBudget is not null);
+                    repairLoopOwnsReview: requestBudget is not null && _planRun is null);
+                if (_planRun is not null) _stepApplied=appliedStep;
                 return;
             }
 
@@ -1584,6 +1605,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
     }
 
     internal void CancelGeneration()
+    {
+        _planRun?.Cancel();
+        CancelCurrentTurn();
+    }
+
+    private void CancelCurrentTurn()
     {
         CancellationTokenSource? active = _generationCts;
         _generationCts = null;

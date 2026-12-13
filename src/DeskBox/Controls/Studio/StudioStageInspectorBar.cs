@@ -417,6 +417,14 @@ internal sealed class StudioStageInspectorBar
                 wrap.Children.Add(_inspectorSpacingBox);
             }
 
+            var propertiesButton=new Button
+            {
+                Height=28,Padding=new Thickness(8,0,8,0),
+                Content=StudioUiPrimitives.CreateSmallIconLabel("\uE70F",_loc.T("CustomWidget.Workshop.Editor.Title"))
+            };
+            propertiesButton.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
+            wrap.Children.Add(propertiesButton);
+
             var closeInspectorBtn = new Button
             {
                 Height = 26,

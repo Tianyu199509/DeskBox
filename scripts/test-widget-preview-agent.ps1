@@ -161,5 +161,19 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     }
     $tabs=$verified | Where-Object kind -EQ 'pages'
     if (!$tabs -or $tabs.assertions -lt 3) { throw 'Both tab visibility and original actions must be verified.' }
+    $editor=Invoke-WidgetPreviewCase 'visual-editor' @{
+        stageId=$newStyle.stageId
+        editor=@{id='main';preset='focus';order=@('caption','duration','label','start');properties=@{spacing='sm'}}
+        steps=$verify
+    }
+    if (!$editor.editorEdit -or $editor.assertions -ne 2 -or $editor.visualMatrix.Count -ne 4 -or
+        $editor.editorEdit.patchRoot.design.typography -ne 'display' -or $editor.editorEdit.upsertElements.main.children[0] -ne 'caption') {
+        throw "Editor check did not preserve the expected controls. Inspect $evidence"
+    }
+    $edited=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$newStyle.stageId;upsertElements=$editor.editorEdit.upsertElements;patchRoot=$editor.editorEdit.patchRoot
+    } | ConvertFrom-Json
+    $replayed=Invoke-WidgetPreviewCase 'visual-editor-applied' @{stageId=$edited.stageId;steps=$verify}
+    if ($replayed.status -ne 'passed' -or $replayed.assertions -ne 2) { throw 'Restaged edit broke original behavior.' }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

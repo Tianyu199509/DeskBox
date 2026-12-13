@@ -7,6 +7,7 @@ namespace DeskBox.Services;
 internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, string? Sample,
     IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false, bool Refine = false)
 {
+    internal JsonObject? Editor { get; init; }
     internal bool VisitPages { get; init; }
     internal bool Designs { get; init; }
     internal bool AutoTest { get; init; }
@@ -14,6 +15,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
     internal WidgetReferenceProfile? Reference { get; init; }
     internal const int StepLimit = 24;
     internal const string Description = """
+        editor={id,properties,order,design,preset} tests a presentation edit on a copy. order is the complete child ID list, preset is reading, focus or data. Review editorEdit before applying.
         designs=true returns independent cards, responsive columns and tabbed drafts checked in four views. Keep original sidecars and review before restaging.
         autoTest=true infers safe local assertions when steps are omitted. MCP referenceId or referenceBase64 compares the first frame.
         Inspect a detached native WinUI preview. componentSource maps generated IDs to the source instance, definition and part. No steps = inspect actual controls, bounds, clipping and text truncation.
@@ -56,6 +58,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         Field("reviewMatrix", "boolean");
         Field("refine", "boolean");
         Field("autoTest", "boolean");
+        Field("editor","object");
         Field("designs","boolean");
         w.WriteStartObject("steps");
         w.WriteString("type", "array");
@@ -165,8 +168,15 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
                 steps.Add(new(op, id, step.Clone()));
             }
         }
+        JsonObject? edit=null;
+        if (root.TryGetProperty("editor",out var editor))
+        {
+            if (editor.ValueKind!=JsonValueKind.Object || editor.GetRawText().Length>16000 || Bool(root,"designs"))
+                throw new ArgumentException("Use a single editor object without designs.");
+            edit=JsonNode.Parse(editor.GetRawText())!.AsObject();
+        }
         return new(Int(root,"width",200,1200), Int(root,"height",80,1200), theme, sample, steps,
-            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { AutoTest=Bool(root,"autoTest"), Designs=Bool(root,"designs") };
+            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { Editor=edit, AutoTest=Bool(root,"autoTest"), Designs=Bool(root,"designs") };
     }
 
     internal static string? String(JsonElement obj, string name, bool empty = false)

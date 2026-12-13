@@ -972,6 +972,9 @@ internal sealed class StudioComposerCardBuilder
         flyout.Opening += (_, _) =>
         {
             flyout.Items.Clear();
+            var workPlan=new MenuFlyoutItem { Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"} };
+            workPlan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan(readText());
+            flyout.Items.Add(workPlan);
             StudioAiChannelKind activeChannel = _session.ResolveEffectiveStudioChannel(out _);
 
             if (activeChannel == StudioAiChannelKind.AgentMcp)

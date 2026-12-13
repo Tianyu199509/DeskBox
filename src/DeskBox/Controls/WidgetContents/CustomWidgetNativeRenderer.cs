@@ -1495,7 +1495,7 @@ public sealed partial class CustomWidgetNativeRenderer
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, 13, accentIconFg);
+            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, Design.IconSize(13), accentIconFg);
             liveIconEl.Visibility = string.IsNullOrWhiteSpace(icon) ? Visibility.Collapsed : Visibility.Visible;
             Grid.SetColumn(liveIconEl, 0);
             contentGrid.Children.Add(liveIconEl);
@@ -1525,7 +1525,7 @@ public sealed partial class CustomWidgetNativeRenderer
         }
         else if (mayHaveIcon)
         {
-            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, 13, accentIconFg);
+            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, Design.IconSize(13), accentIconFg);
             liveIconEl.Visibility = string.IsNullOrWhiteSpace(icon) ? Visibility.Collapsed : Visibility.Visible;
             buttonContent = liveIconEl;
         }

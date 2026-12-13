@@ -268,7 +268,21 @@ internal sealed class StudioSessionController
             ? Revisions[RevisionIndex].Locales
             : null;
 
-    internal bool IsAnyStudioJobRunning => IsInPlaceGenerating || IsI18nQueueRunning;
+    internal bool IsWorkPlanRunning { get; set; }
+    internal bool IsAnyStudioJobRunning => IsInPlaceGenerating || IsI18nQueueRunning || IsWorkPlanRunning;
+    internal StudioWorkPlan? WorkPlan { get; private set; }
+    internal string? ActiveRevision => Revisions.ElementAtOrDefault(RevisionIndex)?.ManifestSha256;
+
+    internal void SaveWorkPlan(StudioWorkPlan? plan)
+    {
+        WorkPlan=plan;
+        if (Revisions.ElementAtOrDefault(RevisionIndex) is { } revision)
+            Revisions[RevisionIndex]=revision with { WorkPlanJson=plan?.Json().ToJsonString() };
+        PersistActiveDraftIfDirty();
+    }
+
+    internal void RestoreRevisionPlan() =>
+        WorkPlan=StudioWorkPlan.Read(Revisions.ElementAtOrDefault(RevisionIndex)?.WorkPlanJson);
 
     internal string EffectivePreviewCultureName =>
         !string.IsNullOrWhiteSpace(ActivePreviewCultureOverride)
@@ -307,6 +321,7 @@ internal sealed class StudioSessionController
         RevisionIndex = clamped;
         PendingBriefResetUpdate = null;
         BriefMarkdown = Revisions[clamped].BriefMarkdown ?? string.Empty;
+        RestoreRevisionPlan();
         InvalidateI18nSyncPlanCache();
         SyncChatSupersededWithRevisionIndex();
         return true;
@@ -374,6 +389,11 @@ internal sealed class StudioSessionController
         writer.WriteNumber("revisionCount", Revisions.Count);
         string? revision = Revisions.ElementAtOrDefault(RevisionIndex)?.ManifestSha256;
         writer.WriteString("revision", revision);
+        if (WorkPlan is { } plan)
+        {
+            writer.WritePropertyName("workPlan");
+            plan.Json().WriteTo(writer);
+        }
 
         writer.WriteStartArray("pinnedCapabilities");
         foreach (string capId in PinnedCapabilityIds)
@@ -389,6 +409,17 @@ internal sealed class StudioSessionController
             writer.WriteString("path", picked.NodePath);
             writer.WriteString("nodeType", picked.NodeType);
             writer.WriteString("label", picked.DisplayLabel);
+            if (!string.IsNullOrEmpty(manifestJson) && StudioWorkspaceEngine.ParsePermissiveJsonNode(manifestJson) is System.Text.Json.Nodes.JsonObject graph &&
+                StudioManifestInspector.TryGetParentNodePath(graph,picked.NodePath,out var parent))
+            {
+                writer.WriteString("parent",parent);
+                if (StudioManifestInspector.TryResolveJsonNodeByPath(graph,parent,out var parentNode) &&
+                    parentNode?["children"] is System.Text.Json.Nodes.JsonArray children)
+                {
+                    writer.WritePropertyName("siblingOrder");
+                    children.WriteTo(writer);
+                }
+            }
             writer.WriteEndObject();
         }
         else
@@ -574,6 +605,7 @@ internal sealed class StudioSessionController
                     LogicJs = effectiveLogicJs,
                     Locales = effectiveLocales,
                     CoalesceGroupKey = coalesceGroupKey,
+                    WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                     BriefMarkdown = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown
                 },
                 Revisions.Count >= 2 ? Revisions[^2] : null);
@@ -598,6 +630,7 @@ internal sealed class StudioSessionController
                 LogicJs = effectiveLogicJs,
                 Locales = effectiveLocales,
                 CoalesceGroupKey = coalesceGroupKey,
+                WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                 BriefMarkdown = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown
             },
             Revisions.Count > 0 ? Revisions[^1] : null);
@@ -785,7 +818,7 @@ internal sealed class StudioSessionController
     {
         if (_suppressDraftPersistOnExit ||
             Committed ||
-            (UncommittedEditCount <= 0 &&
+            (UncommittedEditCount <= 0 && WorkPlan is null &&
              !HasDirtySettingOverrides &&
              ChatMessages.Count == 0 &&
              PinnedCapabilityIds.Count == 0 &&
@@ -807,6 +840,7 @@ internal sealed class StudioSessionController
                 RefineDraftIdea = RefineDraftIdea,
                 SelectedRevisionIndex = Math.Max(0, RevisionIndex),
                 BriefMarkdown = BriefMarkdown,
+                WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                 PreviewSampleDataJson = PreviewSampleDataJson,
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = LoadedCapabilityPackIds.OrderBy(static x => x, StringComparer.Ordinal).ToList(),
@@ -846,6 +880,7 @@ internal sealed class StudioSessionController
         StartDraftIdea = draft.StartDraftIdea;
         RefineDraftIdea = draft.RefineDraftIdea;
         BriefMarkdown = draft.BriefMarkdown;
+        WorkPlan=StudioWorkPlan.Read(draft.WorkPlanJson);
         CustomWidgetDesignBrief parsedDraftBrief = CustomWidgetStudioSessionStore.ParseBriefMarkdown(BriefMarkdown);
         if (StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(parsedDraftBrief.Purpose))
         {
@@ -1216,6 +1251,7 @@ internal sealed class StudioSessionController
                 RefineDraftIdea = RefineDraftIdea,
                 SelectedRevisionIndex = Math.Max(0, trimmed.Count - 1),
                 BriefMarkdown = BriefMarkdown,
+                WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                 PreviewSampleDataJson = PreviewSampleDataJson,
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = GetSortedLoadedCapabilityPackIds().ToList(),
@@ -1358,6 +1394,8 @@ internal sealed class StudioSessionController
     {
         _suppressDraftPersistOnExit = false;
         TargetWidgetId = null;
+        WorkPlan=null;
+        IsWorkPlanRunning=false;
         WaitingKind = WaitingKind.None;
         Revisions.Clear();
         ChatMessages.Clear();
