@@ -666,7 +666,10 @@ public sealed partial class FileSurfaceContent
             PasteIntoFolderAsync: folder => RunAsync(() => PasteDataPackageAsync(TryGetClipboardContent(), true, folder)),
             ShareAsync: ShareFilesAsync,
             CanInvokeExtension: items => !_isDisposed && !TryBlockTransferMutation(items),
-            OnShellFailure: ShowFileMenuFailure);
+            OnShellFailure: ShowFileMenuFailure)
+        {
+            RunArchiveCommandAsync = RunArchiveCommandAsync
+        };
     }
 
     private IDisposable AcquireMenuCloseRenameHandoff()
@@ -864,7 +867,7 @@ public sealed partial class FileSurfaceContent
 
         // Compressing an archive itself is a no-op almost nobody wants;
         // Explorer still offers it, the grid keeps the menu lean.
-        bool singleZipArchive = items.Count == 1 &&
+        bool singleZipArchive = items.Count == 1 && !items[0].IsFolder &&
             string.Equals(
                 Path.GetExtension(items[0].Path),
                 ".zip",

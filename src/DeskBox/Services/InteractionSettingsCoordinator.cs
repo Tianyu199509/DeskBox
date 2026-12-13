@@ -144,10 +144,11 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
     public void SetFileMenu(FileMenuPreferences preferences)
     {
         ThrowIfStopped();
-        var menu = FileMenuPreferences.Normalize(preferences.Layout, preferences.Entries);
+        var menu = FileMenuPreferences.Normalize(preferences.Layout, preferences.Entries, preferences.ArchiveTool);
         var fileWidget = _settings.Settings.FileWidget;
         fileWidget.FileMenuToolbarLayout = menu.Layout;
         fileWidget.FileMenuEntries = [.. menu.Entries];
+        fileWidget.FileMenuArchiveTool = menu.ArchiveTool;
         _settings.SaveDebounced();
     }
 

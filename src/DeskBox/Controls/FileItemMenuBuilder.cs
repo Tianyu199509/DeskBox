@@ -57,7 +57,10 @@ public sealed record FileItemMenuActions(
     Func<WidgetItem, Task>? PasteIntoFolderAsync = null,
     Func<IReadOnlyList<WidgetItem>, Task>? ShareAsync = null,
     Func<IReadOnlyList<WidgetItem>, bool>? CanInvokeExtension = null,
-    Action? OnShellFailure = null);
+    Action? OnShellFailure = null)
+{
+    internal Func<ArchiveMenuPlan, ArchiveAction, IReadOnlyList<WidgetItem>, Task>? RunArchiveCommandAsync { get; init; }
+}
 
 /// <summary>
 /// Build only applicable commands. FileMenuPresentation places them inside a
@@ -80,7 +83,10 @@ public static class FileItemMenuBuilder
         "Widget.OpenWith" => "\uE7AC",
         "Widget.ShowInExplorer" => "\uE8DA",
         "Widget.RunAsAdministrator" => "\uEA18",
-        "Widget.CompressTo" or "Widget.ExtractAll" => ArchiveGlyph,
+        "Widget.CompressTo" or "Widget.CompressTo.Zip" or "Widget.CompressTo.Tar" or
+            "Widget.ExtractAll" or "7z" or "RAR" => ArchiveGlyph,
+        "Widget.Archive.Create" => "\uE710",
+        "Widget.Archive.Separate" => "\uE8A9",
         "Widget.CopyPath" => "\uE71B",
         "Widget.CreateShortcut" => "\uE8E5",
         "Widget.Stack.Start" => "\uE8A9",
@@ -119,16 +125,6 @@ public static class FileItemMenuBuilder
                 async () => await actions.RunAsAdministratorAsync!(item)));
         }
 
-        if (actions.CanExtractArchive?.Invoke(item) == true &&
-            actions.ExtractArchiveAsync is not null)
-        {
-            flyout.Items.Add(CreateRow(
-                actions,
-                "Widget.ExtractAll",
-                null,
-                async () => await actions.ExtractArchiveAsync!(item)));
-        }
-
         if (namespaceKind == NamespaceShortcutKind.RecycleBin &&
             actions.EmptyRecycleBinAsync is not null)
         {
@@ -137,7 +133,15 @@ public static class FileItemMenuBuilder
 
         if (!isNamespaceShortcut)
         {
-            AddCompressToZipRow(flyout, actions);
+            if (!FileArchiveMenuBuilder.TryAdd(flyout, actions, [item]))
+            {
+                if (actions.CanExtractArchive?.Invoke(item) == true && actions.ExtractArchiveAsync is not null)
+                {
+                    flyout.Items.Add(CreateRow(
+                        actions, "Widget.ExtractAll", null, () => actions.ExtractArchiveAsync(item)));
+                }
+                AddCompressToZipRow(flyout, actions);
+            }
         }
 
         flyout.Items.Add(CreateRow(
@@ -215,7 +219,8 @@ public static class FileItemMenuBuilder
         AddCutCopyRows(flyout, actions);
         AddDeleteRow(flyout, actions);
 
-        AddCompressToZipRow(flyout, actions);
+        if (!FileArchiveMenuBuilder.TryAdd(flyout, actions, actions.GetSelectedItems().ToArray()))
+            AddCompressToZipRow(flyout, actions);
 
         flyout.Items.Add(CreateRow(
             actions,
@@ -555,8 +560,6 @@ public static class FileItemMenuBuilder
                 ArchiveCompressionFormat.Tar);
         };
 
-        // 7z needs the LZMA SDK (no BCL writer) — registered as batch debt
-        // pending a go; the native format dialog has no public API.
         AddSubmenuRow(
             flyout,
             actions,

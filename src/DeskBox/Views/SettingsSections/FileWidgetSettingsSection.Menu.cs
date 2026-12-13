@@ -18,6 +18,51 @@ public sealed partial class FileWidgetSettingsSection
     private CancellationTokenSource? _discovery;
     private string MenuText(string key) => Interaction?.LocalizeMenu(key) ?? key;
     private bool ShowingApps => MenuCategory.SelectedIndex == 1;
+    private string[] _archiveToolIds = [];
+
+    private void PopulateArchiveTools()
+    {
+        var tools = ArchiveToolCatalog.Installed;
+        var ids = new List<string> { ArchiveToolIds.Auto, ArchiveToolIds.BuiltIn };
+        var names = new List<string> { MenuText("Settings.FileMenu.ArchiveAuto"),
+            MenuText("Settings.FileMenu.ArchiveBuiltIn") };
+        if (tools.Count != 0) names[0] += $" ({tools[0].Id})";
+        foreach (var tool in tools)
+        {
+            ids.Add(tool.Id);
+            names.Add(tool.Id);
+        }
+        if (!ids.Contains(_menu.ArchiveTool))
+        {
+            // Preserve a temporarily unavailable preferred tool across restarts.
+            ids.Add(_menu.ArchiveTool);
+            names.Add($"{_menu.ArchiveTool} ({MenuText("Settings.FileMenu.ArchiveUnavailable")})");
+        }
+        _archiveToolIds = ids.ToArray();
+        MenuArchiveTool.ItemsSource = names.ToArray();
+        MenuArchiveTool.SelectedIndex = ids.IndexOf(_menu.ArchiveTool);
+    }
+
+    private async Task RefreshArchiveToolsAsync()
+    {
+        try
+        {
+            await ArchiveToolCatalog.RefreshAsync(force: true);
+            if (!IsFileMenuSubPageOpen) return;
+            _buildingMenu = true;
+            PopulateArchiveTools();
+            RenderPreview();
+        }
+        catch (Exception ex) { App.Log($"[FileMenu] Archive discovery failed: {ex.Message}"); }
+        finally { _buildingMenu = false; }
+    }
+
+    private void MenuArchiveTool_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_buildingMenu || (uint)MenuArchiveTool.SelectedIndex >= (uint)_archiveToolIds.Length) return;
+        string id = _archiveToolIds[MenuArchiveTool.SelectedIndex];
+        if (id != _menu.ArchiveTool) SaveMenu(_menu with { ArchiveTool = id });
+    }
 
     private void FileMenuEntryCard_Click(object sender, RoutedEventArgs e) => OpenFileMenuSubPage();
 
@@ -35,12 +80,14 @@ public sealed partial class FileWidgetSettingsSection
         MenuLayout.ItemsSource = new[] { MenuText("Settings.FileMenu.Labels"), MenuText("Settings.FileMenu.Icons"),
             MenuText("Settings.FileMenu.List") };
         MenuLayout.SelectedIndex = Array.IndexOf(Layouts, _menu.Layout);
+        PopulateArchiveTools();
         MenuCategory.ItemsSource = new[] { MenuText("Settings.FileMenu.BuiltIn"), MenuText("Widget.Menu.Apps") };
         MenuCategory.SelectedIndex = 0;
         MenuExample.ItemsSource = new[] { MenuText("FileInfo.File"), MenuText("FileInfo.Folder"),
             MenuText("Settings.FileMenu.Multiple") };
         MenuExample.SelectedIndex = 1;
         _buildingMenu = false;
+        _ = RefreshArchiveToolsAsync();
         BuildMenuRows();
         ResetHostScrollToTop();
         SubPageChanged?.Invoke(this, EventArgs.Empty);
@@ -113,6 +160,7 @@ public sealed partial class FileWidgetSettingsSection
         Interaction.FileItemContextMenuEnabled = false;
         _buildingMenu = true;
         MenuLayout.SelectedIndex = 0;
+        MenuArchiveTool.SelectedIndex = 0;
         _buildingMenu = false;
         SaveMenu(Normalize(null, null));
         BuildMenuRows();
@@ -120,7 +168,7 @@ public sealed partial class FileWidgetSettingsSection
 
     private void SaveMenu(FileMenuPreferences preferences)
     {
-        _menu = Normalize(preferences.Layout, preferences.Entries);
+        _menu = Normalize(preferences.Layout, preferences.Entries, preferences.ArchiveTool);
         Interaction?.SetFileMenu(_menu);
         RenderPreview();
     }
@@ -139,7 +187,7 @@ public sealed partial class FileWidgetSettingsSection
         string[] keys = (apps ? OrderedApps() : _menu.Entries.Select(e => e.Id).Where(id => !IsExtension(id))).ToArray();
         foreach (string id in keys)
         {
-            string label = apps ? _menuApps[id] : MenuText(id);
+            string label = apps ? _menuApps[id] : MenuText(id == "Widget.ExtractAll" ? "Widget.Archive.ExtractTo" : id);
             var row = new Grid { Tag = id, ColumnSpacing = 4, MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Stretch };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -195,7 +243,7 @@ public sealed partial class FileWidgetSettingsSection
         if (ids.Length == 0) return;
         var updated = ids.Select(id => new FileMenuEntrySetting { Id = id,
             Placement = id == changed ? placement! : _menu.PlacementOf(id) });
-        SaveMenu(new(_menu.Layout, updated.Concat(_menu.Entries.Where(e => !ids.Contains(e.Id))).ToArray()));
+        SaveMenu(_menu with { Entries = updated.Concat(_menu.Entries.Where(e => !ids.Contains(e.Id))).ToArray() });
     }
 
     private void RenderPreview()
@@ -206,8 +254,21 @@ public sealed partial class FileWidgetSettingsSection
         panel.Children.Clear();
         void Line() => panel.Children.Add(new Border { Height = 1, Margin = new Thickness(4),
             Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+        var previewTool = ArchiveToolCatalog.Resolve(_menu.ArchiveTool, ArchiveToolCatalog.Installed);
         void Add(string id, string[]? children = null)
         {
+            if (id == "Widget.CompressTo")
+            {
+                var choices = new List<string> { "Widget.CompressTo.Zip" };
+                if (previewTool is null) choices.Add("Widget.CompressTo.Tar");
+                else
+                {
+                    choices.Add(previewTool.AlternateFormat == "rar" ? "RAR" : "7z");
+                    if (multiple) choices.Add("Widget.Archive.Separate");
+                    if (previewTool.Id != ArchiveToolIds.WinRar) choices.Add("Widget.Archive.Create");
+                }
+                children = [.. choices];
+            }
             string name = _menuApps.GetValueOrDefault(id) ?? MenuText(id);
             var line = new Grid { Padding = new Thickness(8, 6, 8, 6) };
             var glyph = FileItemMenuBuilder.GlyphFor(id, folder);
@@ -226,8 +287,9 @@ public sealed partial class FileWidgetSettingsSection
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition());
                 row.Children.Add(new FontIcon { Glyph = FileItemMenuBuilder.GlyphFor(child), FontSize = 14 });
-                var childName = new TextBlock { Text = _menuApps.GetValueOrDefault(child) ?? MenuText(child),
-                    TextWrapping = TextWrapping.Wrap };
+                string text = child is "RAR" or "7z" ? child : _menuApps.GetValueOrDefault(child) ?? MenuText(child);
+                if (child == "Widget.Archive.Create" && previewTool is not null) text += $"  {previewTool.Id}";
+                var childName = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
                 Grid.SetColumn(childName, 1);
                 row.Children.Add(childName);
                 details.Children.Add(row);

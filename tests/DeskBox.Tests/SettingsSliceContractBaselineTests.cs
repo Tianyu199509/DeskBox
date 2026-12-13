@@ -475,6 +475,7 @@ public sealed class SettingsSliceContractBaselineTests
         "fileItemSystemContextMenuEnabled",
         "fileMenuToolbarLayout",
         "fileMenuEntries",
+        "fileMenuArchiveTool",
         "hideShortcutArrowOverlay",
         "showImageFilesAsIcons",
         "showHoverButtons",

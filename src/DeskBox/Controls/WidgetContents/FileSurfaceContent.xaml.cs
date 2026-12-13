@@ -240,6 +240,7 @@ public sealed partial class FileSurfaceContent :
         ViewModel = viewModel;
 
         InitializeComponent();
+        ArchiveToolCatalog.WarmUp();
         _rootHandledDragOverHandler = new DragEventHandler(Root_ObserveHandledDragOver);
         _rootHandledDragLeaveHandler = new DragEventHandler(Root_ObserveHandledDragLeave);
         _itemsViewPreviewKeyDownHandler = new KeyEventHandler(ItemsView_PreviewKeyDown);

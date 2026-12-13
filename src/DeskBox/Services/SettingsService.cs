@@ -785,6 +785,7 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.FileItemSystemContextMenuEnabled = false;
         settings.FileWidget.FileMenuToolbarLayout = FileMenuPreferences.Labels;
         settings.FileWidget.FileMenuEntries = [];
+        settings.FileWidget.FileMenuArchiveTool = ArchiveToolIds.Auto;
         settings.HideShortcutArrowOverlay = true;
         settings.ResizeSnapEnabled = true;
         settings.WidgetSnapSpacing = DefaultWidgetSnapSpacing;

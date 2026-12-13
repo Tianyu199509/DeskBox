@@ -7,7 +7,18 @@ public sealed record FileMenuEntrySetting
     public string Placement { get; init; } = "";
 }
 
-public sealed record FileMenuPreferences(string Layout, IReadOnlyList<FileMenuEntrySetting> Entries)
+// Persist a tool ID only. A settings import cannot supply an executable path.
+internal static class ArchiveToolIds
+{
+    internal const string Auto = "Auto", BuiltIn = "BuiltIn", Bandizip = "Bandizip",
+        SevenZip = "7-Zip", WinRar = "WinRAR", NanaZip = "NanaZip";
+
+    internal static string Normalize(string? value) => value is BuiltIn or Bandizip or SevenZip or WinRar or NanaZip
+        ? value : Auto;
+}
+
+public sealed record FileMenuPreferences(string Layout, IReadOnlyList<FileMenuEntrySetting> Entries,
+    string ArchiveTool = ArchiveToolIds.Auto)
 {
     public const string Labels = "Labels", Icons = "Icons", List = "List";
     public const string Main = "Main", More = "More", Apps = "Apps", Hidden = "Hidden";
@@ -31,9 +42,10 @@ public sealed record FileMenuPreferences(string Layout, IReadOnlyList<FileMenuEn
     };
 
     public static FileMenuPreferences Read(FileWidgetSettingsSlice fileWidget) =>
-        Normalize(fileWidget.FileMenuToolbarLayout, fileWidget.FileMenuEntries);
+        Normalize(fileWidget.FileMenuToolbarLayout, fileWidget.FileMenuEntries, fileWidget.FileMenuArchiveTool);
 
-    public static FileMenuPreferences Normalize(string? layout, IEnumerable<FileMenuEntrySetting>? entries)
+    public static FileMenuPreferences Normalize(string? layout, IEnumerable<FileMenuEntrySetting>? entries,
+        string? archiveTool = null)
     {
         var result = new List<FileMenuEntrySetting>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -51,7 +63,7 @@ public sealed record FileMenuPreferences(string Layout, IReadOnlyList<FileMenuEn
         {
             if (seen.Add(id)) result.Add(new() { Id = id, Placement = DefaultPlacement(id) });
         }
-        return new(layout is Icons or List ? layout : Labels, result);
+        return new(layout is Icons or List ? layout : Labels, result, ArchiveToolIds.Normalize(archiveTool));
     }
 
     public string PlacementOf(string id) =>

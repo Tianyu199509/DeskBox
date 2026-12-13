@@ -294,6 +294,16 @@
                     SelectionChanged="MenuLayout_SelectionChanged" />
             </toolkit:SettingsCard>
 
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="Settings.FileMenu.ArchiveTool"
+                svc:Localized.DescriptionKey="Settings.FileMenu.ArchiveDescription">
+                <ComboBox x:Name="MenuArchiveTool" MinWidth="{StaticResource SettingsControlMinWidth}"
+                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                    svc:Localized.AutomationNameKey="Settings.FileMenu.ArchiveTool"
+                    SelectionChanged="MenuArchiveTool_SelectionChanged" />
+            </toolkit:SettingsCard>
+
             <Grid x:Name="MenuEditor" Margin="0,12,0,0" ColumnSpacing="16" RowSpacing="12"
                 SizeChanged="MenuEditor_SizeChanged">
                 <Grid.ColumnDefinitions>

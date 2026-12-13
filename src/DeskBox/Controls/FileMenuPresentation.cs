@@ -17,7 +17,13 @@ internal static class FileMenuPresentation
     internal sealed record Command(string Key, string Glyph, Func<Task> Run);
 
     private static string Key(MenuFlyoutItemBase item) =>
-        item.Tag is Command command ? command.Key : item.Tag as string ?? "";
+        item.Tag switch
+        {
+            Command command => command.Key,
+            ArchiveMenuPlan archive => archive.Key,
+            string key => key,
+            _ => ""
+        };
 
     internal static void Arrange(MenuFlyout menu, FileItemMenuActions actions, IReadOnlyList<WidgetItem> selection)
     {
@@ -109,7 +115,9 @@ internal static class FileMenuPresentation
             AddToolbar();
         }
         if (query)
-            ConnectExtensions(menu, actions, preferences, selection, divider, apps, more, systemIndex);
+            ConnectExtensions(menu, actions, preferences, selection, divider, apps, more, systemIndex,
+                available.Values.OfType<MenuFlyoutSubItem>().FirstOrDefault(row =>
+                    row.Tag is ArchiveMenuPlan plan && preferences.PlacementOf(plan.Key) != Hidden));
     }
 
     private static MenuFlyoutSubItem Submenu(string name, string glyph) =>
@@ -179,7 +187,7 @@ internal static class FileMenuPresentation
 
     private static void ConnectExtensions(MenuFlyout menu, FileItemMenuActions actions, FileMenuPreferences prefs,
         IReadOnlyList<WidgetItem> selection, MenuFlyoutSeparator divider, MenuFlyoutSubItem apps,
-        MenuFlyoutSubItem more, int systemIndex)
+        MenuFlyoutSubItem more, int systemIndex, MenuFlyoutSubItem? archiveMenu)
     {
         var lifetime = new CancellationTokenSource();
         CancellationToken token = lifetime.Token;
@@ -245,7 +253,17 @@ internal static class FileMenuPresentation
                     return row;
                 }
 
-                var extensions = session.Items.Where(item => !item.IsSystem);
+                var extensions = session.Items.Where(item => !item.IsSystem).ToList();
+                if (archiveMenu?.Tag is ArchiveMenuPlan plan)
+                {
+                    foreach (var group in extensions.Where(item =>
+                                 plan.Tool.MatchesExtension(item.Verb, item.Label)).ToArray())
+                    {
+                        if (group.Children.Count == 0) continue;
+                        FileArchiveMenuBuilder.MergeExtension(archiveMenu, plan, group, child => Build(child));
+                        if (group.Children.Count == 0) extensions.Remove(group);
+                    }
+                }
                 foreach (var item in prefs.Ordered(extensions, item => item.Id, Main))
                     menu.Items.Insert(menu.Items.IndexOf(divider), Build(item));
                 foreach (var item in prefs.Ordered(extensions, item => item.Id, Apps))

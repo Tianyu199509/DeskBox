@@ -84,6 +84,7 @@ internal static class SettingsSearchCatalog
         new("AppearanceDetail", "Settings.FileMenu.Title", "Settings.FileMenu.Description"),
         new("AppearanceDetail", "Settings.FileItemContextMenu.Title", "Settings.FileItemContextMenu.Description"),
         new("AppearanceDetail", "Settings.FileMenu.Toolbar", null),
+        new("AppearanceDetail", "Settings.FileMenu.ArchiveTool", "Settings.FileMenu.ArchiveDescription"),
         new("AppearanceDetail", "Settings.FileDisplay.Group.Layout", null),
         new("AppearanceDetail", "Settings.IconSize.Title", "Settings.IconSize.Description"),
         new("AppearanceDetail", "Settings.HorizontalSpacing.Title", "Settings.HorizontalSpacing.Description"),

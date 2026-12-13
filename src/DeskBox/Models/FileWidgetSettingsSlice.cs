@@ -22,6 +22,7 @@ public sealed class FileWidgetSettingsSlice
 
     public string FileMenuToolbarLayout { get; set; } = FileMenuPreferences.Labels;
     public List<FileMenuEntrySetting> FileMenuEntries { get; set; } = [];
+    public string FileMenuArchiveTool { get; set; } = ArchiveToolIds.Auto;
 
     /// <summary>
     /// Whether shortcut icons should hide the arrow overlay inside DeskBox.

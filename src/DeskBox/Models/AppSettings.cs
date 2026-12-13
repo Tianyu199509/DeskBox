@@ -531,6 +531,8 @@ public sealed class AppSettings
     public string FileMenuToolbarLayout { get => FileWidget.FileMenuToolbarLayout; set => FileWidget.FileMenuToolbarLayout = value; }
     public List<FileMenuEntrySetting> FileMenuEntries { get => FileWidget.FileMenuEntries; set => FileWidget.FileMenuEntries = value; }
 
+    public string FileMenuArchiveTool { get => FileWidget.FileMenuArchiveTool; set => FileWidget.FileMenuArchiveTool = value; }
+
     /// <inheritdoc cref="FileWidgetSettingsSlice.HideShortcutArrowOverlay"/>
     public bool HideShortcutArrowOverlay { get => FileWidget.HideShortcutArrowOverlay; set => FileWidget.HideShortcutArrowOverlay = value; }
 
