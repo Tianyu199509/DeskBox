@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "未開始",
   "CustomWidget.Table.Active": "進行中",
   "CustomWidget.Table.Done": "已完成",
+  "CustomWidget.AgentHub.Tool.TestWidget": "檢查原生版面與格子互動",
   "CustomWidget.AgentBridge.Approval.Title": "允許外部工具變更桌面格子？",
   "CustomWidget.AgentBridge.Approval.Subtitle": "外部 AI 工具（IDE / CLI）請求將以下自訂格子寫入你的桌面：",
   "CustomWidget.AgentBridge.Approval.Body": "僅在確認此操作由你本人發起且來源可信時允許。",

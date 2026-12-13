@@ -397,9 +397,23 @@ public static partial class CustomWidgetManifestParser
         double? rawFlex = TryGetOptionalDouble(el, "flex");
         double? normalizedFlex = rawFlex is double fv && double.IsFinite(fv) && fv > 0 ? fv : null;
 
+        double breakpoint = 0;
+        if (el.TryGetProperty("collapseBelow", out var threshold))
+        {
+            if (!(type.Equals("Grid", StringComparison.OrdinalIgnoreCase) ||
+                (type.Equals("Stack", StringComparison.OrdinalIgnoreCase) && normalizedOrientation == "horizontal")) ||
+                threshold.ValueKind != JsonValueKind.Number || !threshold.TryGetDouble(out breakpoint) ||
+                !double.IsFinite(breakpoint) || breakpoint is < 1 or > 4096)
+            {
+                diagnostics.Add(new(path + ".collapseBelow", "Use a numeric breakpoint (1..4096 DIP) on Grid or horizontal Stack.", false, "layout.invalid_breakpoint"));
+                breakpoint = 0;
+            }
+        }
+
         return new CustomWidgetNodeSpec
         {
             Type = type,
+            CollapseBelow = breakpoint,
             NodePath = path,
             Id = TryGetString(el, "id") ?? implicitElementId,
             When = TryGetString(el, "$when") ?? TryGetString(el, "when") ?? TryGetScalarAsString(el, "visible"),

@@ -122,7 +122,8 @@ public sealed class CustomWidgetStudioRuntimeAndHudOptimizationTests
                 .EnumerateArray()
                 .Select(t => t.GetProperty("function").GetProperty("name").GetString()!)
                 .ToList();
-            Assert.Equal(7, toolNames.Count);
+            Assert.Equal(8, toolNames.Count);
+            Assert.Contains(StudioToolTransport.ToolTestWidget, toolNames);
             Assert.Contains(StudioToolTransport.ToolReadWorkspace, toolNames);
             Assert.Contains(StudioToolTransport.ToolInspectCapabilities, toolNames);
             Assert.Contains(StudioToolTransport.ToolProbeHttp, toolNames);

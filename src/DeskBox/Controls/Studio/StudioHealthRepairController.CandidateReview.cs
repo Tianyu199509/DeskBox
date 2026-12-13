@@ -75,6 +75,18 @@ internal sealed partial class StudioHealthRepairController
                     ["verticalOverflowPx"] = review.Measured ? report?.VerticalOverflowPx : null,
                     ["issueCount"] = review.Issues.Count, ["issueCodes"] = codes
                 };
+                if (review.Measured && _shell.StageViewport.PreviewContent is { } content)
+                {
+                    try
+                    {
+                        var inspection = WidgetPreviewInspection.Read(content, content.Renderer, content.ViewModel.Manifest,
+                            _session.EffectivePreviewCultureName);
+                        receipt["nodeCount"] = inspection.Nodes.Count;
+                        receipt["layoutFindings"] = inspection.Findings(12);
+                        receipt["layoutComplete"] = inspection.Measured && !inspection.Incomplete;
+                    }
+                    catch (Exception) { receipt["layoutComplete"] = false; }
+                }
                 _session.ReviewedStageId = stage;
                 _session.StageReview = receipt;
             }

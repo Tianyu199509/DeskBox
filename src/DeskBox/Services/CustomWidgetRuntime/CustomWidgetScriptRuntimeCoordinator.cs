@@ -294,6 +294,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             WidgetId = _vm.Config.Id,
             WindowWidth = _vm.Config.Width > 0 ? (int)Math.Round(_vm.Config.Width) : currentManifest.DefaultSize.Width,
             WindowHeight = _vm.Config.Height > 0 ? (int)Math.Round(_vm.Config.Height) : currentManifest.DefaultSize.Height,
+            ClockOverride = _vm.PreviewRuntime?.Now,
             ClockZones = _vm.ManifestUsesClock() ? BuildClockScriptZones(effectiveSettings) : null,
             SystemMetrics = _vm.CapabilityHost.SystemMetricsSnapshot,
             DeviceState = _vm.CapabilityHost.DeviceStateSnapshot,
@@ -445,6 +446,8 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             }
         }
 
+        if (_vm.PreviewRuntime is { } trial)
+            foreach (var op in res.UiOps) trial.Check(op.Type, executing: false);
         if (!suppressPreviewSideEffects)
         {
             foreach (CustomWidgetScriptUiOp op in res.UiOps)
@@ -508,6 +511,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             }
         }
 
+        _vm.PreviewRuntime?.CheckDispatched(res.DispatchedActions);
         dispatchedActions = suppressPreviewSideEffects
             ? FilterSafePreviewDispatchedActions(res.DispatchedActions)
             : res.DispatchedActions;

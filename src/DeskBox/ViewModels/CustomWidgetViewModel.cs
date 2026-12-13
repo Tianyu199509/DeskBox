@@ -732,6 +732,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     /// or unconfirmed Studio stage preview) where side-effecting local file/command/LAN sources must not auto-run.
     /// </summary>
     public bool IsUntrustedStagePreview { get; set; }
+    internal WidgetPreviewRuntime? PreviewRuntime { get; init; }
 
     /// <summary>
     /// Fired when an action requests opening, closing, or toggling an anchored popover (`(mode, popoverId)`).
@@ -1180,6 +1181,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             TransformResult = _lastTransformResult,
             CultureName = ActiveCultureName,
             WidgetId = Config.Id,
+            ClockOverride = PreviewRuntime?.Now,
             SearchShortcutText = ResolveHostSearchShortcutText()
         };
 
@@ -2054,7 +2056,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
         }
 
-        if (ManifestUsesStorageDrives())
+        if (PreviewRuntime is null && ManifestUsesStorageDrives())
         {
             RefreshStorageDrivesNow(triggerRebuild: false);
         }
@@ -2071,7 +2073,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs,
             persistIfMutated: !_isPreviewOnly);
 
-        if (ManifestUsesNetworkSources())
+        if (PreviewRuntime is null && ManifestUsesNetworkSources())
         {
             HydrateNetworkSourcesFromDiskCache();
         }
@@ -2960,7 +2962,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
 
     private void UpdateSourceSubscriptions()
     {
-        if (_isDisposed)
+        if (_isDisposed || PreviewRuntime is not null)
         {
             return;
         }

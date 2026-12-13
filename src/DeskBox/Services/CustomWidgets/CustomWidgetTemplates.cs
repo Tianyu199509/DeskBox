@@ -715,6 +715,7 @@ public static class CustomWidgetTemplates
                 "spacing": { "type": "number" },
                 "padding": { "type": ["string", "number"] },
                 "columns": { "type": ["string", "integer", "array"] },
+                "collapseBelow": { "type": "number", "minimum": 1, "maximum": 4096, "description": "Grid or horizontal Stack: reflow children vertically in source order below this container width in DIP." },
                 "columnsCount": { "type": ["integer", "string"] },
                 "rows": { "type": ["string", "array"] },
                 "column": { "type": "integer" },

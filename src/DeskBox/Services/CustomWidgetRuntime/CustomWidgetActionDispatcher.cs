@@ -60,7 +60,7 @@ internal sealed class CustomWidgetActionDispatcher
 
         long actionBatchStartTicks = DateTimeOffset.UtcNow.UtcTicks;
         Dictionary<int, string>? networkKeysBefore = null;
-        if (!isNested && _vm.ManifestUsesNetworkSources())
+        if (_vm.PreviewRuntime is null && !isNested && _vm.ManifestUsesNetworkSources())
         {
             networkKeysBefore = new Dictionary<int, string>();
             for (int i = 0; i < _vm.ManifestInternal.Sources.Count; i++)
@@ -74,7 +74,7 @@ internal sealed class CustomWidgetActionDispatcher
             }
         }
 
-        string? weatherCityBefore = !isNested && _vm.ManifestUsesWeather()
+        string? weatherCityBefore = _vm.PreviewRuntime is null && !isNested && _vm.ManifestUsesWeather()
             ? _vm.ResolveEffectiveWeatherCity()
             : null;
 
@@ -101,6 +101,7 @@ internal sealed class CustomWidgetActionDispatcher
 
             bool skipThen = false;
             string actionType = action.Type.Trim();
+            if (_vm.PreviewRuntime is { } trial && !trial.Check(actionType)) return;
             switch (actionType.ToLowerInvariant())
             {
                 case "state.set":
@@ -1263,8 +1264,8 @@ internal sealed class CustomWidgetActionDispatcher
                 case "timer.toggle":
                 case "pomodoro.toggle":
                 {
-                    CustomWidgetPomodoroEngine.ToggleStartPause(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.ToggleStartPause(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1273,8 +1274,8 @@ internal sealed class CustomWidgetActionDispatcher
                 case "timer.reset":
                 case "pomodoro.reset":
                 {
-                    CustomWidgetPomodoroEngine.ResetCurrentPhase(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.ResetCurrentPhase(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;

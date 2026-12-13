@@ -589,7 +589,7 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
         using (JsonDocument listDoc = JsonDocument.Parse(listResp!))
         {
             JsonElement tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-            Assert.Equal(12, tools.GetArrayLength());
+            Assert.Equal(13, tools.GetArrayLength());
             JsonElement upsertTool = tools.EnumerateArray().First(static t => t.GetProperty("name").GetString() == "deskbox_upsert_widget");
             JsonElement props = upsertTool.GetProperty("inputSchema").GetProperty("properties");
             Assert.True(props.TryGetProperty("upsertElements", out _));
@@ -744,7 +744,8 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
             Assert.Equal(3, handler.RequestBodies.Count);
 
             HashSet<string> round1Tools = ReadToolNames(handler.RequestBodies[0]);
-            Assert.Equal(7, round1Tools.Count);
+            Assert.Equal(8, round1Tools.Count);
+            Assert.Contains("test_widget", round1Tools);
             Assert.Contains("inspect_capabilities", round1Tools);
             Assert.Contains("probe_http", round1Tools);
             Assert.Contains("write_bundle", round1Tools);

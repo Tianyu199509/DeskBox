@@ -1,0 +1,195 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DeskBox.Controls.Studio;
+using DeskBox.Controls.WidgetContents;
+using DeskBox.Models;
+using DeskBox.ViewModels;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace DeskBox.Services;
+
+/// <summary>One in-memory run on the UI thread. Every target must exist in this particular rendering.</summary>
+internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifestJson)
+{
+    internal int MaxWidth => Maximum("width");
+    internal int MaxHeight => Maximum("height");
+    internal WidgetPreviewInspection? Last { get; private set; }
+    internal WidgetPreviewInspection? RepairTarget { get; private set; }
+    internal int RepairWidth { get; private set; }
+    internal string? Failure { get; private set; }
+    internal JsonArray Results { get; } = [];
+    internal List<PreviewFinding> Findings { get; } = [];
+    internal int Renders { get; private set; }
+    internal int Assertions { get; private set; }
+    internal bool Partial { get; private set; }
+    internal double ElapsedMs { get; set; }
+    private readonly HashSet<(string,string?,string?)> _reported = [];
+
+    private int Maximum(string key) => plan.Steps.Where(x => x.Op == "resize" && x.Args.TryGetProperty(key, out _))
+        .Select(x => x.Args.GetProperty(key).GetInt32()).DefaultIfEmpty().Max();
+
+    internal async Task ExecuteAsync(CustomWidgetViewModel vm, CustomWidgetNativeRenderer renderer,
+        Border body, Border frame, Grid host, CancellationToken ct)
+    {
+        WidgetPreviewRuntime runtime = vm.PreviewRuntime!;
+        void Measure()
+        {
+            body.UpdateLayout();
+            Last = WidgetPreviewInspection.Read(body, renderer, vm.Manifest, vm.ActiveCultureName);
+            Renders++;
+            Partial |= Last.Incomplete;
+            if (!Last.Measured) Failure ??= "unmeasured";
+            if (Last.Issues.Count > 0 && (RepairTarget is null ||
+                (!RepairTarget.Issues.Any(i => i.Blocking) && Last.Issues.Any(i => i.Blocking))))
+            {
+                RepairTarget = Last;
+                RepairWidth = (int)Math.Round(frame.Width);
+            }
+            foreach (var finding in Last.Issues)
+                if (_reported.Add((finding.Code, finding.Id, finding.Parent))) Findings.Add(finding);
+            if (runtime.Blocked is not null) Failure = "blocked:" + runtime.Blocked;
+            else if (vm.LastScriptError is not null) Failure = "script_error";
+        }
+        Measure();
+        foreach (var step in plan.Steps)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Failure is not null) break;
+            long start = Stopwatch.GetTimestamp();
+            bool reRender = false;
+            var before = Last!;
+            int prevActions = runtime.ActionCount;
+            if (step.Op == "assert") Assertions++;
+            switch (step.Op)
+            {
+                case "resize":
+                    if (step.Args.TryGetProperty("width", out var width))
+                        host.Width = (frame.Width = vm.Config.Width = width.GetInt32()) + 8;
+                    if (step.Args.TryGetProperty("height", out var height))
+                        host.Height = (frame.Height = vm.Config.Height = height.GetInt32()) + 8;
+                    break;
+                case "advance_time":
+                    runtime.Advance(vm, step.Args.GetProperty("ms").GetInt32());
+                    reRender = true;
+                    break;
+                case "reload":
+                    vm.ApplyPreviewManifestJson(manifestJson, preserveRuntimeData: true);
+                    reRender = true;
+                    break;
+                case "assert" when step.Id is null:
+                    Failure = WidgetPreviewRuntime.CheckState(step, vm);
+                    break;
+                default:
+                    string key = step.Id!;
+                    var spec = vm.Manifest.EnumerateAllNodes().FirstOrDefault(n => n.Id == key);
+                    before.Nodes.TryGetValue(key, out var node);
+                    if (spec is null) Failure = "unknown_id";
+                    else if (step.Op == "assert")
+                    {
+                        Failure = CheckNode(step.Args, node, before.Incomplete);
+                    }
+                    else if (node is null || !node.Visible) Failure = "not_visible";
+                    else if (!node.Enabled || !node.HitTest) Failure = "not_interactive";
+                    else if (node.CoveredBy is not null) Failure = "center_covered_by:" + node.CoveredBy;
+                    else if (runtime.SkippedVisuals.Contains(key)) Failure = "blocked:external_visual";
+                    else if (step.Op == "scroll")
+                    {
+                        var scroll = WidgetPreviewInspection.FindScroll(renderer.TryResolveElementById(key));
+                        if (scroll is null || scroll.ScrollableHeight <= 0) Failure = "not_scrollable";
+                        else
+                        {
+                            double y = Math.Min(scroll.ScrollableHeight, step.Args.GetProperty("offset").GetInt32());
+                            scroll.ChangeView(null, y, null, true);
+                            scroll.UpdateLayout();
+                            await Task.Delay(24, ct);
+                            if (Math.Abs(scroll.VerticalOffset - y) > 2) Failure = "scroll_not_applied";
+                        }
+                    }
+                    else
+                    {
+                        Failure = await WidgetPreviewRuntime.ActAsync(vm, step, spec);
+                        reRender = Failure is null && runtime.Blocked is null;
+                    }
+                    break;
+            }
+            if (runtime.Blocked is not null) Failure = "blocked:" + runtime.Blocked;
+            else if (vm.LastScriptError is not null) Failure = "script_error";
+            if (Failure is null && step.Op != "assert")
+            {
+                if (reRender)
+                {
+                    body.Child = null;
+                    body.Child = renderer.BuildRootElement();
+                }
+                frame.UpdateLayout();
+                await Task.Delay(20, ct);
+                frame.UpdateLayout();
+                Measure();
+            }
+            var result = new JsonObject
+            {
+                ["op"] = step.Op, ["id"] = step.Id, ["ok"] = Failure is null,
+                ["width"] = frame.Width, ["height"] = frame.Height,
+                ["durationMs"] = Math.Round(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 1),
+                ["actions"] = runtime.ActionCount - prevActions
+            };
+            if (Failure is not null) result["reason"] = Failure;
+            if (vm.LastScriptError is { } error)
+            {
+                result["function"] = error.FunctionName;
+                result["line"] = error.ErrorLine;
+            }
+            if (Last is { Issues.Count: > 0 }) result["issues"] = Last.Findings(3);
+            Results.Add((JsonNode)result);
+        }
+        if (plan.Focus is not null && !vm.Manifest.EnumerateAllNodes().Any(n => n.Id == plan.Focus)) Failure ??= "unknown_focus_id";
+    }
+
+    internal static string? CheckNode(JsonElement args, PreviewNode? node, bool incomplete)
+    {
+        if (node is null && incomplete) return "unmeasured";
+        if (args.TryGetProperty("visible", out var visible) && visible.GetBoolean() != (node?.Visible ?? false))
+            return "visibility_mismatch";
+        if (args.TryGetProperty("text", out var text) && (node is not { Visible:true } || node.Text != text.GetString()))
+            return "text_mismatch";
+        if (args.TryGetProperty("enabled", out var enabled) && node?.Enabled != enabled.GetBoolean())
+            return "enabled_mismatch";
+        if (args.TryGetProperty("trimmed", out var trimmed) && node?.Trimmed != trimmed.GetBoolean())
+            return "trimmed_mismatch";
+        return null;
+    }
+
+    internal JsonObject Report(WidgetPreviewRuntime runtime, string revision, bool summaryOnly = false)
+    {
+        var issues = new JsonArray();
+        foreach (var finding in Findings.OrderByDescending(f => f.Blocking).Take(24)) issues.Add((JsonNode)finding.ToJson());
+        var actions = new JsonArray();
+        foreach (string type in runtime.Actions) actions.Add((JsonNode?)type);
+        var skipped = new JsonArray();
+        foreach (string id in runtime.SkippedVisuals.Take(24)) skipped.Add((JsonNode?)id);
+        bool measured = Last is { Measured:true };
+        bool complete = measured && !Partial && runtime.SkippedVisuals.Count == 0;
+        string status = Failure?.StartsWith("blocked:", StringComparison.Ordinal) == true ? "blocked" :
+            !measured ? "unmeasured" : Failure is not null ? "failed" :
+            !complete ? "partial" : Findings.Count > 0 ? "review" : Assertions > 0 ? "passed" : "measured";
+        var report = new JsonObject
+        {
+            ["revision"] = revision, ["status"] = status, ["measured"] = measured, ["complete"] = complete,
+            ["assertions"] = Assertions, ["failure"] = Failure, ["issueCount"] = Findings.Count, ["issues"] = issues,
+            ["contentWidth"] = Last?.Width, ["contentHeight"] = Last?.Height,
+            ["nodeCount"] = Last?.Nodes.Count ?? 0, ["skippedVisuals"] = skipped,
+            ["renders"] = Renders, ["durationMs"] = Math.Round(ElapsedMs, 1),
+            ["mode"] = "isolated_native_layout_and_semantic_actions"
+        };
+        if (!summaryOnly)
+        {
+            report["trace"] = actions;
+            report["steps"] = Results;
+            report["nodes"] = Last?.Tree(plan.Focus);
+            report["nodesLimited"] = plan.Focus is not null || Last?.Nodes.Count > 96;
+        }
+        return report;
+    }
+}

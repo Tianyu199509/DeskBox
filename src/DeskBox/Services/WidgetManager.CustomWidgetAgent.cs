@@ -1247,7 +1247,13 @@ public sealed partial class WidgetManager
         WidgetConfig config,
         CustomWidgetViewModel vm,
         bool renderCapsule,
-        bool isDarkTheme)
+        bool isDarkTheme) =>
+        await RenderIsolatedWidgetFrameAsync(config, vm, renderCapsule, isDarkTheme,
+            _settingsService.Settings.WidgetShell.TextSize);
+
+    internal static async Task<CustomWidgetPreviewCaptureResult> RenderIsolatedWidgetFrameAsync(
+        WidgetConfig config, CustomWidgetViewModel vm, bool renderCapsule, bool isDarkTheme, double textSize,
+        WidgetPreviewTrial? trial = null, CancellationToken cancellation = default)
     {
         var hostWindow = new Window();
         CustomWidgetNativeRenderer? tempRenderer = null;
@@ -1272,14 +1278,14 @@ public sealed partial class WidgetManager
 
             double frameWidth = renderCapsule
                 ? 348.0
-                : Math.Clamp(config.Width > 180 ? config.Width : vm.Manifest.DefaultSize.Width, 200.0, 640.0);
+                : Math.Clamp(config.Width > 180 ? config.Width : vm.Manifest.DefaultSize.Width, 200.0, trial is null ? 640.0 : 1200);
             double frameHeight = renderCapsule
                 ? 52.0
-                : Math.Clamp(config.Height > 60 ? config.Height : vm.Manifest.DefaultSize.Height, 64.0, 900.0);
+                : Math.Clamp(config.Height > 60 ? config.Height : vm.Manifest.DefaultSize.Height, 64.0, trial is null ? 900.0 : 1200);
 
             string resolvedTitle = !string.IsNullOrWhiteSpace(config.Name)
                 ? config.Name
-                : vm.Manifest.ResolveLocalizedName(_localizationService.CurrentCultureName);
+                : vm.Manifest.ResolveLocalizedName(vm.ActiveCultureName);
 
             var bodyPlaceholder = new Border
             {
@@ -1292,8 +1298,13 @@ public sealed partial class WidgetManager
                 tempRenderer = new CustomWidgetNativeRenderer(
                     vm,
                     bodyPlaceholder,
-                    () => _settingsService.Settings.WidgetShell.TextSize);
+                    () => textSize);
                 bodyElement = tempRenderer.BuildRootElement();
+                if (trial is not null)
+                {
+                    bodyPlaceholder.Child = bodyElement;
+                    bodyElement = bodyPlaceholder;
+                }
                 bodyFeForMeasure = bodyElement as FrameworkElement;
             }
 
@@ -1307,7 +1318,7 @@ public sealed partial class WidgetManager
                 renderCapsule,
                 isDarkTheme,
                 accentColor,
-                _settingsService.Settings.WidgetShell.TextSize,
+                textSize,
                 32.0);
 
             var stageHost = new Grid
@@ -1333,16 +1344,22 @@ public sealed partial class WidgetManager
                 scale = 1.0;
             }
 
-            int physW = Math.Max(240, (int)Math.Ceiling((frameWidth + 48) * scale));
-            int physH = Math.Max(96, (int)Math.Ceiling((frameHeight + 64) * scale));
+            int physW = Math.Max(240, (int)Math.Ceiling((Math.Max(frameWidth, trial?.MaxWidth ?? 0) + 48) * scale));
+            int physH = Math.Max(96, (int)Math.Ceiling((Math.Max(frameHeight, trial?.MaxHeight ?? 0) + 64) * scale));
             hostWindow.AppWindow.Move(new PointInt32(-32000, -32000));
             hostWindow.AppWindow.MoveAndResize(new RectInt32(-32000, -32000, physW, physH));
             Win32Helper.ShowWindow(hwnd, Win32Helper.SW_SHOWNOACTIVATE);
 
             await Task.WhenAny(loadedTcs.Task, Task.Delay(350));
             frameBorder.UpdateLayout();
-            await Task.Delay(60);
+            await Task.Delay(60, cancellation);
             frameBorder.UpdateLayout();
+
+            if (trial is not null && tempRenderer is not null)
+            {
+                await trial.ExecuteAsync(vm, tempRenderer, bodyPlaceholder, frameBorder, stageHost, cancellation);
+                return new CustomWidgetPreviewCaptureResult(null, 0, 0, frameWidth, frameHeight, 0, false, null);
+            }
 
             (byte[]? pngBytes, int pxW, int pxH, string? err) =
                 await RenderElementToPngAsync(frameBorder, isDarkTheme, compositeOpaqueBackdrop: false);

@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "বাকি",
   "CustomWidget.Table.Active": "চলছে",
   "CustomWidget.Table.Done": "শেষ",
+  "CustomWidget.AgentHub.Tool.TestWidget": "বিন্যাস এবং উইজেটের ক্রিয়া পরীক্ষা করুন",
   "CustomWidget.AgentBridge.Approval.Title": "বাহ্যিক টুলকে ডেস্কটপ উইজেট পরিবর্তনের অনুমতি দেবেন?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "একটি বাহ্যিক AI টুল (IDE / CLI) এই কাস্টম উইজেটটি আপনার ডেস্কটপে লিখতে চায়:",
   "CustomWidget.AgentBridge.Approval.Body": "কেবল তখনই অনুমতি দিন যদি আপনি নিজে বিশ্বস্ত কোনো টুল থেকে এই কাজটি শুরু করে থাকেন।",

@@ -583,7 +583,9 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
-            : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools);
+            : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
+                + (readOnly ? "" : "\nUse test_widget for interactive or layout edits. Assert, repair by id, retest before finish_turn. Report blocked checks." +
+                    (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
         string GetNativeSystemPrompt() => cachedNativeSystemPrompt ??= BuildSystemPrompt(true);
@@ -814,6 +816,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         StudioFinishTurnSpec? firstFinish = null;
         StudioFinishTurnSpec? latestFinish = null;
         string? capturedSampleDataJson = null;
+        int previewChecks = 0;
+        WidgetPreviewPlan? replay = null;
 
         StudioTurnResult? firstParsedEdit = null;
         StudioTurnResult? lastAttemptTurn = null;
@@ -994,7 +998,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 repairRoundsUsed: repairRoundsUsed,
                 cancellationToken: cancellationToken,
                 failedProbeHosts: failedProbeHosts,
-                forbidSizeGrowth: IsSizeGrowthForbidden());
+                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay);
 
         candidateTracker = readOnly ? null : new StudioCandidateTracker(
             workspace,
@@ -1542,6 +1546,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 string? finishCallId = null;
                 bool hadNonFinishMutationOrRead = false;
                 bool roundHadDiscoveryCall = false;
+                bool testedPreview = false;
                 bool roundMutatedWorkspace = false;
                 bool roundHadToolError = false;
                 bool roundSalvagedWriteBundle = false;
@@ -1592,6 +1597,35 @@ internal sealed partial class StudioAiTurnOrchestrator
                     }
                     switch (tc.Name)
                     {
+                        case StudioToolTransport.ToolTestWidget:
+                        {
+                            hadNonFinishMutationOrRead = true;
+                            testedPreview = true;
+                            string label = TranslateStep("CustomWidget.AgentHub.Tool.TestWidget");
+                            UpsertStep(stepId, StudioStreamStepState.Running, label);
+                            try
+                            {
+                                if (readOnly || !workspace.HasManifest || ++previewChecks > 4)
+                                    throw new InvalidOperationException("Testing needs an editable draft and at most four tests per turn.");
+                                using var options = System.Text.Json.JsonDocument.Parse(tc.ArgumentsJson);
+                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson);
+                                var bundle = new WidgetPreviewBundle(workspace.GetManifestJson(indented:false)!, workspace.LogicJs, workspace.Locales);
+                                var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
+                                string? status = report["status"]?.GetValue<string>();
+                                if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
+                                    replay = plan with { Revision = null, Repair = false };
+                                roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
+                                toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
+                                UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                roundHadToolError = true;
+                                toolResults.Add((tc.Id, tc.Name, "Preview unavailable: " + ex.Message, false));
+                                UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: "unmeasured");
+                            }
+                            break;
+                        }
                         case StudioToolTransport.ToolReadWorkspace:
                         {
                             hadNonFinishMutationOrRead = true;
@@ -2383,7 +2417,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                     bool canFastCompleteWriteBundle =
                         workspace.HasManifest &&
                         roundAppliedWriteBundle &&
-                        !roundHadDiscoveryCall &&
+                        !testedPreview && !roundHadDiscoveryCall &&
                         continuationRoundsUsed == 0 &&
                         !(roundWriteBundleDeclaredScriptWithoutLogic && !roundAppliedPatchScript) &&
                         !(roundWriteBundleOmittedLogicOnScriptedEdit && !roundAppliedPatchScript);

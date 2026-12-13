@@ -772,6 +772,7 @@ public static partial class StudioToolTransport
     public const string ToolReadWorkspace = "read_workspace";
     public const string ToolInspectCapabilities = "inspect_capabilities";
     public const string ToolProbeHttp = "probe_http";
+    public const string ToolTestWidget = "test_widget";
     public const string ToolEditManifest = "edit_manifest";
     public const string ToolPatchScript = "patch_script";
     public const string ToolWriteBundle = "write_bundle";
@@ -797,6 +798,7 @@ public static partial class StudioToolTransport
             "readworkspace" => ToolReadWorkspace,
             "inspectcapabilities" => ToolInspectCapabilities,
             "probehttp" => ToolProbeHttp,
+            "testwidget" => ToolTestWidget,
             "patchscript" => ToolPatchScript,
             "writebundle" => ToolWriteBundle,
             "finishturn" => ToolFinishTurn,
@@ -1002,6 +1004,14 @@ public static partial class StudioToolTransport
         if (!readOnly)
         {
             WriteWorkspaceMutationTools(writer, thoughtTitleDesc);
+            WriteToolFunctionHeader(writer, ToolTestWidget,
+                """Test isolated WinUI layout/behavior. Optional steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),advance_time(ms),reload,assert(id,text/visible/trimmed/enabled or collection,count). repair suggests a replayed edit only.""");
+            writer.WriteStartObject("properties");
+            WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
+            WidgetPreviewPlan.WriteProperties(writer, mcp: false);
+            writer.WriteEndObject();
+            WriteRequiredArray(writer, []);
+            WriteToolFunctionFooter(writer);
         }
 
         // 7. finish_turn
@@ -2291,6 +2301,7 @@ public static partial class StudioToolTransport
             {
                 "inspectcapabilities" or "inspect_capabilities" => ToolInspectCapabilities,
                 "probehttp" or "probe_http" => ToolProbeHttp,
+                "testwidget" or "test_widget" => ToolTestWidget,
                 "readworkspace" or "read_workspace" => ToolReadWorkspace,
                 "editmanifest" or "edit_manifest" or "patchmanifest" or "patch_manifest" => ToolEditManifest,
                 "patchscript" or "patch_script" => ToolPatchScript,

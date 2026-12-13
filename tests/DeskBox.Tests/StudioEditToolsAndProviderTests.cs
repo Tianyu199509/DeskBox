@@ -147,7 +147,7 @@ public sealed class StudioEditToolsAndProviderTests
 
         using JsonDocument toolsDoc = JsonDocument.Parse(ms.ToArray());
         JsonElement tools = toolsDoc.RootElement.GetProperty("tools");
-        Assert.Equal(7, tools.GetArrayLength());
+        Assert.Equal(8, tools.GetArrayLength());
 
         JsonElement editTool = tools.EnumerateArray()
             .Single(static t => t.GetProperty("function").GetProperty("name").GetString() == StudioToolTransport.ToolEditManifest)

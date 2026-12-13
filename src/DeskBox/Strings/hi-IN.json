@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "बाकी",
   "CustomWidget.Table.Active": "जारी",
   "CustomWidget.Table.Done": "पूरा",
+  "CustomWidget.AgentHub.Tool.TestWidget": "लेआउट और विजेट की क्रियाएँ जाँचें",
   "CustomWidget.AgentBridge.Approval.Title": "क्या बाहरी टूल को डेस्कटॉप विजेट बदलने की अनुमति दें?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "एक बाहरी AI टूल (IDE / CLI) इस कस्टम विजेट को आपके डेस्कटॉप पर लिखना चाहता है:",
   "CustomWidget.AgentBridge.Approval.Body": "केवल तभी अनुमति दें जब आपने स्वयं किसी विश्वसनीय टूल से यह कार्य शुरू किया हो।",

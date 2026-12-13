@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "Bekliyor",
   "CustomWidget.Table.Active": "Sürüyor",
   "CustomWidget.Table.Done": "Bitti",
+  "CustomWidget.AgentHub.Tool.TestWidget": "Düzeni ve etkileşimleri test et",
   "CustomWidget.AgentBridge.Approval.Title": "Harici aracın masaüstü panelini güncellemesine izin verilsin mi?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "Harici bir yapay zekâ aracı (IDE / CLI) şu özel paneli masaüstünüze yazmak istiyor:",
   "CustomWidget.AgentBridge.Approval.Body": "Yalnızca güvenilir bir araçtan bu işlemi siz başlattıysanız izin verin.",

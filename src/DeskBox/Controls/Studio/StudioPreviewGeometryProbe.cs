@@ -365,7 +365,7 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         return true;
     }
 
-    private static List<StudioProbeTextBox> CollectTextBoxes(
+    internal static List<StudioProbeTextBox> CollectTextBoxes(
         FrameworkElement root,
         IReadOnlyDictionary<FrameworkElement, string> idsByElement)
     {

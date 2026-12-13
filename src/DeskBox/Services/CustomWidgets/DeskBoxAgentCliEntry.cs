@@ -323,7 +323,8 @@ public static partial class DeskBoxAgentCliEntry
         new("deskbox_todo_list", "CustomWidget.TodoBridge.list", "List tasks in an enabled Todo widget"),
         new("deskbox_todo_add", "CustomWidget.TodoBridge.add", "Add or sync a task by stable external key"),
         new("deskbox_todo_update", "CustomWidget.TodoBridge.update", "Edit a task or set its completion state"),
-        new("deskbox_todo_remove", "CustomWidget.TodoBridge.remove", "Remove a task after host approval")
+        new("deskbox_todo_remove", "CustomWidget.TodoBridge.remove", "Remove a task after host approval"),
+        new("deskbox_test_widget", "CustomWidget.AgentHub.Tool.TestWidget", "Inspect native layout and test isolated widget actions")
     ];
 
     public static async Task<string?> HandleMcpRpcMessageAsync(
@@ -876,6 +877,21 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteEndObject();
 
         WriteTodoTools(writer);
+        writer.WriteStartObject();
+        writer.WriteString("name", "deskbox_test_widget");
+        writer.WriteString("description", "Test an uncommitted stageId. " + WidgetPreviewPlan.Description);
+        writer.WriteStartObject("inputSchema");
+        writer.WriteString("type", "object");
+        writer.WriteBoolean("additionalProperties", false);
+        writer.WriteStartArray("required");
+        writer.WriteStringValue("stageId");
+        writer.WriteEndArray();
+        writer.WriteStartObject("properties");
+        WidgetPreviewPlan.WriteProperties(writer, mcp: true);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        WriteToolAnnotations(writer, readOnlyHint: true, destructiveHint: false, idempotentHint: true);
+        writer.WriteEndObject();
         writer.WriteEndArray();
     }
 
@@ -942,7 +958,7 @@ public static partial class DeskBoxAgentCliEntry
                 {
                     sb.AppendLine("Use schemaVersion 1 with root + elements. Keep logic.js and locales as sidecars.");
                     sb.AppendLine("Nodes: " + string.Join(" ", CustomWidgetManifestParser.AllSupportedNodeTypes.Order(StringComparer.Ordinal)));
-                    sb.AppendLine("Query Table, ledger or timetable for examples. Use deskbox_todo_* for native tasks.");
+                    sb.AppendLine("Use deskbox_test_widget(stageId) for layout and tests. Grid/horizontal Stack: collapseBelow in DIP. Native tasks: deskbox_todo_*.");
                     sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Neither needs a staged widget. Stage only when asked to create or edit.");
                     sb.AppendLine("Refine pending drafts with baseStageId. Inspect previewReview using get_studio_context(stageId, includeManifest:false).");
                     sb.Append("- Available `capabilityId` slugs (")
@@ -1404,6 +1420,24 @@ public static partial class DeskBoxAgentCliEntry
                     writer.WriteEndObject();
                     writer.WriteEndArray();
                 });
+            }
+
+            case "deskbox_test_widget":
+            {
+                if (argsEl.ValueKind != JsonValueKind.Object ||
+                    !argsEl.TryGetProperty("stageId", out var stage) || stage.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(stage.GetString()))
+                    return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
+                if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
+                    "sampleData" or "focusId" or "repair" or "revision" or "steps")))
+                    return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
+                string? reply = await SendToBridgeEnsuringAppAsync(w =>
+                {
+                    w.WriteString("op", "test_widget");
+                    foreach (var arg in argsEl.EnumerateObject()) arg.WriteTo(w);
+                }, pipeNameOverride, false, cancellationToken, directBridgeSender);
+                return reply is null ? BuildMcpTextToolResult(idEl, "The desktop host is unavailable.", isError: true)
+                    : BuildMcpBridgeResult(idEl, reply);
             }
 
             case "deskbox_todo_list":

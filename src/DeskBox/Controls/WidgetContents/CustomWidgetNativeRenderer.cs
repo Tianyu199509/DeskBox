@@ -605,6 +605,16 @@ public sealed partial class CustomWidgetNativeRenderer
             }
 
             RenderNodeKind nodeKind = NodeKindsByType.GetValueOrDefault(spec.Type, RenderNodeKind.Stack);
+            // A test never dereferences a desktop asset or starts media playback.
+            if (_viewModel.PreviewRuntime is { } runtime &&
+                nodeKind is RenderNodeKind.MediaPlayer or RenderNodeKind.Image or RenderNodeKind.RecycleBin)
+            {
+                runtime.SkippedVisuals.Add(spec.Id ?? spec.Type);
+                var standIn = new Border { Height = spec.Height ?? 32 };
+                ApplyCommonLayoutProperties(standIn, spec, ctx);
+                RegisterElementById(spec.Id, standIn);
+                return standIn;
+            }
             FrameworkElement element = nodeKind switch
             {
                 RenderNodeKind.Stack => BuildStack(spec, ctx, isRoot),
@@ -949,6 +959,8 @@ public sealed partial class CustomWidgetNativeRenderer
 
             AttachStackInteractiveTap(flexGrid);
             FrameworkElement styledFlex = ApplyContainerVisualOverrides(flexGrid, spec, ctx);
+            if (isHorizontal && spec.CollapseBelow > 0)
+                styledFlex = ResponsiveFlexStack(styledFlex, flexGrid, spec.CollapseBelow, effectiveSpacing);
             return isRoot ? WrapRootContentInViewportScrollViewer(styledFlex, spec) : styledFlex;
         }
 
@@ -967,6 +979,14 @@ public sealed partial class CustomWidgetNativeRenderer
         AttachStackInteractiveTap(panel);
 
         FrameworkElement styledPanel = ApplyContainerVisualOverrides(panel, spec, ctx);
+        if (isHorizontal && spec.CollapseBelow > 0)
+        {
+            styledPanel = new CustomWidgetBreakpointPanel(styledPanel, spec.CollapseBelow, compact =>
+            {
+                panel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+                panel.Spacing = ResolveEffectiveSpacing(spec, !compact);
+            });
+        }
         if (isRoot)
         {
             return new ScrollViewer

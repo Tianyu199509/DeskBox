@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "В плане",
   "CustomWidget.Table.Active": "В работе",
   "CustomWidget.Table.Done": "Готово",
+  "CustomWidget.AgentHub.Tool.TestWidget": "Проверить разметку и действия виджета",
   "CustomWidget.AgentBridge.Approval.Title": "Разрешить внешнему инструменту изменить виджет?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "Внешний ИИ-инструмент (IDE / CLI) запрашивает запись пользовательского виджета на рабочий стол:",
   "CustomWidget.AgentBridge.Approval.Body": "Разрешайте только в том случае, если вы сами запустили это действие из доверенного инструмента.",

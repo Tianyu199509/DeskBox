@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "À faire",
   "CustomWidget.Table.Active": "En cours",
   "CustomWidget.Table.Done": "Terminé",
+  "CustomWidget.AgentHub.Tool.TestWidget": "Vérifier la disposition et les interactions",
   "CustomWidget.AgentBridge.Approval.Title": "Autoriser un outil externe à modifier ce widget ?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "Un outil IA externe (IDE / CLI) souhaite écrire ce widget personnalisé sur votre bureau :",
   "CustomWidget.AgentBridge.Approval.Body": "Autorisez uniquement si vous êtes à l’origine de cette action depuis un outil de confiance.",

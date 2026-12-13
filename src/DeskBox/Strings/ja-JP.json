@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "未着手",
   "CustomWidget.Table.Active": "進行中",
   "CustomWidget.Table.Done": "完了",
+  "CustomWidget.AgentHub.Tool.TestWidget": "ウィジェットのレイアウトと操作をテスト",
   "CustomWidget.AgentBridge.Approval.Title": "外部ツールによるウィジェットの変更を許可しますか？",
   "CustomWidget.AgentBridge.Approval.Subtitle": "外部 AI ツール（IDE / CLI）が次のカスタムウィジェットをデスクトップに書き込もうとしています：",
   "CustomWidget.AgentBridge.Approval.Body": "ご自身で開始した信頼できる操作である場合のみ許可してください。",

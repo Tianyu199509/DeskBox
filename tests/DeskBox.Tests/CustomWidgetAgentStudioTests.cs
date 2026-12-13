@@ -289,7 +289,8 @@ public sealed class CustomWidgetAgentStudioTests
                 "deskbox_todo_list",
                 "deskbox_todo_add",
                 "deskbox_todo_update",
-                "deskbox_todo_remove"
+                "deskbox_todo_remove",
+                "deskbox_test_widget"
             ],
             toolNames);
 
@@ -1713,7 +1714,7 @@ public sealed class CustomWidgetAgentStudioTests
 
         AgentBridgeSelfTestResult selfTest = await CustomWidgetAgentConnectorService.RunBridgeSelfTestAsync(pipeName);
         Assert.True(selfTest.McpProtocolOk);
-        Assert.Equal(12, selfTest.McpToolCount);
+        Assert.Equal(13, selfTest.McpToolCount);
         Assert.True(selfTest.PipeOnline);
         Assert.Equal(Environment.ProcessId, selfTest.HostPid);
     }

@@ -25,7 +25,7 @@ Use deskbox_validate_manifest with sampleData and capture an expanded stage with
 2. Read the existing widget before changing it. Validate the manifest with `deskbox_validate_manifest`.
 3. `deskbox_upsert_widget` is STAGE-BY-DEFAULT. Without `commit`, it returns a `stageId` and does not change the desktop. Present the proposed result for review.
 4. Only after the user confirms, call `deskbox_upsert_widget` with `{ "commit": true, "stageId": "<stageId>" }` (`manifestJson` omitted on `stageId`-only commits). Reusing a committed `stageId` is idempotent. A file save in a draft workspace updates the preview, not the desktop.
-5. Use `deskbox_capture_widget_preview` to inspect a live widget when appropriate. `deskbox_push_widget_data` changes live widget state; use it only when the user asks for those updates.
+5. Run `deskbox_test_widget` with stageId, steps and assertions before proposing an interactive change. Use repair=true to get a replayed patch proposal, then restage and retest. Use `deskbox_capture_widget_preview` to inspect a live widget when appropriate. `deskbox_push_widget_data` changes live widget state; use it only when the user asks for those updates.
 
 If tools are missing, ask the user to configure DeskBox in their client and follow its refresh or trust instructions. Do not edit client trust stores, bypass approvals, or scan unrelated repositories. A missing skill does not prevent MCP use: the specification is also available directly from `deskbox_get_widget_spec`.
 """;

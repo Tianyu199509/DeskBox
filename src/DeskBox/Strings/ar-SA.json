@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "معلقة",
   "CustomWidget.Table.Active": "جارية",
   "CustomWidget.Table.Done": "مكتملة",
+  "CustomWidget.AgentHub.Tool.TestWidget": "فحص التخطيط واختبار التفاعل",
   "CustomWidget.AgentBridge.Approval.Title": "هل تسمح لأداة خارجية بتحديث ودجة سطح المكتب؟",
   "CustomWidget.AgentBridge.Approval.Subtitle": "تريد أداة ذكاء اصطناعي خارجية (IDE / CLI) كتابة هذه الودجة المخصصة على سطح المكتب:",
   "CustomWidget.AgentBridge.Approval.Body": "اسمح بذلك فقط إذا كنت قد بدأت هذا الإجراء بنفسك من أداة موثوقة.",

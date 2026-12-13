@@ -347,6 +347,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 "stage_discard" => HandleStageDiscard(root),
                 "push_data" => await HandlePushDataAsync(root),
                 "capture_preview" => await HandleCapturePreviewAsync(root),
+                "test_widget" => await TestStagedWidgetAsync(root, cancellationToken),
                 "sync_icon" => await HandleSyncIconAsync(root),
                 _ => BuildErrorJson($"Unsupported operation '{op}'.")
             };
@@ -451,7 +452,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
-    internal const int McpContractVersion = 3;
+    internal const int McpContractVersion = 4;
 
     internal static void WriteCommonStudioContextHeader(
         Utf8JsonWriter writer,

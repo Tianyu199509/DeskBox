@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "Offen",
   "CustomWidget.Table.Active": "Aktiv",
   "CustomWidget.Table.Done": "Fertig",
+  "CustomWidget.AgentHub.Tool.TestWidget": "Layout und Widget-Interaktionen testen",
   "CustomWidget.AgentBridge.Approval.Title": "Externem Tool Änderungen am Desktop-Widget erlauben?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "Ein externes KI-Tool (IDE / CLI) möchte dieses benutzerdefinierte Widget auf Ihren Desktop schreiben:",
   "CustomWidget.AgentBridge.Approval.Body": "Erlauben Sie dies nur, wenn Sie die Aktion selbst über ein vertrauenswürdiges Tool ausgelöst haben.",

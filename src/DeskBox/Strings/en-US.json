@@ -3594,6 +3594,7 @@
   "CustomWidget.Table.Waiting": "Pending",
   "CustomWidget.Table.Active": "Active",
   "CustomWidget.Table.Done": "Done",
+  "CustomWidget.AgentHub.Tool.TestWidget": "Inspect native layout and test widget interactions",
   "CustomWidget.AgentBridge.Approval.Title": "Allow external tool to update desktop widget?",
   "CustomWidget.AgentBridge.Approval.Subtitle": "An external AI tool (IDE / CLI) wants to write this custom widget to your desktop:",
   "CustomWidget.AgentBridge.Approval.Body": "Only allow this change if you initiated it from a trusted tool.",

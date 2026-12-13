@@ -291,6 +291,8 @@ public sealed record CustomWidgetNodeSpec
 
     // Layout & Free Raw Styling properties
     public string Orientation { get; init; } = "vertical";
+    /// <summary>Opt-in breakpoint in container DIPs. Zero leaves the original layout intact.</summary>
+    public double CollapseBelow { get; init; }
     public double? Flex { get; init; }
     public double Spacing { get; init; } = 8;
     public bool HasExplicitSpacing { get; init; }
