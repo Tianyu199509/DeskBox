@@ -244,7 +244,7 @@ internal static partial class Kernel32NativeMethods
     }
 
     private const uint CpUtf8 = 65001;
-    private const uint LocaleIdefaultAnsiCodePage = 0x0000100B;
+    private const uint LocaleIdefaultAnsiCodePage = 0x00001004; // winnls.h LOCALE_IDEFAULTANSICODEPAGE
     private const uint LocaleReturnNumber = 0x20000000;
     private static readonly Lazy<uint> s_legacyAnsiCodePage = new(ResolveLegacyAnsiCodePage);
 

@@ -160,7 +160,11 @@ public sealed class ArchiveZipServiceTests : IDisposable
         // every CI locale.
         byte[] gbkName = System.Text.Encoding.GetEncoding(936)
             .GetBytes("中文文档.txt");
+        var machineAnsi = Microsoft.Win32.Registry.GetValue(
+            @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Nls\CodePage", "ACP", null) as string;
         uint legacy = DeskBox.Platform.Kernel32NativeMethods.ResolveLegacyAnsiCodePage();
+        if (uint.TryParse(machineAnsi, out var installed) && installed != 65001)
+            Assert.Equal(installed, legacy);
         string expectedName = System.Text.Encoding.GetEncoding((int)legacy).GetString(gbkName);
         if (legacy == 936) Assert.Equal("中文文档.txt", expectedName);
         Assert.True(
