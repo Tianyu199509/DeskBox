@@ -109,7 +109,7 @@ public sealed class FileMenuPreferencesTests
             "10\t0\t0\tJ\trotate90\t"
         ]);
         var items = ShellContextMenuProxy.SelectModernCommands(parsed, [@"C:\image.png"],
-            (_, verb) => verb == "registered" || Guid.TryParse(verb, out _));
+            (path, verb) => verb == "registered" || Guid.TryParse(verb, out _));
         Assert.Equal([7, 8, 9, 10], items.Select(i => i.Token));
         Assert.False(items[0].IsSystem);
         Assert.False(items[1].IsSystem);
