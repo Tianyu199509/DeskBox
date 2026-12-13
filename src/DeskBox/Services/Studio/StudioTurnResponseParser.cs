@@ -162,6 +162,11 @@ internal static class StudioTurnResponseParser
         var sb = new StringBuilder(2048);
         if (string.Equals(request.Action, "inspectCapabilities", StringComparison.OrdinalIgnoreCase))
         {
+            if (WidgetCompositionGuide.Lookup(request.Query) is string composition)
+            {
+                if (request.CapabilityIds.Count == 0) return composition;
+                sb.AppendLine(composition);
+            }
             if (CustomWidgetDesign.IsDesignQuery(request.Query))
             {
                 if (request.CapabilityIds.Count == 0) return CustomWidgetDesign.Guide;

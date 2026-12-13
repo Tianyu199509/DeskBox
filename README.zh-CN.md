@@ -67,6 +67,8 @@ DeskBox 基于 C#、WinUI 3、.NET 10 Native AOT 与 Rust 原生层构建，在�
 
 工坊提供项目进度、记账与课表示例。原生表格支持搜索、编辑、导入和汇总。第三方同步程序可通过 MCP 或本地管道按外部 ID 读写待办。详见[数据表格与待办同步](docs/support/widget-tables-and-todo-sync.md)。工坊和外部 Agent 还可以在隔离副本上检查原生布局、执行交互断言和验证局部修复，参见[原生预览测试](docs/support/widget-preview-testing.md)和 [WinUI 设计、视觉审查与模型基准](docs/support/widget-design-and-benchmark.md)。
 
+还可以[定义参数化组件、计算属性和命名事件](docs/support/widget-composition-and-refinement.md)，在隔离预览里比较多种排版，再对选定方案进行精修。
+
 ### 4. 胶囊模式、原生材质与多屏记忆
 
 - **智能胶囊与快速唤起**：任意格子可收起为桌面胶囊或组合成可拖拽胶囊栏，支持悬停展开、敏感内容隐私遮蔽；可通过托盘、`F7`、双击 `Ctrl`、`Alt+Space`、空白桌面双击或自定义全局快捷键唤起「快捷唤起层」。

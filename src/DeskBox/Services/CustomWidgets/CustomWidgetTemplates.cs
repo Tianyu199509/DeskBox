@@ -339,6 +339,9 @@ public static class CustomWidgetTemplates
               "type": "array",
               "items": { "$ref": "#/$defs/settingDef" }
             },
+            "computed":{"type":"object","maxProperties":48,"additionalProperties":{"type":"string","maxLength":1024}},
+            "events":{"type":"object","additionalProperties":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/actionSpec"}}},
+            "components":{"type":"object","additionalProperties":{"type":"object","required":["root","elements"],"properties":{"root":{"type":"string"},"params":{"type":"object"},"state":{"type":"object"},"elements":{"type":"object","additionalProperties":{"$ref":"#/$defs/nodeSpec"}}}}},
             "state": {
               "type": "object",
               "additionalProperties": { "type": ["string", "number", "boolean", "array", "object"] }
@@ -483,6 +486,7 @@ public static class CustomWidgetTemplates
                 "type": {
                   "type": "string",
                   "enum": [
+                    "event.emit",
                     "state.set",
                     "state.toggle",
                     "state.increment",
@@ -651,6 +655,7 @@ public static class CustomWidgetTemplates
                 "type": {
                   "type": "string",
                   "enum": [
+                    "Component",
                     "Stack",
                     "Wrap",
                     "Spacer",
@@ -726,6 +731,8 @@ public static class CustomWidgetTemplates
                 "gap": { "description":"Alias of spacing", "type": ["string","number"] },
                 "padding": { "type": ["string", "number"] },
                 "columns": { "type": ["string", "integer", "array"] },
+                "component": { "type": "string" },
+                "props": { "type": "object", "additionalProperties": { "type": ["string","number","boolean"] } },
                 "collapseBelow": { "type": "number", "minimum": 1, "maximum": 4096, "description": "Grid or horizontal Stack: reflow children vertically in source order below this container width in DIP." },
                 "columnsCount": { "type": ["integer", "string"] },
                 "rows": { "type": ["string", "array"] },
@@ -2288,6 +2295,10 @@ public static class CustomWidgetTemplates
                 compactRecording: compactRecording);
 
         var promptBuilder = new StringBuilder(4096);
+        if (WidgetCompositionGuide.Relevant(userMessage))
+            promptBuilder.AppendLine(WidgetCompositionGuide.Guide);
+        if (!hasExistingManifest || referenceImageCount > 0 || CustomWidgetDesign.IsDesignRequest(userMessage))
+            promptBuilder.AppendLine(WidgetCompositionGuide.PlanPrompt(userMessage,clampedWidth,clampedHeight,hasExistingManifest));
         if (referenceImageCount > 0 || CustomWidgetDesign.IsDesignRequest(userMessage))
         {
             promptBuilder.AppendLine(CustomWidgetDesign.ShortGuide);

@@ -1,0 +1,146 @@
+using System.Text.Json.Nodes;
+using DeskBox.Controls.Studio;
+using DeskBox.Models;
+
+namespace DeskBox.Services;
+
+/// <summary>Generate a brief before authoring and bounded, property-only alternatives after layout.</summary>
+internal static class WidgetVisualPlanner
+{
+    internal sealed record Proposal(string Name, string Manifest, JsonObject Nodes);
+    internal sealed record Reading(string? Focal, string? Primary, string? Flow, bool HasEmphasis,
+        bool HasPrimary, double Occupancy);
+
+    internal static bool PreserveExplicitStyle(string? prompt, string? brief)
+    {
+        string text = prompt + " " + brief;
+        return new[] { "保持原样","锁定","不要改","不要调整","严格按照","原封不动","保留布局","照着","不要强调",
+            "keep layout","preserve layout","exactly","pixel perfect","do not change","locked" }
+            .Any(x=>text.Contains(x,StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Apply only the whitelisted presentation properties. Even a stale patch cannot rewrite behavior.
+    internal static string? ApplyVerified(WidgetPreviewBundle bundle, JsonObject comparison)
+    {
+        if (comparison["reviewedRevision"]?.ToString() != bundle.Revision ||
+            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm") ||
+            comparison["edit"]?["upsertElements"] is not JsonObject edits ||
+            JsonNode.Parse(bundle.Manifest) is not JsonObject root || root["elements"] is not JsonObject elements)
+            return null;
+        foreach (var (id,edit) in edits)
+        {
+            if (elements[id] is not JsonObject node || edit is not JsonObject proposed) return null;
+            foreach (var (field,value) in proposed)
+                if (!JsonNode.DeepEquals(value,node[field]))
+                {
+                    if (field is not ("style" or "spacing" or "padding" or "variant" or "horizontalAlignment")) return null;
+                    node[field] = value?.DeepClone();
+                }
+            if (!JsonNode.DeepEquals(node,proposed)) return null;
+        }
+        return root.ToJsonString();
+    }
+
+    internal static JsonObject Brief(string? request, int width, int height, bool editing)
+    {
+        string text = request ?? "";
+        bool Has(params string[] terms) => terms.Any(t => text.Contains(t,StringComparison.OrdinalIgnoreCase));
+        bool compact = width <= 320 || height <= 200;
+        bool interactive = Has("点击","操作","按钮","输入","切换","添加","记录","打卡","start","button","input","toggle","click");
+        bool compare = Has("对比","并排","双列","多列","多组","compare","side by side","two columns");
+        bool repeated = compare || Has("重复","复用","多个","一组","每个","多张","reusable","repeat","each");
+        var ids = new JsonArray();
+        foreach (string id in WidgetElementRequirements.ReadPrompt(text)) ids.Add((JsonNode?)id);
+        return new JsonObject
+        {
+            ["width"] = width, ["height"] = height, ["requiredIds"] = ids,
+            ["mode"] = editing ? "preserve existing IDs, actions, state and window size" : "create",
+            ["focus"] = compare ? "equal-weight values with short labels" : "one dominant value or headline",
+            ["flow"] = compare ? "Grid with explicit tracks; narrow reading order via collapseBelow" :
+                compact ? "single Stack, caption then key content" : "group related controls; keep edges aligned",
+            ["action"] = interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
+            ["reuse"] = repeated ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
+            ["data"] = "derive values with computed; use event.emit for shared interactions",
+            ["verify"] = "test_widget(refine=true) with assertions; compare at 280/480 DIP, light/dark"
+        };
+    }
+
+    internal static Reading Read(CustomWidgetManifest manifest, WidgetPreviewInspection measurement)
+    {
+        var specs = manifest.EnumerateAllNodes().Where(n=>n.Id is not null && measurement.Nodes.GetValueOrDefault(n.Id)?.Visible == true).ToArray();
+        var labels = specs.Where(n => n.Type == "Text" && !string.IsNullOrWhiteSpace(n.Text)).ToArray();
+        var emphasized = labels.FirstOrDefault(n => n.Style is "title" or "hero" or "metric" or "subtitle" || n.FontSize is > 16);
+        var focal = emphasized ?? labels.FirstOrDefault(n => n.Text!.Contains("${",StringComparison.Ordinal)) ?? labels.FirstOrDefault();
+        var commands = specs.Where(n => n.Type == "Button" && n.OnClick.Count > 0).ToArray();
+        var primary = commands.FirstOrDefault(n=>n.Variant == "accent");
+        var main = primary ?? (commands.Length == 1 && commands[0].Variant == "standard" ? commands[0] : null);
+        var samples = measurement.Visual.Samples;
+        double occupancy = samples.Count == 0 ? 0 : Math.Clamp(samples.Max(s=>s.Bounds.Bottom)/Math.Max(1,measurement.Height),0,1);
+        return new(focal?.Id,main?.Id,manifest.View.Type == "Stack" && manifest.View.Orientation == "vertical" ? manifest.View.Id : null,
+            emphasized is not null,primary is not null,occupancy);
+    }
+
+    internal static IEnumerable<Proposal> Propose(string raw, Reading reading, List<WidgetVisualFinding> visual, string? focusId)
+    {
+        if (JsonNode.Parse(raw) is not JsonObject source || source["elements"] is not JsonObject) yield break;
+        foreach (string name in new[] { "hierarchy","rhythm" })
+        {
+            var candidate = (JsonObject)source.DeepClone();
+            var elements = candidate["elements"]!.AsObject();
+            var changes = new JsonObject();
+            void Set(string? id, string field, string value)
+            {
+                if (id is null || focusId is not null && focusId != id || elements[id] is not JsonObject node ||
+                    node["type"]?.ToString() == "Component" || node[field]?.ToString() == value ||
+                    node[field]?.ToString().Contains("${",StringComparison.Ordinal) == true) return;
+                node[field] = value;
+                changes[id] = node.DeepClone();
+            }
+            if (!reading.HasEmphasis && reading.Focal is { } focal && elements[focal] is JsonObject text &&
+                text["fontSize"] is null && text["style"]?.ToString() is null or "body" or "bodyStrong")
+                Set(focal,"style",text["text"]?.ToString().Contains("${",StringComparison.Ordinal) == true ? "hero" : "title");
+            if (!reading.HasPrimary && reading.Primary is { } action &&
+                elements[action] is JsonObject button && button["variant"] is null)
+                Set(action,"variant","accent");
+            if (name == "rhythm" && reading.Flow is { } root && elements[root] is JsonObject stack)
+            {
+                if (reading.Occupancy is > 0 and < 0.65 || visual.Any(f => f.Code is "unused_space" or "spacing"))
+                {
+                    if (stack["spacing"] is null && stack["gap"] is null)
+                        Set(root,"spacing",reading.Occupancy < 0.45 ? "xl" : "lg");
+                    if (stack["padding"] is null) Set(root,"padding","lg");
+                }
+                if (reading.Primary is { } id && elements[id] is JsonObject primary &&
+                    primary["horizontalAlignment"] is null && primary["width"] is null &&
+                    stack["children"] is JsonArray children && children.Any(n=>n?.ToString() == id))
+                    Set(id,"horizontalAlignment","stretch");
+            }
+            if (changes.Count > 0) yield return new(name,candidate.ToJsonString(),changes);
+        }
+    }
+
+    internal static JsonObject Describe(Reading reading) => new()
+    {
+        ["focalId"] = reading.Focal, ["primaryActionId"] = reading.Primary, ["flowId"] = reading.Flow,
+        ["hasEmphasis"] = reading.HasEmphasis, ["hasPrimaryAction"] = reading.HasPrimary,
+        ["contentBottomFraction"] = Math.Round(reading.Occupancy,3)
+    };
+
+    internal static bool Preserves(WidgetPreviewTrial before, WidgetPreviewTrial after) =>
+        before.Last is { Measured:true } && after.Last is { Measured:true } &&
+        before.Failure is null && after.Failure is null && !before.Partial && !after.Partial &&
+        before.Assertions == after.Assertions &&
+        after.Findings.All(f => before.Findings.Any(old=>old.Id == f.Id && old.Code == f.Code && (!f.Blocking || old.Blocking))) &&
+        after.VisualFindings.All(f => before.VisualFindings.Any(old=>old.Id == f.Id && old.Code == f.Code)) &&
+        before.Last.Nodes.Values.Where(n=>n.Visible && n.Enabled && n.HitTest).All(n=>
+            after.Last.Nodes.TryGetValue(n.Id,out var next) && next.Visible && next.Enabled && next.HitTest &&
+            (n.CoveredBy is not null || next.CoveredBy is null) && (!next.Clipped || n.Clipped));
+
+    // Only breaks ties between already verified improvements, never changes a user's height.
+    internal static int SparseFlow(Reading reading) =>
+        reading.Flow is not null && reading.Occupancy is > 0 and < 0.55 ? 1 : 0;
+
+    internal static int Deficits(Reading reading) =>
+        (reading.Focal is not null && !reading.HasEmphasis ? 1 : 0) +
+        (reading.Primary is not null && !reading.HasPrimary ? 1 : 0);
+}

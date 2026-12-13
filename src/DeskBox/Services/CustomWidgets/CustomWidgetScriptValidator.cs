@@ -536,6 +536,7 @@ public static partial class CustomWidgetScriptValidator
             CultureName = "zh-CN"
         };
 
+        evalCtx = effectiveManifest.FormulaPlan.Apply(evalCtx);
         ValidateDynamicGridAndItemsGridDryRun(effectiveManifest, evalCtx, diagnostics);
         ScanDirtyEvaluatedInterpolations(effectiveManifest, evalCtx, diagnostics);
 
@@ -564,6 +565,7 @@ public static partial class CustomWidgetScriptValidator
             I18n = i18nTable,
             CultureName = "zh-CN"
         };
+        coldCtx = effectiveManifest.FormulaPlan.Apply(coldCtx);
         ValidateColdStartLoadingAndSampleCoherence(
             effectiveManifest,
             coldCtx,
@@ -672,6 +674,7 @@ public static partial class CustomWidgetScriptValidator
             CultureName = "zh-CN"
         };
 
+        evalCtx = effectiveManifest.FormulaPlan.Apply(evalCtx);
         ValidateDynamicGridAndItemsGridDryRun(effectiveManifest, evalCtx, diagnostics);
         ScanDirtyEvaluatedInterpolations(effectiveManifest, evalCtx, diagnostics);
 
@@ -689,6 +692,7 @@ public static partial class CustomWidgetScriptValidator
             I18n = evalCtx.I18n,
             CultureName = "zh-CN"
         };
+        coldCtx = effectiveManifest.FormulaPlan.Apply(coldCtx);
         ValidateColdStartLoadingAndSampleCoherence(
             effectiveManifest,
             coldCtx,
@@ -1585,15 +1589,16 @@ public static partial class CustomWidgetScriptValidator
                 return;
             }
 
-            usesComputed = true;
-            if (computedKeys is not null)
+            foreach (Match match in ComputedKeyRegex().Matches(expr!))
             {
-                foreach (Match match in ComputedKeyRegex().Matches(expr!))
-                {
-                    computedKeys.Add(match.Groups[1].Value);
-                }
+                string name = match.Groups[1].Value;
+                if (manifest.FormulaPlan.Contains(name)) continue;
+                usesComputed = true;
+                computedKeys?.Add(name);
             }
         }
+
+        foreach (var expression in manifest.FormulaPlan.Formulas) CheckExpr(expression);
 
         void CheckMenuExprs(IReadOnlyList<CustomWidgetMenuItemSpec>? items)
         {

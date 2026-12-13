@@ -12,7 +12,7 @@ internal sealed record WidgetPreviewBundle(string Manifest, string? Logic, Custo
     internal string Revision => CustomWidgetStudioSessionStore.ComputeManifestSha256(Manifest, Logic, Locales);
 }
 
-internal static class WidgetPreviewRunner
+internal static partial class WidgetPreviewRunner
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
@@ -39,7 +39,7 @@ internal static class WidgetPreviewRunner
                     foreach (string theme in new[] {"light","dark"})
                     {
                         // Compare the same initial snapshot. Avoid implying these extra layouts ran the actions.
-                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false };
+                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false };
                         var view = await RunOnUiAsync(bundle, options, deadline.Token);
                         view.Remove("nodes");
                         view.Remove("steps");
@@ -76,7 +76,7 @@ internal static class WidgetPreviewRunner
         double textSize = app.SettingsService?.Settings.WidgetShell.TextSize ?? 14;
         DateTimeOffset now = DateTimeOffset.Now;
 
-        async Task<(WidgetPreviewTrial Trial, WidgetPreviewRuntime Runtime)> Run(WidgetPreviewBundle candidate)
+        async Task<(WidgetPreviewTrial Trial, WidgetPreviewRuntime Runtime)> Run(WidgetPreviewBundle candidate, WidgetPreviewPlan options)
         {
             ct.ThrowIfCancellationRequested();
             long start = Stopwatch.GetTimestamp();
@@ -84,7 +84,7 @@ internal static class WidgetPreviewRunner
             var config = new WidgetConfig
             {
                 Id = "__agent_trial_" + Guid.NewGuid().ToString("N"), WidgetKind = WidgetKind.Custom,
-                Name = manifest.Name, Width = width, Height = height
+                Name = manifest.Name, Width = options.Width > 0 ? options.Width : width, Height = options.Height > 0 ? options.Height : height
             };
             using var vm = new CustomWidgetViewModel(config, app.LocalizationService, isPreviewOnly: true,
                 dispatcherQueue: Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread())
@@ -94,8 +94,8 @@ internal static class WidgetPreviewRunner
             vm.ApplyPreviewBundle(candidate.Manifest, candidate.Logic, candidate.Locales, preserveRuntimeData: false);
             if (!string.IsNullOrWhiteSpace(plan.Sample) && !vm.ApplyPreviewSampleDataJson(plan.Sample))
                 throw new ArgumentException("No sample data could be applied.");
-            var trial = new WidgetPreviewTrial(plan, candidate.Manifest);
-            var capture = await WidgetManager.RenderIsolatedWidgetFrameAsync(config, vm, false, plan.Theme == "dark",
+            var trial = new WidgetPreviewTrial(options, candidate.Manifest);
+            var capture = await WidgetManager.RenderIsolatedWidgetFrameAsync(config, vm, false, options.Theme == "dark",
                 textSize, trial, ct);
             ct.ThrowIfCancellationRequested();
             if (capture.Error is not null) throw new InvalidOperationException(capture.Error);
@@ -103,11 +103,13 @@ internal static class WidgetPreviewRunner
             return (trial, runtime);
         }
 
-        var first = await Run(bundle);
+        var first = await Run(bundle,plan);
         var result = first.Trial.Report(first.Runtime, bundle.Revision);
         result["theme"] = plan.Theme;
         result["width"] = width;
         result["height"] = height;
+        if (plan.Refine)
+            await CompareAsync(bundle,plan,manifest,first.Trial,first.Runtime,result,Run,height);
         if (!plan.Repair || first.Trial.Last is not { Measured:true } || first.Runtime.Blocked is not null ||
             first.Trial.Partial || first.Runtime.SkippedVisuals.Count != 0) return result;
 
@@ -119,7 +121,7 @@ internal static class WidgetPreviewRunner
         var compiled = CustomWidgetCompilerPipeline.Compile(candidate.Manifest, candidate.Logic, candidate.Locales,
             plan.Sample, runOnInitDryRun: false, normalizeDom: false, autoWireCapabilities: false);
         if (compiled.HasHardErrors) return result;
-        var second = await Run(candidate);
+        var second = await Run(candidate,plan);
         bool improved = second.Trial.Failure is null && !second.Trial.Partial && second.Trial.Last is { Measured:true }
             && second.Runtime.SkippedVisuals.Count == 0 && second.Trial.Assertions >= first.Trial.Assertions
             && (first.Trial.RepairTarget is not null

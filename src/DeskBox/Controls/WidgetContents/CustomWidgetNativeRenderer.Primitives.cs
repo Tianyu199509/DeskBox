@@ -257,9 +257,12 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
 
                 e.Handled = true;
-                _selectedNodePath = hit.NodePath;
+                var source = _viewModel.Manifest.ComponentOrigins?.GetValueOrDefault(hit.NodePath.TrimStart('#'));
+                _selectedNodePath = source is null ? hit.NodePath : "#" + source.InstanceId;
                 UpdateInspectionHighlights();
-                NodePicked?.Invoke(new CustomWidgetPickedNode(hit.NodePath, hit.NodeType, hit.DisplayLabel));
+                NodePicked?.Invoke(new CustomWidgetPickedNode(_selectedNodePath,
+                    source is null ? hit.NodeType : "Component",
+                    source is null ? hit.DisplayLabel : $"{hit.DisplayLabel} · {source.Definition}/{source.Part}"));
             }),
             handledEventsToo: true);
     }

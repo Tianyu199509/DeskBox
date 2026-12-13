@@ -370,7 +370,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     public IReadOnlyDictionary<string, string> Secrets => _secrets;
     public IReadOnlyDictionary<string, string> State => _state;
     public IReadOnlyDictionary<string, JsonElement> StateJson => _stateJson;
-    public IReadOnlyDictionary<string, JsonElement> Computed => _computedView;
+    public IReadOnlyDictionary<string, JsonElement> Computed => _manifest.FormulaPlan.IsEmpty ? _computedView : CreateEvaluationContext().Computed;
     public IReadOnlyDictionary<string, List<CustomWidgetRecord>> Collections => _collections;
     public CustomWidgetJobBus JobBus => _jobBus;
     public string? RawLogicJs => _scriptRuntime.RawLogicJs;
@@ -1161,6 +1161,9 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     }
 
     public CustomWidgetEvaluationContext CreateEvaluationContext() =>
+        ApplyComputedValues(CreateRawContext());
+
+    private CustomWidgetEvaluationContext CreateRawContext() =>
         new()
         {
             I18n = _manifest.ResolveI18nDictionary(ActiveCultureName),
@@ -1259,7 +1262,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         }
 
         RefreshCapsuleProjection(bumpLiveState: false);
-        if (effectiveTransientScrub || (notifyLiveBindings && valueChanged))
+        if (effectiveTransientScrub || ((notifyLiveBindings || !_manifest.FormulaPlan.IsEmpty) && valueChanged))
         {
             NotifyMetricsRefreshed();
         }
@@ -1854,6 +1857,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     {
         _computed.Clear();
         _computedView.ClearCache();
+        InvalidateFormulaCache();
         _hasDirtyStateSinceLastScriptInit = false;
         var secretKeys = new HashSet<string>(
             _manifest.Settings

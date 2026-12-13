@@ -7,20 +7,35 @@ internal sealed partial class StudioAiTurnOrchestrator
 {
     // Feed measured defects into the existing bounded repair loop and candidate comparison.
     // No XAML host (CLI validation, tests) means no evidence, not a failed widget.
-    private static async Task<TwoTierGateEvaluation> ReviewNativeCandidateAsync(
-        TwoTierGateEvaluation gate, WidgetPreviewBundle bundle, string? sample, WidgetPreviewPlan? replay, CancellationToken token)
+    private static async Task<(TwoTierGateEvaluation Gate, StudioTurnResult Turn)> ReviewNativeCandidateAsync(
+        TwoTierGateEvaluation gate, StudioTurnResult turn, WidgetPreviewBundle bundle, string? sample,
+        WidgetPreviewPlan? replay, bool refine, CancellationToken token)
     {
-        if (gate.HasBlockingFailure || UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return gate;
+        if (gate.HasBlockingFailure || UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return (gate,turn);
         try
         {
-            var plan = replay ?? new WidgetPreviewPlan(0, 0, "light", sample, [], true, null, null);
+            var plan = (replay ?? new WidgetPreviewPlan(0, 0, "light", sample, [], true, null, null)) with { Refine = refine };
             JsonObject result = await WidgetPreviewRunner.RunAsync(bundle, plan, token).ConfigureAwait(false);
-            return ApplyNativeFindings(gate, result);
+            var reviewed = ApplyNativeFindings(gate,result);
+            if (refine && reviewed.IsClean && result["refinement"] is JsonObject comparison &&
+                WidgetVisualPlanner.ApplyVerified(bundle, comparison) is { } updated)
+            {
+                var check = CustomWidgetCompilerPipeline.Compile(updated,bundle.Logic,bundle.Locales,sample,
+                    runOnInitDryRun:false,normalizeDom:false,autoWireCapabilities:false);
+                if (!check.HasHardErrors && !check.HasActionableSoftIssues)
+                {
+                    var parsed = check.ValidationResult.ToParseResult();
+                    if (parsed.Manifest is not null && bundle.Locales is { HasAnyLocale:true })
+                        parsed = parsed with { Manifest = parsed.Manifest.WithLocales(bundle.Locales) };
+                    return (reviewed, turn with { ManifestJson=updated, ParseResult=parsed, WasAutoRepaired=true });
+                }
+            }
+            return (reviewed,turn);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             App.Log($"[StudioAI] Native candidate review unavailable ({ex.GetType().Name}).");
-            return gate;
+            return (gate,turn);
         }
     }
 

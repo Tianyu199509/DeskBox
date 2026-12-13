@@ -8,6 +8,7 @@
 param(
     [string]$Executable = (Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe')
 )
+$guidePath = Join-Path $PSScriptRoot '../docs/support/widget-composition-and-refinement.md'
 $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [guid]::NewGuid().ToString("N"))
 & "$PSScriptRoot/Invoke-WidgetPreviewHost.ps1" -Executable $Executable -OutputDirectory $outputDirectory -Check {
     $manifest = @{
@@ -52,5 +53,54 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     }
     $fail = Invoke-WidgetPreviewCase 'expected-failure' @{stageId=$restage.stageId;steps=@(@{op='assert';state='count';value=1})}
     if ($fail.failure -ne 'state_mismatch') { throw 'Unexpected state persisted between trials.' }
+    # Run the same two-instance example that users receive in the guide.
+    $examples = [regex]::Matches((Get-Content -LiteralPath $guidePath -Raw -Encoding utf8),'(?s)```json\s+(.+?)\s+```')
+    if ($examples.Count -ne 2) { throw 'Expected a manifest and a test plan in the composition guide.' }
+    $instanceStage = (Invoke-WidgetPreviewTool deskbox_upsert_widget @{manifestJson=$examples[0].Groups[1].Value}) | ConvertFrom-Json
+    if (!$instanceStage.stageId -or $instanceStage.committed) { throw 'Expected a pending composition stage.' }
+    $testPlan = $examples[1].Groups[1].Value | ConvertFrom-Json -AsHashtable
+    $testPlan.stageId = $instanceStage.stageId
+    $instanceCheck = Invoke-WidgetPreviewCase 'components' $testPlan
+    $source = ($instanceCheck.nodes | Where-Object id -EQ 'study__add').componentSource
+    if ($instanceCheck.status -ne 'passed' -or $instanceCheck.assertions -ne 8 -or
+        $source.instanceId -ne 'study' -or $source.definition -ne 'tracker' -or $source.part -ne 'add') {
+        throw "Reusable component, computed or event check failed. See $evidence"
+    }
+    $updatedStage = (Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$instanceStage.stageId; upsertElements=@{study=@{props=@{minutes=30}}}
+    }) | ConvertFrom-Json
+    $checkEdit = Invoke-WidgetPreviewCase 'instance-edit' @{stageId=$updatedStage.stageId; steps=@(
+        @{op='click';id='study__add'}
+        @{op='assert';computed='minutes';value=30}
+        @{op='assert';state='read__n';value=0}
+        @{op='assert';id='study__label';text='练习'}
+    )}
+    if ($checkEdit.status -ne 'passed') { throw 'Editing one instance changed another instance or lost a prop.' }
+
+    $plain = @{
+        schemaVersion=1; id='custom.previewrefine'; name='Focus'; root='main'
+        defaultSize=@{width=320;height=268}; state=@{n=25}; design=@{accent='violet'}
+        elements=@{
+            main=@{type='Stack';children=@('label','duration','caption','start')}
+            label=@{type='Text';text='Today'}
+            duration=@{type='Text';text='${state.n} min'}
+            caption=@{type='Text';text='Log a focus session'}
+            start=@{type='Button';text='Add 25 minutes';onClick=@{type='state.increment';key='n';value=25}}
+        }
+    }
+    $draft = (Invoke-WidgetPreviewTool deskbox_upsert_widget @{manifestJson=($plain | ConvertTo-Json -Depth 12 -Compress)}) | ConvertFrom-Json
+    $verify = @(@{op='click';id='start'},@{op='assert';state='n';value=50},@{op='assert';id='duration';text='50 min'})
+    $comparison = Invoke-WidgetPreviewCase 'comparison' @{stageId=$draft.stageId;refine=$true;steps=$verify}
+    $choice = $comparison.refinement.variants | Where-Object name -EQ $comparison.refinement.selection
+    if (!$choice.accepted -or $choice.viewsPassed -ne 4 -or !$comparison.refinement.edit.upsertElements) {
+        throw "No verified visual improvement. Inspect $evidence"
+    }
+    $newStyle = (Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$draft.stageId;upsertElements=$comparison.refinement.edit.upsertElements
+    }) | ConvertFrom-Json
+    $checked = Invoke-WidgetPreviewCase 'comparison-applied' @{stageId=$newStyle.stageId;steps=$verify;reviewMatrix=$true}
+    if ($checked.status -ne 'passed' -or $checked.assertions -ne 2 -or $checked.visualMatrix.Count -ne 4) {
+        throw "Visual improvement did not preserve the original actions. Inspect $evidence"
+    }
     Write-Output "Native preview smoke passed. Evidence in $evidence"
 }

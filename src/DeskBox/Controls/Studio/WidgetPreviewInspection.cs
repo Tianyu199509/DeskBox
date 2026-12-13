@@ -21,8 +21,13 @@ internal sealed record PreviewNode(string Id, string Type, string? ParentId, Rec
     bool Visible, bool Enabled, bool HitTest, bool Trimmed, string Text, bool InScroll, bool Clipped, double ScrollRange)
 {
     internal string? CoveredBy { get; init; }
+    internal WidgetComponentOrigin? Source { get; init; }
     internal JsonObject ToJson() => new()
     {
+        ["componentSource"] = Source is null ? null : new JsonObject
+        {
+            ["instanceId"] = Source.InstanceId, ["definition"] = Source.Definition, ["part"] = Source.Part
+        },
         ["coveredBy"] = CoveredBy, ["id"] = Id, ["type"] = Type, ["parentId"] = ParentId,
         ["x"] = Math.Round(Bounds.X, 1), ["y"] = Math.Round(Bounds.Y, 1),
         ["width"] = Math.Round(Bounds.Width, 1), ["height"] = Math.Round(Bounds.Height, 1),
@@ -131,6 +136,7 @@ internal sealed class WidgetPreviewInspection
                     report.Issues.Add(new("layout.center_covered", id, parent,
                         $"Center hit belongs to #{cover}. Check z-order and the overlay's input behavior."));
                 }
+                if (manifest.ComponentOrigins?.GetValueOrDefault(id) is { } origin) node = node with { Source = origin };
                 report.Nodes[id] = node;
                 report.Visual.Observe(node, spec, labels.GetValueOrDefault(id), root);
                 if (clipped && !inScroll)

@@ -67,6 +67,8 @@ Built on C#, WinUI 3, .NET 10 Native AOT, and a Rust native Shell layer, DeskBox
 
 Try the project tracker, ledger and timetable in Widget Studio. Native tables support search, editing, import and totals. Sync clients can read and update tasks by external ID through MCP or the local agent pipe. See [table and task sync examples (Chinese)](docs/support/widget-tables-and-todo-sync.md), [native preview tests](docs/support/widget-preview-testing.md) and [WinUI design, visual review and model benchmarks (Chinese)](docs/support/widget-design-and-benchmark.md).
 
+[Reusable components, computed values and visual refinement (Chinese)](docs/support/widget-composition-and-refinement.md) includes a working two-instance example and a test scenario.
+
 ### 4. Capsule Mode, Native Materials & Multi-Monitor Memory
 
 - **Smart capsules & Quick Reveal**: Collapse any widget into a smart capsule or a unified movable capsule bar with hover-to-expand and collapsed text masking. Summon widgets via the tray, `F7`, double `Ctrl`, `Alt+Space`, desktop double-click, or custom global hotkeys.

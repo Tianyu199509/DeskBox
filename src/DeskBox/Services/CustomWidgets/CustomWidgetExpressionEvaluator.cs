@@ -210,7 +210,7 @@ public sealed record CustomWidgetEvaluationContext
 /// comparisons (<c>==</c>, <c>!=</c>, <c>&gt;=</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&lt;</c>),
 /// numeric arithmetic (<c>+</c>, <c>-</c>, <c>*</c>, <c>/</c>, <c>%</c>), quoted text concatenation with <c>+</c>, and <c>$rank</c> / <c>$index</c>.
 /// </summary>
-public static class CustomWidgetExpressionEvaluator
+public static partial class CustomWidgetExpressionEvaluator
 {
     public const int MaxTemplateLength = 16384;
     public const int MaxExpressionLength = 4096;
@@ -1028,6 +1028,7 @@ public static class CustomWidgetExpressionEvaluator
         }
 
         string fnName = expr[..openParen].Trim();
+        if (TryAggregate(fnName, expr, openParen, context, depth, out result)) return true;
         if (string.Equals(fnName, "t", StringComparison.Ordinal))
         {
             string tParenBlock = expr[openParen..];

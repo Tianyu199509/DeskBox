@@ -553,10 +553,22 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStartArray("enum");
         writer.WriteStringValue("compact");
         writer.WriteStringValue("design");
+        writer.WriteStringValue("plan");
+        writer.WriteStringValue("composition");
         writer.WriteStringValue("full");
         writer.WriteEndArray();
         writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'design' returns WinUI tokens and an example; 'full' includes the complete SKILL.md.");
         writer.WriteEndObject();
+        writer.WriteStartObject("request");
+        writer.WriteString("type","string");
+        writer.WriteString("description","Task description for detail=plan. Use detail=composition for component, formula and event examples.");
+        writer.WriteEndObject();
+        foreach (string key in new[] {"width","height","editing"})
+        {
+            writer.WriteStartObject(key);
+            writer.WriteString("type",key == "editing" ? "boolean" : "integer");
+            writer.WriteEndObject();
+        }
         writer.WriteStartObject("includeSchema");
         writer.WriteString("type", "boolean");
         writer.WriteString("description", "Include full Draft 2020-12 JSON Schema in addition to the specification.");
@@ -936,6 +948,17 @@ public static partial class DeskBoxAgentCliEntry
                                 !string.IsNullOrWhiteSpace(detEl.GetString())
                     ? detEl.GetString()!.Trim()
                     : "compact";
+                if (detail == "plan")
+                {
+                    int w = argsEl.TryGetProperty("width",out var wp) && wp.ValueKind == JsonValueKind.Number && wp.TryGetInt32(out var width) ? Math.Clamp(width,200,1200) : 280;
+                    int h = argsEl.TryGetProperty("height",out var hp) && hp.ValueKind == JsonValueKind.Number && hp.TryGetInt32(out var height) ? Math.Clamp(height,80,1200) : 400;
+                    string? request = argsEl.TryGetProperty("request",out var input) && input.ValueKind == JsonValueKind.String ? input.GetString() : null;
+                    return BuildMcpTextToolResult(idEl,WidgetVisualPlanner.Brief(request,w,h,
+                        argsEl.TryGetProperty("editing",out var editing) && editing.ValueKind == JsonValueKind.True).ToJsonString(),isError:false);
+                }
+                if (detail == "composition")
+                    return BuildMcpTextToolResult(idEl,WidgetCompositionGuide.Lookup(detail)! +
+                        (includeSchema ? "\n" + CustomWidgetTemplates.ManifestJsonSchema : ""),isError:false);
                 if (detail == "design")
                     return BuildMcpTextToolResult(idEl, CustomWidgetDesign.Guide +
                         (includeSchema ? "\n" + CustomWidgetTemplates.ManifestJsonSchema : ""), isError:false);
@@ -970,7 +993,7 @@ public static partial class DeskBoxAgentCliEntry
                 {
                     sb.AppendLine("Use schemaVersion 1. " + CustomWidgetDesign.Core);
                     sb.AppendLine("Nodes: " + string.Join(" ", CustomWidgetManifestParser.AllSupportedNodeTypes.Order(StringComparer.Ordinal)));
-                    sb.AppendLine("Grid/horizontal Stack: collapseBelow in DIP. deskbox_test_widget(stageId): tests + visualReview.");
+                    sb.AppendLine("Grid/Stack: collapseBelow DIP. deskbox_test_widget: tests, refine=true. Component, computed, events: detail=composition.");
                     sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Stage only requested edits.");
                     sb.AppendLine("Refine via baseStageId. deskbox_get_studio_context(stageId): previewReview.");
                     sb.Append("- Available `capabilityId` slugs (")
@@ -978,7 +1001,7 @@ public static partial class DeskBoxAgentCliEntry
                       .Append("): ")
                       .AppendLine(string.Join(", ", CustomWidgetCapabilityRegistry.All.Select(static c => c.Id)));
                     sb.AppendLine();
-                    sb.AppendLine("deskbox_get_capability_spec: capabilityId or query. detail=design or full.");
+                    sb.AppendLine("deskbox_get_capability_spec: query or capabilityId. detail=plan/design/full.");
                     sb.AppendLine("deskbox_validate_manifest, then deskbox_upsert_widget (STAGE-BY-DEFAULT). Only commit: true with same stageId after explicit user confirmation.");
                 }
                 else
@@ -1442,7 +1465,7 @@ public static partial class DeskBoxAgentCliEntry
                     string.IsNullOrWhiteSpace(stage.GetString()))
                     return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
                 if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
-                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "revision" or "steps")))
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps")))
                     return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
                 string? reply = await SendToBridgeEnsuringAppAsync(w =>
                 {
@@ -1650,6 +1673,7 @@ public static partial class DeskBoxAgentCliEntry
         isError = false;
         bool wantZh = !string.IsNullOrWhiteSpace(language) &&
                       CustomWidgetRemotePromptService.IsChineseCulture(language);
+        if (!fullRef && WidgetCompositionGuide.Lookup(query) is string composition) return composition;
         if (!fullRef && CustomWidgetDesign.IsDesignQuery(query)) return CustomWidgetDesign.Guide;
         if (fullRef)
         {

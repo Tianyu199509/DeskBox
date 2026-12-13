@@ -1925,9 +1925,16 @@ internal sealed class CustomWidgetActionDispatcher
                 }
             }
 
+            if (!_vm.ManifestInternal.FormulaPlan.IsEmpty)
+            {
+                // Collection version increments at batch completion. Invalidate before chained reads.
+                _vm.InvalidateFormulaCache();
+                evalContext = RefreshLiveEvaluationContext(evalContext);
+            }
             if (!skipThen && action.Then is { Count: > 0 })
             {
                 await ExecuteActionsCoreAsync(action.Then, evalContext, isNested: true, depth: depth + 1, batchTracker);
+                if (!_vm.ManifestInternal.FormulaPlan.IsEmpty) evalContext = RefreshLiveEvaluationContext(evalContext);
             }
         }
 

@@ -68,6 +68,7 @@ public static partial class StudioBehavioralSmokeVerifier
             CultureName = cultureName
         };
 
+        baseCtx = localizedManifest.FormulaPlan.Apply(baseCtx);
         var collectionNodes = new List<CustomWidgetNodeSpec>();
         var inputNodes = new List<CustomWidgetNodeSpec>();
 
@@ -1101,6 +1102,7 @@ public static partial class StudioBehavioralSmokeVerifier
             return true;
         }
 
+        if (manifest.FormulaPlan.Formulas.Any(formula => ContainsStateToken(formula,stateKey))) return true;
         foreach (CustomWidgetSourceSpec src in manifest.Sources)
         {
             if (ContainsStateToken(src.Url, stateKey) || ContainsStateToken(src.Path, stateKey))

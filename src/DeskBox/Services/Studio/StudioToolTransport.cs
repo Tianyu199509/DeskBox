@@ -951,7 +951,7 @@ public static partial class StudioToolTransport
     {
         writer.WriteStartArray();
 
-        const string thoughtTitleDesc = "Optional concise 1-line decision reason in the user's language (<= 28 chars, zero internal jargon) shown as the step's thought headline.";
+        const string thoughtTitleDesc = "Optional step label in the user's language (max 28 chars).";
 
         // 1. read_workspace
         WriteToolFunctionHeader(
@@ -974,7 +974,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolInspectCapabilities,
-            "Retrieve exact schema contracts and golden JSON examples for DeskBox Domain Capability Packs (or legacy atomic IDs) by ID or search query. Batch ALL needed pack IDs into a single call rather than splitting across rounds.");
+            "Batch DeskBox pack IDs or search by query. Use query=composition for Component, computed formulas and shared events, query=design for WinUI.");
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));
@@ -1005,7 +1005,7 @@ public static partial class StudioToolTransport
         {
             WriteWorkspaceMutationTools(writer, thoughtTitleDesc);
             WriteToolFunctionHeader(writer, ToolTestWidget,
-                """WinUI test. reviewMatrix: light/dark at 280/480 DIP. Steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),advance_time(ms),reload,assert(id,text/visible/trimmed/enabled or collection,count). repair suggests a replayed edit only.""");
+                """WinUI: refine compares variants, reviewMatrix checks 280/480 DIP light/dark. Steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),advance_time(ms),reload,assert(id,text/visible/trimmed/enabled or collection,count). repair suggests a replayed edit only.""");
             writer.WriteStartObject("properties");
             WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
             WidgetPreviewPlan.WriteProperties(writer, mcp: false);

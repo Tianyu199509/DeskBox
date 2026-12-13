@@ -107,7 +107,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             IReadOnlyDictionary<string, string>? failedProbeHosts = null,
             bool forbidSizeGrowth = false,
             WidgetPreviewPlan? replay = null,
-            IReadOnlyList<string>? requiredIds = null)
+            IReadOnlyList<string>? requiredIds = null,
+            bool allowVisualRefinement = false)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -164,8 +165,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                 }
             }
             if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
-                gate = await ReviewNativeCandidateAsync(gate, new WidgetPreviewBundle(candidateTurn.ManifestJson,
-                    effectiveTurnJs, candidateTurn.Locales ?? originalLocales), sampleForSmoke, replay, cancellationToken).ConfigureAwait(false);
+                (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
+                    new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
+                    sampleForSmoke, replay, allowVisualRefinement && isInitialCreation, cancellationToken).ConfigureAwait(false);
             App.Log(
                 $"[StudioAI] Validate mode=studio kind={candidateTurn.Kind} repair={repairRoundsUsed} structural=true manifestId={candidateTurn.ParseResult?.Manifest?.Id ?? "(none)"} diags={candidateTurn.ParseResult?.Diagnostics.Count ?? 0} preflightChars={gate.PreflightFeedback?.Length ?? 0}");
             return (gate, candidateTurn);

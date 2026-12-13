@@ -191,6 +191,14 @@ public static partial class CustomWidgetManifestParser
                 return new(null, diagnostics);
             }
 
+            if (!WidgetComposition.TryExpand(root, diagnostics, out var compiledDocument, out var componentOrigins)) return new(null,diagnostics);
+            using var expanded = compiledDocument;
+            if (expanded is not null)
+            {
+                root = expanded.RootElement;
+                json = root.GetRawText();
+            }
+
             int schemaVersion = CurrentSchemaVersion;
             if (root.TryGetProperty("schemaVersion", out JsonElement schemaVerEl) &&
                 schemaVerEl.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
@@ -428,6 +436,8 @@ public static partial class CustomWidgetManifestParser
                 State = state,
                 StateJson = stateJson,
                 Collections = collections,
+                ComponentOrigins = componentOrigins,
+                FormulaPlan = DeskBox.Services.WidgetComputedPlan.Parse(root, script is not null, collections, diagnostics),
                 Sources = sources,
                 Script = script,
                 OnDrop = onDrop,
@@ -1412,6 +1422,8 @@ public static partial class CustomWidgetManifestParser
             }
         }
 
+        foreach (var (key, formula) in manifest.FormulaPlan.Entries)
+            InspectExpression(formula, "$.computed." + key);
         InspectNode(manifest.View, !string.IsNullOrWhiteSpace(manifest.View.NodePath) ? manifest.View.NodePath : "$.root");
         for (int i = 0; i < manifest.Popovers.Count; i++)
         {

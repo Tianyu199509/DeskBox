@@ -18,6 +18,7 @@ description: Create, edit, preview, and update native DeskBox desktop widgets th
 
 For native tasks, use deskbox_todo_list / deskbox_todo_add / deskbox_todo_update / deskbox_todo_remove.
 Use externalSource + externalId for idempotent sync and completed for explicit completion. Never write todo.json directly.
+Use detail=plan with request, width and height to plan a new widget. For reusable controls, shared actions and derived state, read detail=composition first. Use deskbox_test_widget with refine=true to compare alternatives before restaging.
 For native WinUI typography, spacing, color and motion call deskbox_get_widget_spec with detail=design. Review visualReview for both light and dark previews. Treat estimated contrast as advisory.
 For tabular records, query deskbox_get_capability_spec with "Table", "ledger" or "project tracker" for an executable example.
 Use deskbox_validate_manifest with sampleData and capture an expanded stage with width, height, theme and sampleData before proposing it.

@@ -586,7 +586,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
             : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
                 + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
-                + (readOnly ? "" : "\nOne visual focus and primary action. inspect_capabilities(query=design) for WinUI tokens. test_widget: check visualReview, assert, repair by id, retest. Report blocked checks." +
+                + (readOnly ? "" : "\nUse inspect_capabilities(query=design or composition). test_widget: assert, refine, edit by id, retest. Report blocked checks." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -1000,7 +1000,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                 repairRoundsUsed: repairRoundsUsed,
                 cancellationToken: cancellationToken,
                 failedProbeHosts: failedProbeHosts,
-                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds);
+                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds,
+                allowVisualRefinement: !readOnly && isInitialTurn && string.IsNullOrWhiteSpace(targetNodePath) &&
+                    referenceImages is not { Count: > 0 } && !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown));
 
         candidateTracker = readOnly ? null : new StudioCandidateTracker(
             workspace,
@@ -1615,7 +1617,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
                                 string? status = report["status"]?.GetValue<string>();
                                 if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
-                                    replay = plan with { Revision = null, Repair = false, ReviewMatrix = false };
+                                    replay = plan with { Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
                                 roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
                                 toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
                                 UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);
