@@ -351,17 +351,25 @@ internal sealed class StudioComposerCardBuilder
             VerticalAlignment = VerticalAlignment.Center
         };
 
+        // The primary composer keeps only the request, attachments and send. Advanced controls
+        // remain mounted so keyboard shortcuts and an explicitly opened channel tour still work.
+        var advanced = new CustomWidgetWrapPanel { HorizontalSpacing=6, VerticalSpacing=6 };
+        var options = new Border { Child=advanced, Visibility=Visibility.Collapsed, Padding=new Thickness(10,0,10,10) };
+        root.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        Grid.SetRow(options,4);
+        root.Children.Add(options);
         Action? refreshPasteVisibility = null;
         DropDownButton channelSelector = _shell.ChannelOnboarding.CreateAiChannelSelectorButton(() => refreshPasteVisibility?.Invoke());
         channelSelector.Height = toolbarButtonHeight;
         channelSelector.MaxWidth = 260;
         _shell.ChannelOnboarding.ActiveChannelSelectorButton = channelSelector;
-        leftBar.Children.Add(channelSelector);
+        _shell.ChannelOnboarding.RevealChannelControls=()=>options.Visibility=Visibility.Visible;
+        advanced.Children.Add(channelSelector);
 
         if (!compactToolbar)
         {
             DropDownButton emojiPickerBtn = CreateStartEmojiPickerButton();
-            leftBar.Children.Add(emojiPickerBtn);
+            advanced.Children.Add(emojiPickerBtn);
         }
 
         var capabilityPickerBtn = new Button
@@ -380,7 +388,7 @@ internal sealed class StudioComposerCardBuilder
         Flyout capabilityFlyout = BuildCapabilityPickerFlyout(box);
         capabilityPickerBtn.Flyout = capabilityFlyout;
         _activeCapabilityPickerButton = capabilityPickerBtn;
-        leftBar.Children.Add(capabilityPickerBtn);
+        advanced.Children.Add(capabilityPickerBtn);
 
         var imagePickerBtn = new Button
         {
@@ -515,7 +523,7 @@ internal sealed class StudioComposerCardBuilder
             }
         });
         _shell.ChannelOnboarding.ActiveQuickSetupButton = quickSetupApiButton;
-        leftBar.Children.Add(quickSetupApiButton);
+        advanced.Children.Add(quickSetupApiButton);
 
         var clearButton = new Button
         {
@@ -601,7 +609,7 @@ internal sealed class StudioComposerCardBuilder
             moreButton.Height = 32;
             moreButton.CornerRadius = new CornerRadius(6);
             moreButton.Flyout = BuildComposerMoreFlyout(() => box.Text);
-            rightBar.Children.Add(moreButton);
+            advanced.Children.Add(moreButton);
         }
 
         string ResolveActiveShortcutHint() => _prefs.SendOnEnter ? "Enter ↵" : "Ctrl+↵";
@@ -617,7 +625,11 @@ internal sealed class StudioComposerCardBuilder
             BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush")
         };
-        rightBar.Children.Add(sendModeToggleButton);
+        advanced.Children.Add(sendModeToggleButton);
+        var advancedButton=StudioUiPrimitives.CreateIconButton("\uE712",_loc.T("CustomWidget.Workshop.Simple.More"));
+        advancedButton.Height=advancedButton.Width=toolbarButtonHeight;
+        advancedButton.Click+=(_,_)=>options.Visibility=options.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        leftBar.Children.Add(advancedButton);
 
         string initialShortcutHint = ResolveActiveShortcutHint();
         string submitTooltip = string.IsNullOrWhiteSpace(initialShortcutHint)
@@ -879,8 +891,7 @@ internal sealed class StudioComposerCardBuilder
                 if (current.Length >= prevBoxText.Length && !capabilityFlyout.IsOpen)
                 {
                     SetAttachedAtInitialQuery(capabilityFlyout, atQuery);
-                    FlyoutBase.ShowAttachedFlyout(capabilityPickerBtn);
-                    capabilityFlyout.ShowAt(capabilityPickerBtn);
+                    capabilityFlyout.ShowAt(options.Visibility==Visibility.Visible ? (FrameworkElement)capabilityPickerBtn : box);
                 }
                 else if (capabilityFlyout.IsOpen)
                 {

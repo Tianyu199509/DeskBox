@@ -38,6 +38,11 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
         $report.repairCheck.status -ne 'passed' -or !$report.suggestedEdit.upsertElements.band.collapseBelow) {
         throw "Expected a measured, replayed patch. See $evidence"
     }
+    $wrongCount=Invoke-WidgetPreviewCase 'wrong-increment' @{
+        stageId=$stage.stageId; request='点一下加 5 页'; steps=$steps
+    }
+    if ($wrongCount.status -ne 'failed' -or $wrongCount.goalReview.outcome -ne 'failed' -or
+        $wrongCount.goalReview.checked.Count -ne 0) { throw 'A wrong increment passed the user goal.' }
     $restage = (Invoke-WidgetPreviewTool deskbox_upsert_widget @{
         baseStageId=$stage.stageId; upsertElements=$report.suggestedEdit.upsertElements
     }) | ConvertFrom-Json
@@ -129,10 +134,20 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     if ($autonomous.status -ne 'passed' -or $autonomous.assertions -lt 1 -or $autonomous.acceptance.source -ne 'inferred') {
         throw "A safe increment was not verified. Inspect $evidence"
     }
+    $switch = @{
+        schemaVersion=1;id='custom.test-switch';name='Switch';root='choice';state=@{active=$false}
+        elements=@{choice=@{type='Toggle';title='Focus';bind='state.active'}}
+    }
+    $switchStage=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        manifestJson=($switch | ConvertTo-Json -Compress -Depth 12)
+    } | ConvertFrom-Json
+    $toggled=Invoke-WidgetPreviewCase 'toggle-goal' @{stageId=$switchStage.stageId;request='专注和休息来回切换'}
+    if ($toggled.goalReview.checked -notcontains 'toggle_roundtrip') {throw 'Missing toggle roundtrip.'}
     $rows = @{
         schemaVersion=1;id='custom.auto-table';name='Rows';root='entries';collections=@{entries=@{maxItems=10}}
         elements=@{entries=@{type='Table';collection='entries';allowAdd=$true;columns=@(
             @{key='title';header='Title';editable=$true}
+            @{key='amount';header='Amount';type='currency';aggregate='sum';editable=$true}
         )}}
     }
     $tableStage=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
@@ -142,6 +157,10 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     if ($autoRows.status -ne 'passed' -or $autoRows.assertions -ne 2 -or
         ($autoRows.acceptance.planned.op -join ',') -ne 'table_add,table_edit') {
         throw "Missing autonomous table checks. Inspect $evidence"
+    }
+    $totals=Invoke-WidgetPreviewCase 'totals-goal' @{stageId=$tableStage.stageId;request='支出能改错，能看到合计金额'}
+    if ($totals.goalReview.checked -notcontains 'computed_total' -or $totals.goalReview.checked -notcontains 'record_add_edit') {
+        throw "Missing evidence for rendered aggregate. Inspect $evidence"
     }
     $emptyRows=Invoke-WidgetPreviewCase 'untouched-rows' @{stageId=$tableStage.stageId;steps=@(
         @{op='assert';collection='entries';count=0}

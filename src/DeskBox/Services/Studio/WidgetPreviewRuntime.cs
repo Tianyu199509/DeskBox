@@ -11,6 +11,7 @@ internal sealed class WidgetPreviewRuntime
     internal string? Blocked { get; private set; }
     internal int ActionCount { get; private set; }
     internal List<string> Actions { get; } = [];
+    internal Dictionary<(string Table,string Field),(string Value,System.Globalization.CultureInfo Culture)> VisibleTotals {get;}=new();
     internal HashSet<string> SkippedVisuals { get; } = new(StringComparer.Ordinal);
 
     internal bool Check(string type, bool executing = true)

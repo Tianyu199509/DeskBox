@@ -96,6 +96,11 @@ public sealed partial class WidgetAgentLiveBenchmark
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
         var ai = new DeskBoxAiService(credentials, prefs, client);
         var generator = new CustomWidgetAiGeneratorService(ai);
+        if (config.TryGetProperty("natural",out var natural) && natural.GetBoolean())
+        {
+            await NaturalAsync(root,provider,limit,handler,ai,generator);
+            return;
+        }
         if (config.TryGetProperty("complex",out var complex) && complex.GetBoolean())
         {
             await ComplexAsync(root,provider,limit,handler,ai,generator);

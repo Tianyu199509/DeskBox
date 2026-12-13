@@ -2293,6 +2293,10 @@ public static class CustomWidgetTemplates
             userMessage,
             isChinese,
             out bool isRecording);
+        var goal=WidgetCreationIntent.Read(normalizedMessage);
+        bool directLocal = !hasExistingManifest && referenceImageCount==0 && effectivePinnedIds is not {Count:>0} &&
+            string.IsNullOrWhiteSpace(briefMarkdown) && recentMessages is not {Count:>0} &&
+            goal.PreferLocalPrimitives(normalizedMessage);
         bool compactRecording = isRecording && !hasExistingManifest && referenceImageCount == 0;
         int compositionQuota = !hasExistingManifest || !string.IsNullOrWhiteSpace(blueprintBlock) ? 2 : 0;
         (IReadOnlyList<CustomWidgetCapabilitySpec> pinnedSpecs, IReadOnlyList<CustomWidgetCapabilitySpec> autoSpecs) =
@@ -2387,7 +2391,13 @@ public static class CustomWidgetTemplates
             ? $"- **当前本地日期锚点**: `{todayIso}`（本月 `{currentMonthIso}`）；任何按今天/本周/本月过滤的脚本逻辑与示例记录都必须围绕该当前日期生成，禁止硬编码过去年份。"
             : $"- **Current Local Date Anchor**: `{todayIso}` (current month `{currentMonthIso}`); any date filters and sample records must revolve around this real current date—never hardcode past years.");
 
-        if (!string.IsNullOrWhiteSpace(blueprintBlock))
+        if (directLocal)
+        {
+            promptBuilder.AppendLine(goal.PrimitiveHint());
+            if (goal.Records && WidgetAuthoringRecipes.Choose(normalizedMessage) is { } recipe)
+                promptBuilder.AppendLine(WidgetAuthoringRecipes.Guide(recipe));
+        }
+        else if (!string.IsNullOrWhiteSpace(blueprintBlock))
         {
             promptBuilder.AppendLine();
             promptBuilder.AppendLine(blueprintBlock);
@@ -2399,7 +2409,7 @@ public static class CustomWidgetTemplates
         IReadOnlyList<CustomWidgetCapabilitySpec> filteredAutoSpecs = alreadyInjectedCapabilityIds is { Count: > 0 }
             ? autoSpecs.Where(s => !alreadyInjectedCapabilityIds.Contains(s.Id)).ToList()
             : autoSpecs;
-        string selectedCapsulesBlock = CustomWidgetCapabilityRegistry.FormatSelectedCapsulesPromptBlock(filteredPinnedSpecs, filteredAutoSpecs);
+        string selectedCapsulesBlock = CustomWidgetCapabilityRegistry.FormatSelectedCapsulesPromptBlock(filteredPinnedSpecs, directLocal ? [] : filteredAutoSpecs);
         if (!string.IsNullOrWhiteSpace(selectedCapsulesBlock))
         {
             promptBuilder.AppendLine();
@@ -2513,14 +2523,14 @@ public static class CustomWidgetTemplates
                 : $"## Preferred Widget Emoji Icon: set top-level `\"icon\": \"{preferredEmoji!.Trim()}\"` and use the same glyph for static `capsule.glyph`.");
         }
 
-        if (allowSampleData && compactRecording)
+        if (allowSampleData && compactRecording && !directLocal)
         {
             string sampleLocation = useNativeTools ? "sampleData" : "deskbox-sample";
             promptBuilder.AppendLine(isChinese
-                ? $"首次使用验收：manifest.state 和 onInit 是用户真正的初始数据。除非用户提供起始值，记录次数和页数从 0 开始，书名和最近记录时间留空。首次点击后应从 0 变成 1。纯计数格子可以直接预览空状态；如需演示记录，只放入独立的 {sampleLocation}。"
-                : $"First-use check: manifest.state and onInit are real user defaults. Unless the user supplied initial data, start counts and pages at 0 and leave the title and last-recorded time empty. The first press changes 0 to 1. A counter can preview its empty state; put any demo entries only in the separate {sampleLocation}.");
+                ? $"首次使用验收：manifest.state 和 onInit 是用户真正的初始数据。除非用户提供起始值，记录次数和页数从 0 开始，书名和最近记录时间留空。首次点击后应从 0 变成 {goal.Delta ?? 1}。纯计数格子可以直接预览空状态；如需演示记录，只放入独立的 {sampleLocation}。"
+                : $"First-use check: manifest.state and onInit are real user defaults. Unless the user supplied initial data, start counts and pages at 0 and leave the title and last-recorded time empty. The first press changes 0 to {goal.Delta ?? 1}. A counter can preview its empty state; put any demo entries only in the separate {sampleLocation}.");
         }
-        else if (allowSampleData)
+        else if (allowSampleData && !directLocal)
         {
             promptBuilder.AppendLine();
             if (useNativeTools)

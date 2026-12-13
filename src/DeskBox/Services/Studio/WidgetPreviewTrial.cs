@@ -13,6 +13,7 @@ namespace DeskBox.Services;
 /// <summary>One in-memory run on the UI thread. Every target must exist in this particular rendering.</summary>
 internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifestJson)
 {
+    internal WidgetCreationIntent.Checks? Expectations {get;private set;}
     internal IReadOnlyList<PreviewStep> Inferred { get; private set; } = [];
     internal WidgetReferenceProfile? Reference => plan.Reference;
     internal JsonObject? Performance { get; set; }
@@ -62,10 +63,14 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         }
         Measure();
         if (plan.AutoTest && plan.Steps.Count == 0 && Failure is null && Last is { Measured:true } first)
-            Inferred = WidgetPreviewAcceptance.Infer(vm.Manifest,vm.State,id =>
-                plan.VisitPages || first.Nodes.TryGetValue(id,out var node) && node.Visible && node.Enabled && node.HitTest &&
-                node.CoveredBy is null && !runtime.SkippedVisuals.Contains(id),
-                name=>vm.Collections.GetValueOrDefault(name) is null or {Count:0});
+        {
+            bool Usable(string id)=>plan.VisitPages || first.Nodes.TryGetValue(id,out var node) && node.Visible && node.Enabled && node.HitTest &&
+                node.CoveredBy is null && !runtime.SkippedVisuals.Contains(id);
+            bool Empty(string name)=>vm.Collections.GetValueOrDefault(name) is null or {Count:0};
+            Expectations=plan.Goal?.Infer(vm.Manifest,vm.State,Usable,Empty);
+            Inferred=Expectations is {Steps.Count:>0} checks ? checks.Steps :
+                WidgetPreviewAcceptance.Infer(vm.Manifest,vm.State,Usable,Empty);
+        }
         var sequence=Inferred.Count>0 ? Inferred : plan.Steps;
         if (plan.VisitPages)
         {
@@ -105,6 +110,14 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                     var spec = vm.Manifest.EnumerateAllNodes().FirstOrDefault(n => n.Id == key);
                     before.Nodes.TryGetValue(key, out var node);
                     if (spec is null) Failure = "unknown_id";
+                    else if (step.Op=="assert" && step.Args.TryGetProperty("tableTotal",out var expectedTotal))
+                    {
+                        string field=step.Args.GetProperty("field").GetString()!;
+                        var col=spec.TableColumns.FirstOrDefault(c=>c.Field==field && c.Aggregate=="sum");
+                        if (node?.Visible!=true || col is null || !runtime.VisibleTotals.TryGetValue((key,field),out var total) ||
+                            total.Value!=WidgetTableData.Display(col,expectedTotal.GetRawText(),total.Culture))
+                            Failure="table_total_mismatch";
+                    }
                     else if (step.Op == "assert")
                     {
                         Failure = CheckNode(step.Args, node, before.Incomplete);
@@ -139,6 +152,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             {
                 if (reRender)
                 {
+                    runtime.VisibleTotals.Clear();
                     body.Child = null;
                     body.Child = renderer.BuildRootElement();
                 }
@@ -225,6 +239,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 ["planned"]=tested, ["scope"]="Local state and collection checks only. Other interactions remain unverified."
             };
         }
+        if (Expectations is not null) report["goalReview"]=Expectations.Evidence(complete && Failure is null);
         if (Match is not null) report["referenceComparison"] = Match.ToJson();
         if (!summaryOnly)
         {

@@ -13,32 +13,20 @@ internal sealed partial class StudioStageViewportController
 {
     private string CreativeLabel(string name) => _loc.T("CustomWidget.Workshop.Creative."+name);
 
-    private Button CreativeButton(bool enabled)
+    private IEnumerable<MenuFlyoutItemBase> CreativeActions()
     {
-        var button=StudioUiPrimitives.CreateIconButton("\uE8A5",CreativeLabel("Title"));
-        button.Width=button.Height=32;
-        if (_shell.ShellRootGrid.ActualWidth>=1080)
-        {
-            button.Width=double.NaN;
-            button.Padding=new Thickness(10,0,10,0);
-            button.Content=StudioUiPrimitives.CreateSmallIconLabel("\uE70F",CreativeLabel("Title"));
-        }
-        button.IsEnabled=enabled;
-        var menu=new MenuFlyout();
         var visual=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Editor.Title"),Icon=new FontIcon { Glyph="\uE70F" }};
         visual.Click+=(_,_)=>OpenVisualEditor();
-        menu.Items.Add(visual);
+        yield return visual;
         var tasks=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"}};
         tasks.Click+=(_,_)=>OpenWorkPlan(_shell.ChatPanel.RefineTextBox?.Text);
-        menu.Items.Add(tasks);
+        yield return tasks;
         foreach (string command in new[] {"Designs","Combine","Update"})
         {
             var item=new MenuFlyoutItem { Text=CreativeLabel(command) };
             item.Click+=(_,_)=>OpenCreative(command);
-            menu.Items.Add(item);
+            yield return item;
         }
-        button.Flyout=menu;
-        return button;
     }
 
     internal void OpenCreative(string mode="Designs") =>

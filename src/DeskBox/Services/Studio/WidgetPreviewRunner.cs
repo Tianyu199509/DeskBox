@@ -118,6 +118,17 @@ internal static partial class WidgetPreviewRunner
 
         var first = await Run(bundle,plan);
         var result = first.Trial.Report(first.Runtime, bundle.Revision);
+        if (plan.Goal is not null && plan.Steps.Count>0 && first.Trial.Failure is null)
+        {
+            var independent=await Run(bundle,plan with {Steps=[],AutoTest=true,Reference=null});
+            if (independent.Trial.Expectations is { } checks)
+            {
+                if (checks.Steps.Count>0 && independent.Trial.Failure is not null)
+                    return independent.Trial.Report(independent.Runtime,bundle.Revision);
+                result["goalReview"]=checks.Evidence(!independent.Trial.Partial && independent.Trial.Failure is null &&
+                    independent.Runtime.SkippedVisuals.Count==0);
+            }
+        }
         if (first.Trial.Inferred.Count > 0)
             plan = plan with { Steps=first.Trial.Inferred, AutoTest=false };
         if (plan.Reference is not null) result["reference"] = plan.Reference.Describe();

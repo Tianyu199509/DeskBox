@@ -352,8 +352,13 @@ public sealed partial class CustomWidgetNativeRenderer
             next.IsEnabled = start + index < filtered.Count;
             count.Text = $"{start + 1}–{start + index} / {filtered.Count}";
             totals.Text = string.Join("   ·   ", columns.Select((col,i) => (col,i)).Where(x => x.col.Aggregate is not null)
-                .Select(x => headers[x.i] + " " + TableSummarySymbol(x.col.Aggregate) + " " +
-                    WidgetTableData.Aggregate(x.col, filtered.Select(r => r.Record), culture)));
+                .Select(x =>
+                {
+                    string value=WidgetTableData.Aggregate(x.col,filtered.Select(r=>r.Record),culture);
+                    if (spec.Id is { } tableId && _viewModel.PreviewRuntime is { } trial)
+                        trial.VisibleTotals[(tableId,x.col.Field)]=(value,culture);
+                    return headers[x.i]+" "+TableSummarySymbol(x.col.Aggregate)+" "+value;
+                }));
             totals.Visibility = totals.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 

@@ -112,7 +112,9 @@ internal static class WidgetVisualPlanner
         string text = request ?? "";
         bool Has(params string[] terms) => terms.Any(t => text.Contains(t,StringComparison.OrdinalIgnoreCase));
         bool compact = width <= 320 || height <= 200;
-        bool interactive = Has("点击","操作","按钮","输入","切换","添加","记录","打卡","start","button","input","toggle","click");
+        var goal=WidgetCreationIntent.Read(text);
+        bool simple=!editing && goal.PreferLocalPrimitives(text);
+        bool interactive = goal.Delta.HasValue || goal.Toggle || goal.Records || Has("点击","操作","按钮","输入","切换","添加","记录","打卡","start","button","input","toggle","click");
         bool compare = Has("对比","并排","双列","多列","多组","compare","side by side","two columns");
         bool repeated = compare || Has("重复","复用","多个","一组","每个","多张","reusable","repeat","each");
         var ids = new JsonArray();
@@ -120,13 +122,15 @@ internal static class WidgetVisualPlanner
         return new JsonObject
         {
             ["width"] = width, ["height"] = height, ["requiredIds"] = ids,
+            ["goal"]=goal.Describe(editing),
+            ["needsDecision"]=WidgetCreationIntent.NeedsDecision(text,editing),
             ["mode"] = editing ? "preserve existing IDs, actions, state and window size" : "create",
             ["focus"] = compare ? "equal-weight values with short labels" : "one dominant value or headline",
             ["flow"] = compare ? "Grid with explicit tracks; narrow reading order via collapseBelow" :
                 compact ? "single Stack, caption then key content" : "group related controls; keep edges aligned",
             ["action"] = interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
             ["reuse"] = repeated ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
-            ["data"] = "derive values with computed; use event.emit for shared interactions",
+            ["data"] = simple ? goal.PrimitiveHint() : "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
             ["verify"] = "test_widget(refine=true) with assertions; compare at 280/480 DIP, light/dark"
         };
     }

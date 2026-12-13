@@ -1517,7 +1517,7 @@ public static partial class DeskBoxAgentCliEntry
                     string.IsNullOrWhiteSpace(stage.GetString()))
                     return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
                 if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
-                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "autoTest" or "designs" or "editor" or "referenceId" or "referenceBase64")))
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "autoTest" or "request" or "designs" or "editor" or "referenceId" or "referenceBase64")))
                     return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
                 string? reply = await SendToBridgeEnsuringAppAsync(w =>
                 {
@@ -1751,6 +1751,9 @@ public static partial class DeskBoxAgentCliEntry
 
         if (!string.IsNullOrWhiteSpace(query))
         {
+            var goal=WidgetCreationIntent.Read(query);
+            if (goal.PreferLocalPrimitives(query) && !goal.Records)
+                return goal.PrimitiveHint()+"\n"+goal.Guidance(editing:false);
             string? recipe = WidgetAuthoringRecipes.Choose(query);
             string? node = WidgetAuthoringRecipes.NodeName(query);
             if (node is not null) sb.AppendLine(WidgetAuthoringRecipes.NodeHint(node));

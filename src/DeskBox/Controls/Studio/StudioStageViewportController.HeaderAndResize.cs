@@ -203,6 +203,16 @@ internal sealed partial class StudioStageViewportController
             bool hasCurrentCode = !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
             if (hasCurrentCode)
             {
+                var creative = new MenuFlyoutSubItem {Text=CreativeLabel("Title"), Icon=new FontIcon {Glyph="\uE70F"}};
+                foreach (var item in CreativeActions()) creative.Items.Add(item);
+                sessionMoreFlyout.Items.Add(creative);
+                var memory = new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.CoCreate.BriefButton"),Icon=new FontIcon {Glyph="\uE70B"}};
+                memory.Click+=(_,_)=>_shell.DispatcherQueue.TryEnqueue(()=>_shell.ChatPanel.BuildDesignBriefFlyout().ShowAt(sessionMoreBtn));
+                sessionMoreFlyout.Items.Add(memory);
+                sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
+            }
+            if (hasCurrentCode)
+            {
                 _shell.AddMenuItem(
                     sessionMoreFlyout,
                     "\uE943",
@@ -306,7 +316,6 @@ internal sealed partial class StudioStageViewportController
                 _shell.ChatPanel.ConfirmAndClearCoCreationHistoryAsync);
         };
         sessionMoreBtn.Flyout = sessionMoreFlyout;
-        rightActions.Children.Add(CreativeButton(hasLiveManifest && !_session.IsAnyStudioJobRunning));
         rightActions.Children.Add(sessionMoreBtn);
 
         _shell.LocaleCenter.I18nHeaderIcon = new FontIcon
@@ -355,7 +364,7 @@ internal sealed partial class StudioStageViewportController
             Flyout = _shell.ChatPanel.BuildDesignBriefFlyout()
         };
         _shell.ChatPanel.RefreshBriefButtonChrome();
-        rightActions.Children.Add(_shell.ChatPanel.BriefHeaderButton);
+        // The brief is reachable from the session menu without another permanent toolbar button.
 
         _shell.ChatPanel.ApplyInPlaceButton = null;
 
@@ -619,40 +628,8 @@ internal sealed partial class StudioStageViewportController
 
         bar.Children.Add(leftTools);
 
-        if (hasLiveManifest && !_prefs.HasSeenPickElementTip && !_session.IsInPlaceGenerating)
-        {
-            var pickTip = new TeachingTip
-            {
-                Target = pickToggle,
-                RequestedTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell),
-                Title = _loc.T("CustomWidget.Workshop.CoCreate.PickTeachingTitle"),
-                Subtitle = _loc.T("CustomWidget.Workshop.CoCreate.PickTeachingSubtitle"),
-                PreferredPlacement = TeachingTipPlacementMode.Bottom,
-                IsLightDismissEnabled = true
-            };
-            bar.Children.Add(pickTip);
-            pickToggle.Loaded += (_, _) =>
-            {
-                if (_shell.IsClosed || _prefs.HasSeenPickElementTip)
-                {
-                    return;
-                }
-
-                _prefs.MarkPickElementTipSeen();
-                _shell.DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (!_shell.IsClosed &&
-                        _session.Page == StudioPage.Preview &&
-                        pickTip.IsLoaded &&
-                        pickTip.XamlRoot is not null)
-                    {
-                        pickTip.RequestedTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell);
-                        pickTip.IsOpen = true;
-                    }
-                });
-            };
-        }
-
+        // The on-hover hint is enough. Opening a light-dismiss teaching tip here can consume
+        // the first click in the conversation input when a draft is restored.
         var rightTools = new StackPanel
         {
             Orientation = Orientation.Horizontal,

@@ -581,12 +581,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                                         !promptPack.SystemPromptOverride.Contains("finish_turn", StringComparison.Ordinal);
         bool useNativeTools = !_aiService.IsToolsUnsupportedRoute(resolved) && !supportsOverrideEnvelope;
 
+        var goal=WidgetCreationIntent.Read(userMessage);
+        bool directLocal=!readOnly && string.IsNullOrWhiteSpace(currentManifestJson) &&
+            referenceImages is not {Count:>0} && string.IsNullOrWhiteSpace(briefMarkdown) &&
+            recentMessages is not {Count:>0} && pinnedCapabilityIds is not {Count:>0} && goal.PreferLocalPrimitives(userMessage);
         string[] requestedIds = readOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
             : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
                 + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
-                + (readOnly ? "" : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
+                + (readOnly ? "" : directLocal ? "\nCreate one minimal declarative draft with write_bundle now. Native checks run automatically. Inspect capabilities only for additional requirements." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -685,6 +689,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             basePrompt += isChinese
                 ? "\n用 addConfirmed / addRejected 记下用户本轮明示的长期决定或否决项。对已同意的复杂修改，按依赖顺序完成可验证的步骤；本轮能完成的继续做。用 briefUpdates 的 addNextSteps 留下本轮尚未完成的明确需求，completeSteps 引用已实现步骤原文，addOpenQuestions 记录仍需验证或决定的事项。用户改口时用 removeNotes 精确引用被替代的旧条目，保留固定约束。"
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
+            if (!readOnly && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
+                basePrompt+="\n"+goal.Guidance(!string.IsNullOrWhiteSpace(currentManifestJson));
             if (!requirePlanConfirmation)
             {
                 return turnIntent == StudioTurnIntent.Edit
@@ -692,6 +698,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                     : basePrompt;
             }
 
+            if (WidgetCreationIntent.NeedsDecision(userMessage,!string.IsNullOrWhiteSpace(currentManifestJson)))
+                return basePrompt + "\nAsk only the single missing user decision about intended content, data source or destructive effects. Use finish_turn(kind=clarify) with a concise question, no technical choices or implementation checklist. Do not edit yet.";
             basePrompt += "\nProvide 2-6 concrete implementation steps in planChecklist for complex requests. Each step should produce a usable revision and have an observable outcome. Preserve stable element IDs. Do not include planning, reporting or verification-only steps.";
             string targetLanguageDesc = CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage);
             return $"{basePrompt}\n\n{StudioProcessTracePlanner.BuildPhaseConfirmationPromptDirective(isChinese, targetLanguageDesc)}";
@@ -1027,7 +1035,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 cancellationToken: cancellationToken,
                 failedProbeHosts: failedProbeHosts,
                 forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds,
-                allowVisualRefinement: !readOnly && isInitialTurn && string.IsNullOrWhiteSpace(targetNodePath) &&
+                goal: goal, allowVisualRefinement: !readOnly && (isInitialTurn || goal.Styling) && string.IsNullOrWhiteSpace(targetNodePath) &&
                     (referenceImages is not { Count: > 0 } || (reference is { HasSignal:true } && WidgetVisualPlanner.IsDesignTarget(userMessage))) &&
                     !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown), reference: reference, briefMarkdown: briefMarkdown);
 
@@ -1639,7 +1647,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 if (readOnly || !workspace.HasManifest || ++previewChecks > 4)
                                     throw new InvalidOperationException("Testing needs an editable draft and at most four tests per turn.");
                                 using var options = System.Text.Json.JsonDocument.Parse(tc.ArgumentsJson);
-                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson) with {Brief=briefMarkdown};
+                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson) with {Brief=briefMarkdown,Goal=goal,AutoTest=true};
                                 if (reference is not null)
                                     plan = plan with {Reference=reference, Theme=options.RootElement.TryGetProperty("theme",out _) ? plan.Theme : reference.Dark ? "dark" : "light"};
                                 var bundle = new WidgetPreviewBundle(workspace.GetManifestJson(indented:false)!, workspace.LogicJs, workspace.Locales);

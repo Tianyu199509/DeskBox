@@ -425,14 +425,17 @@ internal sealed partial class StudioHealthRepairController : IDisposable
             preview?.Renderer.PreviewTabSelection ?? string.Empty, hash.ToHashCode());
     }
 
-    private void RecordRepairReceipt(string revisionId, string text, bool persist = true)
+    private void RecordRepairReceipt(string revisionId, string text, bool persist = true, string? scope = null)
     {
         int index = _session.ChatMessages.FindLastIndex(m => m.Role == "assistant" && m.LinkedRevisionId == revisionId);
         if (index < 0) return;
         var message = _session.ChatMessages[index];
         string display = message.ActionChips.Any(c => c.Kind == "confirm_brief_reset")
             ? text + "\n\n" + _loc.T("CustomWidget.Workshop.CoCreate.BriefResetConfirmPrompt") : text;
-        _session.ChatMessages[index] = message with { Text = display, HasPreviewReceipt = true };
+        string? detail = message.CandidateNote;
+        if (!string.IsNullOrWhiteSpace(scope) && detail?.Contains(scope,StringComparison.Ordinal)!=true)
+            detail = string.IsNullOrWhiteSpace(detail) ? scope : detail+"\n"+scope;
+        _session.ChatMessages[index] = message with { Text = display, HasPreviewReceipt = true, CandidateNote = detail };
         if (persist) _session.PersistActiveDraftIfDirty();
         _shell.ChatPanel.RefreshCoCreationStream();
         _shell.ChatPanel.RefreshSuggestionChips();

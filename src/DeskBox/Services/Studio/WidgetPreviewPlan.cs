@@ -7,6 +7,7 @@ namespace DeskBox.Services;
 internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, string? Sample,
     IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false, bool Refine = false)
 {
+    internal WidgetCreationIntent? Goal {get;init;}
     internal JsonObject? Editor { get; init; }
     internal bool VisitPages { get; init; }
     internal bool Designs { get; init; }
@@ -17,7 +18,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
     internal const string Description = """
         editor={id,properties,order,design,preset,operations} tests a presentation edit on a copy. order is the complete child ID list, preset is reading, focus or data. operations: add/move/copy/remove/state/collection/formula/bind/action. Review editorEdit before applying.
         designs=true returns independent cards, responsive columns and tabbed drafts checked in four views. Keep original sidecars and review before restaging.
-        autoTest=true infers safe local assertions when steps are omitted. MCP referenceId or referenceBase64 compares the first frame.
+        Pass the original request in request to check user goals separately from control behavior. autoTest=true infers safe local assertions. MCP referenceId or referenceBase64 compares the first frame.
         Inspect a detached native WinUI preview. componentSource maps generated IDs to the source instance, definition and part. No steps = inspect actual controls, bounds, clipping and text truncation.
         refine=true compares adaptive layouts, visual hierarchy and safe fixes in four additional views plus relevant height checks. Read refinement.edit before restaging.
         visualReview separates measured evidence from estimates. reviewMatrix=true also inspects initial 280/480 DIP layouts in light/dark, without replaying actions on secondary views.
@@ -58,6 +59,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         Field("reviewMatrix", "boolean");
         Field("refine", "boolean");
         Field("autoTest", "boolean");
+        if (mcp) Field("request","string");
         Field("editor","object");
         Field("designs","boolean");
         w.WriteStartObject("steps");
@@ -168,6 +170,8 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
                 steps.Add(new(op, id, step.Clone()));
             }
         }
+        string? request=String(root,"request");
+        if (request?.Length>6000) throw new ArgumentException("Request too long.");
         JsonObject? edit=null;
         if (root.TryGetProperty("editor",out var editor))
         {
@@ -176,7 +180,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
             edit=JsonNode.Parse(editor.GetRawText())!.AsObject();
         }
         return new(Int(root,"width",200,1200), Int(root,"height",80,1200), theme, sample, steps,
-            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { Editor=edit, AutoTest=Bool(root,"autoTest"), Designs=Bool(root,"designs") };
+            Bool(root,"repair"), String(root,"focusId")?.TrimStart('#'), String(root,"revision"), Bool(root,"reviewMatrix"), Bool(root,"refine")) { Editor=edit, Goal=request is null?null:WidgetCreationIntent.Read(request), AutoTest=request is not null || Bool(root,"autoTest"), Designs=Bool(root,"designs") };
     }
 
     internal static string? String(JsonElement obj, string name, bool empty = false)

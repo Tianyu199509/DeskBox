@@ -37,6 +37,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         _shell = shell;
     }
 
+    internal Action? RevealChannelControls { get; set; }
     internal DropDownButton? ActiveChannelSelectorButton { get => _activeChannelSelectorButton; set => _activeChannelSelectorButton = value; }
     internal Button? ActiveQuickSetupButton { get => _activeQuickSetupButton; set => _activeQuickSetupButton = value; }
 
@@ -44,6 +45,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
     {
         _channelSelectorRefreshers.Clear();
         _activeChannelSelectorButton = null;
+        RevealChannelControls = null;
         _activeQuickSetupButton = null;
     }
 
@@ -707,6 +709,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         Windows.UI.Color accent = StudioUiPrimitives.ResolveAccentColor(_shell);
         bool isDark = theme == ElementTheme.Dark;
 
+        bool connectingForRequest = !string.IsNullOrWhiteSpace(_session.PendingChannelSelectionIdea);
         var rootStack = new StackPanel { Spacing = 12, MinWidth = 460, MaxWidth = 520 };
         rootStack.Children.Add(new TextBlock
         {
@@ -784,7 +787,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap
             });
-            contentCol.Children.Add(stepsRow);
+            if (!connectingForRequest) contentCol.Children.Add(stepsRow);
 
             var rowGrid = new Grid { ColumnSpacing = 8 };
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -846,7 +849,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                     ? new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(isDark ? 32 : 20), accent.R, accent.G, accent.B))
                     : StudioUiPrimitives.ThemeBrush(_shell, "CardBackgroundFillColorDefaultBrush");
             }
-            if (dialog is not null)
+            if (!connectingForRequest && dialog is not null)
             {
                 string modeTitle = _loc.T(chosen == StudioAiChannelKind.AgentMcp
                     ? "CustomWidget.Workshop.Onboarding.ModeAgentTitle"
@@ -941,6 +944,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         }
 
         ++_onboardingTourRunId;
+        RevealChannelControls?.Invoke();
         _activeOnboardingOverlayKind = OnboardingOverlayKind.StepTour;
         _activeStepTourChannel = channel;
         ShowTourStep(1);

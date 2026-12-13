@@ -450,7 +450,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         _session.PendingDisplayPrompt = null;
 
         string assistantText = didMutateRevision
-            ? _loc.T("CustomWidget.Workshop.Review.Unmeasured")
+            ? _loc.T("CustomWidget.Workshop.Simple.Checking")
             : _loc.T("CustomWidget.Workshop.CoCreate.NoOpEditReply");
         List<StudioActionChip> effectiveActionChips = actionChips is { Count: > 0 }
             ? [.. actionChips]
@@ -777,6 +777,10 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty, _loc.T("CustomWidget.Workshop.EmptyIdea"), null);
             return;
         }
+
+        if (_localEditBusy) return;
+        if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
+            await TryLocalPreviewEditAsync(trimmed)) return;
 
         if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
             _session.WorkPlan is {Complete:false} && trimmed.ToLowerInvariant() is "继续" or "继续下一步" or "繼續" or "continue")

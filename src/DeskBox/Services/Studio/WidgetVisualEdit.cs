@@ -10,6 +10,7 @@ internal sealed partial class WidgetVisualEdit
     internal static readonly IReadOnlyDictionary<string,string[]> Fields=new Dictionary<string,string[]>(StringComparer.Ordinal)
     {
         ["style"]=["body","bodyStrong","caption","subtitle","title","metric","hero","mono"],
+        ["fontWeight"]=["normal","semibold","bold"],
         ["color"]=["default","secondary","muted","accent","success","warning","danger","indigo","rose","teal"],
         ["tone"]=["default","subtle","accent","clear","success","warning","danger"],
         ["variant"]=["standard","accent"],
@@ -45,7 +46,7 @@ internal sealed partial class WidgetVisualEdit
 
     internal static bool Supports(string type,string key) => key switch
     {
-        "style" or "color" or "textAlignment" or "fontSize" or "wrapText"=>type=="Text",
+        "style" or "fontWeight" or "color" or "textAlignment" or "fontSize" or "wrapText"=>type=="Text",
         "orientation" or "spacing"=>type=="Stack",
         "tone"=>type is "Card" or "Badge",
         "variant"=>type=="Button",

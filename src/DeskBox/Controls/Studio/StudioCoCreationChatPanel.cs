@@ -362,7 +362,13 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         });
         Grid.SetColumn(_targetNodePillText, 1);
         targetPillGrid.Children.Add(_targetNodePillText);
-        Grid.SetColumn(clearPickBtn, 2);
+        targetPillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+        var properties=StudioUiPrimitives.CreateIconButton("\uE70F",_loc.T("CustomWidget.Workshop.Editor.Title"));
+        properties.Height=properties.Width=24;
+        properties.Click+=(_,_)=>_shell.StageInspector.RefreshStageInspectorBar();
+        Grid.SetColumn(properties,2);
+        targetPillGrid.Children.Add(properties);
+        Grid.SetColumn(clearPickBtn, 3);
         targetPillGrid.Children.Add(clearPickBtn);
 
         _targetNodePillBorder = new Border
@@ -447,12 +453,11 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
         string nodeTag = CustomWidgetNativeRenderer.FormatPickedNodeTag(picked.NodeType, picked.DisplayLabel, _loc);
         string baseText = _loc.Format("CustomWidget.Workshop.CoCreate.PickedPillSingle", nodeTag);
-        string? scriptSummary = StudioManifestInspector.InspectNodeScriptSummary(_session.CurrentManifestJson, picked.NodePath);
-        _targetNodePillText.Text = string.IsNullOrWhiteSpace(scriptSummary)
-            ? baseText
-            : $"{baseText} · {scriptSummary}";
+        _targetNodePillText.Text = baseText;
+        ToolTipService.SetToolTip(_targetNodePillText, StudioManifestInspector.InspectNodeScriptSummary(
+            _session.CurrentManifestJson,picked.NodePath) ?? baseText);
         _targetNodePillBorder.Visibility = Visibility.Visible;
-        _shell.StageInspector.RefreshStageInspectorBar();
+        if (_shell.StageInspector.StageInspectorBarBorder is {} bar) bar.Visibility=Visibility.Collapsed;
     }
 
     internal void RefreshSuggestionChips()
@@ -493,7 +498,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
         void AddPromptChip(string chipLabel, string promptToFill, string? glyph = null, IconElement? iconElement = null)
         {
-            if (_suggestionChipsPanel.Children.Count >= 4 ||
+            if (_suggestionChipsPanel.Children.Count >= 2 ||
                 string.IsNullOrWhiteSpace(chipLabel) ||
                 string.IsNullOrWhiteSpace(promptToFill) ||
                 !addedLabels.Add(chipLabel) ||
@@ -537,7 +542,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             resumePlan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan();
             _suggestionChipsPanel.Children.Add(resumePlan);
         }
-        var nextStep = _session.CurrentBrief.NextSteps.FirstOrDefault();
+        var nextStep = _session.WorkPlan is { Complete:false } ? null : _session.CurrentBrief.NextSteps.FirstOrDefault();
         if (nextStep is not null)
         {
             string resume = _loc.Format("CustomWidget.Workshop.Memory.Continue", nextStep);
@@ -592,6 +597,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _suggestionChipsPanel.Opacity = _session.IsAnyStudioJobRunning ? 0.45 : 1.0;
     }
 
+    private string ShortRevisionTitle(StudioPersistedRevision revision)
+    {
+        string text=revision.ChangeSummary ?? "";
+        int node=text.IndexOf(" · #", StringComparison.Ordinal);
+        if (node>0) text=text[..node];
+        return string.IsNullOrWhiteSpace(text) ? _loc.T("CustomWidget.Workshop.CoCreate.ManualQuickEdit") : text;
+    }
+
     internal void RefreshCoCreationStream()
     {
         if (_chatStreamPanel is null)
@@ -624,7 +637,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 emptyStack.Children.Add(new TextBlock
                 {
-                    Text = _loc.Format("CustomWidget.Workshop.History.Item", _session.RevisionIndex + 1, _session.Revisions[_session.RevisionIndex].ChangeSummary),
+                    Text = _loc.Format("CustomWidget.Workshop.History.Item", _session.RevisionIndex + 1, ShortRevisionTitle(_session.Revisions[_session.RevisionIndex])),
                     FontSize = 12.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
@@ -983,15 +996,9 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             cardStack.Children.Add(metaRow);
 
             cardStack.Children.Add(CreateAssistantMessageBody(msg.Text));
+            var editDetails = new StackPanel { Spacing=8 };
             if (!string.IsNullOrWhiteSpace(msg.CandidateNote))
-            {
-                cardStack.Children.Add(new Expander
-                {
-                    Header = _loc.T("CustomWidget.Workshop.Review.CandidateNote"),
-                    Content = CreateAssistantMessageBody(msg.CandidateNote),
-                    HorizontalAlignment = HorizontalAlignment.Stretch
-                });
-            }
+                editDetails.Children.Add(CreateAssistantMessageBody(msg.CandidateNote));
 
             if (!string.IsNullOrWhiteSpace(msg.LimitationNote))
             {
@@ -1031,7 +1038,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             if (string.Equals(msg.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
                 StudioProcessTraceView.BuildPlanChecklistSection(_shell, msg.PlanChecklist) is { } planChecklist)
             {
-                cardStack.Children.Add(planChecklist);
+                cardStack.Children.Add(new Expander { Header=_loc.T("CustomWidget.Workshop.Plan.Title"), Content=planChecklist, HorizontalAlignment=HorizontalAlignment.Stretch, IsExpanded=false });
             }
 
             if (msg.DiffPills.Count > 0 || linkedRevIndex >= 0)
@@ -1110,9 +1117,17 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
                 if (diffWrap.Children.Count > 0)
                 {
-                    cardStack.Children.Add(diffWrap);
+                    editDetails.Children.Add(diffWrap);
                 }
             }
+
+            if (editDetails.Children.Count > 0)
+                cardStack.Children.Add(new Expander
+                {
+                    Header = _loc.T("CustomWidget.Workshop.Review.CandidateNote"),
+                    Content = editDetails,
+                    HorizontalAlignment = HorizontalAlignment.Stretch
+                });
 
             if (hasClarifyCardPayload)
             {
@@ -1517,9 +1532,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
         bool isCurrent = revIndex == _session.RevisionIndex;
         int capturedIndex = revIndex;
-        string summary = string.IsNullOrWhiteSpace(rev.ChangeSummary)
-            ? _loc.T("CustomWidget.Workshop.CoCreate.ManualQuickEdit")
-            : rev.ChangeSummary;
+        string summary = ShortRevisionTitle(rev);
         var pillBtn = new Button
         {
             Height = 24,

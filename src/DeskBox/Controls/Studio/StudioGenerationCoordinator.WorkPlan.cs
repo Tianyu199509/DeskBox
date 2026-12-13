@@ -19,7 +19,7 @@ internal sealed partial class StudioGenerationCoordinator
         var checking=plan.Reviewing(draft.Revision);
         if (checkpoint) _session.SaveWorkPlan(checking);
         var options=new WidgetPreviewPlan(0,0,"light",_session.PreviewSampleDataJson,[],false,null,draft.Revision,
-            ReviewMatrix:true) { AutoTest=true,Brief=_session.BriefMarkdown };
+            ReviewMatrix:true) { AutoTest=true,Brief=_session.BriefMarkdown,Goal=WidgetCreationIntent.Read(plan.Active!.Title) };
         var result=await WidgetPreviewRunner.RunAsync(draft,options,token);
         token.ThrowIfCancellationRequested();
         if (_session.ActiveRevision!=draft.Revision || checkpoint && !ReferenceEquals(_session.WorkPlan,checking))

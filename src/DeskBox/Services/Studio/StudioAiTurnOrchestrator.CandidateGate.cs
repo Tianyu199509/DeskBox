@@ -108,7 +108,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             bool forbidSizeGrowth = false,
             WidgetPreviewPlan? replay = null,
             IReadOnlyList<string>? requiredIds = null,
-            bool allowVisualRefinement = false, WidgetReferenceProfile? reference = null, string? briefMarkdown = null)
+            bool allowVisualRefinement = false, WidgetReferenceProfile? reference = null, string? briefMarkdown = null, WidgetCreationIntent? goal=null)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -167,7 +167,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
                 (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
                     new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
-                    sampleForSmoke, replay, allowVisualRefinement && isInitialCreation, cancellationToken, reference, briefMarkdown).ConfigureAwait(false);
+                    sampleForSmoke, replay, allowVisualRefinement, cancellationToken, reference, briefMarkdown,goal).ConfigureAwait(false);
             if (WidgetEditConstraints.Check(briefMarkdown, originalManifestJson, originalLogicJs,
                     candidateTurn.ManifestJson, effectiveTurnJs) is { } conflict)
             {
