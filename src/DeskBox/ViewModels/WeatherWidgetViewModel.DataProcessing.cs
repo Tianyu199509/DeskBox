@@ -633,7 +633,7 @@ public sealed partial class WeatherWidgetViewModel
             : celsius;
         string unit = _temperatureUnit == SettingsService.WeatherTemperatureUnitFahrenheit
             ? "\u00B0F" : abbreviated ? "\u00B0" : "\u00B0C";
-        return $"{Math.Round(value)}{unit}";
+        return $"{WeatherData.RoundedDegrees(value)}{unit}";
     }
 
     private string FormatWindSpeed(double kmh)

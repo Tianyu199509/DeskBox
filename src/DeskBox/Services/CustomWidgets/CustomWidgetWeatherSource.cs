@@ -68,10 +68,10 @@ public sealed record CustomWidgetWeatherSnapshot
             _ => false
         }) return "—";
 
-        string tempInt = Math.Round(Temperature).ToString("0", CultureInfo.InvariantCulture);
-        string feelsInt = Math.Round(ApparentTemperature).ToString("0", CultureInfo.InvariantCulture);
-        string highInt = Math.Round(HighTemperature).ToString("0", CultureInfo.InvariantCulture);
-        string lowInt = Math.Round(LowTemperature).ToString("0", CultureInfo.InvariantCulture);
+        string tempInt = WeatherData.RoundedDegrees(Temperature).ToString("0", CultureInfo.InvariantCulture);
+        string feelsInt = WeatherData.RoundedDegrees(ApparentTemperature).ToString("0", CultureInfo.InvariantCulture);
+        string highInt = WeatherData.RoundedDegrees(HighTemperature).ToString("0", CultureInfo.InvariantCulture);
+        string lowInt = WeatherData.RoundedDegrees(LowTemperature).ToString("0", CultureInfo.InvariantCulture);
         string condText = CustomWidgetWeatherSource.FormatWmoCondition(WeatherCode, IsDay, c);
 
         return path.Trim() switch
@@ -265,9 +265,9 @@ public sealed class CustomWidgetWeatherSource
                 rec.Fields["date"] = rawDate;
                 rec.Fields["shortDate"] = shortDate;
                 rec.Fields["weekday"] = weekday;
-                rec.Fields["high"] = Math.Round(hi).ToString("0", CultureInfo.InvariantCulture);
-                rec.Fields["low"] = Math.Round(lo).ToString("0", CultureInfo.InvariantCulture);
-                rec.Fields["range"] = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(lo):0}° ~ {Math.Round(hi):0}°");
+                rec.Fields["high"] = WeatherData.RoundedDegrees(hi).ToString("0", CultureInfo.InvariantCulture);
+                rec.Fields["low"] = WeatherData.RoundedDegrees(lo).ToString("0", CultureInfo.InvariantCulture);
+                rec.Fields["range"] = string.Create(CultureInfo.InvariantCulture, $"{WeatherData.RoundedDegrees(lo):0}° ~ {WeatherData.RoundedDegrees(hi):0}°");
                 rec.Fields["condition"] = FormatWmoCondition(code, isDay: true, culture);
                 rec.Fields["icon"] = ResolveWeatherEmoji(code, isDay: true);
                 rec.Fields["precip"] = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(pop):0}%");

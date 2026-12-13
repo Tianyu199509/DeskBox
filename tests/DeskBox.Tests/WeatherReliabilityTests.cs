@@ -292,6 +292,23 @@ public sealed class WeatherReliabilityTests : IDisposable
         Assert.All(saved.Hourly!.WeatherCode, code => Assert.Equal(85, code));
     }
 
+    [Fact]
+    public void NegativeFraction_RoundsToUnsignedZeroInEveryForecast()
+    {
+        var data = Forecast(DateTimeOffset.UtcNow, 71);
+        data.Current!.Temperature = -0.3;
+        data.Daily!.TemperatureMax[0] = -0.2;
+        data.Daily.TemperatureMin[0] = -3;
+        data.Hourly!.Temperature[0] = -0.4;
+        using var vm = new WeatherWidgetViewModel(new WidgetConfig(), new WeatherService(Store()),
+            TestServices.CreateLocalizationService());
+        vm.ApplyWeatherData(data);
+        Assert.Equal("0°", vm.HeroTemperature);
+        Assert.Equal("0°", vm.DailyForecast[0].TempMaxText);
+        Assert.Equal("0°", vm.HourlyForecast[0].TemperatureText);
+        Assert.Equal("0", CustomWidgetWeatherSource.BuildSnapshotFromWeatherData(data, "test").ResolveToken("temp", "en-US"));
+    }
+
     private static WeatherData Forecast(DateTimeOffset now, int code) => new()
     {
         UtcOffsetSeconds = 0,

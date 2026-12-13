@@ -40,6 +40,12 @@ public sealed class WeatherData
     [JsonIgnore]
     public string ActualSource { get; set; } = string.Empty;
 
+    internal static double RoundedDegrees(double value)
+    {
+        double rounded = Math.Round(value);
+        return rounded == 0 ? 0 : rounded;
+    }
+
     internal WeatherData ForDisplay(string name, string actualSource, DateTimeOffset fetchedAt,
         bool fallback, bool stale)
     {

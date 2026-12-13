@@ -151,7 +151,7 @@
 
             <Grid Grid.Row="1" ColumnSpacing="5" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1.15*" />
+                    <ColumnDefinition Width="0.85*" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Spacing="1">
@@ -611,7 +611,7 @@
                                 ToolTipService.ToolTip="{Binding Description}">
                                 <Grid ColumnSpacing="4">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="1.15*" />
+                                        <ColumnDefinition Width="0.85*" />
                                         <ColumnDefinition Width="19" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" MinWidth="26" />
@@ -860,7 +860,7 @@
                                     ToolTipService.ToolTip="{Binding Description}">
                                     <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.15*" />
+                                            <ColumnDefinition Width="0.85*" />
                                             <ColumnDefinition Width="19" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
