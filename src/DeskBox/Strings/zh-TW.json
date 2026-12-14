@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "目前版本",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "回退到此版",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "偵測到既有記錄可能被隱藏",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "以下欄位的類型、繫結或容量有變更，可能影響現有資料：{0}",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• 資料集合「{0}」中已有 {1} 筆真實記錄，但新版未引用該集合",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": "（偵測到新集合「{0}」，可一鍵遷移資料）",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• 既有狀態欄位未保留：{0}",

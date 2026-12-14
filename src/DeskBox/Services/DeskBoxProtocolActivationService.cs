@@ -222,6 +222,7 @@ public static class DeskBoxProtocolActivationService
                 return true;
             }
 
+            case "open-studio":
             case "studio":
             case "workshop":
             {
@@ -448,11 +449,11 @@ public static class DeskBoxProtocolActivationService
                     Localized.Format("CustomWidget.Protocol.TemplateNotFoundFormat", tplId));
             }
 
-            var ready = await CustomWidgetRemoteCatalogService.Shared.OpenMarketTemplateAsync(tplId,ct).ConfigureAwait(false);
-            if (ready is null)
+            var (tplBundle, usedBuiltIn) = await CustomWidgetRemoteCatalogService.Shared
+                .ResolveInstallationAsync(tplId, Localized.ActiveCultureName, ct).ConfigureAwait(false);
+            if (tplBundle is null)
                 return new DeskBoxProtocolResolvedBundle(null,null,null,null,CustomWidgetOriginKinds.Official,
                     Localized.Format("CustomWidget.Protocol.TemplateNotFoundFormat",tplId));
-            CustomWidgetTemplateBundle tplBundle = CustomWidgetTemplates.ResolveEffectiveTemplateBundle(tplId);
             string json = tplBundle.ManifestJson;
             if (!string.IsNullOrWhiteSpace(tplBundle.LogicJs))
             {
@@ -468,6 +469,7 @@ public static class DeskBoxProtocolActivationService
                 ? parsed.Manifest.WithLocales(tplBundle.Locales)
                 : parsed.Manifest;
             string displayLabel = localizedManifest?.ResolveLocalizedName(Localized.ActiveCultureName) ?? tplId;
+            if (usedBuiltIn) displayLabel += $" · {Localized.T("CustomWidget.Workshop.Card.SourceBuiltIn")} v{localizedManifest?.Version}";
             return new DeskBoxProtocolResolvedBundle(
                 json,
                 tplBundle.LogicJs,

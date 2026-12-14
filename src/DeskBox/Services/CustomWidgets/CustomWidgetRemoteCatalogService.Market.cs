@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using DeskBox.Models;
@@ -45,16 +48,35 @@ public sealed partial class CustomWidgetRemoteCatalogService
         lock (_snapshotLock)
         {
             var current=CurrentMarket();
-            if (index.Revision<current.Revision) throw new InvalidDataException("Stale market index.");
-            if (index.Revision==current.Revision)
+            if (index.Revision < current.Revision) throw new InvalidDataException("Stale market index.");
+            // Compare the verified payload, not the envelope. ECDSA signatures can differ for identical bytes.
+            string payloadHash = JsonNode.Parse(json)!["contentSha256"]!.GetValue<string>().ToLowerInvariant();
+            if (index.Revision == current.Revision && File.Exists(IndexFile))
             {
-                if (File.Exists(IndexFile) && File.ReadAllText(IndexFile)!=json) throw new InvalidDataException("Conflicting catalog revisions.");
+                string? savedHash = JsonNode.Parse(File.ReadAllText(IndexFile))?["contentSha256"]?.GetValue<string>();
+                if (!string.Equals(savedHash, payloadHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Conflicting catalog revisions.");
+                _preferMirror = mirror;
                 return false;
             }
-            foreach (var release in index.Releases)
-                if (current.Releases.Any(r=>r.Id==release.Id && r.Version==release.Version && r.Hash!=release.Hash))
-                    throw new InvalidDataException("An existing release cannot change its package digest.");
+
             Directory.CreateDirectory(_cacheDirectory);
+            // Keep release identities across delisting, even when their package bytes have been evicted.
+            string historyPath = Path.Combine(_cacheDirectory, "market-history.json");
+            var history = File.Exists(historyPath)
+                ? JsonNode.Parse(File.ReadAllText(historyPath))!.AsObject() : new JsonObject();
+            long highest = history["revision"]?.GetValue<long>() ?? 0;
+            if (index.Revision < highest || index.Revision == highest && history["digest"]?.ToString() != payloadHash)
+                throw new InvalidDataException("Conflicting or stale market revision.");
+            foreach (var release in current.Releases.Concat(index.Releases))
+            {
+                if (history[release.Path] is { } previous && previous.ToString() != release.Hash)
+                    throw new InvalidDataException("An existing release cannot change its package digest.");
+                history[release.Path] = release.Hash;
+            }
+            history["revision"] = index.Revision;
+            history["digest"] = payloadHash;
+            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(historyPath, history.ToJsonString());
             CustomWidgetStorageFileOps.ReplaceTextFileAtomically(IndexFile,json);
             _marketIndex=index;
             _marketStamp=File.GetLastWriteTimeUtc(IndexFile).Ticks;
@@ -67,23 +89,44 @@ public sealed partial class CustomWidgetRemoteCatalogService
         }
     }
 
-    private async Task<bool> RefreshMarketAsync(CancellationToken ct)
+    private enum MarketRefresh { Unchanged, Updated, Failed }
+
+    private async Task<MarketRefresh> RefreshMarketAsync(CustomWidgetRemoteCatalogCacheMeta meta, bool force, CancellationToken ct)
     {
-        foreach (string url in new[] {PrimaryMarketUrl,MirrorMarketUrl})
+        foreach (string url in new[] { PrimaryMarketUrl, MirrorMarketUrl })
         {
             try
             {
-                using var response=await CustomWidgetNetworkSecurity.SendGetWithValidatedRedirectsAsync(
-                    _httpClient,new Uri(url),requireTrustedOfficialHost:true,cancellationToken:ct).ConfigureAwait(false);
+                bool conditional = !force && meta.MarketSourceUrl == url && !string.IsNullOrEmpty(meta.MarketETag)
+                    && File.Exists(IndexFile) && CurrentMarket().Revision > 0;
+                using var response = await CustomWidgetNetworkSecurity.SendGetWithValidatedRedirectsAsync(
+                    _httpClient, new Uri(url), requireTrustedOfficialHost: true, configureRequest: request =>
+                    {
+                        if (force) request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+                        else if (conditional) request.Headers.TryAddWithoutValidation("If-None-Match", meta.MarketETag);
+                    }, cancellationToken: ct).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.NotModified && conditional)
+                    return MarketRefresh.Unchanged;
                 if (!response.IsSuccessStatusCode) continue;
-                var raw=await ReadBoundedUtf8StringAsync(response.Content,WidgetMarketIndex.Limit,ct).ConfigureAwait(false);
-                if (raw is not null) return InstallIndex(raw,url==MirrorMarketUrl);
+                string? raw = await ReadBoundedUtf8StringAsync(response.Content, WidgetMarketIndex.Limit, ct).ConfigureAwait(false);
+                if (raw is null) continue;
+                bool changed = InstallIndex(raw, url == MirrorMarketUrl);
+                meta.MarketSourceUrl = url;
+                meta.MarketETag = response.Headers.ETag?.ToString();
+                return changed ? MarketRefresh.Updated : MarketRefresh.Unchanged;
             }
-            catch (Exception) when (!ct.IsCancellationRequested) { }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                App.Log($"[Market] Index refresh failed ({ex.GetType().Name}).");
+            }
         }
         ct.ThrowIfCancellationRequested();
-        return false;
+        return MarketRefresh.Failed;
     }
+
+    private static string DefaultLabel(IReadOnlyDictionary<string, string> labels) =>
+        labels.GetValueOrDefault("zh-CN") ?? labels.GetValueOrDefault("en-US") ??
+        labels.OrderBy(pair => pair.Key, StringComparer.Ordinal).First().Value;
 
     private void OverlayMarket(List<CustomWidgetCatalogEntry> entries)
     {
@@ -104,8 +147,10 @@ public sealed partial class CustomWidgetRemoteCatalogService
             var card=new CustomWidgetCatalogEntry
             {
                 Id=release.Id,ManifestId="deskbox."+release.Id,Version=release.Version,Market=release,
-                Name=release.Names.Values.First(),DefaultTitle=release.Names.Values.First(),Names=release.Names,
-                Description=release.Descriptions.Values.First(),Descriptions=release.Descriptions,
+                Name=DefaultLabel(release.Names),DefaultTitle=DefaultLabel(release.Names),Names=release.Names,
+                DefaultWidth=prior?.DefaultWidth ?? 324,DefaultHeight=prior?.DefaultHeight ?? 360,
+                BadgeColorHex=prior?.BadgeColorHex ?? "#3B82F6",
+                Description=DefaultLabel(release.Descriptions),Descriptions=release.Descriptions,
                 IconGlyph=release.Icon,MinAppVersion=release.Minimum,IsRemoteOnly=prior?.IsRemoteOnly??true,
                 IsRemoteUpgraded=prior is {IsRemoteOnly:false},ManifestJson=cached?.ManifestJson,LogicJs=cached?.LogicJs,
                 Locales=cached?.Locales,PackageRequired=cached is null && supported
@@ -132,6 +177,37 @@ public sealed partial class CustomWidgetRemoteCatalogService
         });
     }
 
+    // OpenMarketTemplateAsync stays strict for OTA and remix. An interactive install may offer
+    // a known built-in copy when the selected package is unavailable, never a different template.
+    internal async Task<(CustomWidgetTemplateBundle? Bundle, bool UsedBuiltIn)> ResolveInstallationAsync(
+        string id, string? culture = null, CancellationToken ct = default)
+    {
+        string key = NormalizeTemplateId(id);
+        if (key.Length == 0 || IsDeprecated(key)) return (null, false);
+        var entry = GetMergedOfficialTemplates().FirstOrDefault(e => e.Id.Equals(key, StringComparison.OrdinalIgnoreCase));
+        if (entry is null || entry.RequiresClientUpgrade) return (null, false);
+
+        if (!entry.IsRemoteOnly && !entry.IsRemoteUpgraded && CustomWidgetTemplates.IsKnownBuiltInTemplate(key))
+        {
+            var local = CustomWidgetTemplates.GetTemplateBundle(key, culture);
+            if (ReferenceEquals(this, Shared)) WidgetRemix.Remember(local);
+            return (local, false);
+        }
+
+        var bundle = await OpenMarketTemplateAsync(key, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (IsDeprecated(key)) return (null, false);
+        if (bundle is null)
+        {
+            if (!entry.PackageRequired || !CustomWidgetTemplates.IsKnownBuiltInTemplate(key)) return (null, false);
+            return (CustomWidgetTemplates.GetTemplateBundle(key, culture), true);
+        }
+        return (bundle with
+        {
+            ManifestJson = CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(key, bundle.ManifestJson, culture)
+        }, false);
+    }
+
     internal async Task<CustomWidgetTemplateBundle?> OpenMarketTemplateAsync(string id,CancellationToken ct=default)
     {
         string key=NormalizeTemplateId(id);
@@ -148,7 +224,10 @@ public sealed partial class CustomWidgetRemoteCatalogService
         await _packageGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_openedPackages.TryGetValue(release.Hash,out var ready)) return ready;
+            if (IsDeprecated(key)) return null;
+            if (_openedPackages.TryGetValue(release.Hash, out var ready))
+                return CurrentMarket().Select(CustomWidgetManifestParser.CurrentAppVersion)
+                    .Any(r => r.Id == release.Id && r.Hash == release.Hash && r.Version == release.Version) ? ready : null;
             string file=PackageFile(release);
             byte[]? bytes=null;
             if (File.Exists(file) && new FileInfo(file).Length is >0 and <=MaxRemoteBundleBytes)

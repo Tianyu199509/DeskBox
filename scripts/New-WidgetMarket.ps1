@@ -9,6 +9,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Prepare')][string]$Source,
     [Parameter(Mandatory,ParameterSetName='Attach')][string]$SignatureFile,
     [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(ParameterSetName='Attach')][string]$AssertionsFile,
     [string]$Executable=(Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe')
 )
 $ErrorActionPreference='Stop'
@@ -34,7 +35,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Attach') {
     $temporary=Join-Path $dest ("verify-"+[guid]::NewGuid().ToString('N')+".json")
     try {
         [IO.File]::WriteAllText($temporary,$envelope)
-        Test-DeskBoxMarketPackageSet $temporary
+        # The native review validates the signed envelope and tests the exact packages it references.
+        & "$PSScriptRoot/Test-WidgetCatalog.ps1" -MarketIndex $temporary -Executable $exe -AssertionsFile $AssertionsFile
         $site=Join-Path $dest 'catalog.v2.json'
         $mirror=Join-Path $dest 'widgets.v2.json'
         if ((Test-Path -LiteralPath $site) -or (Test-Path -LiteralPath $mirror)) { throw 'Use a fresh output directory.' }
@@ -74,12 +76,26 @@ foreach ($record in $inputDoc.templates) {
             $parts+="locales/$($entry.Name)"
             if ($entry.BaseName -eq '_meta') { continue }
             $translations=[IO.File]::ReadAllText($entry.FullName) | ConvertFrom-Json -AsHashtable
-            if ($translations.widgetName) { $names[$entry.BaseName]=$translations.widgetName }
-            if ($translations.widgetDescription) { $descriptions[$entry.BaseName]=$translations.widgetDescription }
+            foreach ($key in 'meta.name','widgetName','name') {
+                if (![string]::IsNullOrWhiteSpace($translations[$key])) { $names[$entry.BaseName]=$translations[$key]; break }
+            }
+            foreach ($key in 'meta.description','widgetDescription','description') {
+                if (![string]::IsNullOrWhiteSpace($translations[$key])) { $descriptions[$entry.BaseName]=$translations[$key]; break }
+            }
         }
     }
-    if (!$names.Count) { $names['en-US']=$manifest.name }
-    if (!$descriptions.Count) { $descriptions['en-US']=$manifest.description }
+    if (!$names.Count) {
+        if ([string]::IsNullOrWhiteSpace($manifest.name) -or $manifest.name.Contains('$i18n.')) {
+            throw "$id requires a localized name or a literal manifest name."
+        }
+        $names['en-US']=$manifest.name
+    }
+    if (!$descriptions.Count) {
+        if ([string]::IsNullOrWhiteSpace($manifest.description) -or $manifest.description.Contains('$i18n.')) {
+            throw "$id requires a localized description or a literal manifest description."
+        }
+        $descriptions['en-US']=$manifest.description
+    }
     $zip=[IO.Compression.ZipFile]::Open($file,[IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($part in $parts) {

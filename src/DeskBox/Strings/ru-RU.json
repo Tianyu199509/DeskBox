@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "Текущая",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "Восстановить",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "Существующие данные виджета могут быть скрыты",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "Изменение типа, привязки или лимита может затронуть сохранённые данные в {0}.",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• Коллекция «{0}» содержит сохранённые записи ({1}), не используемые в новой версии",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (можно перенести в «{0}»)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• Удалены заполненные ключи состояния: {0}",

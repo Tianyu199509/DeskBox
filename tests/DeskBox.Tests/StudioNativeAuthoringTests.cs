@@ -8,6 +8,39 @@ namespace DeskBox.Tests;
 public sealed class StudioNativeAuthoringTests
 {
     [Theory]
+    [InlineData("排练室总有人敲门，我想一按就在“录音中”和“可进入”之间换，门牌上的字得跟着变。")]
+    [InlineData("面粉、黄油、鸡蛋、牛奶，烤之前我想挨个划勾，隔天回来别忘了勾到哪了。")]
+    [InlineData("想给摄影棚做个器材表，先有器材名和编号，能加新行也能改。")]
+    public void ShapeBasedCreationUsesTheSameLocalGuidance(string request)
+    {
+        var intent = WidgetCreationIntent.Read(request);
+        Assert.True(intent.UseLocalCreation(request, null, null, false, null, false, false));
+        Assert.False(intent.UseLocalCreation(request, null, null, true, null, false, false));
+        Assert.Contains(intent.PrimitiveHint(), CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(request, uiLanguage: "zh-CN"));
+    }
+
+    [Fact]
+    public void NarrowProfilesUseCanonicalSchemasAndNeverExpandReadOnlyPermissions()
+    {
+        static string[] Tools(StudioToolScope scope, bool readOnly = false)
+        {
+            using var buffer = new MemoryStream();
+            using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                StudioToolTransport.WriteOpenAiToolsArray(writer, readOnly, scope);
+                writer.WriteEndObject();
+            }
+            return JsonNode.Parse(buffer.ToArray())!["tools"]!.AsArray()
+                .Select(t => t!["function"]!["name"]!.ToString()).Order().ToArray();
+        }
+        Assert.Equal(["edit_manifest", "finish_turn", "write_bundle"], Tools(StudioToolScope.LocalCreation));
+        Assert.Equal(["edit_manifest", "finish_turn", "read_workspace"], Tools(StudioToolScope.Appearance));
+        Assert.Equal(Tools(StudioToolScope.Full, true), Tools(StudioToolScope.LocalCreation, true));
+        Assert.True(StudioToolTransport.GetToolsByteCount(false, StudioToolScope.LocalCreation) < StudioToolTransport.GetToolsByteCount(false));
+    }
+
+    [Theory]
     [InlineData("想写几行便签放在桌面", "TextArea")]
     [InlineData("列一个出差前能逐项勾选的检查单", "CheckBox")]
     [InlineData("我想算每小时单价乘上服务小时数", "NumberBox")]

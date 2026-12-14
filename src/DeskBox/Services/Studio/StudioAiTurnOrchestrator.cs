@@ -585,15 +585,27 @@ internal sealed partial class StudioAiTurnOrchestrator
         if (!readOnly && string.IsNullOrWhiteSpace(currentManifestJson))
             (resolvedDefaultWidth, resolvedDefaultHeight) = goal.Native.InitialSize(
                 userMessage, resolvedDefaultWidth, resolvedDefaultHeight);
-        bool directLocal=!readOnly && string.IsNullOrWhiteSpace(currentManifestJson) &&
-            referenceImages is not {Count:>0} && string.IsNullOrWhiteSpace(briefMarkdown) &&
-            recentMessages is not {Count:>0} && pinnedCapabilityIds is not {Count:>0} && (goal.PreferLocalPrimitives(userMessage) || goal.SuggestByShape(userMessage));
+        bool directLocal = !readOnly && goal.UseLocalCreation(userMessage, currentManifestJson, currentLogicJs,
+            referenceImages is { Count: > 0 }, briefMarkdown, recentMessages is { Count: > 0 },
+            pinnedCapabilityIds is { Count: > 0 });
+        // Shape-only matches may still require discovery. Narrow the tool set only for explicit
+        // native patterns or a strictly visual patch, never a planning turn or an override protocol.
+        var scope = StudioToolScope.Full;
+        if (!readOnly && string.IsNullOrWhiteSpace(promptPack.ResolveSystemPromptOverride(effectiveLanguage)) &&
+            referenceImages is not { Count: > 0 } && pinnedCapabilityIds is not { Count: > 0 })
+        {
+            if (directLocal && goal.PreferLocalPrimitives(userMessage)) scope = StudioToolScope.LocalCreation;
+            else if (goal.AppearanceOnly && !string.IsNullOrWhiteSpace(currentManifestJson) &&
+                     string.IsNullOrWhiteSpace(currentLogicJs)) scope = StudioToolScope.Appearance;
+        }
         string[] requestedIds = readOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
-            : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
+            : (nativeTools && scope != StudioToolScope.Full
+                ? CustomWidgetTemplates.BuildScopedStudioPrompt(effectiveLanguage, promptPack, scope)
+                : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools))
                 + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
-                + (readOnly ? "" : directLocal ? "\nThe user goal is supported by native controls. Produce one small working manifest now via write_bundle. Use the selected native patterns. No sources, script.run, logic.js, popovers or extra features unless requested. Native checks run automatically." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
+                + (readOnly || nativeTools && scope != StudioToolScope.Full ? "" : directLocal ? "\nThe user goal is supported by native controls. Produce one small working manifest now via write_bundle. Use the selected native patterns. No sources, script.run, logic.js, popovers or extra features unless requested. Native checks run automatically." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -679,7 +691,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 budget: budget,
                 runtimeTraceSummary: runtimeTraceSummary,
                 alreadyInjectedCapabilityIds: null,
-                referenceImageCount: imageParts.Count);
+                referenceImageCount: imageParts.Count, directLocal: directLocal);
             if (WidgetEditConstraints.Read(briefMarkdown) is { Length:>0 } locks)
                 basePrompt += "\nUser-locked in this draft: " + string.Join(", ",locks) +
                     ". Keep those properties or entire #id subtrees unchanged. If incompatible, ask the user to unlock in the brief.";
@@ -1406,7 +1418,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 return compactRoundPrompt;
             }
             int fixedChars = activeSystemPrompt.Length +
-                             (useNativeTools ? StudioToolTransport.GetToolsByteCount(readOnly) : 0) +
+                             (useNativeTools ? StudioToolTransport.GetToolsByteCount(readOnly, scope) : 0) +
                              (tier2PrefixMessages is null ? 0 : EstimateStructuredTurnsChars(tier2PrefixMessages));
             int estimatedChars = fixedChars + wireUserPrompt.Length + EstimateStructuredTurnsChars(compactedTurns);
             int? knownLimit = _aiService.GetKnownContextTokens(roundResolved);
@@ -1445,7 +1457,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 allowAutoSynthesisThinking: allowRoundSynthesisThinking,
                 prefixMessages: tier2PrefixMessages,
                 readOnlyStudioTools: readOnly,
-                requestBudget: requestBudget);
+                requestBudget: requestBudget, toolScope: scope);
             llmCallsUsed++;
             UpsertStep("connect", StudioStreamStepState.Completed, TranslateStep("CustomWidget.Workshop.Stream.StepConnect"));
             completedReasoningChars += round.ThinkingText.Length;

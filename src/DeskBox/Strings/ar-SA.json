@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "الحالي",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "استعادة",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "قد تختفي بيانات الأداة الحالية",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "قد تؤثر تغييرات النوع أو الربط أو الحدود في البيانات المحفوظة في {0}.",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• تحتوي المجموعة «{0}» على {1} سجل محفوظ غير مشار إليه في الإصدار الجديد",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (يمكن ترحيلها إلى «{0}»)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• مفاتيح الحالة المعبأة التي أُزيلت: {0}",

@@ -422,12 +422,13 @@ public sealed partial class CustomWidgetDataStore
         await _gate.WaitAsync();
         try
         {
+            bool recovered = applyOfficialUpdates && RecoverInterruptedRelease();
             if (File.Exists(_manifestPath))
             {
                 string existing = await File.ReadAllTextAsync(_manifestPath).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(existing))
                 {
-                    if (applyOfficialUpdates)
+                    if (applyOfficialUpdates && !recovered)
                         return await TryUpgradeOfficialAsync(existing,catalogOverride ?? CustomWidgetRemoteCatalogService.Shared)
                             .ConfigureAwait(false);
                     return existing;
@@ -439,17 +440,10 @@ public sealed partial class CustomWidgetDataStore
                 return string.Empty;
             }
 
-            CustomWidgetTemplateBundle bundle =
-                catalogOverride is not null &&
-                catalogOverride.TryGetRemoteTemplateBundle(defaultTemplateId, out CustomWidgetTemplateBundle? overrideBundle) &&
-                overrideBundle is not null
-                    ? overrideBundle with
-                    {
-                        ManifestJson = CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(
-                            defaultTemplateId,
-                            overrideBundle.ManifestJson)
-                    }
-                    : CustomWidgetTemplates.ResolveEffectiveTemplateBundle(defaultTemplateId);
+            var catalog = catalogOverride ?? CustomWidgetRemoteCatalogService.Shared;
+            var (resolved, _) = await catalog.ResolveInstallationAsync(defaultTemplateId).ConfigureAwait(false);
+            CustomWidgetTemplateBundle bundle = resolved ?? throw new InvalidDataException(
+                Localized.Format("CustomWidget.Protocol.TemplateNotFoundFormat", defaultTemplateId));
             if (_useSharedSaveRelay && (catalogOverride is null || ReferenceEquals(catalogOverride,CustomWidgetRemoteCatalogService.Shared)))
                 WidgetRemix.Remember(bundle);
             string templateJson = CustomWidgetManifestMetadataStamper.StampProvenance(
@@ -466,6 +460,7 @@ public sealed partial class CustomWidgetDataStore
             {
                 CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_logicJsPath, bundle.LogicJs);
             }
+            RecordInitialInstallation(templateJson, bundle.LogicJs, bundle.Locales);
             return templateJson;
         }
         finally
@@ -553,7 +548,10 @@ public sealed partial class CustomWidgetDataStore
         try
         {
             Directory.CreateDirectory(_widgetDirectory);
+            RecoverInterruptedRelease();
+            bool initial = !File.Exists(_manifestPath);
             CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_manifestPath, manifestJson);
+            if (initial) RecordInitialInstallation(manifestJson, null, null);
         }
         finally
         {
@@ -655,6 +653,8 @@ public sealed partial class CustomWidgetDataStore
         try
         {
             Directory.CreateDirectory(_widgetDirectory);
+            RecoverInterruptedRelease();
+            bool initial = !File.Exists(_manifestPath);
             if (updateLogicJs)
             {
                 WriteOrDeleteSidecarNoLock(_logicJsPath, logicJs, MaxLogicJsBytes, "logic.js");
@@ -676,6 +676,8 @@ public sealed partial class CustomWidgetDataStore
             }
 
             CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_manifestPath, manifestJson);
+            if (initial && updateLogicJs && updateLocales)
+                RecordInitialInstallation(manifestJson, logicJs, locales);
         }
         finally
         {

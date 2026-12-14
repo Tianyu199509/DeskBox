@@ -488,7 +488,23 @@ public static partial class CustomWidgetScriptEngine
             ReadOnlyMemory<byte> resultMem = resultByteLength > 0
                 ? outcome.ResultJsonUtf8.AsMemory(0, resultByteLength)
                 : ReadOnlyMemory<byte>.Empty;
-            return ParseExecutionResultJson(resultMem, input.Computed);
+            var result = ParseExecutionResultJson(resultMem, input.Computed);
+            // The sandbox receives a bounded snapshot. Replacing a larger persisted collection with
+            // that projection would drop unseen rows. Reject the whole mutation, including state edits.
+            int limit = Math.Clamp(input.MaxCollectionItems, 1, MaxCollectionItems);
+            foreach (string name in result.DirtyCollections.Keys)
+            {
+                if (!input.Collections.TryGetValue(name, out var original) || original.Count <= limit) continue;
+                return new CustomWidgetScriptExecutionResult
+                {
+                    IsSuccess = false,
+                    Invoked = true,
+                    Status = CustomWidgetScriptStatus.Error,
+                    Computed = CloneComputedSafely(input.Computed),
+                    ErrorMessage = $"Cannot replace '{name}' from a partial script snapshot ({limit} of {original.Count} rows)."
+                };
+            }
+            return result;
         }
         finally
         {

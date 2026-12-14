@@ -614,7 +614,7 @@ public sealed partial class CustomWidgetNativeRenderer
             RenderNodeKind nodeKind = NodeKindsByType.GetValueOrDefault(spec.Type, RenderNodeKind.Stack);
             // A test never dereferences a desktop asset or starts media playback.
             if (_viewModel.PreviewRuntime is { } runtime &&
-                nodeKind is RenderNodeKind.MediaPlayer or RenderNodeKind.Image or RenderNodeKind.RecycleBin)
+                nodeKind is RenderNodeKind.MediaPlayer or RenderNodeKind.Image)
             {
                 runtime.SkippedVisuals.Add(spec.Id ?? spec.Type);
                 var standIn = new Border { Height = spec.Height ?? 32 };

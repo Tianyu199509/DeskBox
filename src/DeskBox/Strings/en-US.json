@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "Current",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "Restore",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "Existing Widget Data May Be Hidden",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "Changes to types, bindings or limits may affect saved data in {0}.",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• Collection \"{0}\" holds {1} saved record(s) not referenced in the new version",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (can migrate into \"{0}\")",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• Populated state keys dropped: {0}",

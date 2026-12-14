@@ -106,6 +106,132 @@ public sealed class CustomWidgetCreativeFlowTests
         finally { folder.Delete(true); }
     }
 
+    private sealed class CaptureHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(respond(request));
+    }
+
+    [Fact]
+    public async Task MarketSync_ReportsFailureAndPerEntryDiffAndRevalidatesBothIndexes()
+    {
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string key = signer.ExportSubjectPublicKeyInfoPem();
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var requests = new List<(bool Market, bool NoCache, string? Tag)>();
+            string? market = null;
+            bool notModified = false;
+            var handler = new CaptureHandler(request =>
+            {
+                bool v2 = request.RequestUri!.AbsolutePath.Contains("v2");
+                requests.Add((v2, request.Headers.CacheControl?.NoCache == true, request.Headers.IfNoneMatch.FirstOrDefault()?.Tag));
+                if (v2 && market is null) return new(HttpStatusCode.ServiceUnavailable);
+                if (!v2 && notModified) return new(HttpStatusCode.NotModified);
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(v2 ? market! : """{"schemaVersion":2,"marketIndex":true,"widgets":[]}""")
+                };
+                response.Headers.ETag = new(v2 ? "\"market\"" : "\"bootstrap\"");
+                return response;
+            });
+            var service = new CustomWidgetRemoteCatalogService(folder.FullName, handler, null, key);
+            Assert.Equal(CustomWidgetCatalogSyncStatus.OfflineOrFailed, (await service.SyncAsync(force: true)).Status);
+            Assert.Null(service.GetLastCheckedUtc());
+            Assert.Equal(2, requests.Count(r => r.Market));
+            Assert.All(requests, r => Assert.True(r.NoCache));
+            static JsonObject Second() => JsonNode.Parse(Release().ToJsonString().Replace("probe", "second"))!.AsObject();
+            market = Signed(signer, 1, Release(), Second());
+            Assert.Equal(2, (await service.SyncAsync(force: true)).ChangedCount);
+            var changed = Release();
+            changed["sortOrder"] = 19;
+            market = Signed(signer, 2, changed, Second());
+            string path = Path.Combine(folder.FullName, "meta.json");
+            var meta = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+            meta["lastCheckedUtcTicks"] = DateTimeOffset.UtcNow.AddDays(-1).UtcTicks;
+            await File.WriteAllTextAsync(path, meta.ToJsonString());
+            requests.Clear();
+            notModified = true;
+            service = new CustomWidgetRemoteCatalogService(folder.FullName, handler, null, key);
+            var updated = await service.SyncAsync();
+            Assert.Equal(CustomWidgetCatalogSyncStatus.Updated, updated.Status);
+            Assert.Equal(1, updated.ChangedCount);
+            Assert.True(updated.LastCheckedUtc > DateTimeOffset.UtcNow.AddMinutes(-1));
+            Assert.Equal(updated.LastCheckedUtc, service.GetLastCheckedUtc());
+            Assert.Equal(new[] { "\"bootstrap\"", "\"market\"" }, requests.Select(r => r.Tag));
+            market = null;
+            Assert.Equal(CustomWidgetCatalogSyncStatus.OfflineOrFailed, (await service.SyncAsync(force: true)).Status);
+            Assert.Equal(updated.LastCheckedUtc, service.GetLastCheckedUtc());
+            Assert.Contains(service.GetMergedOfficialTemplates(), e => e.Id == "probe");
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public async Task MarketRemembersImmutableReleasesAndOnlyFallsBackToTheSameBuiltIn()
+    {
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            CustomWidgetRemoteCatalogService Open() => new(folder.FullName,
+                new Handler(_ => new(HttpStatusCode.ServiceUnavailable)), null, signer.ExportSubjectPublicKeyInfoPem());
+            var service = Open();
+            var prior = service.GetMergedOfficialTemplates().Single(e => e.Id == "ai-pulse");
+            var row = JsonNode.Parse(Release("1.0.2").ToJsonString().Replace("probe", "ai-pulse"))!.AsObject();
+            row["names"] = new JsonObject { ["ar-SA"] = "Arabic", ["en-US"] = "Wallet" };
+            Assert.True(service.InstallIndex(Signed(signer, 1, row.DeepClone().AsObject())));
+            Assert.False(service.InstallIndex(Signed(signer, 1, row.DeepClone().AsObject())));
+            var card = service.GetMergedOfficialTemplates().Single(e => e.Id == "ai-pulse");
+            Assert.Equal("Wallet", card.Name);
+            Assert.Equal((prior.DefaultWidth, prior.DefaultHeight, prior.BadgeColorHex),
+                (card.DefaultWidth, card.DefaultHeight, card.BadgeColorHex));
+            Assert.Null(card.ManifestJson);
+            var (fallback, used) = await service.ResolveInstallationAsync("deskbox.ai-pulse", "en-US");
+            Assert.True(used);
+            Assert.Equal("ai-pulse", fallback!.Id);
+            Assert.Equal("USD", JsonNode.Parse(fallback.ManifestJson)!["settings"]![0]!["default"]!.ToString());
+            Assert.Null((await service.ResolveInstallationAsync("not-a-template")).Bundle);
+            Assert.True(service.InstallIndex(Signed(signer, 2, new JsonObject { ["id"]="ai-pulse", ["deprecated"]=true })));
+            Assert.Null((await service.ResolveInstallationAsync("ai-pulse")).Bundle);
+            row["sha256"] = new string('b', 64);
+            Assert.Throws<InvalidDataException>(() => Open().InstallIndex(Signed(signer, 3, row)));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public async Task IncompatiblePromptIsNotARollbackAndManualRefreshSkipsValidators()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var calls = new List<(bool NoCache, bool HasETag)>();
+            var handler = new CaptureHandler(request =>
+            {
+                calls.Add((request.Headers.CacheControl?.NoCache == true, request.Headers.IfNoneMatch.Any()));
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(calls.Count == 1
+                        ? """{"schemaVersion":1,"promptVersion":4,"extraDesignRules":"keep","skillMarkdown":"schemaVersion root elements"}"""
+                        : """{"schemaVersion":1,"promptVersion":5,"minAppVersion":"99.0.0","extraDesignRules":"future"}""")
+                };
+                response.Headers.ETag = new("\"rule\"");
+                return response;
+            });
+            var service = new CustomWidgetRemotePromptService(dir.FullName, handler, new Version(1, 6, 3), _ => true);
+            Assert.True(await service.RefreshInBackgroundAsync(force: true));
+            Assert.False(await service.RefreshInBackgroundAsync(force: true));
+            Assert.Equal(2, calls.Count);
+            Assert.All(calls, call => Assert.Equal((true, false), call));
+            Assert.Equal(4, service.GetEffectivePromptPack().PromptVersion);
+            Assert.False(await service.RefreshInBackgroundAsync());
+            Assert.Equal(2, calls.Count);
+        }
+        finally { dir.Delete(true); }
+    }
+
     [Fact]
     public void Combine_NamespacesStateAndActions_AndDoesNotImportScripts()
     {

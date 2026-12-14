@@ -281,6 +281,10 @@ internal sealed class CustomWidgetActionDispatcher
                             _vm.CollectionsInternal[colName] = list;
                         }
 
+                        int maxItems = _vm.ManifestInternal.Collections.TryGetValue(colName, out CustomWidgetCollectionSchema? schema)
+                            ? schema.MaxItems
+                            : 200;
+                        if (list.Count > maxItems) break;
                         if (string.Equals(actionType, "collection.prepend", StringComparison.OrdinalIgnoreCase))
                         {
                             list.Insert(0, record);
@@ -290,9 +294,6 @@ internal sealed class CustomWidgetActionDispatcher
                             list.Add(record);
                         }
 
-                        int maxItems = _vm.ManifestInternal.Collections.TryGetValue(colName, out CustomWidgetCollectionSchema? schema)
-                            ? schema.MaxItems
-                            : 200;
                         while (list.Count > maxItems)
                         {
                             list.RemoveAt(list.Count - 1);

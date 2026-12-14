@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "当前版本",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "回退到此版",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "检测到已有记录可能被隐藏",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "以下字段的类型、绑定或容量有变化，可能影响已有数据：{0}",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• 数据集合「{0}」中已有 {1} 条真实记录，但新版未引用该集合",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": "（检测到新集合「{0}」，可一键迁移数据）",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• 已有状态字段未保留：{0}",

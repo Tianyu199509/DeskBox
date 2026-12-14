@@ -273,6 +273,10 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         foreach (string type in runtime.Actions) actions.Add((JsonNode?)type);
         var skipped = new JsonArray();
         foreach (string id in runtime.SkippedVisuals.Take(24)) skipped.Add((JsonNode?)id);
+        var isolated = new JsonArray();
+        foreach (string id in runtime.IsolatedVisuals.Take(24)) isolated.Add((JsonNode?)id);
+        var suppressed = new JsonArray();
+        foreach (string effect in runtime.SuppressedEffects) suppressed.Add((JsonNode?)effect);
         bool measured = Last is { Measured:true };
         bool complete = measured && !Partial && runtime.SkippedVisuals.Count == 0;
         string status = Failure?.StartsWith("blocked:", StringComparison.Ordinal) == true ? "blocked" :
@@ -284,6 +288,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             ["assertions"] = Assertions, ["failure"] = Failure, ["issueCount"] = Findings.Count, ["issues"] = issues,
             ["contentWidth"] = Last?.Width, ["contentHeight"] = Last?.Height,
             ["nodeCount"] = Last?.Nodes.Count ?? 0, ["skippedVisuals"] = skipped,
+            ["isolatedVisuals"] = isolated, ["suppressedEffects"] = suppressed,
             ["renders"] = Renders, ["durationMs"] = Math.Round(ElapsedMs, 1),
             ["mode"] = "isolated_native_layout_and_semantic_actions"
         };

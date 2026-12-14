@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "Aktuell",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "Wiederherstellen",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "Vorhandene Widget-Daten könnten ausgeblendet werden",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "Änderungen an Typen, Bindungen oder Limits können gespeicherte Daten in {0} betreffen.",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• Sammlung „{0}“ enthält {1} gespeicherte(n) Eintrag/Einträge, die in der neuen Version nicht verwendet werden",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (kann nach „{0}“ migriert werden)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• Entfallene belegte Zustandsschlüssel: {0}",

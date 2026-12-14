@@ -1589,19 +1589,27 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         async Task OpenAsync(bool fork, Button? place=null)
         {
-            if (spec.PackageRequired)
+            if (spec.RequiresClientUpgrade) return;
+            var (fetched, usedBuiltIn) = await CustomWidgetRemoteCatalogService.Shared
+                .ResolveInstallationAsync(spec.Id, _loc.CurrentCultureName);
+            if (_shell.IsClosed || _session.Page != StudioPage.Start || runId != _galleryHydrationRunId) return;
+            if (fetched is null) throw new InvalidDataException(_loc.T("CustomWidget.Workshop.Sync.StatusOffline"));
+            if (usedBuiltIn)
             {
-                if (await CustomWidgetRemoteCatalogService.Shared.OpenMarketTemplateAsync(spec.Id) is not { } fetched)
-                    throw new InvalidDataException(_loc.T("CustomWidget.Workshop.Sync.StatusOffline"));
-                if (_shell.IsClosed || _session.Page!=StudioPage.Start || runId!=_galleryHydrationRunId) return;
-                spec=spec with { ManifestJson=fetched.ManifestJson,LogicJs=fetched.LogicJs,Locales=fetched.Locales,PackageRequired=false };
+                string version = CustomWidgetManifestParser.Parse(fetched.ManifestJson).Manifest!.Version;
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = _shell.ShellRootGrid.XamlRoot,
+                    Title = _loc.T("CustomWidget.Workshop.Sync.StatusOffline"),
+                    Content = $"{label} · {_loc.T("CustomWidget.Workshop.Card.SourceBuiltIn")} v{version}",
+                    PrimaryButtonText = _loc.T("Common.Continue"),
+                    CloseButtonText = _loc.T("Common.Cancel")
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary || _shell.IsClosed ||
+                    _session.Page != StudioPage.Start || runId != _galleryHydrationRunId ||
+                    CustomWidgetRemoteCatalogService.Shared.IsDeprecated(spec.Id)) return;
             }
-            if (spec.RequiresClientUpgrade || string.IsNullOrWhiteSpace(spec.ManifestJson))
-            {
-                return;
-            }
-
-            WidgetRemix.Remember(new(spec.Id,spec.ManifestJson,spec.Locales,spec.LogicJs));
+            spec = spec with { ManifestJson = fetched.ManifestJson, LogicJs = fetched.LogicJs, Locales = fetched.Locales };
             if (place is not null)
             {
                 await _shell.CommitAndWorkspace.PlaceTemplateDirectlyAsync(spec.ManifestJson,spec.Emoji,place,spec.Locales,spec.LogicJs);
@@ -1647,13 +1655,17 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         FrameworkElement? previewScaleTarget = null;
         slotState.PreviewWell = previewWell;
-        if (!string.IsNullOrWhiteSpace(spec.ManifestJson))
+        var previewFallback = spec.PackageRequired && CustomWidgetTemplates.IsKnownBuiltInTemplate(spec.Id)
+            ? CustomWidgetTemplates.GetTemplateBundle(spec.Id, _loc.CurrentCultureName) : null;
+        if (previewFallback is not null || !string.IsNullOrWhiteSpace(spec.ManifestJson))
         {
+            if (previewFallback is not null)
+                ToolTipService.SetToolTip(previewWell, _loc.T("CustomWidget.Workshop.Card.SourceBuiltIn"));
             ElementTheme explicitTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell);
             string materialFp = StudioGalleryThumbnailCache.BuildMaterialFingerprint(_hostBridge.GetShellVisualSettings());
             string cachePngPath = StudioGalleryThumbnailCache.ResolveTemplateThumbCachePath(
                 spec.Id,
-                cleanSpecVer,
+                previewFallback is null ? cleanSpecVer : CustomWidgetManifestParser.Parse(previewFallback.ManifestJson).Manifest!.Version,
                 explicitTheme,
                 _loc.CurrentCultureName,
                 materialFp);
@@ -1664,9 +1676,9 @@ internal sealed class StudioStartGalleryView : IDisposable
                 userWidgetIdForStalePrune: null,
                 label: label,
                 emoji: spec.Emoji,
-                manifestJson: spec.ManifestJson,
-                logicJs: spec.LogicJs,
-                locales: spec.Locales,
+                manifestJson: previewFallback?.ManifestJson ?? spec.ManifestJson,
+                logicJs: previewFallback is null ? spec.LogicJs : previewFallback.LogicJs,
+                locales: previewFallback is null ? spec.Locales : previewFallback.Locales,
                 existingWidgetId: null,
                 previewWell: previewWell,
                 setScaleTarget: target => previewScaleTarget = target);

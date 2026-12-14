@@ -8,6 +8,8 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
+internal enum StudioToolScope { Full, LocalCreation, Appearance }
+
 public sealed record AiToolCallSpec(
     string Id,
     string Name,
@@ -822,15 +824,57 @@ public static partial class StudioToolTransport
 
     private static readonly Lazy<byte[]> s_readOnlyTools = new(() => BuildCachedOpenAiToolsArrayUtf8(true));
 
-    internal static int GetToolsByteCount(bool readOnly) =>
-        (readOnly ? s_readOnlyTools : s_cachedOpenAiToolsArrayUtf8).Value.Length;
+    private static readonly Lazy<byte[]> LocalCreationTools = new(() => SelectTools(StudioToolScope.LocalCreation));
+    private static readonly Lazy<byte[]> AppearanceTools = new(() => SelectTools(StudioToolScope.Appearance));
 
-    public static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly = false)
+    // Derive each profile from the canonical schemas so protocol changes cannot drift between paths.
+    private static byte[] SelectTools(StudioToolScope scope)
     {
-        // Keep each permission profile stable across rounds
-        // so provider KV-caches ([tools + system]) remain 100% warm, using pre-serialized UTF-8 bytes for zero allocation.
+        var tools = JsonNode.Parse(s_cachedOpenAiToolsArrayUtf8.Value)!.AsArray();
+        for (int i = tools.Count - 1; i >= 0; i--)
+        {
+            var function = tools[i]!["function"]!;
+            string name = function["name"]!.GetValue<string>();
+            if (name is not (ToolEditManifest or ToolFinishTurn) &&
+                name != (scope == StudioToolScope.LocalCreation ? ToolWriteBundle : ToolReadWorkspace))
+            {
+                tools.RemoveAt(i);
+                continue;
+            }
+            var properties = function["parameters"]!["properties"]!.AsObject();
+            properties.Remove("logicJs");
+            properties.Remove("deleteScript");
+            properties.Remove("sampleData");
+            if (name == ToolWriteBundle)
+            {
+                function["description"] = "Write the complete native manifest for a new widget.";
+                properties["manifest"]!["description"] = "Required schemaVersion 1 flat graph object.";
+                function["parameters"]!["required"] = new JsonArray("manifest");
+            }
+            if (name == ToolFinishTurn)
+                function["description"] = "Finish in the same response as the edit. Clarify without edits only for missing decisions.";
+        }
+        return Encoding.UTF8.GetBytes(tools.ToJsonString());
+    }
+
+    private static byte[] ToolBytes(bool readOnly, StudioToolScope scope) =>
+        readOnly ? s_readOnlyTools.Value : scope switch
+        {
+            StudioToolScope.LocalCreation => LocalCreationTools.Value,
+            StudioToolScope.Appearance => AppearanceTools.Value,
+            _ => s_cachedOpenAiToolsArrayUtf8.Value
+        };
+
+    internal static int GetToolsByteCount(bool readOnly, StudioToolScope scope = StudioToolScope.Full) =>
+        ToolBytes(readOnly, scope).Length;
+
+    public static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly = false) =>
+        WriteOpenAiToolsArray(writer, readOnly, StudioToolScope.Full);
+
+    internal static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly, StudioToolScope scope)
+    {
         writer.WritePropertyName("tools"u8);
-        writer.WriteRawValue(readOnly ? s_readOnlyTools.Value : s_cachedOpenAiToolsArrayUtf8.Value, skipInputValidation: true);
+        writer.WriteRawValue(ToolBytes(readOnly, scope), skipInputValidation: true);
     }
 
     private static byte[] BuildCachedOpenAiToolsArrayUtf8(bool readOnly)

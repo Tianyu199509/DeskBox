@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "Actuelle",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "Restaurer",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "Des données existantes du widget risquent d’être masquées",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "Les changements de type, de liaison ou de limite peuvent affecter les données de {0}.",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• La collection « {0} » contient {1} enregistrement(s) non référencé(s) dans la nouvelle version",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (peut être migré vers « {0} »)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• Clés d’état renseignées supprimées : {0}",

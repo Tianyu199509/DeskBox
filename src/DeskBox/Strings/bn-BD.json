@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "বর্তমান",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "পুনরুদ্ধার করুন",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "বিদ্যমান উইজেট ডেটা আড়াল হতে পারে",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "ধরন, বাইন্ডিং বা সীমা পরিবর্তনে {0}-এ সংরক্ষিত ডেটা প্রভাবিত হতে পারে।",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• \"{0}\" সংগ্রহে {1}টি সংরক্ষিত রেকর্ড রয়েছে যা নতুন সংস্করণে ব্যবহৃত হয়নি",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (\"{0}\"-এ মাইগ্রেট করা যাবে)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• বাদ পড়া ডেটাযুক্ত স্টেট কী: {0}",

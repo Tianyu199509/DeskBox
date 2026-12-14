@@ -127,6 +127,24 @@ public sealed class WidgetPreviewAgentTests
     }
 
     [Fact]
+    public void SuppressedFeedbackCueIsReportedButCannotAuthorizePlaybackOrChainedActions()
+    {
+        var trial = new WidgetPreviewRuntime();
+        trial.CheckDispatched([new CustomWidgetActionSpec("audio.cue")], suppressPreviewSideEffects: true);
+        Assert.Null(trial.Blocked);
+        Assert.Contains("audio.cue", trial.SuppressedEffects);
+        Assert.Empty(trial.Actions);
+        Assert.False(trial.Check("audio.cue"));
+        var chained = new WidgetPreviewRuntime();
+        chained.CheckDispatched([new CustomWidgetActionSpec("audio.cue", Then: [new CustomWidgetActionSpec("system.control")])],
+            suppressPreviewSideEffects: true);
+        Assert.NotNull(chained.Blocked);
+        var playback = new WidgetPreviewRuntime();
+        playback.CheckDispatched([new CustomWidgetActionSpec("audio.play")], suppressPreviewSideEffects: true);
+        Assert.Equal("audio.play", playback.Blocked);
+    }
+
+    [Fact]
     public void TrialRejectsMissingTargetsAndNeverInfersSuccessFromAnIncompleteTree()
     {
         var args = Step("""{"op":"assert","id":"note","visible":false}""").Args;

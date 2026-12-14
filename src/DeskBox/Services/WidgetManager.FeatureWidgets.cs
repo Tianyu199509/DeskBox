@@ -1009,19 +1009,21 @@ public sealed partial class WidgetManager
             }
             else
             {
-                templateId = templateOrPackageSpec;
-                CustomWidgetTemplateBundle tplBundle = CustomWidgetTemplates.ResolveEffectiveTemplateBundle(templateId);
+                var (resolved, _) = await CustomWidgetRemoteCatalogService.Shared.ResolveInstallationAsync(
+                    templateOrPackageSpec, _localizationService.CurrentCultureName);
+                CustomWidgetTemplateBundle tplBundle = resolved ?? throw new InvalidDataException(
+                    _localizationService.Format("CustomWidget.Protocol.TemplateNotFoundFormat", templateOrPackageSpec));
+                templateId = tplBundle.Id;
                 CustomWidgetParseResult tplParsed = CustomWidgetManifestParser.Parse(tplBundle.ManifestJson);
-                if (tplParsed.Manifest is not null && !tplParsed.Diagnostics.Any(d => d.IsError))
-                {
-                    importedManifest = tplParsed.Manifest;
-                    importedManifestJson = CustomWidgetManifestMetadataStamper.StampProvenance(
-                        tplBundle.ManifestJson,
-                        origin: CustomWidgetOriginKinds.Official,
-                        isCustomized: false);
-                    importedLocales = tplBundle.Locales;
-                    importedLogicJs = tplBundle.LogicJs;
-                }
+                if (tplParsed.Manifest is null || tplParsed.Diagnostics.Any(d => d.IsError))
+                    throw new InvalidDataException(tplParsed.Diagnostics.FirstOrDefault(d => d.IsError)?.Message ?? "Invalid template.");
+                importedManifest = tplParsed.Manifest;
+                importedManifestJson = CustomWidgetManifestMetadataStamper.StampProvenance(
+                    tplBundle.ManifestJson,
+                    origin: CustomWidgetOriginKinds.Official,
+                    isCustomized: false);
+                importedLocales = tplBundle.Locales;
+                importedLogicJs = tplBundle.LogicJs;
             }
         }
 

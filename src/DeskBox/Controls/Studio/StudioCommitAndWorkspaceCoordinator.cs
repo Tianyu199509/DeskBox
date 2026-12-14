@@ -1820,7 +1820,8 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         var bodySb = new StringBuilder();
         var missingNames = new List<string>();
-        bool canAutoMigrateAll = safety.DroppedCollections.Count > 0 &&
+        bool canAutoMigrateAll = safety.IncompatibleFields.Count == 0 &&
+                                 safety.DroppedCollections.Count > 0 &&
                                  safety.DroppedNonEmptyStateKeys.Count == 0 &&
                                  safety.DroppedCollections.All(static c => !string.IsNullOrWhiteSpace(c.SuggestedNewCollectionKey));
 
@@ -1833,6 +1834,13 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 bodySb.Append(_loc.Format("CustomWidget.Workshop.CoCreate.DataSafetyRenameHint", col.SuggestedNewCollectionKey));
             }
             bodySb.AppendLine();
+        }
+
+        if (safety.IncompatibleFields.Count > 0)
+        {
+            missingNames.AddRange(safety.IncompatibleFields);
+            bodySb.AppendLine(_loc.Format("CustomWidget.Workshop.CoCreate.DataSafetyChangedFields",
+                string.Join(", ", safety.IncompatibleFields)));
         }
 
         if (safety.DroppedNonEmptyStateKeys.Count > 0)

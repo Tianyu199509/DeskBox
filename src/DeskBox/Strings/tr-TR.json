@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "Geçerli",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "Geri yükle",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "Mevcut panel verileri gizlenebilir",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "Tür, bağlama veya sınır değişiklikleri {0} içindeki kayıtlı verileri etkileyebilir.",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• “{0}” koleksiyonunda yeni sürümün kullanmadığı {1} kayıt var",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (“{0}” koleksiyonuna taşınabilir)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• Kaldırılan dolu durum anahtarları: {0}",

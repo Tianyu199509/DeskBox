@@ -1857,6 +1857,9 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         writer.WritePropertyName("dataSafetyRisk");
         writer.WriteStartObject();
         writer.WriteBoolean("hasDataLossRisk", report.HasDataLossRisk);
+        writer.WriteStartArray("incompatibleFields");
+        foreach (string field in report.IncompatibleFields) writer.WriteStringValue(field);
+        writer.WriteEndArray();
         writer.WriteStartArray("droppedCollections");
         foreach (CustomWidgetDroppedCollectionRisk col in report.DroppedCollections)
         {

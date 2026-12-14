@@ -55,7 +55,9 @@ public sealed class CustomWidgetRemoteCatalogItemDto
 
 public sealed class CustomWidgetRemoteCatalogCacheMeta
 {
-    public bool MarketIndex {get;set;}
+    public bool MarketIndex { get; set; }
+    public string? MarketETag { get; set; }
+    public string? MarketSourceUrl { get; set; }
     public string? ETag { get; set; }
     public string? SourceUrl { get; set; }
     public string? HydratedByAppVersion { get; set; }
@@ -867,6 +869,28 @@ public sealed partial class CustomWidgetRemoteCatalogService
         return result.AppliedCatalogResponse;
     }
 
+    // Main, Settings and Studio share the catalog files but have separate in-process gates.
+    // Serialize the complete read/check/publish sequence, including the validators in meta.json.
+    private async Task<FileStream?> AcquireCatalogLeaseAsync(bool wait, CancellationToken ct)
+    {
+        Directory.CreateDirectory(_cacheDirectory);
+        long start = Environment.TickCount64;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(Path.Combine(_cacheDirectory, "sync.lock"), FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33)
+            {
+                if (!wait || Environment.TickCount64 - start >= 30000) return null;
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     public async Task<CustomWidgetCatalogSyncResult> SyncAsync(bool force = false, CancellationToken ct = default)
     {
         long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
@@ -898,6 +922,10 @@ public sealed partial class CustomWidgetRemoteCatalogService
 
         try
         {
+            using var lease = await AcquireCatalogLeaseAsync(force, ct).ConfigureAwait(false);
+            if (lease is null)
+                return new(force ? CustomWidgetCatalogSyncStatus.OfflineOrFailed : CustomWidgetCatalogSyncStatus.Throttled,
+                    0, GetMergedOfficialTemplates().Count, GetLastCheckedUtc());
             nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             Interlocked.Exchange(ref _lastRefreshAttemptUtcTicks, nowTicks);
             CustomWidgetRemoteCatalogCacheMeta meta = ReadCacheMeta();
@@ -948,26 +976,20 @@ public sealed partial class CustomWidgetRemoteCatalogService
 
                     if (resp.StatusCode == HttpStatusCode.NotModified)
                     {
-                        if (meta.MarketIndex && await RefreshMarketAsync(ct).ConfigureAwait(false))
-                        {
-                            var after=BuildMergedTemplateFingerprints();
-                            CatalogUpdated?.Invoke(this,EventArgs.Empty);
-                            return new CustomWidgetCatalogSyncResult(CustomWidgetCatalogSyncStatus.Updated,
-                                CountFingerprintDiffs(beforeFingerprints,after),after.Count,DateTimeOffset.UtcNow,true);
-                        }
-                        WriteCacheMeta(new CustomWidgetRemoteCatalogCacheMeta
-                        {
-                            MarketIndex = meta.MarketIndex,
-                            ETag = meta.ETag,
-                            SourceUrl = url,
-                            LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
-                        });
+                        var market = meta.MarketIndex
+                            ? await RefreshMarketAsync(meta, force || !sameClientVersion, ct).ConfigureAwait(false)
+                            : MarketRefresh.Unchanged;
+                        if (market == MarketRefresh.Failed)
+                            return MarketFailure(beforeFingerprints.Count);
+                        meta.SourceUrl = url;
+                        meta.LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks;
+                        WriteCacheMeta(meta);
+                        var after = market == MarketRefresh.Updated ? BuildMergedTemplateFingerprints() : beforeFingerprints;
+                        int count = CountFingerprintDiffs(beforeFingerprints, after);
+                        if (count > 0) CatalogUpdated?.Invoke(this, EventArgs.Empty);
                         return new CustomWidgetCatalogSyncResult(
-                            CustomWidgetCatalogSyncStatus.UpToDate,
-                            ChangedCount: 0,
-                            TotalOfficialCount: beforeFingerprints.Count,
-                            LastCheckedUtc: GetLastCheckedUtc(),
-                            AppliedCatalogResponse: false);
+                            count > 0 ? CustomWidgetCatalogSyncStatus.Updated : CustomWidgetCatalogSyncStatus.UpToDate,
+                            count, after.Count, GetLastCheckedUtc(), market == MarketRefresh.Updated);
                     }
 
                     if (!resp.IsSuccessStatusCode)
@@ -983,12 +1005,13 @@ public sealed partial class CustomWidgetRemoteCatalogService
                     }
 
                     string? etag = resp.Headers.ETag?.Tag;
-                    (bool applied, int changedCount, int totalAfter) = await ApplyCatalogJsonCoreAsync(
+                    (bool applied, int changedCount, int totalAfter, bool marketFailed) = await ApplyCatalogJsonCoreAsync(
                         json,
                         etag,
                         url,
                         beforeFingerprints,
-                        ct).ConfigureAwait(false);
+                        ct, force || !sameClientVersion).ConfigureAwait(false);
+                    if (marketFailed) return MarketFailure(totalAfter, changedCount);
                     if (applied)
                     {
                         return new CustomWidgetCatalogSyncResult(
@@ -999,7 +1022,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
                             AppliedCatalogResponse: true);
                     }
                 }
-                catch
+                catch (Exception) when (!ct.IsCancellationRequested)
                 {
                     // Silent fallback to mirror / built-in templates when offline or endpoint not yet live
                 }
@@ -1015,10 +1038,22 @@ public sealed partial class CustomWidgetRemoteCatalogService
                 LastCheckedUtc: GetLastCheckedUtc(),
                 AppliedCatalogResponse: false);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.Log($"[WidgetCatalog] Unable to synchronize cache ({ex.GetType().Name}).");
+            return MarketFailure(GetMergedOfficialTemplates().Count);
+        }
         finally
         {
             _refreshGate.Release();
         }
+    }
+
+    private CustomWidgetCatalogSyncResult MarketFailure(int total, int changed = 0)
+    {
+        Interlocked.Exchange(ref _lastRefreshAttemptUtcTicks,
+            DateTimeOffset.UtcNow.UtcTicks - RefreshMinInterval.Ticks + OfflineRetryBackoff.Ticks);
+        return new(CustomWidgetCatalogSyncStatus.OfflineOrFailed, changed, total, GetLastCheckedUtc());
     }
 
     internal async Task<bool> ApplyCatalogJsonAsync(
@@ -1028,21 +1063,21 @@ public sealed partial class CustomWidgetRemoteCatalogService
         CancellationToken ct = default)
     {
         Dictionary<string, string> beforeFingerprints = BuildMergedTemplateFingerprints();
-        (bool applied, _, _) = await ApplyCatalogJsonCoreAsync(
+        (bool applied, _, _, bool marketFailed) = await ApplyCatalogJsonCoreAsync(
             catalogJson,
             etag,
             sourceUrl,
             beforeFingerprints,
             ct).ConfigureAwait(false);
-        return applied;
+        return applied && !marketFailed;
     }
 
-    private async Task<(bool Applied, int ChangedCount, int TotalOfficialCount)> ApplyCatalogJsonCoreAsync(
+    private async Task<(bool Applied, int ChangedCount, int TotalOfficialCount, bool MarketFailed)> ApplyCatalogJsonCoreAsync(
         string catalogJson,
         string? etag,
         string? sourceUrl,
         Dictionary<string, string> beforeFingerprints,
-        CancellationToken ct)
+        CancellationToken ct, bool force = false)
     {
         CustomWidgetRemoteCatalogDocument? doc;
         try
@@ -1051,17 +1086,19 @@ public sealed partial class CustomWidgetRemoteCatalogService
         }
         catch
         {
-            return (false, 0, beforeFingerprints.Count);
+            return (false, 0, beforeFingerprints.Count, false);
         }
 
         if (doc?.Widgets is null ||
             doc.SchemaVersion <= 0 ||
             doc.SchemaVersion > SupportedCatalogSchemaVersion)
         {
-            return (false, 0, beforeFingerprints.Count);
+            return (false, 0, beforeFingerprints.Count, false);
         }
 
-        if (doc.MarketIndex) await RefreshMarketAsync(ct).ConfigureAwait(false);
+        var meta = ReadCacheMeta();
+        bool marketFailed = doc.MarketIndex &&
+            await RefreshMarketAsync(meta, force, ct).ConfigureAwait(false) == MarketRefresh.Failed;
         IReadOnlyList<CustomWidgetRemoteCatalogItemDto> previousVerifiedItems = EnsureSnapshotLoaded();
         var previousByNormId = new Dictionary<string, CustomWidgetRemoteCatalogItemDto>(StringComparer.OrdinalIgnoreCase);
         foreach (CustomWidgetRemoteCatalogItemDto prev in previousVerifiedItems)
@@ -1338,9 +1375,11 @@ public sealed partial class CustomWidgetRemoteCatalogService
         WriteCacheMeta(new CustomWidgetRemoteCatalogCacheMeta
         {
             MarketIndex = doc.MarketIndex,
+            MarketSourceUrl = meta.MarketSourceUrl,
+            MarketETag = meta.MarketETag,
             ETag = anySubArtifactFetchFailed ? null : etag,
             SourceUrl = sourceUrl ?? PrimaryCatalogUrl,
-            LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
+            LastCheckedUtcTicks = marketFailed ? meta.LastCheckedUtcTicks : DateTimeOffset.UtcNow.UtcTicks
         });
 
         (long LastWriteUtcTicks, long Length) writtenStamp = ReadCatalogFileStamp();
@@ -1358,7 +1397,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
             CatalogUpdated?.Invoke(this, EventArgs.Empty);
         }
 
-        return (true, changedCount, afterFingerprints.Count);
+        return (true, changedCount, afterFingerprints.Count, marketFailed);
     }
 
     private Dictionary<string, string> BuildMergedTemplateFingerprints()
@@ -1368,8 +1407,17 @@ public sealed partial class CustomWidgetRemoteCatalogService
         foreach (CustomWidgetCatalogEntry entry in entries)
         {
             var sb = new StringBuilder(256);
-            sb.Append(entry.Market is null ? 0 : CurrentMarket().Revision).Append('|')
-              .Append(entry.Version).Append('|')
+            if (entry.Market is { } release)
+            {
+                sb.Append(release.Hash).Append('|').Append(release.Category).Append('|')
+                  .Append(release.Minimum).Append('|').Append(release.Maximum).Append('|')
+                  .Append(release.Order).Append('|').Append(release.Featured).Append('|');
+                foreach (string tag in release.Tags) sb.Append(tag.Length).Append(':').Append(tag);
+                foreach (var labels in new[] { release.Names, release.Descriptions })
+                    foreach (var pair in labels.OrderBy(item => item.Key, StringComparer.Ordinal))
+                        sb.Append('|').Append(pair.Key).Append(':').Append(pair.Value.Length).Append(':').Append(pair.Value);
+            }
+            sb.Append(entry.Version).Append('|')
               .Append(entry.IsRemoteOnly ? '1' : '0').Append('|')
               .Append(entry.IsRemoteUpgraded ? '1' : '0').Append('|')
               .Append(entry.RequiresClientUpgrade ? '1' : '0').Append('|')

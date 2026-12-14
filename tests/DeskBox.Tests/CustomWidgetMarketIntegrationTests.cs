@@ -154,10 +154,122 @@ public sealed class CustomWidgetMarketIntegrationTests
     [Fact]
     public void ChangesToStoredTypesAndRemovedFields_AreDeferred()
     {
-        const string raw="""{"state":{"minutes":0},"collections":{"logs":{"maxItems":20}}}""";
+        const string raw="""{"schemaVersion":1,"id":"custom.definitions","name":"Test","root":"t","elements":{"t":{"type":"Text","text":"ok"}},"state":{"minutes":0},"collections":{"logs":{"maxItems":20}}}""";
         Assert.False(CustomWidgetDataStore.CompatibleDataDefinitions(raw,raw.Replace(":0",":false")));
         Assert.False(CustomWidgetDataStore.CompatibleDataDefinitions(raw,raw.Replace("20","10")));
         Assert.True(CustomWidgetDataStore.CompatibleDataDefinitions(raw,raw.Replace("20","30")));
+    }
+
+    [Fact]
+    public void CompatibilityUsesRuntimeLimitsAndBooleanTypesAcrossSchemas()
+    {
+        static string With(string fields) => Original.Replace("\"root\":", fields + ",\"root\":");
+        string large = With("\"collections\":{\"rows\":{\"maxItems\":500}}");
+        string standard = With("\"collections\":{\"rows\":{}}");
+        string array = With("\"collections\":[{\"name\":\"rows\",\"maxItems\":500}]");
+        Assert.True(CustomWidgetDataStore.CompatibleDataDefinitions(
+            With("\"state\":{\"x\":false}"), With("\"state\":{\"x\":true}")));
+        Assert.False(CustomWidgetDataStore.CompatibleDataDefinitions(large, standard));
+        Assert.True(CustomWidgetDataStore.CompatibleDataDefinitions(standard, large));
+        Assert.True(CustomWidgetDataStore.CompatibleDataDefinitions(large, array));
+        Assert.False(CustomWidgetDataStore.CompatibleDataDefinitions(array, array.Replace("500", "20")));
+        var before = CustomWidgetManifestParser.Parse(large).Manifest!;
+        var after = CustomWidgetManifestParser.Parse(standard).Manifest!;
+        var payload = new CustomWidgetStorePayload();
+        payload.Collections["rows"] = Enumerable.Range(0, 300).Select(n => new CustomWidgetRecord { Id = n.ToString() }).ToList();
+        var report = CustomWidgetHealthAnalyzer.EvaluateStoreDataSafety(before, payload, after);
+        Assert.True(report.HasDataLossRisk);
+        Assert.Contains("collections.rows.maxItems", Assert.Single(report.IncompatibleFields));
+        Assert.False(CustomWidgetStoreMutator.ApplyExternalDataPushToPayload(payload, after, null, "rows", "prepend",
+            [new Dictionary<string, string> { ["id"] = "extra" }]));
+        Assert.Equal(300, payload.Collections["rows"].Count);
+    }
+
+    [Fact]
+    public async Task UpgradeCannotSilentlyShrinkRecordsAndNextPushSurvivesRestart()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new CustomWidgetDataStore("saved", dir.FullName);
+            string old = Original.Replace("\"root\":", "\"collections\":{\"rows\":{\"maxItems\":800}},\"root\":");
+            string next = NewManifest.Replace("\"root\":", "\"collections\":{\"rows\":{}},\"root\":");
+            var catalog = new CustomWidgetRemoteCatalogService(Path.Combine(dir.FullName, "cache"), null, (_, _, _, _) => true);
+            await catalog.ApplyCatalogJsonAsync(Catalog(next));
+            await store.WriteWorkspaceBundleAsync(old);
+            var payload = new CustomWidgetStorePayload();
+            payload.Collections["rows"] = Enumerable.Range(0, 600).Select(n => new CustomWidgetRecord { Id = n.ToString() }).ToList();
+            await store.SaveAsync(payload);
+            string result = await store.ReadOrCreateManifestJsonAsync(catalogOverride: catalog);
+            Assert.Equal(old, result);
+            var loaded = await store.LoadAsync();
+            Assert.True(CustomWidgetStoreMutator.ApplyExternalDataPushToPayload(loaded, CustomWidgetManifestParser.Parse(result).Manifest!,
+                null, "rows", "prepend", [new Dictionary<string, string> { ["id"] = "extra", ["amount"] = "8" }]));
+            await store.SaveAsync(loaded);
+            var reopened = await new CustomWidgetDataStore("saved", dir.FullName).LoadAsync();
+            Assert.Equal(601, reopened.Collections["rows"].Count);
+            Assert.Equal("599", reopened.Collections["rows"][600].Id);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("manifest")]
+    [InlineData("logic")]
+    [InlineData("locales")]
+    [InlineData("unknown")]
+    public async Task OfflineChangesAndUnknownInstallationsAreNeverAdoptedAsOriginals(string changed)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new CustomWidgetDataStore("saved", dir.FullName);
+            var catalog = new CustomWidgetRemoteCatalogService(Path.Combine(dir.FullName, "cache"), null, (_, _, _, _) => true);
+            await catalog.ApplyCatalogJsonAsync(Catalog(NewManifest));
+            if (changed == "unknown") await File.WriteAllTextAsync(store.ManifestPath, Original);
+            else await store.WriteWorkspaceBundleAsync(Original, "// original", locales:
+                CustomWidgetLocaleCatalog.ParseCatalogJson("""{"en-US":{"title":"Original"}}"""));
+            string file = changed switch
+            {
+                "logic" => store.LogicJsPath,
+                "locales" => Path.Combine(store.LocalesDirectoryPath, "en-US.json"),
+                _ => store.ManifestPath
+            };
+            string edited = (await File.ReadAllTextAsync(file)).Replace("before", "personal")
+                .Replace("original", "personal").Replace("Original", "personal");
+            await File.WriteAllTextAsync(file, edited);
+            string result = await new CustomWidgetDataStore("saved", dir.FullName).ReadOrCreateManifestJsonAsync(catalogOverride: catalog);
+            Assert.Contains("1.0.0", result);
+            Assert.Equal(edited, await File.ReadAllTextAsync(file));
+            Assert.False(File.Exists(Path.Combine(store.WidgetDirectory, ".prev-official.json")));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task InterruptedReleaseRestoresAllSidecarsBeforeLiveLoadAndPreservesReadOnlyPreview()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new CustomWidgetDataStore("saved", dir.FullName);
+            var catalog = new CustomWidgetRemoteCatalogService(Path.Combine(dir.FullName, "cache"), null, (_, _, _, _) => true);
+            await catalog.ApplyCatalogJsonAsync(Catalog(NewManifest));
+            var locales = CustomWidgetLocaleCatalog.ParseCatalogJson("""{"en-US":{"title":"Original"}}""");
+            await store.WriteWorkspaceBundleAsync(Original, "// original", locales: locales);
+            Assert.Contains("2.0.0", await store.ReadOrCreateManifestJsonAsync(catalogOverride: catalog));
+            var pending = Path.Combine(store.WidgetDirectory, ".pending-official.json");
+            File.Move(Path.Combine(store.WidgetDirectory, ".prev-official.json"), pending);
+            var restarted = new CustomWidgetDataStore("saved", dir.FullName);
+            Assert.Contains("2.0.0", await restarted.ReadOrCreateManifestJsonAsync(applyOfficialUpdates: false));
+            Assert.True(File.Exists(pending));
+            Assert.Equal(Original, await restarted.ReadOrCreateManifestJsonAsync(catalogOverride: catalog));
+            Assert.Equal("// original", await restarted.ReadLogicJsOrNullAsync());
+            Assert.Equal("Original", restarted.ReadLocaleCatalog().Locales["en-US"]["title"]);
+            Assert.False(File.Exists(pending));
+            Assert.Contains("2.0.0", await restarted.ReadOrCreateManifestJsonAsync(catalogOverride: catalog));
+        }
+        finally { dir.Delete(true); }
     }
 
     [Fact]

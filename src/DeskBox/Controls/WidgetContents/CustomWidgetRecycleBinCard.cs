@@ -82,11 +82,13 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         Thickness? hostBorderThickness = null,
         Brush? hostRestBackground = null,
         Brush? hostHoverBackground = null,
-        Brush? hostBorderBrush = null)
+        Brush? hostBorderBrush = null,
+        bool isolatedLayout = false)
     {
         _ownerHwndResolver = ownerHwndResolver ?? (static () => IntPtr.Zero);
         _cultureResolver = cultureResolver ?? LocalizationService.ResolveAmbientCultureName;
-        _isInteractiveAllowed = isInteractiveAllowed;
+        _isInteractiveAllowed = isInteractiveAllowed && !isolatedLayout;
+        if (isolatedLayout) IsHitTestVisible = false;
         _restLabelText = initialTitle;
         _dropHintText = initialDropHint;
         _clearTooltipText = initialClearTooltip;
@@ -294,9 +296,12 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             _clearButton.Click += OnClearButtonClick;
         }
 
-        Loaded += OnLoaded;
-        Unloaded += OnUnloaded;
-        ActualThemeChanged += OnActualThemeChanged;
+        if (!isolatedLayout)
+        {
+            Loaded += OnLoaded;
+            Unloaded += OnUnloaded;
+            ActualThemeChanged += OnActualThemeChanged;
+        }
     }
 
     public long CurrentItemCount => Math.Max(0, _itemCount);
@@ -360,7 +365,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
     /// </summary>
     public bool ContainsScreenPoint(int screenX, int screenY, IntPtr hostHwnd)
     {
-        if (_isDisposed ||
+        if (!_isInteractiveAllowed || _isDisposed ||
             !IsLoaded ||
             Visibility != Visibility.Visible ||
             _cardSurface.ActualWidth <= 0 ||
@@ -434,7 +439,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
     public async Task<int> HandleDroppedPathsAsync(IReadOnlyList<string> paths)
     {
         SetDragHover(false);
-        if (paths is not { Count: > 0 })
+        if (!_isInteractiveAllowed || _isDisposed || paths is not { Count: > 0 })
         {
             return 0;
         }

@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "現在",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "この版に戻す",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "既存データが表示されなくなる可能性があります",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "型、バインド、上限の変更により、{0} の保存データに影響が出る場合があります。",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• コレクション「{0}」に {1} 件の記録がありますが、新版で参照されていません",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": "（「{0}」へ移行可能）",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• 既存の状態キーが削除されています: {0}",

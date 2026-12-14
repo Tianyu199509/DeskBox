@@ -73,6 +73,12 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     }
 
     // Limit examples, never the user's actual task or explicit capability pins.
+    internal bool UseLocalCreation(string text, string? manifest, string? logic, bool hasImages,
+        string? brief, bool hasHistory, bool hasPins) =>
+        string.IsNullOrWhiteSpace(manifest) && string.IsNullOrWhiteSpace(logic) &&
+        !hasImages && string.IsNullOrWhiteSpace(brief) && !hasHistory && !hasPins &&
+        (PreferLocalPrimitives(text) || SuggestByShape(text));
+
     internal bool PreferLocalPrimitives(string text) =>
         (Native.HasPattern || Delta.HasValue || Toggle || Records && Total) && CanSuggestLocal(text);
 

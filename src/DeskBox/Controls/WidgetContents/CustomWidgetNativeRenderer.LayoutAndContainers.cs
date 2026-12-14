@@ -1507,19 +1507,21 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         }
 
-        bool suppressSelectionEvent = true;
+        // WinUI may deliver SelectionChanged after layout, outside the synchronous assignment.
+        // Programmatic initialization and retained patches must not dispatch a user action.
+        var synchronizedSelection = initialSelectedItem;
         segmented.SelectedItem = initialSelectedItem;
-        suppressSelectionEvent = false;
 
         segmented.SelectionChanged += (_, _) => FireAndForgetSafeUi(async () =>
         {
-            if (suppressSelectionEvent ||
-                segmented.SelectedItem is not ToolkitControls.SegmentedItem selected ||
+            if (segmented.SelectedItem is not ToolkitControls.SegmentedItem selected ||
+                ReferenceEquals(selected, synchronizedSelection) ||
                 selected.Tag is not string targetValue)
             {
                 return;
             }
 
+            synchronizedSelection = selected;
             CustomWidgetEvaluationContext evCtx = capturedSegCtx.WithEventValue(targetValue);
             if (!string.IsNullOrWhiteSpace(bindKey))
             {
@@ -1551,18 +1553,9 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
             }
 
+            synchronizedSelection = matchedItem;
             if (!ReferenceEquals(segmented.SelectedItem, matchedItem))
-            {
-                suppressSelectionEvent = true;
-                try
-                {
-                    segmented.SelectedItem = matchedItem;
-                }
-                finally
-                {
-                    suppressSelectionEvent = false;
-                }
-            }
+                segmented.SelectedItem = matchedItem;
         });
 
         bool stretchSegmented = string.Equals(spec.HorizontalAlignment, "stretch", StringComparison.OrdinalIgnoreCase);

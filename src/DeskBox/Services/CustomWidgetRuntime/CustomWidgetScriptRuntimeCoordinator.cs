@@ -523,7 +523,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             }
         }
 
-        _vm.PreviewRuntime?.CheckDispatched(res.DispatchedActions);
+        _vm.PreviewRuntime?.CheckDispatched(res.DispatchedActions, suppressPreviewSideEffects);
         dispatchedActions = suppressPreviewSideEffects
             ? FilterSafePreviewDispatchedActions(res.DispatchedActions)
             : res.DispatchedActions;

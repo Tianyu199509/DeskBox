@@ -4239,6 +4239,7 @@
   "CustomWidget.Workshop.CoCreate.CurrentRevTag": "वर्तमान",
   "CustomWidget.Workshop.CoCreate.RestoreRevBtn": "पुनर्स्थापित करें",
   "CustomWidget.Workshop.CoCreate.DataSafetyTitle": "मौजूदा विजेट डेटा छिप सकता है",
+  "CustomWidget.Workshop.CoCreate.DataSafetyChangedFields": "प्रकार, बाइंडिंग या सीमा में बदलाव से {0} में सहेजा गया डेटा प्रभावित हो सकता है।",
   "CustomWidget.Workshop.CoCreate.DataSafetyCollectionLine": "• संग्रह \"{0}\" में {1} सहेजे गए रिकॉर्ड हैं जिनका नए संस्करण में संदर्भ नहीं है",
   "CustomWidget.Workshop.CoCreate.DataSafetyRenameHint": " (\"{0}\" में माइग्रेट हो सकता है)",
   "CustomWidget.Workshop.CoCreate.DataSafetyStateLine": "• हटाई गई भरी हुई स्टेट कुंजियाँ: {0}",

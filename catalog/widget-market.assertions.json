@@ -1,0 +1,39 @@
+{
+  "sys-pulse": {
+    "steps": [
+      {"op": "click", "id": "cpu"},
+      {"op": "assert", "state": "chartStyle", "value": "meter"},
+      {"op": "click", "id": "cpu"},
+      {"op": "assert", "state": "chartStyle", "value": "wave"}
+    ]
+  },
+  "hydration": {
+    "steps": [
+      {"op": "assert", "collection": "logs", "count": 10},
+      {"op": "click", "id": "vessel_water_card"},
+      {"op": "assert", "collection": "logs", "count": 11},
+      {"op": "assert", "collection": "logs", "index": 0, "field": "amountMl", "value": "250"},
+      {"op": "click", "id": "btn_undo_last_drink"},
+      {"op": "assert", "collection": "logs", "count": 10}
+    ]
+  },
+  "focus-dial": {
+    "steps": [
+      {"op": "click", "id": "btn_preset_15m"},
+      {"op": "assert", "state": "durationMin", "value": "15"}
+    ]
+  },
+  "snippet-grid": {
+    "steps": [
+      {"op": "click", "id": "btn_group_dev"},
+      {"op": "assert", "state": "group", "value": "dev"}
+    ]
+  },
+  "agent-hud": {
+    "steps": [
+      {"op": "click", "id": "btnDemoStep"},
+      {"op": "assert", "state": "demoStage", "value": "1"},
+      {"op": "assert", "collection": "events", "count": 1}
+    ]
+  }
+}

@@ -573,7 +573,7 @@ public sealed class CustomWidgetTests
               }
             }
             """;
-            await File.WriteAllTextAsync(store.ManifestPath, legacyV1);
+            await store.WriteManifestJsonAsync(legacyV1);
 
             string loaded = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
             Assert.Contains("\"version\": \"1.0.1\"", loaded, StringComparison.Ordinal);
@@ -652,8 +652,7 @@ public sealed class CustomWidgetTests
         try
         {
             var store = new CustomWidgetDataStore("pomo-v2", tempRoot);
-            await File.WriteAllTextAsync(
-                store.ManifestPath,
+            await store.WriteManifestJsonAsync(
                 """{ "schemaVersion": 1, "id": "deskbox.pomodoro", "origin": "official", "version": "0.8.0", "name": "番茄时钟", "root": "main", "elements": { "main": { "type": "Stack", "children": [] } } }""");
 
             string upgraded = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.PomodoroTemplateId);
@@ -661,8 +660,8 @@ public sealed class CustomWidgetTests
             Assert.True(Directory.Exists(store.LocalesDirectoryPath));
             Assert.True(File.Exists(Path.Combine(store.LocalesDirectoryPath, "zh-CN.json")));
 
-            await File.WriteAllTextAsync(
-                store.ManifestPath,
+            store = new CustomWidgetDataStore("pomo-v09", tempRoot);
+            await store.WriteManifestJsonAsync(
                 """{ "schemaVersion": 1, "id": "deskbox.pomodoro", "origin": "official", "version": "0.9.0", "name": "番茄时钟", "root": "main", "elements": { "main": { "type": "ModuleStack", "children": [] } } }""");
             string upgradedFrom09 = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.PomodoroTemplateId);
             Assert.Contains("\"version\": \"1.0.1\"", upgradedFrom09, StringComparison.Ordinal);
@@ -974,7 +973,8 @@ public sealed class CustomWidgetTests
                 CustomWidgetTemplates.TodoAgendaTemplateId,
                 CustomWidgetTemplates.HydrationStarterId,
                 CustomWidgetTemplates.AiInboxStarterId,
-                CustomWidgetTemplates.NewsRssStarterId,                CustomWidgetTemplates.AgentHudTemplateId
+                CustomWidgetTemplates.NewsRssStarterId,
+                CustomWidgetTemplates.AgentHudTemplateId
             ],
             CustomWidgetTemplates.Presets.Select(static p => p.Id).ToArray());
 

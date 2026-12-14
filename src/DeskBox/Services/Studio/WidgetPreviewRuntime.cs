@@ -12,6 +12,8 @@ internal sealed class WidgetPreviewRuntime
     internal int ActionCount { get; private set; }
     internal List<string> Actions { get; } = [];
     internal Dictionary<(string Table,string Field),(string Value,System.Globalization.CultureInfo Culture)> VisibleTotals {get;}=new();
+    internal HashSet<string> IsolatedVisuals { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> SuppressedEffects { get; } = new(StringComparer.Ordinal);
     internal HashSet<string> SkippedVisuals { get; } = new(StringComparer.Ordinal);
 
     internal bool Check(string type, bool executing = true)
@@ -34,13 +36,20 @@ internal sealed class WidgetPreviewRuntime
         return true;
     }
 
-    internal void CheckDispatched(IReadOnlyList<CustomWidgetActionSpec>? actions)
+    internal void CheckDispatched(IReadOnlyList<CustomWidgetActionSpec>? actions, bool suppressPreviewSideEffects = false)
     {
         if (actions is null) return;
         foreach (var item in actions)
         {
+            // The preview dispatcher discards the built-in feedback cue. Only observe its local
+            // outcome. Never exempt a chained action, arbitrary audio playback or a live dispatch.
+            if (suppressPreviewSideEffects && item.Type == "audio.cue" && item.Then is not { Count: > 0 })
+            {
+                SuppressedEffects.Add("audio.cue");
+                continue;
+            }
             if (!Check(item.Type, executing: false)) return;
-            CheckDispatched(item.Then);
+            CheckDispatched(item.Then, suppressPreviewSideEffects);
         }
     }
 

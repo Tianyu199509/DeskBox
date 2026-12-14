@@ -198,7 +198,7 @@ internal static partial class AiChatTransportClient
         bool omitTemperature = false,
         IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
         IReadOnlyList<AiChatImagePart>? userImages = null,
-        bool readOnlyStudioTools = false)
+        bool readOnlyStudioTools = false, StudioToolScope toolScope = StudioToolScope.Full)
     {
         bool reasoningOnly = AiProviderCatalog.IsReasoningOnlyModel(resolved.Model);
         int? effectiveMaxTokens = ResolveEffectiveMaxOutputTokens(
@@ -277,7 +277,7 @@ internal static partial class AiChatTransportClient
 
             if (includeStudioTools && !isProbe)
             {
-                StudioToolTransport.WriteOpenAiToolsArray(writer, readOnlyStudioTools);
+                StudioToolTransport.WriteOpenAiToolsArray(writer, readOnlyStudioTools, toolScope);
             }
 
             bool requireReasoningHistory = ShouldIncludeAssistantReasoningContentInHistory(
@@ -592,7 +592,7 @@ internal static partial class AiChatTransportClient
         IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
         IReadOnlyList<AiChatImagePart>? userImages = null,
         bool readOnlyStudioTools = false,
-        StudioRequestBudget? requestBudget = null)
+        StudioRequestBudget? requestBudget = null, StudioToolScope toolScope = StudioToolScope.Full)
     {
         if (string.IsNullOrWhiteSpace(resolved.Endpoint))
         {
@@ -657,7 +657,7 @@ internal static partial class AiChatTransportClient
                     omitTemperature: currentOmitTemperature,
                     prefixMessages: prefixMessages,
                     userImages: userImages,
-                    readOnlyStudioTools: readOnlyStudioTools);
+                    readOnlyStudioTools: readOnlyStudioTools, toolScope: toolScope);
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, activeAttemptResolved.Endpoint)
                 {
