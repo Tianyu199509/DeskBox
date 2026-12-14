@@ -1275,7 +1275,7 @@
                                 </Grid>
                             </StackPanel>
 
-                            <StackPanel x:Name="FeatureWidgetListHost" Spacing="0">
+                            <StackPanel x:Name="FeatureWidgetListHost" Margin="0,8,0,0" Spacing="4">
                                 <StackPanel
                                     x:Name="FeatureWidgetList"
                                     Spacing="4" />

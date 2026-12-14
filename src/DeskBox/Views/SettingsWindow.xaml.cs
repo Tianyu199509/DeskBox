@@ -30,9 +30,10 @@ namespace DeskBox.Views;
 public sealed partial class SettingsWindow : Window
 {
     private sealed record FeatureWidgetRowElements(
-        SettingsWidgetGalleryCard Gallery,
+        SettingsCard Card,
         DeskBox.Controls.WidgetTitleIcon TitleIcon,
-        string Culture,
+        TextBlock TitleText,
+        TextBlock DescriptionText,
         ToggleSwitch? Toggle,
         bool HasSettingsPage,
         bool HasToggle);

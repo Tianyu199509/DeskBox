@@ -4,6 +4,7 @@ using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
 using DeskBox.Views.SettingsSections;
+using CommunityToolkit.WinUI.Controls;
 using System.ComponentModel;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
@@ -178,20 +179,17 @@ public sealed partial class SettingsWindow
             bool requiresRebuild = entries.Length != _featureWidgetRows.Count ||
                 entries.Any(entry =>
                     !_featureWidgetRows.TryGetValue(entry.Kind, out var row) ||
-                    row.Culture != _localizationService.CurrentCultureName ||
                     row.HasSettingsPage != entry.HasSettingsPage ||
                     row.HasToggle != entry.ShowToggle);
 
             if (requiresRebuild)
             {
                 ClearFeatureWidgetRows();
-                var gallery = SettingsWidgetGalleryCard.CreatePanel();
-                FeatureWidgetList.Children.Add(gallery);
                 foreach (var entry in entries)
                 {
                     var row = CreateFeatureWidgetRow(entry);
                     _featureWidgetRows[entry.Kind] = row;
-                    gallery.Children.Add(row.Gallery.Root);
+                    FeatureWidgetList.Children.Add(row.Card);
                 }
             }
             else
@@ -212,24 +210,38 @@ public sealed partial class SettingsWindow
 
     private FeatureWidgetRowElements CreateFeatureWidgetRow(FeatureWidgetEntry entry)
     {
+        var card = new SettingsCard
+        {
+            IsClickEnabled = entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag),
+            HorizontalContentAlignment = HorizontalAlignment.Right
+        };
+        card.Click += FeatureWidgetSettingsButton_Click;
         var icon = new WidgetTitleIcon
         {
             IconKind = WidgetTitleIconKindNames.FromWidgetKind(entry.Kind),
             Mode = WidgetTitleIconModeNames.Color,
-            IconSize = 16, Glyph = entry.Glyph, LabelText = entry.Title,
-            IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center
+            IconSize = 16, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center
         };
-        var toggle = entry.ShowToggle
-            ? new ToggleSwitch()
-            : null;
-        var card = new SettingsWidgetGalleryCard(icon, toggle);
-        card.Preview.Child = BuiltInWidgetPreview.Create(entry, key => _localizationService.T(key));
-        var row = new FeatureWidgetRowElements(card, icon, _localizationService.CurrentCultureName,
-            toggle, entry.HasSettingsPage, entry.ShowToggle);
+        var title = new TextBlock { Style = (Style)SettingsRoot.Resources["SettingTitleTextStyle"] };
+        var description = new TextBlock { Style = (Style)SettingsRoot.Resources["SettingDescriptionTextStyle"] };
+        var textPanel = new StackPanel();
+        textPanel.Children.Add(title);
+        textPanel.Children.Add(description);
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.Children.Add(icon);
+        Grid.SetColumn(textPanel, 1);
+        header.Children.Add(textPanel);
+        card.Header = header;
+
+        var toggle = entry.ShowToggle ? WidgetVisibilitySwitch.Create(entry.IsEnabled) : null;
+        var row = new FeatureWidgetRowElements(card, icon, title, description, toggle,
+            entry.HasSettingsPage, entry.ShowToggle);
         UpdateFeatureWidgetRow(row, entry);
-        card.Open.Click += FeatureWidgetSettingsButton_Click;
         if (toggle is not null)
         {
+            card.Content = toggle;
             toggle.Toggled += FeatureWidgetToggle_Toggled;
         }
         return row;
@@ -237,9 +249,10 @@ public sealed partial class SettingsWindow
 
     private void UpdateFeatureWidgetRow(FeatureWidgetRowElements row, FeatureWidgetEntry entry)
     {
-        row.Gallery.SetText(entry.Title, entry.DisplayDescription,
-            entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag));
-        row.Gallery.Open.Tag = entry.SettingsSectionTag;
+        row.TitleText.Text = entry.Title;
+        row.DescriptionText.Text = entry.DisplayDescription;
+        row.Card.Tag = entry.SettingsSectionTag;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row.Card, entry.Title);
         row.TitleIcon.Glyph = entry.Glyph;
         row.TitleIcon.LabelText = entry.Title;
         if (row.Toggle is { } toggle)
@@ -247,10 +260,8 @@ public sealed partial class SettingsWindow
             toggle.Tag = entry.Kind;
             toggle.IsOn = entry.IsEnabled;
             toggle.IsEnabled = entry.CanToggle;
-            string tooltip = _localizationService.T("CustomWidget.Studio.Card.ShowOnDesktop");
-            ClearToggleSwitchContent(toggle);
-            ToolTipService.SetToolTip(toggle, tooltip);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, $"{entry.Title} - {tooltip}");
+            WidgetVisibilitySwitch.SetLabel(toggle, entry.Title,
+                _localizationService.T("CustomWidget.Studio.Card.ShowOnDesktop"));
         }
     }
 
@@ -258,7 +269,7 @@ public sealed partial class SettingsWindow
     {
         foreach (var row in _featureWidgetRows.Values)
         {
-            row.Gallery.Open.Click -= FeatureWidgetSettingsButton_Click;
+            row.Card.Click -= FeatureWidgetSettingsButton_Click;
 
             if (row.Toggle is not null)
             {
@@ -272,7 +283,7 @@ public sealed partial class SettingsWindow
 
     private void FeatureWidgetSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string sectionTag } && !string.IsNullOrWhiteSpace(sectionTag))
+        if (sender is SettingsCard { Tag: string sectionTag } && !string.IsNullOrWhiteSpace(sectionTag))
         {
             NavigateToSettingsSection(sectionTag);
         }

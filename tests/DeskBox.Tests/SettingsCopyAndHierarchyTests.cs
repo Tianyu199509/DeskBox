@@ -329,7 +329,6 @@ public sealed class SettingsCopyAndHierarchyTests
             root,
             "src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs"));
 
-        // Gallery tiles retain the same colorful kind icon as the original settings header.
         Assert.Contains("new WidgetTitleIcon", source, StringComparison.Ordinal);
         Assert.Contains(
             "IconKind = WidgetTitleIconKindNames.FromWidgetKind(entry.Kind)",
@@ -337,13 +336,14 @@ public sealed class SettingsCopyAndHierarchyTests
             StringComparison.Ordinal);
         Assert.Contains("Mode = WidgetTitleIconModeNames.Color", source, StringComparison.Ordinal);
         Assert.Contains("IconSize = 16", source, StringComparison.Ordinal);
-        Assert.Contains("new SettingsWidgetGalleryCard(icon, toggle)", source, StringComparison.Ordinal);
+        Assert.Contains("header.Children.Add(icon)", source);
+        Assert.Contains("card.Header = header", source);
+        Assert.Contains("card.Content = toggle", source);
         string shell = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs"));
         Assert.Contains("meta.Children.Add(icon)", shell);
         Assert.Contains("Spacing = 12", shell);
         Assert.Contains("MaxColumns = 3", shell);
         Assert.Contains("MinItemWidth = 212", shell);
-        Assert.Contains("toggle.MinWidth = 44", shell);
     }
 
     [Fact]

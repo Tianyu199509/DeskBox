@@ -534,13 +534,14 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             ? info.Name
             : (meta.Manifest?.ResolveLocalizedName(Localization.CurrentCultureName) ?? info.Name);
 
-        var actions = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        var actions = new Grid { ColumnSpacing = 2, VerticalAlignment = VerticalAlignment.Center };
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         string editText = Localization.T("CustomWidget.Studio.Card.AiEdit");
-        var aiEditPanel = new Grid { ColumnSpacing = 6 };
+        var aiEditPanel = new Grid { ColumnSpacing = 4 };
         aiEditPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         aiEditPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         aiEditPanel.Children.Add(new FontIcon { Glyph = "\uE945", FontSize = 13 });
@@ -553,7 +554,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         aiEditPanel.Children.Add(editLabel);
         var aiEditBtn = new Button
         {
-            MinWidth = 32, MinHeight = 32, Padding = new Thickness(10, 4, 10, 4), HorizontalAlignment = HorizontalAlignment.Left,
+            MinWidth = 32, MinHeight = 32, Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center, Content = aiEditPanel
         };
         ToolTipService.SetToolTip(aiEditBtn, editText);
@@ -565,17 +566,25 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         };
         actions.Children.Add(aiEditBtn);
 
-        var locateBtn = new Button
+        Button AddCommand(int column, string glyph, string labelKey)
         {
-            Style = (Style)Resources["IconActionButtonStyle"],
-            Width = 32, Height = 32,
-            Visibility = info.IsEnabled ? Visibility.Visible : Visibility.Collapsed,
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = new FontIcon { Glyph = "\uE81D", FontSize = 15 }
-        };
-        string locateTip = Localization.T("CustomWidget.MyWidgets.LocateButton");
-        ToolTipService.SetToolTip(locateBtn, locateTip);
-        AutomationProperties.SetName(locateBtn, $"{widgetName} - {locateTip}");
+            var button = new Button
+            {
+                Style = (Style)Resources["IconActionButtonStyle"],
+                Width = 32, Height = 32,
+                VerticalAlignment = VerticalAlignment.Center,
+                Content = new FontIcon { Glyph = glyph, FontSize = 15 }
+            };
+            string label = Localization.T(labelKey);
+            ToolTipService.SetToolTip(button, label);
+            AutomationProperties.SetName(button, $"{widgetName} - {label}");
+            Grid.SetColumn(button, column);
+            actions.Children.Add(button);
+            return button;
+        }
+
+        var locateBtn = AddCommand(1, "\uE81D", "CustomWidget.MyWidgets.LocateButton");
+        locateBtn.Visibility = info.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         locateBtn.Click += async (_, _) =>
         {
             try
@@ -590,34 +599,17 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
                 App.Log($"[CustomWidgetSettings] Locate widget failed: {ex.Message}");
             }
         };
-        Grid.SetColumn(locateBtn, 1);
-        actions.Children.Add(locateBtn);
 
-        var moreBtn = new Button
-        {
-            Style = (Style)Resources["IconActionButtonStyle"],
-            VerticalAlignment = VerticalAlignment.Center,
-            Width = 32, Height = 32,
-            Content = new FontIcon { Glyph = "\uE712", FontSize = 15 },
-            Flyout = BuildCardMoreFlyout(widgetId, widgetName, includeRename: true)
-        };
-        string moreTip = Localization.T("Glance.Instances.More");
-        ToolTipService.SetToolTip(moreBtn, moreTip);
-        AutomationProperties.SetName(moreBtn, $"{widgetName} - {moreTip}");
-        Grid.SetColumn(moreBtn, 2);
-        actions.Children.Add(moreBtn);
+        var deleteBtn = AddCommand(2, "\uE74D", "Common.Delete");
+        deleteBtn.Resources["ButtonForegroundPointerOver"] = WidgetDangerActionStyle.ResolveBrush(this);
+        deleteBtn.Click += async (_, _) => await ConfirmAndDeleteWidgetAsync(widgetId, widgetName);
 
-        var visibleToggle = new ToggleSwitch
-        {
-            MinWidth = 0,
-            OnContent = string.Empty,
-            OffContent = string.Empty,
-            IsOn = info.IsEnabled,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        string toggleLabel = Localization.T("CustomWidget.Studio.Card.ShowOnDesktop");
-        ToolTipService.SetToolTip(visibleToggle, toggleLabel);
-        AutomationProperties.SetName(visibleToggle, $"{widgetName} - {toggleLabel}");
+        var moreBtn = AddCommand(3, "\uE712", "Glance.Instances.More");
+        moreBtn.Flyout = BuildCardMoreFlyout(widgetId, widgetName, includeRename: true);
+
+        var visibleToggle = WidgetVisibilitySwitch.Create(info.IsEnabled);
+        WidgetVisibilitySwitch.SetLabel(visibleToggle, widgetName,
+            Localization.T("CustomWidget.Studio.Card.ShowOnDesktop"));
         bool lastEnabled = info.IsEnabled;
         visibleToggle.Toggled += async (_, _) =>
         {
