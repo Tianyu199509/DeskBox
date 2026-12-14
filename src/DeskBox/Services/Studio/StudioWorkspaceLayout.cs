@@ -1,0 +1,28 @@
+namespace DeskBox.Services;
+
+internal static class StudioWorkspaceLayout
+{
+    internal const double MinStage = 300;
+    internal const double MaxStage = 840;
+
+    internal static double Maximum(double width) =>
+        Math.Clamp(Math.Min(width - 424, width * 0.62), MinStage, MaxStage);
+
+    internal static double StageWidth(double width, double widgetWidth, double? preferredRatio = null)
+    {
+        if (!double.IsFinite(width) || width <= 0) width = 1100;
+        if (!double.IsFinite(widgetWidth)) widgetWidth = 320;
+
+        double max = Maximum(width);
+        if (preferredRatio is double ratio && double.IsFinite(ratio))
+            return Math.Clamp(Math.Round(width * ratio), MinStage, max);
+
+        // Give the widget room for its frame, while reserving most of the space for conversation.
+        double desired = Math.Max(Math.Clamp(widgetWidth + 40, 340, 640), Math.Max(380, Math.Round(width * 0.33)));
+        double ceiling = Math.Min(max, Math.Max(340, Math.Round(width * 0.40)));
+        return Math.Clamp(desired, MinStage, ceiling);
+    }
+
+    internal static bool ShouldSubmit(bool sendOnEnter, bool control, bool shift, bool alt) =>
+        !shift && !alt && (sendOnEnter || control);
+}

@@ -14,11 +14,11 @@ namespace DeskBox.Controls.Studio;
 
 internal sealed partial class StudioStageViewportController
 {
-    internal void OpenVisualEditor()=>_=StudioUiPrimitives.SafeInvokeAsync(_shell,"VisualEditor",EditLayoutAsync);
+    internal void OpenVisualEditor()=>_=StudioUiPrimitives.SafeInvokeAsync(_shell,"VisualEditor",() => { EditLayout(); return Task.CompletedTask; });
 
-    private async Task EditLayoutAsync()
+    private void EditLayout()
     {
-        if (_shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning) return;
+        if (IsManualEditing || _shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning) return;
         bool blank=string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
         if (blank && _session.IsEditMode) return;
         string T(string key)=>_loc.T("CustomWidget.Workshop.Editor."+key);
@@ -38,40 +38,63 @@ internal sealed partial class StudioStageViewportController
         if (_session.SelectedTargetNode is { } picked) selected=SourceId(picked.NodePath);
         bool building=false,closed=false;
         string[] ids=edit.Elements.Select(kv=>kv.Key).ToArray();
-        string Label(string id)=>edit.Node(id)?["type"]?.ToString()+"  ·  #"+id;
-        var preview=new Viewbox { Height=300,Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly };
-        var fields=new StackPanel {Spacing=8};
-        var status=new TextBlock { TextWrapping=TextWrapping.Wrap,FontSize=12,MaxLines=3,Text=T("Hint") };
-        var selection=new ComboBox { ItemsSource=ids.Select(Label).ToList(),HorizontalAlignment=HorizontalAlignment.Stretch };
-        var widths=new ComboBox { ItemsSource=new[]{"280 DIP","480 DIP"},SelectedIndex=1,Width=108 };
-        var dark=new ToggleSwitch { IsOn=StudioUiPrimitives.GetStudioExplicitTheme(_shell)==ElementTheme.Dark,
-            OnContent="☾",OffContent="☀",MinWidth=88 };
-        var play=new ToggleButton { Content=BuilderLabel("Try"),MinWidth=54,Height=32 };
-        var modes=new ComboBox { ItemsSource=new[]{T("Node"),_loc.T("Settings.Nav.Appearance"),T("Order"),BuilderLabel("Bindings")},
-            SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch };
-        var rail=new StackPanel {Spacing=10,Children={selection,modes,
-            new ScrollViewer { Height=Math.Clamp(_shell.ShellRootGrid.ActualHeight-426,236,356),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=fields }} };
-        var canvas=new StackPanel {Spacing=12,Children={
-            new StackPanel { Orientation=Orientation.Horizontal,Spacing=8,Children={widths,dark,play} },preview,status}};
-        var tree=new StackPanel {Spacing=8};
-        var surface=new Grid {ColumnSpacing=16,Width=Math.Clamp(_shell.ShellRootGrid.ActualWidth-132,710,1050)};
-        surface.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(202)});
-        surface.ColumnDefinitions.Add(new ColumnDefinition());
-        surface.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(256)});
-        surface.Children.Add(tree);
-        Grid.SetColumn(canvas,1);
-        surface.Children.Add(canvas);
-        Grid.SetColumn(rail,2);
-        surface.Children.Add(rail);
-        var dialog=new ContentDialog
+        string Label(string id) => DescribeElement(edit, id);
+        if (blank) ShowPreviewPage(justLoaded:false, startBlank:true);
+        if (_stageViewbox is not { } preview || _showEditor is null) return;
+        var original = preview.Child;
+        var fields = new StackPanel { Spacing=10 };
+        var status = new TextBlock
         {
-            XamlRoot=_shell.ShellRootGrid.XamlRoot,RequestedTheme=StudioUiPrimitives.GetStudioExplicitTheme(_shell),
-            Title=T("Title"),Content=surface,PrimaryButtonText=CreativeLabel("Apply"),CloseButtonText=_loc.T("Common.Cancel"),
-            IsPrimaryButtonEnabled=false
+            TextWrapping=TextWrapping.Wrap, FontSize=12, MaxLines=3, Text=T("Hint"),
+            Foreground=StudioUiPrimitives.ThemeBrush(_shell,"TextFillColorSecondaryBrush")
         };
-        dialog.Resources["ContentDialogMaxWidth"]=1120d;
-        if (Application.Current.Resources.TryGetValue("DefaultContentDialogStyle",out var style) && style is Style dialogStyle)
-            dialog.Style=dialogStyle;
+        var selection = new ComboBox { ItemsSource=ids.Select(Label).ToList(), HorizontalAlignment=HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(selection,BuilderLabel("Tree"));
+        var play = new ToggleButton { Content=BuilderLabel("Try"), MinWidth=64, Height=32 };
+        var modes = new CommunityToolkit.WinUI.Controls.Segmented { SelectionMode=ListViewSelectionMode.Single, Height=32 };
+        foreach (string caption in new[]{T("Node"),_loc.T("Settings.Nav.Appearance"),T("Order"),BuilderLabel("Bindings")})
+            modes.Items.Add(new CommunityToolkit.WinUI.Controls.SegmentedItem { Content=caption });
+        modes.SelectedIndex=0;
+        WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(modes);
+        var tree = new StackPanel {Spacing=8};
+        var components = new Expander { Header=BuilderLabel("Components"), IsExpanded=blank, HorizontalAlignment=HorizontalAlignment.Stretch };
+        var layers = new Expander { Header=BuilderLabel("Tree"), HorizontalAlignment=HorizontalAlignment.Stretch };
+        var filter = new TextBox { PlaceholderText=UX("FindControl") };
+        AutomationProperties.SetName(filter,UX("FindControl"));
+        filter.TextChanged+=(_,_) => (filter.Tag as Action)?.Invoke();
+        var toolbar = new Grid();
+        toolbar.Children.Add(tree);
+        play.HorizontalAlignment=HorizontalAlignment.Right;
+        toolbar.Children.Add(play);
+        var sections = new StackPanel
+        {
+            Spacing=10,
+            Children={components,layers,selection,modes,fields}
+        };
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            Content=sections, Padding=new Thickness(0,0,14,8)
+        };
+        var surface = new Grid { RowSpacing=10 };
+        foreach (var height in new[]{GridLength.Auto,new GridLength(1,GridUnitType.Star),GridLength.Auto})
+            surface.RowDefinitions.Add(new RowDefinition { Height=height });
+        surface.Children.Add(toolbar);
+        Grid.SetRow(scroll,1);
+        surface.Children.Add(scroll);
+        var done = new Button { Content=_loc.T("Common.Done"),MinWidth=80, HorizontalAlignment=HorizontalAlignment.Stretch };
+        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var resource) && resource is Style accent)
+            done.Style=accent;
+        var cancel = new Button { Content=_loc.T("Common.Cancel"),MinWidth=80 };
+        var footer = new Grid { ColumnSpacing=12 };
+        footer.ColumnDefinitions.Add(new ColumnDefinition());
+        footer.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
+        var actions = new StackPanel {Orientation=Orientation.Horizontal, Spacing=8, Children={cancel,done}};
+        footer.Children.Add(status);
+        Grid.SetColumn(actions,1);
+        footer.Children.Add(actions);
+        Grid.SetRow(footer,2);
+        surface.Children.Add(footer);
         CustomWidgetViewModel? vm=null;
         CustomWidgetContent? content=null;
         WidgetPreviewBundle? candidate=null;
@@ -88,14 +111,14 @@ internal sealed partial class StudioStageViewportController
         void Render()
         {
             if (closed || building) return;
-            dialog.IsPrimaryButtonEnabled=false;
+            done.IsEnabled=false;
             candidate=null;
             try
             {
                 var draft=edit.Build(null);
                 DisposeFrame();
-                int width=widths.SelectedIndex==0?280:480;
-                int height=Math.Clamp(manifest.DefaultSize.Height,160,560);
+                int width=manifest.DefaultSize.Width;
+                int height=manifest.DefaultSize.Height;
                 vm=new CustomWidgetViewModel(new WidgetConfig {Id="__editor_"+Guid.NewGuid().ToString("N"),
                     WidgetKind=WidgetKind.Custom,Width=width,Height=height},_loc,isPreviewOnly:true,dispatcherQueue:_shell.DispatcherQueue)
                 { IsUntrustedStagePreview=true,PreviewRuntime=new WidgetPreviewRuntime(),AllowPreviewHostStandIns=false };
@@ -105,14 +128,18 @@ internal sealed partial class StudioStageViewportController
                 content.NodePicked+=node=>
                 {
                     string next=SourceId(node.NodePath);
-                    if (!closed && next!=selected) Select(next,false);
+                    if (!closed && next!=selected)
+                    {
+                        Select(next,false);
+                        selection.StartBringIntoView();
+                    }
                 };
                 var frame=_shell.PreviewTheme.CreateWidgetFrame(vm.Manifest.Icon??"✨",vm.Manifest.ResolveLocalizedName(_loc.CurrentCultureName),
                     content,new CustomWidgetSizeSpec {Width=width,Height=height},true,out _,out _,
-                    previewTheme:dark.IsOn?ElementTheme.Dark:ElementTheme.Light);
+                    existingWidgetId:target,previewTheme:_widgetFrame?.ActualTheme);
                 preview.Child=frame;
                 candidate=draft;
-                dialog.IsPrimaryButtonEnabled=edit.Changes().Count>0;
+                done.IsEnabled=true;
                 status.Text=BuilderLabel(play.IsChecked==true?"Testing":"Drag");
             }
             catch(Exception ex)
@@ -122,7 +149,7 @@ internal sealed partial class StudioStageViewportController
             }
         }
         var debounce=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(140) };
-        void RefreshRail()=>BuildTreeRail(tree,edit,selected,()=>content,id=>Select(id,true),
+        void RefreshRail()=>BuildTreeRail(tree,components,layers,filter,edit,selected,()=>content,id=>Select(id,true),
             task=>Change(task,false),()=>Travel(undo,redo),()=>Travel(redo,undo),undo.Count>0,redo.Count>0,status);
         void RefreshGraph(string id,bool keepMode)
         {
@@ -162,7 +189,7 @@ internal sealed partial class StudioStageViewportController
                 edit.Build(null);
                 Remember(before,old);
                 RefreshGraph(chosen,keepMode);
-                status.Text=BuilderLabel("Applied")+" · #"+chosen;
+                status.Text=BuilderLabel("Applied")+" · "+Label(chosen);
             }
             catch(Exception ex)
             {
@@ -177,7 +204,7 @@ internal sealed partial class StudioStageViewportController
         {
             if (building || closed) return;
             debounce.Stop();
-            dialog.IsPrimaryButtonEnabled=false;
+            done.IsEnabled=false;
             candidate=null;
             try
             {
@@ -201,10 +228,10 @@ internal sealed partial class StudioStageViewportController
         }
         void Row(string label,FrameworkElement control)
         {
-            var row=new Grid {ColumnSpacing=6};
-            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(90)});
+            var row=new Grid {ColumnSpacing=12};
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(120)});
             row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.Children.Add(new TextBlock {Text=label,FontSize=12,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap});
+            row.Children.Add(new TextBlock {Text=label,FontSize=14,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap});
             AutomationProperties.SetName(control,label);
             Grid.SetColumn(control,1);
             control.HorizontalAlignment=HorizontalAlignment.Stretch;
@@ -383,34 +410,65 @@ internal sealed partial class StudioStageViewportController
         }
         selection.SelectionChanged+=(_,_)=>{ if(!closed && !building && selection.SelectedIndex>=0) Select(ids[selection.SelectedIndex],true); };
         modes.SelectionChanged+=(_,_)=>BuildFields();
-        widths.SelectionChanged+=(_,_)=>Render();
-        dark.Toggled+=(_,_)=>Render();
         play.Click+=(_,_)=>Render();
-        dialog.Opened+=(_,_)=>{Select(selected,true); Render();};
-        _shell.IsDialogOpen=true;
-        ContentDialogResult result;
-        try { result=await dialog.ShowAsync(); }
-        finally
+        void CloseEditor()
         {
+            if (closed) return;
             closed=true;
             debounce.Stop();
             DisposeFrame();
-            _shell.IsDialogOpen=false;
+            preview.Child=original;
+            _acceptEditor=null;
+            _cancelEditor=null;
+            _travelEditor=null;
+            _showEditor?.Invoke(null);
+            _refreshStageZoomBadgeAction?.Invoke();
         }
-        if (result!=ContentDialogResult.Primary || candidate is null || _shell.IsClosed) return;
-        if (_session.TargetWidgetId!=target || _session.IsAnyStudioJobRunning || (blank ? !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) :
+        void Cancel()
+        {
+            CloseEditor();
+            if (blank && !_shell.IsClosed) _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
+        }
+        bool Accept()
+        {
+            if (closed || _shell.IsClosed) return false;
+            debounce.Stop();
+            if (candidate is null) Render();
+            if (candidate is null) return false;
+            if (edit.Changes().Count==0 && !blank) { CloseEditor(); return true; }
+            if (_session.TargetWidgetId!=target || _session.IsAnyStudioJobRunning ||
+                (blank ? !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) :
                 _session.CurrentManifestJson is not { } now ||
                 new WidgetPreviewBundle(now,_session.CurrentLogicJs,_session.CurrentLocales).Revision!=source.Revision))
-        {
-            _shell.ShowPageMessage(InfoBarSeverity.Warning,T("Title"),CreativeLabel("Conflict"),null);
-            return;
+            {
+                status.Text=CreativeLabel("Conflict");
+                return false;
+            }
+            _session.AddRevision(candidate.Manifest,UX("Edit")+" · "+Label(selected),isAiChange:false,source:"manual",
+                logicJs:candidate.Logic,hasExplicitLogicJs:true,locales:candidate.Locales,hasExplicitLocales:true);
+            CloseEditor();
+            _session.PersistActiveDraftIfDirty();
+            if (blank) ShowPreviewPage(justLoaded:true);
+            else ApplyLivePreviewUpdateInPlace();
+            _shell.ChatPanel.RefreshTargetNodePillChrome();
+            return true;
         }
-        _session.AddRevision(candidate.Manifest,T("Title")+" · #"+selected,isAiChange:false,source:"manual",
-            logicJs:candidate.Logic,hasExplicitLogicJs:true,locales:candidate.Locales,hasExplicitLocales:true);
-        _session.PersistActiveDraftIfDirty();
-        if (blank) ShowPreviewPage(justLoaded:true);
-        else ApplyLivePreviewUpdateInPlace();
-        _shell.ChatPanel.RefreshTargetNodePillChrome();
+        _acceptEditor=Accept;
+        _cancelEditor=CloseEditor;
+        _travelEditor=step=>{ if (step<0) Travel(undo,redo); else Travel(redo,undo); };
+        done.Click+=(_,_)=>Accept();
+        cancel.Click+=(_,_)=>Cancel();
+        try
+        {
+            _showEditor(surface);
+            Select(selected,true);
+            Render();
+        }
+        catch
+        {
+            Cancel();
+            throw;
+        }
     }
 
     private string EditorValue(string token)

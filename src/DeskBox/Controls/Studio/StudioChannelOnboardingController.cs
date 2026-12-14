@@ -22,7 +22,6 @@ internal sealed class StudioChannelOnboardingController : IDisposable
 
     private DropDownButton? _activeChannelSelectorButton;
     private Action? _detachTourLayoutHandler;
-    private Button? _activeQuickSetupButton;
     private readonly List<Action> _channelSelectorRefreshers = [];
     private TeachingTip? _activeTourTeachingTip;
     private McpConfigFormat _quickConnectFormat = McpConfigFormat.StandardJson;
@@ -37,16 +36,12 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         _shell = shell;
     }
 
-    internal Action? RevealChannelControls { get; set; }
     internal DropDownButton? ActiveChannelSelectorButton { get => _activeChannelSelectorButton; set => _activeChannelSelectorButton = value; }
-    internal Button? ActiveQuickSetupButton { get => _activeQuickSetupButton; set => _activeQuickSetupButton = value; }
 
     internal void ResetUiDelegates()
     {
         _channelSelectorRefreshers.Clear();
         _activeChannelSelectorButton = null;
-        RevealChannelControls = null;
-        _activeQuickSetupButton = null;
     }
 
     internal bool IsOnboardingActive => _activeOnboardingOverlayKind != OnboardingOverlayKind.None;
@@ -516,6 +511,10 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             }
             else if (activeChannel == StudioAiChannelKind.AgentMcp)
             {
+                var setup = new MenuFlyoutItem { Text = _loc.T("CustomWidget.Workshop.Composer.QuickSetupMcp"), Icon = new FontIcon { Glyph = "\uE943" } };
+                setup.Click+=(_,_)=>_=StudioUiPrimitives.SafeInvokeAsync(_shell,"SetupMcp",
+                    ()=>ShowAgentMcpQuickConnectDialogAsync(NotifyChannelSelectorsRefresh));
+                flyout.Items.Add(setup);
                 ConnectedMcpClientInfo? lastClient = DeskBoxAgentBridgeServer.LastMcpClient;
                 flyout.Items.Add(new MenuFlyoutItem
                 {
@@ -594,23 +593,6 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 copySetupPromptItem.Click += (_, _) => _shell.SetClipboardText(CustomWidgetAgentConnectorService.BuildMcpSetupPrompt(_loc.CurrentCultureName));
                 flyout.Items.Add(copySetupPromptItem);
 
-                var mcpConfigItem = new MenuFlyoutItem
-                {
-                    Text = _loc.T("CustomWidget.Workshop.Composer.ManageMcpClients"),
-                    Icon = new FontIcon { Glyph = "\uE943" }
-                };
-                mcpConfigItem.Click += async (_, _) =>
-                {
-                    try
-                    {
-                        await ShowAgentMcpQuickConnectDialogAsync(NotifyChannelSelectorsRefresh);
-                    }
-                    catch (Exception ex)
-                    {
-                        _hostBridge.Log($"[StudioOnboarding] Open MCP quick connect failed: {ex.Message}");
-                    }
-                };
-                flyout.Items.Add(mcpConfigItem);
             }
         };
 
@@ -944,7 +926,6 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         }
 
         ++_onboardingTourRunId;
-        RevealChannelControls?.Invoke();
         _activeOnboardingOverlayKind = OnboardingOverlayKind.StepTour;
         _activeStepTourChannel = channel;
         ShowTourStep(1);
@@ -1009,7 +990,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             if (!ReferenceEquals(_activeTourTeachingTip, tip) || _shell.IsClosed || !tip.IsLoaded) return;
             FrameworkElement? target = step switch
             {
-                1 => _activeQuickSetupButton is { Visibility: Visibility.Visible } setup ? setup : _activeChannelSelectorButton,
+                1 => _activeChannelSelectorButton,
                 2 => _session.Page == StudioPage.Preview ? _shell.ChatPanel.RefineTextBox : _shell.ComposerBuilder.StartIdeaTextBox,
                 _ => _shell.ComposerBuilder.ActiveComposerSubmitButton
             };

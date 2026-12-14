@@ -964,98 +964,45 @@ internal static class StudioProcessTraceView
         return listStack;
     }
 
-    /// <summary>
-    /// Builds the collapsed-by-default <c>› 查看制作过程</c> footer expander on completed turns,
-    /// lazily materializing L1 (4 phases) → L2 (steps &amp; 1-line thought titles) → L3 (raw details) on click.
-    /// </summary>
+    /// <summary>Keep the outcome and actions visible. Build the trace only when details are opened.</summary>
     internal static UIElement? BuildCompletedProcessExpander(
         CustomWidgetStudioWindow shell,
         StudioChatMessage msg,
+        StackPanel details,
         Func<string, string?> resolveNodePath)
     {
-        if (msg.Kind is "answer" or "proposal" or "unsupported") return null;
-        bool hasSteps = msg.ExecutionSteps is { Count: > 0 };
-        bool hasThinking = !string.IsNullOrWhiteSpace(msg.ThinkingText);
-        if (!hasSteps && !hasThinking)
-        {
-            return null;
-        }
+        bool hasTrace = msg.Kind is not ("answer" or "proposal" or "unsupported") &&
+            (msg.ExecutionSteps.Count > 0 || !string.IsNullOrWhiteSpace(msg.ThinkingText));
+        if (!hasTrace && details.Children.Count == 0) return null;
 
-        LocalizationService loc = shell.Localization;
-        bool isChinese = loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-
-        string compactMeta = ExtractCompactModelTimeSummary(msg.ExecutionSummary);
-        string collapsedLabel = !string.IsNullOrWhiteSpace(compactMeta)
-            ? loc.Format("CustomWidget.Workshop.Process.ViewProcessFormat", compactMeta)
-            : loc.T("CustomWidget.Workshop.Process.ViewProcess");
-        string expandedLabel = !string.IsNullOrWhiteSpace(compactMeta)
-            ? loc.Format("CustomWidget.Workshop.Process.HideProcessFormat", compactMeta)
-            : loc.T("CustomWidget.Workshop.Process.ViewProcess");
-
-        var rootChevron = new FontIcon
+        var loc = shell.Localization;
+        string label = loc.T("CustomWidget.Workshop.UX.Details");
+        string meta = ExtractCompactModelTimeSummary(msg.ExecutionSummary);
+        var expander = new Expander
         {
-            Glyph = "\uE76C",
-            FontSize = 10,
-            Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorTertiaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var rootLabelText = new TextBlock
-        {
-            Text = collapsedLabel,
-            FontSize = 11.5,
-            Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorSecondaryBrush"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var toggleRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        toggleRow.Children.Add(rootChevron);
-        toggleRow.Children.Add(rootLabelText);
-
-        var rootToggleBtn = new Button
-        {
-            Padding = new Thickness(7, 3, 9, 3),
-            CornerRadius = new CornerRadius(5),
-            Background = StudioUiPrimitives.ThemeBrush(shell, "SubtleFillColorTertiaryBrush"),
-            BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Content = toggleRow
-        };
-        if (!string.IsNullOrWhiteSpace(msg.ExecutionSummary))
-        {
-            ToolTipService.SetToolTip(rootToggleBtn, msg.ExecutionSummary);
-        }
-
-        var l1PhasesHost = new StackPanel
-        {
-            Spacing = 5,
-            Margin = new Thickness(0, 4, 0, 0),
-            Visibility = Visibility.Collapsed
-        };
-
-        bool l1Materialized = false;
-        rootToggleBtn.Click += (_, _) =>
-        {
-            bool expand = l1PhasesHost.Visibility != Visibility.Visible;
-            if (expand && !l1Materialized)
+            Header = new TextBlock
             {
-                l1Materialized = true;
-                PopulateRetrospectivePhases(shell, loc, isChinese, msg, l1PhasesHost, resolveNodePath);
-            }
-
-            l1PhasesHost.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-            rootChevron.Glyph = expand ? "\uE70D" : "\uE76C";
-            rootLabelText.Text = expand ? expandedLabel : collapsedLabel;
+                Text = string.IsNullOrWhiteSpace(meta) ? label : $"{label} · {meta}",
+                TextTrimming = TextTrimming.CharacterEllipsis
+            },
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = details
         };
-
-        var wrapper = new StackPanel { Spacing = 2 };
-        wrapper.Children.Add(rootToggleBtn);
-        wrapper.Children.Add(l1PhasesHost);
-        return wrapper;
+        if (hasTrace)
+        {
+            bool materialized = false;
+            expander.Expanding += (_, _) =>
+            {
+                if (materialized) return;
+                var phases = new StackPanel { Spacing = 5 };
+                PopulateRetrospectivePhases(shell, loc,
+                    loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase),
+                    msg, phases, resolveNodePath);
+                details.Children.Add(phases);
+                materialized = true;
+            };
+        }
+        return expander;
     }
 
     private static void PopulateRetrospectivePhases(

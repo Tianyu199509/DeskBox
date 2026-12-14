@@ -75,7 +75,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private readonly StudioCommitAndWorkspaceCoordinator _commitAndWorkspace;
     private StudioPreviewGeometryProbe? _previewGeometryProbe;
 
-    public bool HasUnsavedWork => _session.HasUnsavedWork;
+    public bool HasUnsavedWork => _session.HasUnsavedWork || _stageViewport.IsManualEditing;
     private bool IsEditMode => _session.IsEditMode;
     private string? CurrentManifestJson => _session.CurrentManifestJson;
     private string? CurrentLogicJs => _session.CurrentLogicJs;
@@ -420,7 +420,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (!_session.HasUnsavedWork)
+        if (!HasUnsavedWork)
         {
             _stageViewport.HideIncomingAgentStageBanner();
             LoadAgentStageIntoPreview(latest, forceLoadOverUnsaved: false);
@@ -442,7 +442,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.HasUnsavedWork && !forceLoadOverUnsaved)
+        if (_stageViewport.IsManualEditing || (_session.HasUnsavedWork && !forceLoadOverUnsaved))
         {
             _stageViewport.ShowIncomingAgentStageBanner(stage, Math.Max(1, _hostBridge.GetPendingAgentStages().Count));
             return;
@@ -556,7 +556,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.Page != StudioPage.Start && _session.HasUnsavedWork && !await ConfirmDiscardCleanlyAsync())
+        if (_session.Page != StudioPage.Start && HasUnsavedWork && !await ConfirmDiscardCleanlyAsync())
         {
             return;
         }
@@ -665,7 +665,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.Page != StudioPage.Start && _session.HasUnsavedWork)
+        if (_session.Page != StudioPage.Start && HasUnsavedWork)
         {
             _ = OpenExternalManifestPreviewWithDiscardPromptAsync(
                 manifestJson,
@@ -760,7 +760,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.Page != StudioPage.Start && _session.HasUnsavedWork)
+        if (_session.Page != StudioPage.Start && HasUnsavedWork)
         {
             _ = InitializeForkFromWidgetWithDiscardPromptAsync(sourceWidgetId, initialIdea, autoStartGeneration);
             return;
@@ -1063,7 +1063,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             string.IsNullOrWhiteSpace(widgetId) ? null : widgetId.Trim(),
             _session.TargetWidgetId,
             StringComparison.Ordinal);
-        if (_session.HasUnsavedWork || (sameTarget && string.IsNullOrWhiteSpace(initialIdea) && _session.Page != StudioPage.Start))
+        if (HasUnsavedWork || (sameTarget && string.IsNullOrWhiteSpace(initialIdea) && _session.Page != StudioPage.Start))
         {
             return;
         }
@@ -1791,6 +1791,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         if (decision == DiscardDecision.SaveDraftAndClose)
         {
+            if (!_stageViewport.AcceptManualChanges()) return false;
             if (_session.IsI18nQueueRunning &&
                 !string.IsNullOrWhiteSpace(_session.ActiveI18nWorkingManifestJson) &&
                 _session.ActiveI18nWorkingCatalog is not null)
@@ -1815,6 +1816,12 @@ public sealed partial class CustomWidgetStudioWindow : Window
     {
         if (_allowClose)
         {
+            return;
+        }
+
+        if (!_stageViewport.AcceptManualChanges())
+        {
+            args.Cancel = true;
             return;
         }
 
@@ -1898,20 +1905,22 @@ public sealed partial class CustomWidgetStudioWindow : Window
                 if (e.Key == VirtualKey.Z)
                 {
                     e.Handled = true;
-                    _chatPanel.StepRevision(shiftDown ? 1 : -1);
+                    if (_stageViewport.IsManualEditing) _stageViewport.StepManualEdit(shiftDown ? 1 : -1);
+                    else _chatPanel.StepRevision(shiftDown ? 1 : -1);
                     return;
                 }
 
                 if (e.Key == VirtualKey.Y && !shiftDown)
                 {
                     e.Handled = true;
-                    _chatPanel.StepRevision(1);
+                    if (_stageViewport.IsManualEditing) _stageViewport.StepManualEdit(1);
+                    else _chatPanel.StepRevision(1);
                     return;
                 }
             }
         }
 
-        if (e.Key != VirtualKey.Escape)
+        if (e.Key != VirtualKey.Escape || _stageViewport.IsManualEditing)
         {
             return;
         }

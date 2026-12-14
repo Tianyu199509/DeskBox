@@ -12,8 +12,23 @@ internal sealed partial class StudioStageViewportController
 {
     private string BuilderLabel(string name)=>_loc.T("CustomWidget.Workshop.Builder."+name);
 
+    private string ComponentLabel(string type) => type=="NumberBox" ? BuilderLabel("Number") :
+        CustomWidgetNativeRenderer.GetFriendlyNodeTypeLabel(type=="ProgressBar"?"Progress":type,_loc);
+
+    private string DescribeElement(WidgetVisualEdit edit,string id)
+    {
+        var node=edit.Node(id);
+        string type=node?["type"]?.ToString()??"";
+        string name=ComponentLabel(type);
+        string? caption=(node?["text"]??node?["title"]??node?["label"])?.ToString().Trim();
+        if (!string.IsNullOrEmpty(caption) && caption!=name && !caption.Contains('{') && !caption.StartsWith('$'))
+            return name+" · "+(caption.Length<=30?caption:caption[..30]+"…");
+        int index=edit.Elements.TakeWhile(pair=>pair.Key!=id).Count(pair=>pair.Value?["type"]?.ToString()==type);
+        return index==0?name:name+" "+(index+1);
+    }
+
     // Both the palette and tree use pointer capture so the drop can end over the scaled WinUI preview.
-    private void BuildTreeRail(StackPanel rail,WidgetVisualEdit edit,string selected,
+    private void BuildTreeRail(StackPanel rail,Expander components,Expander layers,TextBox filter,WidgetVisualEdit edit,string selected,
         Func<CustomWidgetContent?> active,Action<string> select,Action<Func<string>> change,
         Action undo,Action redo,bool canUndo,bool canRedo,TextBlock message)
     {
@@ -48,7 +63,7 @@ internal sealed partial class StudioStageViewportController
         }
         string? Target(PointerRoutedEventArgs args)
         {
-            if (Contains(rail,args))
+            if (layers.IsExpanded && Contains(layers,args))
             {
                 foreach(var (id,item) in brushes) if(Contains(item,args)) return id;
             }
@@ -61,8 +76,6 @@ internal sealed partial class StudioStageViewportController
             return null;
         }
 
-        string Name(string type)=>type=="NumberBox"?BuilderLabel("Number"):
-            CustomWidgetNativeRenderer.GetFriendlyNodeTypeLabel(type=="ProgressBar"?"Progress":type,_loc);
         void Drag(Border handle,string? moving,string? adding,bool movable)
         {
             double x=0,y=0;
@@ -96,7 +109,7 @@ internal sealed partial class StudioStageViewportController
                             at=index;
                         }
                     }
-                    if(adding is not null) return edit.Add(parent,adding,index:at,text:Name(adding));
+                    if(adding is not null) return edit.Add(parent,adding,index:at,text:ComponentLabel(adding));
                     edit.Move(moving!,parent,at);
                     return moving!;
                 });
@@ -142,43 +155,59 @@ internal sealed partial class StudioStageViewportController
                 args.Handled=true;dragged=false;Drop(null);
             };
         }
-        void Heading(string key)=>rail.Children.Add(new TextBlock { Text=BuilderLabel(key),FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,FontSize=13 });
-        Heading("Components");
-        var shelf=new Grid {ColumnSpacing=4,RowSpacing=4};
-        shelf.ColumnDefinitions.Add(new ColumnDefinition());
-        shelf.ColumnDefinitions.Add(new ColumnDefinition());
-        int i=0;
-        foreach (var type in WidgetVisualEdit.Palette)
+        if (components.Content is StackPanel existing) existing.Children.Clear();
         {
-            if(i%2==0)shelf.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
-            var label=Name(type);
-            var item=new Border { CornerRadius=new CornerRadius(5),Padding=new Thickness(5,6,4,6),
-                Background=hover, IsTabStop=true,
-                Child=new TextBlock { Text="+ "+label,FontSize=12,TextTrimming=TextTrimming.CharacterEllipsis } };
-            ToolTipService.SetToolTip(item,label+" · "+type);
-            AutomationProperties.SetName(item,label);
-            Grid.SetColumn(item,i%2);
-            Grid.SetRow(item,i/2);
-            shelf.Children.Add(item);
-            Drag(item,null,type,true);
-            i++;
+            var shelf=new Grid {ColumnSpacing=6,RowSpacing=6};
+            for(int c=0;c<3;c++) shelf.ColumnDefinitions.Add(new ColumnDefinition());
+            var tiles=new List<(string Search, Border Tile)>();
+            foreach (var type in WidgetVisualEdit.Palette)
+            {
+                string glyph=type switch
+                {
+                    "Stack"=>"\uE8FD","Grid" or "Table"=>"\uE80A","Card"=>"\uE8A1","Text"=>"\uE8D2",
+                    "Input" or "NumberBox"=>"\uE70F","Toggle"=>"\uF19E","List"=>"\uE8FD",
+                    "Slider" or "ProgressBar"=>"\uE9E9", _=>"\uE710"
+                };
+                string label=ComponentLabel(type);
+                var tile=new Border {CornerRadius=new CornerRadius(4),Padding=new Thickness(8,9,4,9),
+                    Background=hover, IsTabStop=true,Child=StudioUiPrimitives.CreateSmallIconLabel(glyph,label)};
+                ToolTipService.SetToolTip(tile,label+" · "+type);
+                AutomationProperties.SetName(tile,label);
+                Drag(tile,null,type,true);
+                tiles.Add((label+" "+type,tile));
+            }
+            void Populate()
+            {
+                shelf.Children.Clear();
+                shelf.RowDefinitions.Clear();
+                int i=0;
+                foreach(var (text,tile) in tiles)
+                {
+                    if(!text.Contains(filter.Text.Trim(),StringComparison.CurrentCultureIgnoreCase)) continue;
+                    if(i%3==0)shelf.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+                    Grid.SetColumn(tile,i%3);
+                    Grid.SetRow(tile,i/3);
+                    shelf.Children.Add(tile);
+                    i++;
+                }
+            }
+            filter.Tag=(Action)Populate;
+            Populate();
+            components.Content=new StackPanel { Spacing=8, Children={filter,shelf} };
         }
-        rail.Children.Add(new ScrollViewer {Content=shelf,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=148});
-        Heading("Tree");
         foreach(var item in layerList)
         {
             bool current=item.Id==selected;
-            var text=Name(item.Type)+" · #"+item.Id;
+            var text=DescribeElement(edit,item.Id);
             var row=new Border {Background=current?hover:clear,BorderBrush=current?accent:clear,BorderThickness=new Thickness(2,0,0,0),
                 Padding=new Thickness(Math.Min(54,item.Depth*12)+4,7,3,7),IsTabStop=true,CornerRadius=new CornerRadius(4),
                 Child=new TextBlock {Text=(item.CanMove?"≡  ":"•  ")+text,FontSize=12,TextTrimming=TextTrimming.CharacterEllipsis}};
             AutomationProperties.SetName(row,text);
-            ToolTipService.SetToolTip(row,text);
+            ToolTipService.SetToolTip(row,text+" · #"+item.Id);
             brushes[item.Id]=row;
             Drag(row,item.Id,null,item.CanMove);
             rows.Children.Add(row);
         }
-        rail.Children.Add(new ScrollViewer {Content=rows,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
-            Height=Math.Clamp(_shell.ShellRootGrid.ActualHeight-630,120,176)});
+        layers.Content=rows;
     }
 }

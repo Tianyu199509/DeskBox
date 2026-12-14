@@ -477,11 +477,11 @@ public sealed class CustomWidgetAgentStudioTests
 
         Assert.Equal(2, CustomWidgetWorkshopFlow.ResolveGalleryColumnCount(720));
         Assert.Equal(3, CustomWidgetWorkshopFlow.ResolveGalleryColumnCount(960));
-        Assert.Equal(376, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(800, 320));
-        Assert.Equal(583, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 320));
-        Assert.Equal(583, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 260));
-        Assert.Equal(583, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 420));
-        Assert.Equal(721, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1360, 400));
+        Assert.Equal(340, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(800, 320));
+        Assert.Equal(380, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 320));
+        Assert.Equal(380, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 260));
+        Assert.Equal(440, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 420));
+        Assert.Equal(449, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1360, 400));
     }
 
     [Fact]

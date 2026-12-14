@@ -60,11 +60,6 @@ public static class CustomWidgetWorkshopFlow
     /// <summary>
     /// Reserve a readable conversation column and center the live widget on the remaining stage.
     /// </summary>
-    public static double ResolvePreviewStageWidth(double availableWidth, double widgetWidth = 320)
-    {
-        double natural=Math.Clamp(widgetWidth,240,640)+40;
-        if (!double.IsFinite(availableWidth) || availableWidth<=0) return Math.Clamp(natural,304,480);
-        double room=Math.Clamp(availableWidth-424,300,840);
-        return Math.Min(room,Math.Max(natural,Math.Round(availableWidth*0.53)));
-    }
+    public static double ResolvePreviewStageWidth(double availableWidth, double widgetWidth = 320) =>
+        StudioWorkspaceLayout.StageWidth(availableWidth,widgetWidth);
 }

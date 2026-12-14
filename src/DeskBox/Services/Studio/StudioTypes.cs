@@ -47,7 +47,8 @@ internal enum OnboardingOverlayKind
 internal enum StartGallerySourceMode
 {
     Templates,
-    MyWidgets
+    MyWidgets,
+    Recent
 }
 
 internal enum TemplateGalleryCategory
@@ -70,7 +71,9 @@ internal sealed record ExistingWidgetCardItem(
     long LastUpdatedUtcTicks,
     string? LogicJs = null,
     CustomWidgetLocaleCatalog? Locales = null,
-    string ManifestVersion = "1.0.0");
+    string ManifestVersion = "1.0.0",
+    long HistoryUtcTicks = 0,
+    string HistorySummary = "");
 
 internal sealed record WorkshopCardSpec(
     string Id,

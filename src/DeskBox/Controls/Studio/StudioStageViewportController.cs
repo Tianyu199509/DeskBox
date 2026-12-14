@@ -49,7 +49,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
     private CustomWidgetViewModel? _previewVm;
     private CustomWidgetContent? _previewContent;
     private ColumnDefinition? _stageColumn;
-    private bool _stageWidthManuallyAdjusted;
     private double _lastPreviewWidth = CustomWidgetStudioWindow.DesiredWidth;
     private double _currentPreviewWidgetWidth = 320;
     private Border? _stageBorder;
@@ -121,7 +120,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
     internal CustomWidgetViewModel? PreviewVm { get => _previewVm; set => _previewVm = value; }
     internal CustomWidgetContent? PreviewContent { get => _previewContent; set => _previewContent = value; }
     internal ColumnDefinition? StageColumn { get => _stageColumn; set => _stageColumn = value; }
-    internal bool StageWidthManuallyAdjusted { get => _stageWidthManuallyAdjusted; set => _stageWidthManuallyAdjusted = value; }
     internal double LastPreviewWidth { get => _lastPreviewWidth; set => _lastPreviewWidth = value; }
     internal double CurrentPreviewWidgetWidth { get => _currentPreviewWidgetWidth; set => _currentPreviewWidgetWidth = value; }
     internal Border? StageBorder { get => _stageBorder; set => _stageBorder = value; }
@@ -1203,11 +1201,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
             RefreshSizeQuickButtonChrome(nextSize);
         }
 
-        if (_stageColumn is not null && !_stageWidthManuallyAdjusted)
-        {
-            _stageColumn.Width = new GridLength(
-                CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(_lastPreviewWidth, _currentPreviewWidgetWidth));
-        }
+        _layoutWorkspace?.Invoke();
 
         _session.LatestHealthReport = _shell.BuildCurrentHealthReport(json);
         _shell.PreviewTheme.RefreshCapsulePreviewCardContent();
@@ -1282,20 +1276,22 @@ internal sealed partial class StudioStageViewportController : IDisposable
         }
     }
 
-    internal void ShowPreviewPage(bool justLoaded)
+    internal void ShowPreviewPage(bool justLoaded, bool startBlank = false)
     {
+        if (!AcceptManualChanges()) return;
         _shell.ComposerBuilder.ClearPageLifecycleCallbacks();
         _shell.ChannelOnboarding.ResetUiDelegates();
         _shell.StartGallery.RefreshAgentStageBanner = null;
         _shell.StartGallery.RefreshTemplateGalleryFromRemote = null;
         string? json = _session.CurrentManifestJson;
-        if (json is null && !_session.IsInPlaceGenerating && _session.ChatMessages.Count == 0)
+        if (!startBlank && json is null && !_session.IsInPlaceGenerating && _session.ChatMessages.Count == 0)
         {
             _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
             return;
         }
 
         _shell.StartGallery.DisposeTemplatePreviews();
+        ResetWorkspace();
         DisposePreviewContentOnly();
         _session.Page = StudioPage.Preview;
 
@@ -1415,7 +1411,15 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _runtimeAnomalyBannerText = null;
         _runtimeAnomalyDiagnoseButton = null;
 
-        root.Children.Add(BuildWorkspaceHeaderBar(hasLiveManifest, effectiveManifest));
+        var header = BuildWorkspaceHeaderBar(hasLiveManifest, effectiveManifest);
+        var manualHeader = new TextBlock
+        {
+            Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed
+        };
+        root.Children.Add(new Grid { MinHeight = 32, Children = { header, manualHeader } });
 
         // Row 1 — Optional Draft Recovery + Incoming External Agent Stage Banners
         var previewTopBanners = new StackPanel { Spacing = 8 };
@@ -1451,20 +1455,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
             root.Padding = w < 880
                 ? new Thickness(16, 10, 16, 14)
                 : new Thickness(24, 12, 24, 18);
-            if (_stageColumn is not null)
-            {
-                double maxStage = Math.Clamp(Math.Min(w - 424, w * 0.62), 300, 840);
-                _stageColumn.MaxWidth = maxStage;
-                if (!_stageWidthManuallyAdjusted)
-                {
-                    _stageColumn.Width = new GridLength(
-                        Math.Min(maxStage, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(w, _currentPreviewWidgetWidth)));
-                }
-                else if (_stageColumn.Width.Value > maxStage)
-                {
-                    _stageColumn.Width = new GridLength(maxStage);
-                }
-            }
         };
 
         _stageBorder = new Border
@@ -1524,7 +1514,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _stageWallpaperScrim = new Border
         {
             CornerRadius = new CornerRadius(7),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x22, 0x0D, 0x10, 0x18)),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0x0D, 0x10, 0x18)),
             IsHitTestVisible = false,
             Visibility = Visibility.Collapsed
         };
@@ -1617,8 +1607,18 @@ internal sealed partial class StudioStageViewportController : IDisposable
             Child = stageCenterChild
         };
         _stageViewbox = stageViewbox;
-        Grid.SetRow(stageViewbox, 2);
-        stageGrid.Children.Add(stageViewbox);
+        var stageScroll = new ScrollViewer
+        {
+            Content = stageViewbox,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            VerticalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        Grid.SetRow(stageScroll, 2);
+        stageGrid.Children.Add(stageScroll);
 
         _stageGeneratingStatusText = new TextBlock
         {
@@ -1856,13 +1856,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         {
             stageSplitter.Style = splitterStyle;
         }
-        stageSplitter.PointerPressed += (_, _) => _stageWidthManuallyAdjusted = true;
-        Grid.SetColumn(stageSplitter, 1);
-        body.Children.Add(stageSplitter);
-
-        FrameworkElement refinePanel = _shell.ChatPanel.BuildRefinePanel();
-        Grid.SetColumn(refinePanel, 2);
-        body.Children.Add(refinePanel);
+        MountWorkspace(body, header, manualHeader, previewTopBanners, stageSplitter, stageTopBar, stageBottomBar, stageScroll);
         root.Children.Add(body);
 
         _shell.SetPage(new Grid { Children = { root } });
@@ -2452,7 +2446,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _previewVm = null;
         _shell.StartGallery.RefreshTemplateGalleryFromRemote = null;
         _stageColumn = null;
-        _stageWidthManuallyAdjusted = false;
+        ResetWorkspace();
         _stageBorder = null;
         _widgetFrame = null;
         _shell.PreviewTheme.ResetPreviewFrameElements();
@@ -2523,7 +2517,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _shell.ChatPanel.TargetNodePillBorder = null;
         _shell.ChatPanel.TargetNodePillText = null;
         _shell.ChatPanel.RefineTextBox = null;
-        _shell.ChatPanel.RefineSubmitButton = null;
         _shell.ChatPanel.ApplyInPlaceButton = null;
         _shell.ChatPanel.CommitButton = null;
         _stageWallpaperLayer = null;

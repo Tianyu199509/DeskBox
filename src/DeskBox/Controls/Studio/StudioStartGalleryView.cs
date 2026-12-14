@@ -172,6 +172,17 @@ internal sealed class StudioStartGalleryView : IDisposable
             {
             }
 
+            long historyTicks = lastRevTicks;
+            foreach (string file in new[] {CustomWidgetStudioSessionStore.DraftFileName, CustomWidgetStudioSessionStore.ChatFileName})
+            {
+                string path = Path.Combine(_sessionStore.GetWidgetDirectory(inst.Id), file);
+                try
+                {
+                    if (File.Exists(path)) historyTicks = Math.Max(historyTicks, File.GetLastWriteTimeUtc(path).Ticks);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+
             string manifestDesc = manifest?.ResolveLocalizedDescription(_loc.CurrentCultureName)?.Trim() ?? string.Empty;
             string summary = !string.IsNullOrWhiteSpace(manifestDesc)
                 ? manifestDesc
@@ -190,7 +201,9 @@ internal sealed class StudioStartGalleryView : IDisposable
                 LastUpdatedUtcTicks: Math.Max(fileTicks, lastRevTicks),
                 LogicJs: logicJs,
                 Locales: locales,
-                ManifestVersion: string.IsNullOrWhiteSpace(manifest?.Version) ? "1.0.0" : manifest!.Version.Trim()));
+                ManifestVersion: string.IsNullOrWhiteSpace(manifest?.Version) ? "1.0.0" : manifest!.Version.Trim(),
+                HistoryUtcTicks: historyTicks,
+                HistorySummary: latestRevSummary));
         }
 
         return items
@@ -350,6 +363,69 @@ internal sealed class StudioStartGalleryView : IDisposable
             .OrderByDescending(s=>s.Market?.Featured==true).ThenBy(s=>s.Market?.Order ?? 1000).ToList();
     }
 
+    private FrameworkElement BuildRecentWork(IReadOnlyList<ExistingWidgetCardItem> items, StudioDraftSnapshot? draft, string query)
+    {
+        var rows = new StackPanel { Spacing = 6 };
+        string Text(string key) => _loc.T("CustomWidget.Workshop.UX." + key);
+        bool Matches(string value) => value.Contains(query, StringComparison.CurrentCultureIgnoreCase);
+
+        void Add(string title, string subtitle, long ticks, string glyph, Action open)
+        {
+            var grid = new Grid { ColumnSpacing = 14 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 18 });
+            var labels = new StackPanel { Spacing = 2 };
+            labels.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis });
+            if (!string.IsNullOrWhiteSpace(subtitle) && title != subtitle)
+                labels.Children.Add(new TextBlock { Text = subtitle, Style = StudioUiPrimitives.TextStyle("CaptionTextBlockStyle"),
+                    MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush") });
+            Grid.SetColumn(labels, 1);
+            grid.Children.Add(labels);
+            var time = new TextBlock { Text = ticks > 0 && ticks <= DateTime.MaxValue.Ticks
+                    ? FormatGalleryRelativeTimestamp(new DateTimeOffset(ticks, TimeSpan.Zero)) : "",
+                Style = StudioUiPrimitives.TextStyle("CaptionTextBlockStyle"), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(time, 2);
+            grid.Children.Add(time);
+            var arrow = new FontIcon { Glyph = "\uE76C", FontSize = 12 };
+            Grid.SetColumn(arrow, 3);
+            grid.Children.Add(arrow);
+            var row = new Button { Content = grid, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(16,12,16,12) };
+            AutomationProperties.SetName(row, title + " " + subtitle);
+            row.Click += (_, _) => open();
+            rows.Children.Add(row);
+        }
+
+        if (draft is not null)
+        {
+            string summary = new[]{draft.RefineDraftIdea, draft.StartDraftIdea,
+                draft.Revisions.LastOrDefault()?.ChangeSummary}.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))
+                ?? _loc.T("CustomWidget.Workshop.CoCreate.DraftContinue");
+            if (Matches(summary) || Matches(Text("Draft")))
+                Add(Text("Draft"), summary, draft.UpdatedAtUtcTicks, "\uE70F", () => _shell.RestoreFromDraftSnapshot(draft));
+        }
+        foreach (var item in items.Where(i => i.HistoryUtcTicks > 0 &&
+            (Matches(i.Name) || Matches(i.HistorySummary) || Matches(i.Summary))).OrderByDescending(i => i.HistoryUtcTicks).Take(20))
+        {
+            Add(item.Name, string.IsNullOrWhiteSpace(item.HistorySummary) ? item.Summary : item.HistorySummary,
+                item.HistoryUtcTicks, "\uE81C", () =>
+                {
+                    _shell.Initialize(item.Id, initialIdea: null);
+                    _activeStartGalleryMode = StartGallerySourceMode.Recent;
+                    _shell.DispatcherQueue.TryEnqueue(() => _shell.ChatPanel.RefineTextBox?.Focus(FocusState.Programmatic));
+                });
+        }
+        if (rows.Children.Count == 0)
+            rows.Children.Add(new TextBlock { Text = query.Length == 0 ? Text("Empty") : _loc.T("Search.NoResults.Title"),
+                Margin = new Thickness(0,32,0,32), HorizontalAlignment = HorizontalAlignment.Center });
+        return rows;
+    }
+
     internal void ShowStartPage(string? idea)
     {
         _shell.ComposerBuilder.ClearPageLifecycleCallbacks();
@@ -400,24 +476,43 @@ internal sealed class StudioStartGalleryView : IDisposable
         startMoreBtn.BorderThickness = new Thickness(1);
         startMoreBtn.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush");
         var startMoreFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
-        var blankItem = new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Builder.Blank"),Icon=new FontIcon { Glyph="\uE710" }};
-        blankItem.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
-        startMoreFlyout.Items.Add(blankItem);
-        _shell.AddMenuItem(startMoreFlyout,"\uE8E5","CustomWidget.Workshop.ImportPackageButton",
-            _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
+        Button ActionButton(string glyph,string key)
+        {
+            var button=new Button {Content=StudioUiPrimitives.CreateSmallIconLabel(glyph,_loc.T(key)),Height=32};
+            AutomationProperties.SetName(button,_loc.T(key));
+            ToolTipService.SetToolTip(button,_loc.T(key));
+            startHeroActions.Children.Add(button);
+            return button;
+        }
+        var blank=ActionButton("\uE710","CustomWidget.Workshop.Builder.Blank");
+        blank.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
+        var import=ActionButton("\uE8E5","CustomWidget.Workshop.ImportPackageButton");
+        import.Click+=(_,_)=>_=StudioUiPrimitives.SafeInvokeAsync(_shell,"StudioImport",_shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
+        startHeroRow.SizeChanged+=(_,e)=>
+        {
+            bool icons=e.NewSize.Width<780 || startHeroActions.ActualWidth>e.NewSize.Width*0.56;
+            if(icons==(blank.Content is FontIcon))return;
+            blank.Content=icons?new FontIcon {Glyph="\uE710",FontSize=14}:StudioUiPrimitives.CreateSmallIconLabel("\uE710",_loc.T("CustomWidget.Workshop.Builder.Blank"));
+            import.Content=icons?new FontIcon {Glyph="\uE8E5",FontSize=14}:StudioUiPrimitives.CreateSmallIconLabel("\uE8E5",_loc.T("CustomWidget.Workshop.ImportPackageButton"));
+        };
+        var chooseIcon = new MenuFlyoutItem
+        {
+            Text = _loc.T("CustomWidget.Workshop.Composer.EmojiPickerTooltip"),
+            Icon = new FontIcon { Glyph = "\uE76E" }
+        };
+        chooseIcon.Click += (_, _) => _shell.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (startMoreBtn.IsLoaded) _shell.ComposerBuilder.ShowStartIconPicker(startMoreBtn);
+        });
+        startMoreFlyout.Items.Add(chooseIcon);
+        var plan=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"}};
+        plan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan(_shell.ComposerBuilder.StartIdeaTextBox?.Text);
+        startMoreFlyout.Items.Add(plan);
         _shell.AddMenuItem(startMoreFlyout,"\uE8A1","CustomWidget.ApiDocs.Button",async ()=>
         {
             if (!_shell.IsApiDocsDrawerOpen) await _shell.ShowApiDocsDialogInStudioAsync();
         });
         startMoreFlyout.Items.Add(new MenuFlyoutSeparator());
-        var startSwitchModeItem = new MenuFlyoutItem
-        {
-            Text = _loc.T("CustomWidget.Workshop.SwitchModeButton"),
-            Icon = new FontIcon { Glyph = "\uE8AB" }
-        };
-        startSwitchModeItem.Click += (_, _) => _shell.ChannelOnboarding.ShowAgentMcpOnboardingTour(forceShow: true);
-        startMoreFlyout.Items.Add(startSwitchModeItem);
-
         var startGuideItem = new MenuFlyoutItem
         {
             Text = _loc.T("CustomWidget.Workshop.GuideButton"),
@@ -435,7 +530,8 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         _refreshAgentStageBanner = null;
         _refreshTemplateGalleryFromRemote = null;
-        if (_shell.ComposerBuilder.CreateDraftRecoveryBannerIfNeeded() is { } startRecoveryBanner)
+        var recovery = _shell.ComposerBuilder.CreateDraftRecoveryBannerIfNeeded();
+        if (recovery is { } startRecoveryBanner)
         {
             startRecoveryBanner.Margin = new Thickness(0, 14, 0, 0);
             column.Children.Add(startRecoveryBanner);
@@ -452,12 +548,9 @@ internal sealed class StudioStartGalleryView : IDisposable
             initialText: idea ?? string.Empty,
             placeholderText: _loc.T("CustomWidget.Workshop.Start.Placeholder"),
             automationName: _loc.T("CustomWidget.Workshop.Start.Title"),
-            submitLabel: _loc.T("CustomWidget.Workshop.Start.Button"),
-            shortcutHintText: _loc.T("CustomWidget.Workshop.Composer.ShortcutHint"),
             minTextHeight: 92,
             maxTextHeight: 210,
             compactToolbar: false,
-            includeCodeToolInMore: true,
             onTextEdited: text => _session.StartDraftIdea = text,
             out TextBox ideaBox);
         _shell.ComposerBuilder.StartIdeaTextBox = ideaBox;
@@ -499,7 +592,6 @@ internal sealed class StudioStartGalleryView : IDisposable
             {
                 _session.SelectedEmoji = capturedEmoji;
                 _session.SelectedStarterPromptText = prompt.Trim();
-                _shell.ComposerBuilder.RefreshStartEmojiBadge();
                 string existing = (ideaBox.Text ?? string.Empty).Trim();
                 if (string.IsNullOrEmpty(existing) || starterChips.Any(sc => string.Equals(existing, _loc.T(sc.PromptKey).Trim(), StringComparison.Ordinal)))
                 {
@@ -563,9 +655,20 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         galleryModeSegmented.Items.Add(templatesSegItem);
         galleryModeSegmented.Items.Add(myWidgetsSegItem);
-        galleryModeSegmented.SelectedItem = _activeStartGalleryMode == StartGallerySourceMode.MyWidgets
-            ? myWidgetsSegItem
-            : templatesSegItem;
+        var recentTab = new ToolkitControls.SegmentedItem
+        {
+            Tag = StartGallerySourceMode.Recent,
+            Icon = new FontIcon { Glyph = "\uE81C", FontSize = 12.5 },
+            Content = _loc.T("CustomWidget.Workshop.UX.Recent")
+        };
+        AutomationProperties.SetName(recentTab, _loc.T("CustomWidget.Workshop.UX.Recent"));
+        galleryModeSegmented.Items.Add(recentTab);
+        galleryModeSegmented.SelectedItem = _activeStartGalleryMode switch
+        {
+            StartGallerySourceMode.MyWidgets => myWidgetsSegItem,
+            StartGallerySourceMode.Recent => recentTab,
+            _ => templatesSegItem
+        };
 
         WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(galleryModeSegmented);
         galleryModeSegmented.ActualThemeChanged += (_, _) =>
@@ -649,6 +752,8 @@ internal sealed class StudioStartGalleryView : IDisposable
         column.Children.Add(templatesHeaderRow);
 
         var cardsHostContainer = new Border { HorizontalAlignment = HorizontalAlignment.Stretch };
+        StudioDraftSnapshot? savedDraft = _session.PendingRecoveryDraft;
+        bool checkedForDraft = savedDraft is not null;
         bool suppressFilterEvent = false;
         bool suppressModeEvent = false;
         bool isManualSyncInProgress = false;
@@ -703,7 +808,13 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         async Task HydrateGallerySectionAsync(int runId, bool animate)
         {
-            bool isMyWidgets = _activeStartGalleryMode == StartGallerySourceMode.MyWidgets;
+            bool recent = _activeStartGalleryMode == StartGallerySourceMode.Recent;
+            bool isMyWidgets = _activeStartGalleryMode != StartGallerySourceMode.Templates;
+            if (recovery is { IsOpen: true }) recovery.Visibility = recent ? Visibility.Collapsed : Visibility.Visible;
+            string placeholder = _loc.T(recent ? "CustomWidget.Workshop.UX.SearchRecent" :
+                isMyWidgets ? "CustomWidget.MyWidgets.SearchPlaceholder" : "CustomWidget.Workshop.UX.SearchTemplates");
+            myWidgetsSearchBox.PlaceholderText = placeholder;
+            AutomationProperties.SetName(myWidgetsSearchBox, placeholder);
             filterBar.Visibility = isMyWidgets ? Visibility.Collapsed : Visibility.Visible;
             syncHeaderCluster.Visibility = isMyWidgets ? Visibility.Collapsed : Visibility.Visible;
             myWidgetsSearchBox.Visibility = !isMyWidgets || cachedExistingItems is null || cachedExistingItems.Count > 0
@@ -711,7 +822,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 : Visibility.Collapsed;
             Grid.SetRow(gallerySubtitleText, isMyWidgets ? 1 : 2);
             Grid.SetColumnSpan(gallerySubtitleText, isMyWidgets ? 1 : 2);
-            gallerySubtitleText.Text = _loc.T(isMyWidgets
+            gallerySubtitleText.Text = _loc.T(recent ? "CustomWidget.Workshop.UX.RecentHint" : isMyWidgets
                 ? "CustomWidget.Workshop.MyWidgets.Subtitle"
                 : "CustomWidget.Workshop.Start.TemplatesSubtitle");
 
@@ -744,6 +855,19 @@ internal sealed class StudioStartGalleryView : IDisposable
                     : _loc.T("CustomWidget.Workshop.MyWidgets.Tab");
                 myWidgetsSegItem.Content = updatedTabLabel;
                 AutomationProperties.SetName(myWidgetsSegItem, updatedTabLabel);
+
+                if (recent)
+                {
+                    if (!checkedForDraft)
+                    {
+                        savedDraft = await Task.Run(_sessionStore.TryLoadCreateDraft);
+                        checkedForDraft = true;
+                        if (_shell.IsClosed || _session.Page != StudioPage.Start || runId != _galleryHydrationRunId) return;
+                    }
+                    myWidgetsSearchBox.Visibility = Visibility.Visible;
+                    cardsHostContainer.Child = BuildRecentWork(cachedExistingItems, savedDraft, myWidgetsSearchBox.Text.Trim());
+                    return;
+                }
 
                 myWidgetsSearchBox.Visibility = cachedExistingItems.Count > 0
                     ? Visibility.Visible
@@ -914,6 +1038,8 @@ internal sealed class StudioStartGalleryView : IDisposable
             }
 
             _activeStartGalleryMode = nextMode;
+            myWidgetsSearchBox.Text = string.Empty;
+            _searchDebounceTimer?.Stop();
             RenderGallerySection(animate: true);
         };
 

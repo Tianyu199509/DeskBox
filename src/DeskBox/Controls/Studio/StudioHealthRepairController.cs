@@ -1,3 +1,4 @@
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.Services.Studio;
@@ -113,6 +114,18 @@ internal sealed partial class StudioHealthRepairController : IDisposable
         _renderedSignature = null;
     }
 
+    private string DescribeIssue(StudioRepairIssueItem issue)
+    {
+        string text = issue.Message;
+        if (string.IsNullOrWhiteSpace(issue.ElementId)) return text;
+        string id = "#" + issue.ElementId;
+        var node = _shell.StageViewport.PreviewVm?.Manifest.EnumerateAllNodes()
+            .FirstOrDefault(n => n.Id == issue.ElementId);
+        if (node is null) return text;
+        string label = CustomWidgetNativeRenderer.GetFriendlyNodeTypeLabel(node.Type, _loc);
+        return text.StartsWith(id, StringComparison.Ordinal) ? label + text[id.Length..] : label + " · " + text;
+    }
+
     private UIElement BuildIssuesContent(Border host, IReadOnlyList<StudioRepairIssueItem> issues)
     {
         bool hasBlocking = StudioHealthRepairPlanner.HasBlockingIssues(issues);
@@ -135,7 +148,7 @@ internal sealed partial class StudioHealthRepairController : IDisposable
         });
 
         string summary = issues.Count == 1
-            ? issues[0].Message
+            ? DescribeIssue(issues[0])
             : _loc.Format("CustomWidget.Workshop.RepairAll.IssueCount", issues.Count);
         if (hasBlocking && issues.Count > 1)
         {
@@ -153,7 +166,7 @@ internal sealed partial class StudioHealthRepairController : IDisposable
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         };
-        ToolTipService.SetToolTip(summaryText, summary);
+        ToolTipService.SetToolTip(summaryText, issues.Count == 1 ? issues[0].Message : summary);
         Grid.SetColumn(summaryText, 1);
         header.Children.Add(summaryText);
 
@@ -218,23 +231,8 @@ internal sealed partial class StudioHealthRepairController : IDisposable
         foreach (StudioRepairIssueGroup group in StudioHealthRepairPlanner.GroupIssues(issues))
         {
             var groupStack = new StackPanel { Spacing = 2 };
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            titleRow.Children.Add(new TextBlock
-            {
-                Text = $"{group.Code} ×{group.Items.Count}",
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"),
-                Foreground = StudioUiPrimitives.ThemeBrush(_shell, group.IsBlocking
-                    ? "SystemFillColorCriticalBrush"
-                    : "TextFillColorSecondaryBrush")
-            });
-            groupStack.Children.Add(titleRow);
-
-            IEnumerable<string> lines = group.Items
-                .Select(static i => string.IsNullOrWhiteSpace(i.ElementId) ? i.Message : $"#{i.ElementId} — {i.Message}")
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            ToolTipService.SetToolTip(groupStack, group.Code);
+            var lines = group.Items.Select(DescribeIssue).ToList();
             int shown = 0;
             foreach (string line in lines.Take(maxItemsPerGroup))
             {
@@ -245,12 +243,13 @@ internal sealed partial class StudioHealthRepairController : IDisposable
                     TextWrapping = TextWrapping.Wrap,
                     MaxLines = 2,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush")
+                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, group.IsBlocking
+                        ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush")
                 });
                 shown++;
             }
 
-            int remaining = lines.Count() - shown;
+            int remaining = lines.Count - shown;
             if (remaining > 0)
             {
                 groupStack.Children.Add(new TextBlock

@@ -54,15 +54,14 @@ internal sealed class StudioComposerCardBuilder
     private TextBox? _startIdeaTextBox;
     private Button? _activeCapabilityPickerButton;
     private Button? _activeImagePickerButton;
-    private Button? _activeComposerSubmitButton;
-    private readonly List<Action> _refreshStartEmojiBadgeCallbacks = [];
+    private SplitButton? _activeComposerSubmitButton;
     private readonly List<Action> _refreshComposerAsyncStatusCallbacks = [];
     private readonly List<Action> _refreshSendModeCallbacks = [];
 
     internal TextBox? StartIdeaTextBox { get => _startIdeaTextBox; set => _startIdeaTextBox = value; }
     internal Button? ActiveCapabilityPickerButton { get => _activeCapabilityPickerButton; set => _activeCapabilityPickerButton = value; }
     internal Button? ActiveImagePickerButton { get => _activeImagePickerButton; set => _activeImagePickerButton = value; }
-    internal Button? ActiveComposerSubmitButton { get => _activeComposerSubmitButton; set => _activeComposerSubmitButton = value; }
+    internal SplitButton? ActiveComposerSubmitButton { get => _activeComposerSubmitButton; set => _activeComposerSubmitButton = value; }
 
     private static void InvokeLifecycleCallbacks(List<Action> callbacks)
     {
@@ -87,9 +86,6 @@ internal sealed class StudioComposerCardBuilder
     internal void RefreshApiDocsToggleButtons() =>
         InvokeLifecycleCallbacks(_refreshApiDocsToggleCallbacks);
 
-    internal void RefreshStartEmojiBadge() =>
-        InvokeLifecycleCallbacks(_refreshStartEmojiBadgeCallbacks);
-
     internal void RefreshComposerAsyncStatus() =>
         InvokeLifecycleCallbacks(_refreshComposerAsyncStatusCallbacks);
 
@@ -102,7 +98,6 @@ internal sealed class StudioComposerCardBuilder
         _refreshActiveComposerImagesCallbacks.Clear();
         _pulseActiveComposerVisionGuidanceCallbacks.Clear();
         _refreshApiDocsToggleCallbacks.Clear();
-        _refreshStartEmojiBadgeCallbacks.Clear();
         _refreshComposerAsyncStatusCallbacks.Clear();
         _refreshSendModeCallbacks.Clear();
         _flyoutInitialAtQuery.Clear();
@@ -129,41 +124,11 @@ internal sealed class StudioComposerCardBuilder
         string initialText,
         string placeholderText,
         string automationName,
-        string submitLabel,
-        string shortcutHintText,
         double minTextHeight,
         double maxTextHeight,
         bool compactToolbar,
-        bool includeCodeToolInMore,
         Action<string>? onTextEdited,
         out TextBox textBox)
-        => CreateComposerCard(
-            initialText,
-            placeholderText,
-            automationName,
-            submitLabel,
-            shortcutHintText,
-            minTextHeight,
-            maxTextHeight,
-            compactToolbar,
-            includeCodeToolInMore,
-            onTextEdited,
-            out textBox,
-            out _);
-
-    internal Border CreateComposerCard(
-        string initialText,
-        string placeholderText,
-        string automationName,
-        string submitLabel,
-        string shortcutHintText,
-        double minTextHeight,
-        double maxTextHeight,
-        bool compactToolbar,
-        bool includeCodeToolInMore,
-        Action<string>? onTextEdited,
-        out TextBox textBox,
-        out Button submitButtonOut)
     {
         var card = new Border
         {
@@ -256,6 +221,26 @@ internal sealed class StudioComposerCardBuilder
                 card.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush");
             }
         };
+        long lastStopClickTickMs = 0;
+        bool HasPrompt() => !string.IsNullOrWhiteSpace(box.Text) || GetComposerImages().Count > 0;
+        bool CanSend() => !_session.IsI18nQueueRunning && (_session.IsInPlaceGenerating || HasPrompt());
+
+        void Submit(bool allowStop) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ComposerSubmit", async () =>
+        {
+            if (_session.IsInPlaceGenerating)
+            {
+                if (allowStop)
+                {
+                    lastStopClickTickMs = Environment.TickCount64;
+                    _shell.CancelWaiting();
+                    RefreshComposerAsyncStatus();
+                }
+                return;
+            }
+            if (!CanSend() || (lastStopClickTickMs > 0 && Environment.TickCount64 - lastStopClickTickMs < 450)) return;
+            await _shell.Generation.BeginGenerationAsync(box.Text);
+        });
+
         box.PreviewKeyDown += (_, e) =>
         {
             if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
@@ -293,25 +278,9 @@ internal sealed class StudioComposerCardBuilder
             bool ctrlDown = (ctrlState & CoreVirtualKeyStates.Down) != 0;
             bool altDown = (altState & CoreVirtualKeyStates.Down) != 0;
 
-            bool shouldSubmit = _prefs.SendOnEnter
-                ? (!shiftDown && !altDown)
-                : (ctrlDown && !shiftDown && !altDown);
-            if (!shouldSubmit)
-            {
-                return;
-            }
-
+            if (!StudioWorkspaceLayout.ShouldSubmit(_prefs.SendOnEnter, ctrlDown, shiftDown, altDown)) return;
             e.Handled = true;
-            if ((_session.IsInPlaceGenerating && _session.WaitingKind == WaitingKind.Direct) || _session.IsI18nQueueRunning)
-            {
-                return;
-            }
-
-            string promptToSubmit = box.Text;
-            _ = StudioUiPrimitives.SafeInvokeAsync(
-                _shell,
-                "ComposerEnterSubmit",
-                () => _shell.Generation.BeginGenerationAsync(promptToSubmit));
+            if (!e.KeyStatus.WasKeyDown) Submit(allowStop: false);
         };
         box.Paste += (_, e) =>
         {
@@ -333,7 +302,7 @@ internal sealed class StudioComposerCardBuilder
         Grid.SetRow(box, 2);
         root.Children.Add(box);
 
-        double toolbarButtonHeight = compactToolbar ? 28 : 32;
+        const double toolbarButtonHeight = 32;
 
         var footer = new Grid
         {
@@ -343,34 +312,13 @@ internal sealed class StudioComposerCardBuilder
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var leftBar = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        // The primary composer keeps only the request, attachments and send. Advanced controls
-        // remain mounted so keyboard shortcuts and an explicitly opened channel tour still work.
-        var advanced = new CustomWidgetWrapPanel { HorizontalSpacing=6, VerticalSpacing=6 };
-        var options = new Border { Child=advanced, Visibility=Visibility.Collapsed, Padding=new Thickness(10,0,10,10) };
-        root.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
-        Grid.SetRow(options,4);
-        root.Children.Add(options);
+        var leftBar = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 5, VerticalAlignment=VerticalAlignment.Center };
         Action? refreshPasteVisibility = null;
         DropDownButton channelSelector = _shell.ChannelOnboarding.CreateAiChannelSelectorButton(() => refreshPasteVisibility?.Invoke());
         channelSelector.Height = toolbarButtonHeight;
         channelSelector.MaxWidth = 260;
         _shell.ChannelOnboarding.ActiveChannelSelectorButton = channelSelector;
-        _shell.ChannelOnboarding.RevealChannelControls=()=>options.Visibility=Visibility.Visible;
-        advanced.Children.Add(channelSelector);
-
-        if (!compactToolbar)
-        {
-            DropDownButton emojiPickerBtn = CreateStartEmojiPickerButton();
-            advanced.Children.Add(emojiPickerBtn);
-        }
+        leftBar.Children.Add(channelSelector);
 
         var capabilityPickerBtn = new Button
         {
@@ -388,7 +336,7 @@ internal sealed class StudioComposerCardBuilder
         Flyout capabilityFlyout = BuildCapabilityPickerFlyout(box);
         capabilityPickerBtn.Flyout = capabilityFlyout;
         _activeCapabilityPickerButton = capabilityPickerBtn;
-        advanced.Children.Add(capabilityPickerBtn);
+        leftBar.Children.Add(capabilityPickerBtn);
 
         var imagePickerBtn = new Button
         {
@@ -410,15 +358,16 @@ internal sealed class StudioComposerCardBuilder
                 isPreviewPage,
                 () => notifyComposerImagesMutated?.Invoke()));
         _activeImagePickerButton = imagePickerBtn;
-        leftBar.Children.Add(imagePickerBtn);
+        leftBar.Children.Insert(0,imagePickerBtn);
 
+        double latestCardWidth=760;
         void RefreshComposerCapabilityChrome()
         {
             string culture = _loc.CurrentCultureName;
             int pinCount = _session.PinnedCapabilityIds.Count;
             string btnText = pinCount > 0
                 ? $"{_loc.T("CustomWidget.CapabilityPicker.ButtonShort")} · {pinCount}"
-                : _loc.T(compactToolbar ? "CustomWidget.CapabilityPicker.ButtonShort" : "CustomWidget.CapabilityPicker.Button");
+                : _loc.T(latestCardWidth < 600 ? "CustomWidget.CapabilityPicker.ButtonShort" : "CustomWidget.CapabilityPicker.Button");
             capabilityPickerBtn.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE74C", btnText);
             capabilityPickerBtn.BorderBrush = pinCount > 0
                 ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
@@ -496,35 +445,6 @@ internal sealed class StudioComposerCardBuilder
         BindLifecycleCallback(card, _refreshActiveComposerCapabilityCallbacks, RefreshComposerCapabilityChrome);
         RefreshComposerCapabilityChrome();
 
-        bool hasConfiguredDirectApi = DeskBoxAiService.Shared.HasAnyConfiguredProvider();
-        var quickSetupApiButton = new Button
-        {
-            Height = toolbarButtonHeight,
-            Padding = new Thickness(10, 0, 10, 0),
-            CornerRadius = new CornerRadius(6),
-            FontSize = 12,
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-            BorderThickness = new Thickness(1),
-            BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush"),
-            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", _loc.T("CustomWidget.Workshop.Composer.QuickSetupApi")),
-            Visibility = hasConfiguredDirectApi ? Visibility.Collapsed : Visibility.Visible
-        };
-        ToolTipService.SetToolTip(quickSetupApiButton, _loc.T("CustomWidget.Workshop.Composer.ConfigKey"));
-        AutomationProperties.SetName(quickSetupApiButton, _loc.T("CustomWidget.Workshop.Composer.QuickSetupApi"));
-        quickSetupApiButton.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ComposerQuickSetup", async () =>
-        {
-            if (_session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp)
-            {
-                await _shell.ChannelOnboarding.ShowAgentMcpQuickConnectDialogAsync(_shell.ChannelOnboarding.NotifyChannelSelectorsRefresh);
-            }
-            else
-            {
-                await _shell.ChannelOnboarding.ShowAiConfigDialogInStudioAsync(null, _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh);
-            }
-        });
-        _shell.ChannelOnboarding.ActiveQuickSetupButton = quickSetupApiButton;
-        advanced.Children.Add(quickSetupApiButton);
-
         var clearButton = new Button
         {
             Height = 28,
@@ -546,7 +466,6 @@ internal sealed class StudioComposerCardBuilder
             if (!compactToolbar)
             {
                 _session.SelectedEmoji = null;
-                RefreshStartEmojiBadge();
             }
 
             notifyComposerImagesMutated?.Invoke();
@@ -602,209 +521,81 @@ internal sealed class StudioComposerCardBuilder
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        if (!compactToolbar)
-        {
-            Button moreButton = StudioUiPrimitives.CreateIconButton("\uE712", _loc.T("CustomWidget.Workshop.More.Tooltip"));
-            moreButton.Width = 32;
-            moreButton.Height = 32;
-            moreButton.CornerRadius = new CornerRadius(6);
-            moreButton.Flyout = BuildComposerMoreFlyout(() => box.Text);
-            advanced.Children.Add(moreButton);
-        }
-
-        string ResolveActiveShortcutHint() => _prefs.SendOnEnter ? "Enter ↵" : "Ctrl+↵";
-
-        var sendModeToggleButton = new Button
-        {
-            Height = compactToolbar ? 30 : 32,
-            Padding = new Thickness(8, 0, 8, 0),
-            CornerRadius = new CornerRadius(6),
-            FontSize = 11.5,
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush")
-        };
-        advanced.Children.Add(sendModeToggleButton);
-        var advancedButton=StudioUiPrimitives.CreateIconButton("\uE712",_loc.T("CustomWidget.Workshop.Simple.More"));
-        advancedButton.Height=advancedButton.Width=toolbarButtonHeight;
-        advancedButton.Click+=(_,_)=>options.Visibility=options.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        leftBar.Children.Add(advancedButton);
-
-        string initialShortcutHint = ResolveActiveShortcutHint();
-        string submitTooltip = string.IsNullOrWhiteSpace(initialShortcutHint)
-            ? submitLabel
-            : $"{submitLabel} ({initialShortcutHint})";
-
-        Button submitButton;
-        if (compactToolbar)
-        {
-            submitButton = new Button
-            {
-                Width = 30,
-                Height = 30,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(6)
-            };
-        }
-        else
-        {
-            submitButton = new Button
-            {
-                Height = 32,
-                Padding = new Thickness(16, 0, 16, 0),
-                CornerRadius = new CornerRadius(6),
-                Style = StudioUiPrimitives.AccentButtonStyle(),
-                Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", submitLabel)
-            };
-        }
-
-        bool isShowingStopChrome = false;
-        long lastStopClickTickMs = 0;
-        ToolTipService.SetToolTip(submitButton, submitTooltip);
-        AutomationProperties.SetName(submitButton, submitLabel);
-        submitButton.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ComposerSubmitClick", async () =>
-        {
-            if ((_session.IsInPlaceGenerating || isShowingStopChrome) && compactToolbar)
-            {
-                lastStopClickTickMs = Environment.TickCount64;
-                isShowingStopChrome = false;
-                _shell.CancelWaiting();
-                RefreshCompactSubmitChrome(box.Text ?? string.Empty);
-                return;
-            }
-
-            // Guard against rapid double-click on Stop (including after prompt text is restored into box)
-            if (lastStopClickTickMs > 0 && Environment.TickCount64 - lastStopClickTickMs < 450)
-            {
-                return;
-            }
-
-            await _shell.Generation.BeginGenerationAsync(box.Text);
-        });
-        _activeComposerSubmitButton = submitButton;
+        // The primary command and its menu share the same preferences on both pages.
+        var modeMenu = new MenuFlyout { Placement=FlyoutPlacementMode.TopEdgeAlignedRight };
+        var enterItem=new RadioMenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.UX.EnterSend")};
+        var ctrlItem=new RadioMenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.UX.CtrlSend")};
+        modeMenu.Items.Add(enterItem);
+        modeMenu.Items.Add(ctrlItem);
+        var submitButton=new SplitButton {Height=32,Flyout=modeMenu,VerticalAlignment=VerticalAlignment.Center};
+        _activeComposerSubmitButton=submitButton;
         rightBar.Children.Add(submitButton);
-
-        void RefreshCompactSubmitChrome(string currentText)
+        var command = new CommunityToolkit.Mvvm.Input.RelayCommand(() => Submit(allowStop: true), CanSend);
+        submitButton.Command = command;
+        if (Application.Current.Resources.TryGetValue("AccentSplitButtonStyle", out var resource) && resource is Style accent)
+            submitButton.Style = accent;
+        string lastFace = "";
+        void RefreshSubmit()
         {
-            if (!compactToolbar)
-            {
-                return;
-            }
-
-            if (_session.IsInPlaceGenerating)
-            {
-                isShowingStopChrome = true;
-                string stopLabel = _loc.T("CustomWidget.Workshop.Stream.StopButton");
-                submitButton.Style = null;
-                submitButton.Background = StudioUiPrimitives.ThemeBrush(_shell, "SystemFillColorCriticalBackgroundBrush");
-                submitButton.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "SystemFillColorCriticalBrush");
-                submitButton.BorderThickness = new Thickness(1);
-                submitButton.Foreground = StudioUiPrimitives.ThemeBrush(_shell, "SystemFillColorCriticalBrush");
-                submitButton.Content = StudioUiPrimitives.CreateSolidStopSquareIcon(_shell);
-                ToolTipService.SetToolTip(submitButton, stopLabel);
-                AutomationProperties.SetName(submitButton, stopLabel);
-                return;
-            }
-
-            isShowingStopChrome = false;
-
-            bool isAgentMcp = _session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp;
-            bool hasText = !string.IsNullOrWhiteSpace(currentText) || GetComposerImages().Count > 0;
-            if (hasText)
-            {
-                submitButton.Style = StudioUiPrimitives.AccentButtonStyle();
-                submitButton.ClearValue(Control.BackgroundProperty);
-                submitButton.ClearValue(Control.ForegroundProperty);
-                submitButton.ClearValue(Control.BorderBrushProperty);
-                submitButton.ClearValue(Control.BorderThicknessProperty);
-            }
-            else
-            {
-                submitButton.Style = null;
-                submitButton.Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush");
-                submitButton.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                submitButton.BorderThickness = new Thickness(0);
-                submitButton.Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush");
-            }
-
-            string effectiveLabel = isAgentMcp
-                ? _loc.T("CustomWidget.Workshop.Composer.SubmitAgentMcp")
-                : submitLabel;
-            string activeHint = ResolveActiveShortcutHint();
-            string effectiveTip = string.IsNullOrWhiteSpace(activeHint)
-                ? effectiveLabel
-                : $"{effectiveLabel} ({activeHint})";
-            submitButton.Content = new FontIcon { Glyph = isAgentMcp ? "\uE8C8" : "\uE74A", FontSize = 13 };
-            ToolTipService.SetToolTip(submitButton, effectiveTip);
-            AutomationProperties.SetName(submitButton, effectiveLabel);
+            bool busy=_session.IsInPlaceGenerating;
+            bool external=_session.ResolveEffectiveStudioChannel(out _)==StudioAiChannelKind.AgentMcp;
+            bool enter=_prefs.SendOnEnter;
+            enterItem.IsChecked=enter;
+            ctrlItem.IsChecked=!enter;
+            string label=_loc.T(busy?"CustomWidget.Workshop.UX.Stop":
+                external?"CustomWidget.Workshop.Composer.SubmitAgentMcp":"CustomWidget.Workshop.Start.Button");
+            string shortcut=enter?"Enter":"Ctrl+Enter";
+            bool iconOnly=latestCardWidth<390 || external && latestCardWidth<560;
+            string face=$"{label}|{busy}|{external}|{iconOnly}|{enter}|{CanSend()}";
+            if(lastFace==face)return;
+            lastFace=face;
+            var icon=busy?"\uE71A":external?"\uE8C8":"\uE724";
+            submitButton.Content=iconOnly ? new FontIcon {Glyph=icon,FontSize=14} :
+                StudioUiPrimitives.CreateSmallIconLabel(icon,label);
+            ToolTipService.SetToolTip(submitButton,busy?label:$"{label} ({shortcut})");
+            AutomationProperties.SetName(submitButton,busy?label:$"{label} ({shortcut})");
+            AutomationProperties.SetHelpText(submitButton,_loc.T("CustomWidget.Workshop.UX.SendTip"));
+            command.NotifyCanExecuteChanged();
         }
-
-        void RefreshSendModeChrome()
+        void Choose(bool enter)
         {
-            bool enterSends = _prefs.SendOnEnter;
-            string shortLabel = ResolveActiveShortcutHint();
-            string tip = _loc.T(enterSends
-                ? "CustomWidget.Workshop.Composer.SendModeEnterTip"
-                : "CustomWidget.Workshop.Composer.SendModeCtrlEnterTip");
-            sendModeToggleButton.Content = new TextBlock
-            {
-                Text = shortLabel,
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            ToolTipService.SetToolTip(sendModeToggleButton, tip);
-            AutomationProperties.SetName(sendModeToggleButton, tip);
-            if (!compactToolbar)
-            {
-                bool isAgentMcpChannel = _session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp;
-                string currentSubmitLabel = isAgentMcpChannel
-                    ? _loc.T("CustomWidget.Workshop.Composer.SubmitAgentMcp")
-                    : submitLabel;
-                ToolTipService.SetToolTip(submitButton, $"{currentSubmitLabel} ({shortLabel})");
-            }
-            else
-            {
-                RefreshCompactSubmitChrome(box.Text ?? string.Empty);
-            }
-        }
-
-        sendModeToggleButton.Click += (_, _) =>
-        {
-            _prefs.SetSendOnEnter(!_prefs.SendOnEnter);
+            if(!_prefs.SetSendOnEnter(enter))
+                _shell.ShowPageMessage(InfoBarSeverity.Warning,_loc.T("CustomWidget.Workshop.UX.NotSaved"),"",null);
             RefreshSendModeButtons();
-        };
-        BindLifecycleCallback(card, _refreshSendModeCallbacks, RefreshSendModeChrome);
-        RefreshSendModeChrome();
-
-        if (compactToolbar)
-        {
-            BindLifecycleCallback(
-                card,
-                _refreshComposerAsyncStatusCallbacks,
-                () => RefreshCompactSubmitChrome(box.Text ?? string.Empty));
+            box.Focus(FocusState.Programmatic);
         }
+        enterItem.Click+=(_,_)=>Choose(true);
+        ctrlItem.Click+=(_,_)=>Choose(false);
+        modeMenu.Opening+=(_,_)=>RefreshSubmit();
+        BindLifecycleCallback(card,_refreshSendModeCallbacks,RefreshSubmit);
+        BindLifecycleCallback(card,_refreshComposerAsyncStatusCallbacks,RefreshSubmit);
+        void PreferencesChanged(object? _, EventArgs args) =>
+            _shell.DispatcherQueue.TryEnqueue(()=>{ if(card.IsLoaded && !_shell.IsClosed) RefreshSubmit(); });
+        card.Loaded+=(_,_)=>{_prefs.PreferencesChanged+=PreferencesChanged;RefreshSubmit();};
+        card.Unloaded+=(_,_)=>_prefs.PreferencesChanged-=PreferencesChanged;
 
-        double latestCardWidth = 760;
         void RefreshComposerImageChrome()
         {
             int imgCount = GetComposerImages().Count;
-            string imgLabel = StudioReferenceImageStripBuilder.FormatImageToolbarButtonLabel(_loc, compactToolbar, imgCount);
-            imagePickerBtn.Content = compactToolbar && latestCardWidth < 420 && imgCount == 0
+            string imgLabel = StudioReferenceImageStripBuilder.FormatImageToolbarButtonLabel(_loc, latestCardWidth < 600, imgCount);
+            imagePickerBtn.Content = latestCardWidth < 600 && imgCount == 0
                 ? new FontIcon { Glyph = "\uEB9F", FontSize = 12 }
                 : StudioUiPrimitives.CreateSmallIconLabel("\uEB9F", imgLabel);
-            imagePickerBtn.Padding = compactToolbar && latestCardWidth < 420 && imgCount == 0
+            imagePickerBtn.Padding = latestCardWidth < 600 && imgCount == 0
                 ? new Thickness(8, 0, 8, 0)
                 : new Thickness(10, 0, 10, 0);
             imagePickerBtn.BorderBrush = imgCount > 0
                 ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
                 : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
+            clearButton.Content=latestCardWidth<650 ? new FontIcon {Glyph="\uE894",FontSize=12} : _loc.T("CustomWidget.Workshop.Composer.Clear");
+            AutomationProperties.SetName(clearButton,_loc.T("CustomWidget.Workshop.Composer.Clear"));
+            ToolTipService.SetToolTip(clearButton,_loc.T("CustomWidget.Workshop.Composer.Clear"));
             clearButton.Visibility = string.IsNullOrWhiteSpace(box.Text) && imgCount == 0
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             refreshAttachmentSection();
-            RefreshCompactSubmitChrome(box.Text ?? string.Empty);
+            RefreshSubmit();
         }
 
         notifyComposerImagesMutated = () =>
@@ -821,59 +612,8 @@ internal sealed class StudioComposerCardBuilder
             isPreviewPage,
             () => notifyComposerImagesMutated());
 
-        refreshPasteVisibility = () =>
-        {
-            StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? activeDirectId);
-            bool isDirectChannel = channel == StudioAiChannelKind.DirectApi;
-            bool isAgentMcpChannel = channel == StudioAiChannelKind.AgentMcp;
-
-            if (isAgentMcpChannel)
-            {
-                string mcpSetupText = _loc.T("CustomWidget.Workshop.Composer.QuickSetupMcp");
-                quickSetupApiButton.Content = compactToolbar && latestCardWidth < 460
-                    ? new FontIcon { Glyph = "\uE943", FontSize = 12 }
-                    : StudioUiPrimitives.CreateSmallIconLabel("\uE943", mcpSetupText);
-                quickSetupApiButton.Padding = compactToolbar && latestCardWidth < 460
-                    ? new Thickness(8, 0, 8, 0)
-                    : new Thickness(10, 0, 10, 0);
-                quickSetupApiButton.Visibility = Visibility.Visible;
-                ToolTipService.SetToolTip(quickSetupApiButton, _loc.T("CustomWidget.Workshop.Composer.QuickSetupMcpTooltip"));
-                AutomationProperties.SetName(quickSetupApiButton, mcpSetupText);
-            }
-            else if (isDirectChannel)
-            {
-                bool hasDirectConfigured = DeskBoxAiService.Shared.HasAnyConfiguredProvider();
-                string apiSetupText = _loc.T("CustomWidget.Workshop.Composer.QuickSetupApi");
-                quickSetupApiButton.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", apiSetupText);
-                quickSetupApiButton.Padding = new Thickness(10, 0, 10, 0);
-                quickSetupApiButton.Visibility = hasDirectConfigured ? Visibility.Collapsed : Visibility.Visible;
-                ToolTipService.SetToolTip(quickSetupApiButton, _loc.T("CustomWidget.Workshop.Composer.ConfigKey"));
-                AutomationProperties.SetName(quickSetupApiButton, apiSetupText);
-            }
-
-            if (!compactToolbar)
-            {
-                string currentSubmitLabel = isAgentMcpChannel
-                    ? _loc.T("CustomWidget.Workshop.Composer.SubmitAgentMcp")
-                    : submitLabel;
-                string activeHint = ResolveActiveShortcutHint();
-                string currentSubmitTip = string.IsNullOrWhiteSpace(activeHint)
-                    ? currentSubmitLabel
-                    : $"{currentSubmitLabel} ({activeHint})";
-                submitButton.Content = StudioUiPrimitives.CreateSmallIconLabel(isAgentMcpChannel ? "\uE8C8" : "\uE945", currentSubmitLabel);
-                ToolTipService.SetToolTip(submitButton, currentSubmitTip);
-                AutomationProperties.SetName(submitButton, currentSubmitLabel);
-            }
-            else
-            {
-                RefreshCompactSubmitChrome(box.Text ?? string.Empty);
-            }
-
-            RefreshComposerImageChrome();
-        };
-
-        RefreshCompactSubmitChrome(initialText ?? string.Empty);
-        refreshPasteVisibility();
+        refreshPasteVisibility = RefreshComposerImageChrome;
+        RefreshComposerImageChrome();
 
         string prevBoxText = initialText ?? string.Empty;
         box.TextChanged += (_, _) =>
@@ -882,7 +622,7 @@ internal sealed class StudioComposerCardBuilder
             clearButton.Visibility = string.IsNullOrWhiteSpace(current) && GetComposerImages().Count == 0
                 ? Visibility.Collapsed
                 : Visibility.Visible;
-            RefreshCompactSubmitChrome(current);
+            RefreshSubmit();
             onTextEdited?.Invoke(current);
 
             // Power-user '@' trigger: typing '@<query>' at start or after whitespace opens & filters Capability Picker
@@ -891,7 +631,7 @@ internal sealed class StudioComposerCardBuilder
                 if (current.Length >= prevBoxText.Length && !capabilityFlyout.IsOpen)
                 {
                     SetAttachedAtInitialQuery(capabilityFlyout, atQuery);
-                    capabilityFlyout.ShowAt(options.Visibility==Visibility.Visible ? (FrameworkElement)capabilityPickerBtn : box);
+                    capabilityFlyout.ShowAt(capabilityPickerBtn);
                 }
                 else if (capabilityFlyout.IsOpen)
                 {
@@ -906,16 +646,11 @@ internal sealed class StudioComposerCardBuilder
 
         card.SizeChanged += (_, e) =>
         {
+            bool wasCompact = latestCardWidth < 600;
             latestCardWidth = e.NewSize.Width;
+            if (wasCompact != (latestCardWidth < 600)) RefreshComposerCapabilityChrome();
+            channelSelector.MaxWidth=Math.Clamp(latestCardWidth-334,118,246);
             refreshPasteVisibility();
-            if (!compactToolbar)
-            {
-                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 410, 132, 250);
-            }
-            else
-            {
-                channelSelector.MaxWidth = Math.Clamp(latestCardWidth - 280, 118, 214);
-            }
         };
 
         Grid.SetRow(footer, 3);
@@ -923,45 +658,12 @@ internal sealed class StudioComposerCardBuilder
 
         card.Child = root;
         textBox = box;
-        submitButtonOut = submitButton;
         return card;
     }
 
-    private DropDownButton CreateStartEmojiPickerButton()
+    internal void ShowStartIconPicker(FrameworkElement anchor)
     {
-        var emojiText = new TextBlock
-        {
-            FontFamily = new FontFamily("Segoe UI Emoji, Segoe UI Symbol, Segoe UI"),
-            FontSize = 13.5,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var btn = new DropDownButton
-        {
-            Height = 32,
-            Padding = new Thickness(9, 0, 8, 0),
-            CornerRadius = new CornerRadius(6),
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush"),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            Content = emojiText
-        };
-        string tip = _loc.T("CustomWidget.Workshop.Composer.EmojiPickerTooltip");
-        ToolTipService.SetToolTip(btn, tip);
-        AutomationProperties.SetName(btn, tip);
-
-        void RefreshBadge()
-        {
-            bool hasExplicit = CustomWidgetTemplates.IsEmojiIcon(_session.SelectedEmoji);
-            emojiText.Text = hasExplicit ? _session.SelectedEmoji!.Trim() : "\u2728";
-            btn.BorderBrush = hasExplicit
-                ? StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush")
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        }
-
-        BindLifecycleCallback(btn, _refreshStartEmojiBadgeCallbacks, RefreshBadge);
-        RefreshBadge();
-
-        btn.Flyout = EmojiPickerFlyoutHelper.BuildEmojiPickerFlyout(
+        var picker = EmojiPickerFlyoutHelper.BuildEmojiPickerFlyout(
             resolveTheme: () => StudioUiPrimitives.GetStudioExplicitTheme(_shell),
             translate: _loc.T,
             currentEmoji: _session.SelectedEmoji,
@@ -969,47 +671,11 @@ internal sealed class StudioComposerCardBuilder
             onPickedAsync: picked =>
             {
                 _session.SelectedEmoji = string.IsNullOrWhiteSpace(picked) || picked == "✨" ? null : picked;
-                RefreshBadge();
                 return Task.CompletedTask;
             },
             resolveLiveEmoji: () => _session.SelectedEmoji,
-            placement: FlyoutPlacementMode.BottomEdgeAlignedLeft);
-        return btn;
-    }
-
-    private MenuFlyout BuildComposerMoreFlyout(Func<string> readText)
-    {
-        var flyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
-        flyout.Opening += (_, _) =>
-        {
-            flyout.Items.Clear();
-            if (_session.Page==StudioPage.Start && !_session.IsEditMode && string.IsNullOrWhiteSpace(_session.CurrentManifestJson))
-            {
-                var blank=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Builder.Blank"),Icon=new FontIcon {Glyph="\uE710"}};
-                blank.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
-                flyout.Items.Add(blank);
-            }
-            var workPlan=new MenuFlyoutItem { Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"} };
-            workPlan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan(readText());
-            flyout.Items.Add(workPlan);
-            StudioAiChannelKind activeChannel = _session.ResolveEffectiveStudioChannel(out _);
-
-            if (activeChannel == StudioAiChannelKind.AgentMcp)
-            {
-                _shell.AddMenuItem(flyout, "\uE756", "CustomWidget.Workshop.More.CopyAgentTask",
-                    async () => await _shell.CommitAndWorkspace.CopyAgentKickoffPromptAsync(readText()));
-                flyout.Items.Add(new MenuFlyoutSeparator());
-            }
-
-            _shell.AddMenuItem(flyout, "\uE8A1", "CustomWidget.ApiDocs.Button", async () =>
-            {
-                if (!_shell.IsApiDocsDrawerOpen)
-                {
-                    await _shell.ShowApiDocsDialogInStudioAsync();
-                }
-            });
-        };
-        return flyout;
+            placement: FlyoutPlacementMode.BottomEdgeAlignedRight);
+        picker.ShowAt(anchor);
     }
 
     private Flyout BuildCapabilityPickerFlyout(TextBox composerBox)

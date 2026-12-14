@@ -15,18 +15,33 @@ internal sealed partial class StudioStageViewportController
 
     private IEnumerable<MenuFlyoutItemBase> CreativeActions()
     {
-        var visual=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Editor.Title"),Icon=new FontIcon { Glyph="\uE70F" }};
-        visual.Click+=(_,_)=>OpenVisualEditor();
-        yield return visual;
         var tasks=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"}};
         tasks.Click+=(_,_)=>OpenWorkPlan(_shell.ChatPanel.RefineTextBox?.Text);
         yield return tasks;
         foreach (string command in new[] {"Designs","Combine","Update"})
         {
+            if (command=="Update" && !HasOfficialUpdate()) continue;
             var item=new MenuFlyoutItem { Text=CreativeLabel(command) };
             item.Click+=(_,_)=>OpenCreative(command);
             yield return item;
         }
+    }
+
+    private bool HasOfficialUpdate()
+    {
+        if (_session.CurrentManifestJson is not { Length: > 0 } json) return false;
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(json);
+            string? id = (root?["forkedFromId"] ?? root?["id"])?.ToString();
+            string? version = (root?["forkedFromVersion"] ?? root?["version"])?.ToString();
+            if (id is null || !id.StartsWith("deskbox.", StringComparison.Ordinal) ||
+                !Version.TryParse(version, out var installed)) return false;
+            return CustomWidgetRemoteCatalogService.Shared.GetMergedOfficialTemplates().Any(card =>
+                !card.RequiresClientUpgrade && (card.Id == id || card.ManifestId == id) &&
+                Version.TryParse(card.Version, out var available) && available > installed);
+        }
+        catch (System.Text.Json.JsonException) { return false; }
     }
 
     internal void OpenCreative(string mode="Designs") =>

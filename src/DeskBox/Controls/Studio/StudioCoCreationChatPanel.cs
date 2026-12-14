@@ -57,7 +57,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private Border? _targetNodePillBorder;
     private TextBlock? _targetNodePillText;
     private TextBox? _refineTextBox;
-    private Button? _refineSubmitButton;
     private Button? _applyInPlaceButton;
     private Button? _commitButton;
     private StudioProcessTraceView.LiveProcessTraceCard? _liveProcessTrace;
@@ -100,7 +99,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     internal Border? TargetNodePillBorder { get => _targetNodePillBorder; set => _targetNodePillBorder = value; }
     internal TextBlock? TargetNodePillText { get => _targetNodePillText; set => _targetNodePillText = value; }
     internal TextBox? RefineTextBox { get => _refineTextBox; set => _refineTextBox = value; }
-    internal Button? RefineSubmitButton { get => _refineSubmitButton; set => _refineSubmitButton = value; }
     internal Button? ApplyInPlaceButton { get => _applyInPlaceButton; set => _applyInPlaceButton = value; }
     internal Button? CommitButton { get => _commitButton; set => _commitButton = value; }
     internal string DirectActiveProviderName { get => _directActiveProviderName; set => _directActiveProviderName = value; }
@@ -114,6 +112,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     internal void RefreshInPlaceGenerationChrome(bool refreshStream = true)
     {
+        _shell.StageViewport.RefreshWorkspaceCommands();
         if (_shell.StageViewport.StageGeneratingProgressBar is not null)
         {
             _shell.StageViewport.StageGeneratingProgressBar.IsIndeterminate = _session.IsInPlaceGenerating;
@@ -322,7 +321,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _targetNodePillText = new TextBlock
         {
             FontSize = 12,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
@@ -357,7 +356,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         {
             Glyph = "\uE81D",
             FontSize = 12,
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
             VerticalAlignment = VerticalAlignment.Center
         });
         Grid.SetColumn(_targetNodePillText, 1);
@@ -365,7 +364,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         targetPillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
         var properties=StudioUiPrimitives.CreateIconButton("\uE70F",_loc.T("CustomWidget.Workshop.Editor.Title"));
         properties.Height=properties.Width=24;
-        properties.Click+=(_,_)=>_shell.StageInspector.RefreshStageInspectorBar();
+        properties.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
         Grid.SetColumn(properties,2);
         targetPillGrid.Children.Add(properties);
         Grid.SetColumn(clearPickBtn, 3);
@@ -402,17 +401,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             initialText: _session.RefineDraftIdea,
             placeholderText: _loc.T("CustomWidget.Workshop.Refine.Placeholder"),
             automationName: _loc.T("CustomWidget.Workshop.Refine.Header"),
-            submitLabel: _loc.T("CustomWidget.Workshop.Refine.Button"),
-            shortcutHintText: _loc.T("CustomWidget.Workshop.Composer.RefineHint"),
             minTextHeight: 46,
             maxTextHeight: 164,
             compactToolbar: true,
-            includeCodeToolInMore: true,
             onTextEdited: text => _session.RefineDraftIdea = text,
-            out TextBox refineBox,
-            out Button refineSubmitBtn);
+            out TextBox refineBox);
         _refineTextBox = refineBox;
-        _refineSubmitButton = refineSubmitBtn;
         dockStack.Children.Add(refineComposer);
 
         Grid.SetRow(dockStack, 2);
@@ -640,7 +634,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     Text = _loc.Format("CustomWidget.Workshop.History.Item", _session.RevisionIndex + 1, ShortRevisionTitle(_session.Revisions[_session.RevisionIndex])),
                     FontSize = 12.5,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
                     TextWrapping = TextWrapping.Wrap
                 });
             }
@@ -779,14 +773,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     {
                         Glyph = "\uE81D",
                         FontSize = 10.5,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
                         VerticalAlignment = VerticalAlignment.Center
                     });
                     targetRow.Children.Add(new TextBlock
                     {
                         Text = targetLabel,
                         FontSize = 11,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
                         VerticalAlignment = VerticalAlignment.Center
                     });
                     userStack.Children.Add(targetRow);
@@ -940,7 +934,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     FontWeight = FontWeights.SemiBold,
                     Foreground = StudioUiPrimitives.ThemeBrush(
                         _shell,
-                        isUnsupportedTurn ? "SystemFillColorCautionBrush" : "AccentTextFillColorPrimaryBrush")
+                        isUnsupportedTurn ? "SystemFillColorCautionBrush" : "TextFillColorPrimaryBrush")
                 }
             });
             if (msg.IsSuperseded)
@@ -997,7 +991,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
             cardStack.Children.Add(CreateAssistantMessageBody(msg.Text));
             var editDetails = new StackPanel { Spacing=8 };
-            if (!string.IsNullOrWhiteSpace(msg.CandidateNote))
+            if (!string.IsNullOrWhiteSpace(msg.CandidateNote) && msg.CandidateNote != msg.Text)
                 editDetails.Children.Add(CreateAssistantMessageBody(msg.CandidateNote));
 
             if (!string.IsNullOrWhiteSpace(msg.LimitationNote))
@@ -1038,7 +1032,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             if (string.Equals(msg.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
                 StudioProcessTraceView.BuildPlanChecklistSection(_shell, msg.PlanChecklist) is { } planChecklist)
             {
-                cardStack.Children.Add(new Expander { Header=_loc.T("CustomWidget.Workshop.Plan.Title"), Content=planChecklist, HorizontalAlignment=HorizontalAlignment.Stretch, IsExpanded=false });
+                editDetails.Children.Add(planChecklist);
             }
 
             if (msg.DiffPills.Count > 0 || linkedRevIndex >= 0)
@@ -1121,14 +1115,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 }
             }
 
-            if (editDetails.Children.Count > 0)
-                cardStack.Children.Add(new Expander
-                {
-                    Header = _loc.T("CustomWidget.Workshop.Review.CandidateNote"),
-                    Content = editDetails,
-                    HorizontalAlignment = HorizontalAlignment.Stretch
-                });
-
             if (hasClarifyCardPayload)
             {
                 bool isZh = _loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
@@ -1210,7 +1196,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 cardStack.Children.Add(actionWrap);
             }
 
-            if (StudioProcessTraceView.BuildCompletedProcessExpander(_shell, msg, TryResolveNodePathFromDiffPill) is { } processExpander)
+            if (StudioProcessTraceView.BuildCompletedProcessExpander(_shell, msg, editDetails, TryResolveNodePathFromDiffPill) is { } processExpander)
             {
                 cardStack.Children.Add(processExpander);
             }
@@ -1278,14 +1264,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     {
                         Glyph = "\uE81D",
                         FontSize = 10.5,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
                         VerticalAlignment = VerticalAlignment.Center
                     });
                     pendingTargetRow.Children.Add(new TextBlock
                     {
                         Text = _session.InFlightTargetNodeLabel,
                         FontSize = 11,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
                         VerticalAlignment = VerticalAlignment.Center
                     });
                     pendingUserStack.Children.Add(pendingTargetRow);
@@ -1547,7 +1533,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 Text = $"v{revIndex + 1} · {summary}",
                 FontSize = 11,
                 FontWeight = isCurrent ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = StudioUiPrimitives.ThemeBrush(_shell, isCurrent ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"),
+                Foreground = StudioUiPrimitives.ThemeBrush(_shell, isCurrent ? "TextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"),
                 MaxWidth = 260,
                 TextTrimming = TextTrimming.CharacterEllipsis
             }
@@ -1652,7 +1638,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 Glyph = "\uE756",
                 FontSize = 14,
-                Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush")
+                Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush")
             }
         });
         titleHeader.Children.Add(new TextBlock
@@ -2456,7 +2442,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _targetNodePillBorder = null;
         _targetNodePillText = null;
         _refineTextBox = null;
-        _refineSubmitButton = null;
         _applyInPlaceButton = null;
         _commitButton = null;
         _briefHeaderButton = null;

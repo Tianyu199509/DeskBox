@@ -945,18 +945,8 @@ internal sealed class StudioSessionController
         return Revisions.Count > 0;
     }
 
-    internal void DismissPendingRecoveryDraft()
-    {
-        PendingRecoveryDraft = null;
-        if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
-        {
-            _sessionStore.DiscardWidgetDraft(TargetWidgetId!);
-        }
-        else
-        {
-            _sessionStore.DiscardCreateDraft();
-        }
-    }
+    // Closing the recovery banner only dismisses the notice. Recent work still owns the saved draft.
+    internal void DismissPendingRecoveryDraft() => PendingRecoveryDraft = null;
 
     internal void DiscardActiveDraftCleanly()
     {

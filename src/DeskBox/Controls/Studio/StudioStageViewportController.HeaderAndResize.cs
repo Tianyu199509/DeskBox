@@ -203,9 +203,7 @@ internal sealed partial class StudioStageViewportController
             bool hasCurrentCode = !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
             if (hasCurrentCode)
             {
-                var creative = new MenuFlyoutSubItem {Text=CreativeLabel("Title"), Icon=new FontIcon {Glyph="\uE70F"}};
-                foreach (var item in CreativeActions()) creative.Items.Add(item);
-                sessionMoreFlyout.Items.Add(creative);
+                foreach (var item in CreativeActions()) sessionMoreFlyout.Items.Add(item);
                 var memory = new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.CoCreate.BriefButton"),Icon=new FontIcon {Glyph="\uE70B"}};
                 memory.Click+=(_,_)=>_shell.DispatcherQueue.TryEnqueue(()=>_shell.ChatPanel.BuildDesignBriefFlyout().ShowAt(sessionMoreBtn));
                 sessionMoreFlyout.Items.Add(memory);
@@ -218,15 +216,6 @@ internal sealed partial class StudioStageViewportController
                     "\uE943",
                     "CustomWidget.Workshop.More.ViewCode",
                     _shell.StageDialogs.ShowWorkspaceCodeViewerDialogAsync);
-                _shell.AddMenuItem(
-                    sessionMoreFlyout,
-                    "\uEDE1",
-                    "CustomWidget.Workshop.More.ExportPackage",
-                    async () => await _shell.CommitAndWorkspace.ExportWidgetBundleInteractiveAsync(
-                        _session.CurrentManifestJson!,
-                        _session.CurrentLogicJs,
-                        _session.ActiveI18nWorkingCatalog ?? _session.CurrentLocales,
-                        _nameText?.Text ?? _session.TargetWidgetName));
 
                 string i18nMenuLabel = _shell.LocaleCenter.I18nHeaderLabel is { Text.Length: > 0 } lbl &&
                                        !string.Equals(lbl.Text, _loc.T("CustomWidget.Workshop.I18n.HeaderButton"), StringComparison.Ordinal)
@@ -285,20 +274,15 @@ internal sealed partial class StudioStageViewportController
                         await _shell.ShowApiDocsDialogInStudioAsync();
                     }
                 });
-            _shell.AddMenuItem(
-                sessionMoreFlyout,
-                "\uE756",
-                "CustomWidget.Workshop.More.CopyAgentTask",
-                async () => await _shell.CommitAndWorkspace.CopyAgentKickoffPromptAsync(_shell.ChatPanel.RefineTextBox?.Text ?? string.Empty));
-            sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
-
-            var switchModeMenuItem = new MenuFlyoutItem
+            if (_session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp)
             {
-                Text = _loc.T("CustomWidget.Workshop.SwitchModeButton"),
-                Icon = new FontIcon { Glyph = "\uE8AB" }
-            };
-            switchModeMenuItem.Click += (_, _) => _shell.ChannelOnboarding.ShowAgentMcpOnboardingTour(forceShow: true);
-            sessionMoreFlyout.Items.Add(switchModeMenuItem);
+                _shell.AddMenuItem(
+                    sessionMoreFlyout,
+                    "\uE756",
+                    "CustomWidget.Workshop.More.CopyAgentTask",
+                    async () => await _shell.CommitAndWorkspace.CopyAgentKickoffPromptAsync(_shell.ChatPanel.RefineTextBox?.Text ?? string.Empty));
+            }
+            sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
 
             var guideMenuItem = new MenuFlyoutItem
             {
@@ -316,6 +300,24 @@ internal sealed partial class StudioStageViewportController
                 _shell.ChatPanel.ConfirmAndClearCoCreationHistoryAsync);
         };
         sessionMoreBtn.Flyout = sessionMoreFlyout;
+        var export = _exportPackage = new Button
+        {
+            Content = StudioUiPrimitives.CreateSmallIconLabel("\uEDE1", UX("Export")),
+            Height = 32, Padding = new Thickness(10, 4, 10, 4)
+        };
+        ToolTipService.SetToolTip(export, _loc.T("CustomWidget.Workshop.More.ExportPackage"));
+        AutomationProperties.SetName(export, UX("Export"));
+        export.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ExportWidget", async () =>
+        {
+            if (_session.CurrentManifestJson is not { Length: > 0 } json || _session.IsAnyStudioJobRunning) return;
+            await _shell.CommitAndWorkspace.ExportWidgetBundleInteractiveAsync(
+                json, _session.CurrentLogicJs, _session.ActiveI18nWorkingCatalog ?? _session.CurrentLocales,
+                _nameText?.Text ?? _session.TargetWidgetName);
+        });
+        header.SizeChanged += (_, e) => export.Content = e.NewSize.Width < 900
+            ? new FontIcon { Glyph = "\uEDE1", FontSize = 14 }
+            : StudioUiPrimitives.CreateSmallIconLabel("\uEDE1", UX("Export"));
+        rightActions.Children.Add(export);
         rightActions.Children.Add(sessionMoreBtn);
 
         _shell.LocaleCenter.I18nHeaderIcon = new FontIcon

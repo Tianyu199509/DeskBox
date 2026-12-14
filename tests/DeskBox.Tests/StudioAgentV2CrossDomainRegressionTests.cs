@@ -1347,19 +1347,25 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
             credStore.UpdateStudioSettings("openai", thinkingMode: DeskBoxAiService.ToThinkingWireValue(AiThinkingMode.Auto));
             Assert.Equal(AiThinkingMode.Auto, DeskBoxAiService.ParseThinkingMode(credStore.Get("openai")?.ThinkingMode));
 
-            // 4. Studio composer send-shortcut preference defaults to Ctrl+Enter (SendOnEnter == false) and round-trips cleanly
+            // 4. Studio composer send-shortcut preference defaults to Enter and round-trips cleanly
             string prefsPath = Path.Combine(tempDir, "studio-prefs.json");
             using (var prefs1 = new CustomWidgetStudioPreferencesStore(prefsPath))
             {
-                Assert.False(prefs1.SendOnEnter);
-                prefs1.SetSendOnEnter(true);
                 Assert.True(prefs1.SendOnEnter);
+                Assert.True(prefs1.SetSendOnEnter(false));
+                Assert.True(prefs1.SetStageRatio(0.41));
             }
             using (var prefs2 = new CustomWidgetStudioPreferencesStore(prefsPath))
             {
-                Assert.True(prefs2.SendOnEnter);
-                prefs2.SetSendOnEnter(false);
                 Assert.False(prefs2.SendOnEnter);
+                Assert.Equal(0.41, prefs2.StageRatio);
+                Assert.True(prefs2.SetSendOnEnter(true));
+                Assert.True(prefs2.SetStageRatio(null));
+            }
+            using (var reopened = new CustomWidgetStudioPreferencesStore(prefsPath))
+            {
+                Assert.True(reopened.SendOnEnter);
+                Assert.Null(reopened.StageRatio);
             }
         }
         finally
