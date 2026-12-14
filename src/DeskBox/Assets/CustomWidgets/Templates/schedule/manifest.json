@@ -87,7 +87,7 @@
     "title": "${$i18n.widgetName}",
     "summary": "${$i18n.widgetDescription}"
   },
-  "minAppVersion": "1.6.4",
+  "minAppVersion": "1.6.3",
   "requiredFeatures": [
     "table.edit",
     "table.tools"

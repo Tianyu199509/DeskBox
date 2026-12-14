@@ -107,7 +107,7 @@
   "computed": {
     "percent": "state.pages * 2"
   },
-  "minAppVersion": "1.6.4",
+  "minAppVersion": "1.6.3",
   "requiredFeatures": [
     "computed",
     "design",

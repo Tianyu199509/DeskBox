@@ -7,7 +7,7 @@ namespace DeskBox.Services;
 /// <summary>Feature floors belong to the runtime. Inspect the authored graph before component expansion.</summary>
 internal static class WidgetFeatureRequirements
 {
-    internal const string NewRuntime = "1.6.4";
+    internal const string NewRuntime = "1.6.3";
     private static readonly Version Floor = Version.Parse(NewRuntime + ".0");
 
     internal static bool Supports(string feature) => feature is

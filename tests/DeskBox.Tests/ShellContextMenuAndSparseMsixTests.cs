@@ -522,10 +522,10 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
         string msixPath = Path.Combine(appDir, ShellContextMenuConstants.DirectSparseMsixFileName);
         string dllPath = Path.Combine(appDir, ShellContextMenuConstants.ShellExtensionDllFileName);
 
-        CreateSyntheticMsixZip(msixPath, "1.6.3.0");
+        CreateSyntheticMsixZip(msixPath, "1.6.2.0");
         await File.WriteAllBytesAsync(dllPath, [0x4D, 0x5A]);
 
-        Assert.Equal(new Version(1, 6, 3, 0), DirectShellSparsePackageRegistrar.TryReadMsixIdentityVersion(msixPath));
+        Assert.Equal(new Version(1, 6, 2, 0), DirectShellSparsePackageRegistrar.TryReadMsixIdentityVersion(msixPath));
 
         var directDistribution = new AppDistributionService(
             AppDistributionChannel.Direct,
@@ -557,8 +557,8 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
         backend.Packages =
         [
             new RegisteredSparsePackageInfo(
-                "TianyuZhu.DeskBox.Shell_1.6.3.0_x64__abcdef",
-                new Version(1, 6, 3, 0),
+                "TianyuZhu.DeskBox.Shell_1.6.2.0_x64__abcdef",
+                new Version(1, 6, 2, 0),
                 appDir)
         ];
         SparsePackageReconcileResult upToDate = await registrar.ReconcileAsync(enabled: true, appDir);
@@ -566,7 +566,7 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
         Assert.Equal(1, backend.RegisterCalls);
 
         // 4. Version bump triggers in-place update registration.
-        CreateSyntheticMsixZip(msixPath, "1.6.4.0");
+        CreateSyntheticMsixZip(msixPath, "1.6.3.0");
         SparsePackageReconcileResult updated = await registrar.ReconcileAsync(enabled: true, appDir);
         Assert.Equal(SparsePackageReconcileStatus.RegisteredOrUpdated, updated.Status);
         Assert.Equal(2, backend.RegisterCalls);
@@ -581,13 +581,13 @@ public sealed class ShellContextMenuAndSparseMsixTests : IDisposable
         backend.Packages =
         [
             new RegisteredSparsePackageInfo(
-                "TianyuZhu.DeskBox.Shell_1.6.4.0_x64__abcdef",
-                new Version(1, 6, 4, 0),
+                "TianyuZhu.DeskBox.Shell_1.6.3.0_x64__abcdef",
+                new Version(1, 6, 3, 0),
                 appDir)
         ];
         SparsePackageReconcileResult disabled = await registrar.ReconcileAsync(enabled: false, appDir);
         Assert.Equal(SparsePackageReconcileStatus.DisabledRemoved, disabled.Status);
-        Assert.Equal(["TianyuZhu.DeskBox.Shell_1.6.4.0_x64__abcdef"], backend.RemovedPackageFullNames);
+        Assert.Equal(["TianyuZhu.DeskBox.Shell_1.6.3.0_x64__abcdef"], backend.RemovedPackageFullNames);
     }
 
     [Fact]

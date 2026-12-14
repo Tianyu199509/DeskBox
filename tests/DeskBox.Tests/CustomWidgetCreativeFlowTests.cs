@@ -54,10 +54,10 @@ public sealed class CustomWidgetCreativeFlowTests
     {
         using var signer=ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string key=signer.ExportSubjectPublicKeyInfoPem();
-        var raw=Signed(signer,5,Release(),Release("1.0.4","1.6.3"),Release("2.0.0","1.6.4"));
+        var raw=Signed(signer,5,Release(),Release("1.0.4","1.6.2"),Release("2.0.0","1.6.3"));
         var parsed=WidgetMarketIndex.Parse(raw,key);
-        Assert.Equal("1.0.4",parsed.Select(new Version(1,6,3,0)).Single().Version);
-        Assert.Equal("2.0.0",parsed.Select(new Version(1,6,4,0)).Single().Version);
+        Assert.Equal("1.0.4",parsed.Select(new Version(1,6,2,0)).Single().Version);
+        Assert.Equal("2.0.0",parsed.Select(new Version(1,6,3,0)).Single().Version);
         Assert.Throws<InvalidDataException>(()=>WidgetMarketIndex.Parse(raw.Replace("Quick count","Modified"),key));
         Assert.Throws<InvalidDataException>(()=>WidgetMarketIndex.Parse(Signed(signer,6,Release(),Release()),key));
         var invalid=Release();

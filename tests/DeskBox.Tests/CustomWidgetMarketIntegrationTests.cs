@@ -39,6 +39,10 @@ public sealed class CustomWidgetMarketIntegrationTests
         Assert.Equal("deskbox."+id,raw["id"]!.ToString());
         Assert.Equal("official",raw["origin"]!.ToString());
         Assert.Equal(14,template.Locales!.Locales.Count);
+        Assert.Equal(WidgetFeatureRequirements.NewRuntime, raw["minAppVersion"]!.ToString());
+        Assert.True(WidgetFeatureRequirements.MeetsFloor(template.ManifestJson, "1.6.3"));
+        Assert.False(WidgetFeatureRequirements.MeetsFloor(template.ManifestJson, "1.6.2"));
+        Assert.False(CustomWidgetManifestParser.RequiresNewerClient(null, raw["minAppVersion"]!.ToString(), out _));
         var example=JsonNode.Parse(WidgetAuthoringRecipes.Get(id))!;
         Assert.Equal("custom."+id,example["id"]!.ToString());
         Assert.Null(example["origin"]);
@@ -51,16 +55,16 @@ public sealed class CustomWidgetMarketIntegrationTests
     {
         string result=WidgetFeatureRequirements.Stamp(WidgetCompositionGuide.Example);
         Assert.Equal(result,WidgetFeatureRequirements.Stamp(result));
-        Assert.Contains("1.6.4",result);
-        Assert.False(WidgetFeatureRequirements.MeetsFloor(result,"1.6.3"));
-        Assert.True(WidgetFeatureRequirements.MeetsFloor(result,"1.6.4"));
-        Assert.False(WidgetFeatureRequirements.MeetsFloor(WidgetCompositionGuide.Example,"1.6.4"));
+        Assert.Contains("1.6.3",result);
+        Assert.False(WidgetFeatureRequirements.MeetsFloor(result,"1.6.2"));
+        Assert.True(WidgetFeatureRequirements.MeetsFloor(result,"1.6.3"));
+        Assert.False(WidgetFeatureRequirements.MeetsFloor(WidgetCompositionGuide.Example,"1.6.3"));
         Assert.Equal(Original,WidgetFeatureRequirements.Stamp(Original));
         Assert.Contains("table.edit",WidgetFeatureRequirements.Stamp(
             """{"components":{"card":{"elements":{"t":{"type":"Table","columns":[{"editable":true}]}}}}}"""));
         const string plain="""{"elements":{"t":{"type":"Table","columns":[{"key":"a","header":"Amount"}]}}}""";
         Assert.Equal(plain,WidgetFeatureRequirements.Stamp(plain));
-        Assert.Equal("9.0.0",JsonNode.Parse(WidgetFeatureRequirements.Stamp(result.Replace("1.6.4","9.0.0")))!["minAppVersion"]!.ToString());
+        Assert.Equal("9.0.0",JsonNode.Parse(WidgetFeatureRequirements.Stamp(result.Replace("1.6.3","9.0.0")))!["minAppVersion"]!.ToString());
     }
 
     [Fact]
