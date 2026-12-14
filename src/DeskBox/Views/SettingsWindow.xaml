@@ -176,6 +176,39 @@
                     svc:Localized.Key="Settings.WindowTitle" />
             </Grid>
         </Grid>
+        <AutoSuggestBox svc:Localized.AutomationNameKey="Settings.Search.Placeholder"
+            x:Name="SettingsSearchBox"
+            Grid.Row="0"
+            Margin="144,0,144,0"
+            MaxWidth="520"
+            CornerRadius="16"
+            SizeChanged="SettingsSearchBox_SizeChanged"
+            VerticalAlignment="Center"
+            QueryIcon="Find"
+            GotFocus="SettingsSearchBox_GotFocus"
+            QuerySubmitted="SettingsSearchBox_QuerySubmitted"
+            TextChanged="SettingsSearchBox_TextChanged">
+            <AutoSuggestBox.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Padding="8,6" Spacing="2">
+                        <TextBlock
+                            FontWeight="SemiBold"
+                            MaxLines="1"
+                            Text="{Binding Title}"
+                            TextTrimming="CharacterEllipsis" />
+                        <!-- Collapses for the single-line "no results" sentinel,
+                             which carries no breadcrumb. -->
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            MaxLines="1"
+                            Text="{Binding Breadcrumb}"
+                            TextTrimming="CharacterEllipsis"
+                            Visibility="{Binding HasBreadcrumb, Converter={StaticResource SettingsBoolToVisibilityConverter}}" />
+                    </StackPanel>
+                </DataTemplate>
+            </AutoSuggestBox.ItemTemplate>
+        </AutoSuggestBox>
 
         <!-- Top window banners (save failure + dual-channel coexistence notice)
              hosted in their own Auto flow row below AppTitleBar so they push
@@ -220,36 +253,6 @@
             BackRequested="SettingsNavigationView_BackRequested"
             ItemInvoked="SettingsNavigationView_ItemInvoked"
             SelectionChanged="SettingsNavigationView_SelectionChanged">
-            <NavigationView.AutoSuggestBox>
-                <AutoSuggestBox svc:Localized.AutomationNameKey="Settings.Search.Placeholder"
-                    x:Name="SettingsSearchBox"
-                    VerticalAlignment="Center"
-                    QueryIcon="Find"
-                    GotFocus="SettingsSearchBox_GotFocus"
-                    QuerySubmitted="SettingsSearchBox_QuerySubmitted"
-                    TextChanged="SettingsSearchBox_TextChanged">
-                    <AutoSuggestBox.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Padding="8,6" Spacing="2">
-                                <TextBlock
-                                    FontWeight="SemiBold"
-                                    MaxLines="1"
-                                    Text="{Binding Title}"
-                                    TextTrimming="CharacterEllipsis" />
-                                <!-- Collapses for the single-line "no results" sentinel,
-                                     which carries no breadcrumb. -->
-                                <TextBlock
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    MaxLines="1"
-                                    Text="{Binding Breadcrumb}"
-                                    TextTrimming="CharacterEllipsis"
-                                    Visibility="{Binding HasBreadcrumb, Converter={StaticResource SettingsBoolToVisibilityConverter}}" />
-                            </StackPanel>
-                        </DataTemplate>
-                    </AutoSuggestBox.ItemTemplate>
-                </AutoSuggestBox>
-            </NavigationView.AutoSuggestBox>
             <NavigationView.MenuItems>
                 <NavigationViewItem
                     x:Name="GeneralNavItem"
@@ -3624,6 +3627,18 @@
                     <TextBlock Style="{StaticResource SectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" svc:Localized.Key="Settings.Section.General" />
                     <StackPanel Margin="0,8,0,0" Spacing="4">
                         <toolkit:SettingsCard
+                            Click="NestedSettingsButton_Click"
+                            Tag="Appearance"
+                            HorizontalContentAlignment="Right"
+                            IsClickEnabled="True"
+                            svc:Localized.HeaderKey="Settings.Nav.Appearance">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE790;" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <TextBlock x:Name="GeneralThemeName" MaxWidth="180" TextTrimming="CharacterEllipsis"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"
                             svc:Localized.DescriptionKey="Settings.Language.Description"
                             svc:Localized.HeaderKey="Settings.Language.Title">
@@ -3647,7 +3662,7 @@
                             </toolkit:SettingsExpander.HeaderIcon>
                             <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="12">
                                 <FontIcon
-                                    Glyph="&#xE946;" FontSize="16"
+                                    Glyph="&#xE8BD;" FontSize="16"
                                     AutomationProperties.Name="{Binding AutoStartStatusText}"
                                     ToolTipService.ToolTip="{Binding AutoStartStatusText}"
                                     Visibility="{Binding AutoStartStatusVisibility}" />
@@ -3739,6 +3754,75 @@
                             </toolkit:SettingsExpander.Items>
                         </toolkit:SettingsExpander>
 
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.HeaderKey="Settings.GlobalHotkey.Title">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE765;" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <Button x:Name="GeneralHotkeyButton"
+                                Click="ChangeGlobalHotkeyButton_Click"
+                                Style="{StaticResource ShortcutCaptureButtonStyle}"
+                                svc:Localized.AutomationNameKey="Settings.GlobalHotkey.Title" />
+                        </toolkit:SettingsCard>
+
+                        <toolkit:SettingsCard x:Name="GeneralCollapseCard"
+                            HorizontalContentAlignment="Right"
+                            Description="{Binding CollapseSummaryText}"
+                            svc:Localized.HeaderKey="Settings.CollapseBehavior.Title">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE73F;" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <ComboBox svc:Localized.AutomationNameKey="Settings.CollapseBehavior.Title"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                ItemsSource="{Binding AvailableCollapseBehaviorOptions}"
+                                controls:SettingsComboBox.Value="{Binding CollapseBehavior, Mode=TwoWay}" />
+                        </toolkit:SettingsCard>
+
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Settings.DesktopDoubleClick.Description"
+                            svc:Localized.HeaderKey="Settings.DesktopDoubleClick.Title">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE962;" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <ToggleSwitch x:Name="GeneralDoubleClickToggle"
+                                MinWidth="0" OnContent="" OffContent=""
+                                Toggled="DesktopDoubleClickToggle_Toggled"
+                                svc:Localized.AutomationNameKey="Settings.DesktopDoubleClick.Title" />
+                        </toolkit:SettingsCard>
+
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Settings.Advanced.Description"
+                            svc:Localized.HeaderKey="Settings.Advanced.Title">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE9E9;" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <ToggleSwitch
+                                x:Name="AdvancedSettingsToggle"
+                                MinWidth="0" OnContent="" OffContent=""
+                                svc:Localized.AutomationNameKey="Settings.Advanced.Title" />
+                        </toolkit:SettingsCard>
+
+                        <toolkit:SettingsCard
+                            Click="ShowStoreSupportDialogButton_Click"
+                            IsClickEnabled="True" IsActionIconVisible="False"
+                            HorizontalContentAlignment="Right"
+                            Visibility="{Binding StoreSupportCardVisibility}"
+                            svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
+                            svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
+                                Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
+                                svc:Localized.Key="Settings.About.StoreSupportAction" />
+                        </toolkit:SettingsCard>
+                    </StackPanel>
+
+                    <StackPanel Spacing="4">
                         <toolkit:SettingsExpander
                             x:Name="PerformanceInlineCard"
                             HorizontalContentAlignment="Stretch"
@@ -3888,24 +3972,14 @@
                                 </StackPanel>
                             </Button>
                         </toolkit:SettingsCard>
-
-                        <toolkit:SettingsCard
-                            Click="ShowStoreSupportDialogButton_Click"
-                            IsClickEnabled="True" IsActionIconVisible="False"
-                            HorizontalContentAlignment="Right"
-                            Visibility="{Binding StoreSupportCardVisibility}"
-                            svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
-                            svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
-                                Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
-                                svc:Localized.Key="Settings.About.StoreSupportAction" />
-                        </toolkit:SettingsCard>
                     </StackPanel>
                 </StackPanel>
 
+                    <HyperlinkButton
+                        x:Name="PageDetailsButton"
+                        HorizontalAlignment="Center"
+                        Visibility="Collapsed"
+                        Click="PageDetailsButton_Click" />
                 </StackPanel>
                 </ScrollViewer>
             </Grid>

@@ -20,6 +20,8 @@ public sealed partial class AppearanceSettingsSection : UserControl
 
     public SettingsViewModel ViewModel { get; set; } = null!;
 
+    internal void AttachThemePicker(FrameworkElement picker) => VisualThemeHost.Children.Add(picker);
+
     public event EventHandler<SettingsSectionNavigationRequestedEventArgs>? NavigationRequested;
     public event EventHandler<RoutedEventArgs>? ChooseBackgroundImageRequested;
     public event EventHandler<RoutedEventArgs>? ClearPerWidgetBackgroundsRequested;

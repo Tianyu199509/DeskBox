@@ -59,12 +59,6 @@ public sealed partial class SettingsWindow
             return;
         }
 
-        if (!SettingsNavigationView.IsPaneOpen)
-        {
-            SettingsNavigationView.IsPaneOpen = true;
-            SettingsNavigationView.UpdateLayout();
-        }
-
         if (!SettingsSearchBox.Focus(FocusState.Keyboard))
         {
             DispatcherQueue.TryEnqueue(() =>

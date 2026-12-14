@@ -266,6 +266,7 @@ public sealed partial class SettingsWindow : Window
         // is active (later changes arrive via CapsuleSettingsViewModel_PropertyChanged).
         _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
         Bindings.Initialize();
+        InitializeSettingsPersonalization();
         SettingsRoot.AddHandler(
             UIElement.PointerPressedEvent,
             _settingsRootPointerPressedHandler,
@@ -769,6 +770,7 @@ public sealed partial class SettingsWindow : Window
         }
         RemoveMinimumSizeHook();
         _themeService.AppearanceChanged -= OnAppearanceChanged;
+        ReleaseSettingsPersonalization();
         _localizationService.LanguageChanged -= OnLanguageChanged;
         ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _managedStorageSettingsViewModel.PropertyChanged -= ManagedStorageSettingsViewModel_PropertyChanged;
@@ -857,6 +859,8 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
+        SettingsSearchBox.MaxWidth = Math.Clamp(GetWindowWidth() * .46, 200, 520);
+        ScheduleSearchHitTestUpdate();
         double scale = SettingsWindowPlacementStore.NormalizeDpiScale(GetCurrentDpiScale());
         bool titleBarSupported = AppWindowTitleBar.IsCustomizationSupported();
         int leftInsetPx = titleBarSupported ? _appWindow.TitleBar.LeftInset : 0;

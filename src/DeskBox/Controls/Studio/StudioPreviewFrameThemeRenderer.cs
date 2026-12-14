@@ -377,52 +377,8 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
             return new SolidColorBrush(ResolveStaticThumbnailSurfaceColor(shellVisual, isDark, accentColor));
         }
 
-        string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
-            shellVisual.WidgetMaterialType);
-        double surfaceOpacity = Math.Clamp(shellVisual.WidgetOpacity, 0.0, 1.0);
-        double materialIntensity = shellVisual.WidgetMaterialIntensity;
-
-        if (SettingsService.IsMicaMaterial(materialType))
-        {
-            bool useAlt = materialType == SettingsService.WidgetMaterialTypeMicaAlt;
-            WidgetMaterialOpacityProfile profile = WidgetMaterialVisualCalculator.CalculateMica(
-                isDark,
-                useAlt,
-                materialIntensity);
-            Windows.UI.Color tintColor = WidgetMaterialVisualCalculator.BuildContentTintColor(isDark, accentColor);
-            Windows.UI.Color fallbackColor = WidgetMaterialVisualCalculator.BuildMicaFallbackColor(isDark, useAlt);
-            return new AcrylicBrush
-            {
-                TintColor = tintColor,
-                FallbackColor = fallbackColor,
-                TintOpacity = profile.TintOpacity,
-                TintLuminosityOpacity = profile.LuminosityOpacity
-            };
-        }
-
-        if (SettingsService.IsAcrylicMaterial(materialType))
-        {
-            bool useBase = materialType == SettingsService.WidgetMaterialTypeAcrylicBase;
-            WidgetMaterialOpacityProfile profile = WidgetMaterialVisualCalculator.CalculateAcrylic(
-                isDark,
-                useBase,
-                surfaceOpacity,
-                materialIntensity);
-            Windows.UI.Color tintColor = WidgetMaterialVisualCalculator.BuildContentTintColor(isDark, accentColor);
-            return new AcrylicBrush
-            {
-                TintColor = tintColor,
-                FallbackColor = Windows.UI.Color.FromArgb(0xFF, tintColor.R, tintColor.G, tintColor.B),
-                TintOpacity = profile.TintOpacity,
-                TintLuminosityOpacity = profile.LuminosityOpacity
-            };
-        }
-
-        Windows.UI.Color solidColor = WidgetMaterialVisualCalculator.BuildContentSolidSurfaceColor(
-            isDark,
-            accentColor,
-            surfaceOpacity);
-        return new SolidColorBrush(solidColor);
+        return WidgetMaterialPreviewBrush.Create(shellVisual.WidgetMaterialType, isDark, accentColor,
+            shellVisual.WidgetOpacity, shellVisual.WidgetMaterialIntensity);
     }
 
     private void SyncPreviewFrameShadowPlate(UIElement scopeOwner, bool isDark)

@@ -123,13 +123,14 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
         Assert.DoesNotContain("MinWidth=", rootTag, StringComparison.Ordinal);
         Assert.DoesNotContain("MinHeight=", rootTag, StringComparison.Ordinal);
 
-        // Search box lives in NavigationView.AutoSuggestBox, not AppTitleBar.
+        // Title-row search remains available even with the navigation pane collapsed.
         int titleBarStart = xaml.IndexOf("x:Name=\"AppTitleBar\"", StringComparison.Ordinal);
         int navViewStart = xaml.IndexOf("x:Name=\"SettingsNavigationView\"", StringComparison.Ordinal);
         int autoSuggestSlot = xaml.IndexOf("<NavigationView.AutoSuggestBox>", StringComparison.Ordinal);
         int searchBoxPos = xaml.IndexOf("x:Name=\"SettingsSearchBox\"", StringComparison.Ordinal);
         Assert.True(titleBarStart > 0 && navViewStart > titleBarStart);
-        Assert.True(autoSuggestSlot > navViewStart && searchBoxPos > autoSuggestSlot);
+        Assert.Equal(-1, autoSuggestSlot);
+        Assert.InRange(searchBoxPos, titleBarStart + 1, navViewStart - 1);
         Assert.Contains("x:Name=\"TitleBarLeftInsetColumn\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"TitleBarRightInsetColumn\"", xaml, StringComparison.Ordinal);
 

@@ -191,6 +191,14 @@ public sealed partial class SettingsWindow
         }
 
         results.AddRange(CreateSettingItemSearchResults());
+        foreach (var theme in VisualTheme.BuiltIn)
+        {
+            results.Add(new SettingsSearchResult(
+                "Appearance", _localizationService.T(theme.NameKey),
+                _localizationService.T("Settings.Section.Appearance"),
+                _localizationService.T("Settings.Personalize.Choose"),
+                "Appearance", theme.NameKey));
+        }
         if (TryGetSectionRoute("About", out SettingsSectionRoute aboutRoute))
         {
             results.Add(new SettingsSearchResult(
@@ -262,6 +270,12 @@ public sealed partial class SettingsWindow
 
         foreach (SettingsSearchCatalogEntry entry in SettingsSearchCatalog.Entries)
         {
+            // General has shortcuts to the canonical settings on the other pages.
+            if (entry.SectionTag == "General" && entry.HeaderKey is
+                "Settings.Nav.Appearance" or "Settings.GlobalHotkey.Title" or
+                "Settings.CollapseBehavior.Title" or "Settings.DesktopDoubleClick.Title")
+                continue;
+
             // Store-channel filter (route 1): the entries flagged by the
             // policy only have UI in the direct-installer build, so their
             // search results would dead-end in Store builds. The key set is
@@ -448,6 +462,7 @@ public sealed partial class SettingsWindow
             return;
         }
 
+        RevealSettingsDetail(targetSectionTag, targetHeaderKey);
         RevealContainingSettingsSubPage(targetSectionTag, target);
         ExpandSettingsSearchTargetAncestors(target);
         section.UpdateLayout();
@@ -1092,6 +1107,7 @@ public sealed partial class SettingsWindow
             EnsureSettingsSectionCreated(inlineSectionTag);
         }
         PrepareDeferredNoticeInfoBars();
+        UpdateSettingsDetails(visibleSectionTag, resetLocal: true);
         foreach ((string tag, FrameworkElement sectionElement) in _settingsSectionElements)
         {
             bool isPrimarySection = string.Equals(

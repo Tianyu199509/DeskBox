@@ -9,11 +9,17 @@ internal static class SettingsSearchCatalog
 {
     internal static IReadOnlyList<SettingsSearchCatalogEntry> Entries { get; } =
     [
+        new("General", "Settings.Nav.Appearance", null),
         new("General", "Settings.Language.Title", "Settings.Language.Description"),
         new("General", "Settings.AutoStart.Title", "Settings.AutoStart.Description"),
         new("General", "Settings.AutoStart.Mode.Title", "Settings.AutoStart.MethodHelp"),
         new("General", "Settings.AutoStart.Health", null),
         new("General", "Settings.SilentStartup.Title", "Settings.SilentStartup.Description"),
+        new("General", "Settings.GlobalHotkey.Title", null),
+        new("General", "Settings.CollapseBehavior.Title", null),
+        new("General", "Settings.DesktopDoubleClick.Title", "Settings.DesktopDoubleClick.Description"),
+        new("General", "Settings.Advanced.Title", "Settings.Advanced.Description"),
+        new("General", "Settings.About.StoreSupportTitle", "Settings.About.StoreSupportDescription"),
         new("General", "Settings.Performance.Title", "Settings.Performance.Description"),
         new("General", "Settings.Performance.KeepWarmCache.Title", "Settings.Performance.KeepWarmCache.Description"),
         new("General", "Settings.Capsule.KeepWarm.Title", "Settings.Capsule.KeepWarm.Description"),
@@ -23,7 +29,6 @@ internal static class SettingsSearchCatalog
         new("General", "Settings.Performance.DecorativeAnimations.Title", "Settings.Performance.DecorativeAnimations.Description"),
         new("General", "Settings.Nav.AiSettings", null),
         new("General", "Settings.Onboarding.Title", "Settings.Onboarding.Description"),
-        new("General", "Settings.About.StoreSupportTitle", "Settings.About.StoreSupportDescription"),
         new("Appearance", "Display.Material.BatterySaver.Title", "Display.Material.BatterySaver.Body"),
         new("Appearance", "Settings.Theme.Title", "Settings.Theme.Description"),
         new("Appearance", "Settings.TrayIcon.Title", "Settings.TrayIcon.Description"),

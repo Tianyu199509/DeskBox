@@ -94,6 +94,7 @@ public sealed partial class SettingsWindow
         }
         Title = _localizationService.T("Settings.WindowTitle");
         Localized.RefreshAll(_localizationService);
+        RefreshPersonalizationLanguage();
         UpdateTitleBarInsets();
         if (SaveFailedInfoBar.IsOpen)
         {

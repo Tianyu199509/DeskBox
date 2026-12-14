@@ -19,6 +19,7 @@ public sealed partial class SettingsWindow
         if (_currentSettingsSection == "General")
         {
             RefreshAiSettingsEntrySummary();
+            RefreshGlobalHotkeyControls();
         }
         if (_currentSettingsSection == "AppearanceDetail")
         {
@@ -166,6 +167,7 @@ public sealed partial class SettingsWindow
                 break;
             case AppearanceSettingsSection appearanceSettings:
                 appearanceSettings.ViewModel = ViewModel;
+                InitializeThemePicker(appearanceSettings);
                 RefreshSystemAppearanceStates();
                 break;
             case GlanceWidgetSettingsSection glanceSettings:
@@ -274,6 +276,7 @@ public sealed partial class SettingsWindow
             section.DataContext = _groupNavigationSettingsViewModel;
         }
 
+        RegisterSettingsDetails(sectionTag, section);
         section.Loaded += DeferredSettingsSection_Loaded;
         if (sectionTag == "CustomWidgetSettings")
         {
@@ -282,7 +285,7 @@ public sealed partial class SettingsWindow
         }
         else
         {
-            ContentHost.Children.Add(section);
+            ContentHost.Children.Insert(ContentHost.Children.IndexOf(PageDetailsButton), section);
         }
         App.Log(
             $"[SettingsPerf] Section created tag={sectionTag} " +
