@@ -85,7 +85,8 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         foreach (string op in Operations) w.WriteStringValue(op);
         w.WriteEndArray();
         w.WriteEndObject();
-        foreach (string k in new[] { "id","state","computed","collection","field","text" }) Field(k, "string");
+        foreach (string k in new[] { "id","state","computed","collection","field","text","containsText" }) Field(k, "string");
+        Field("visibleNumber","number");
         foreach (string k in new[] { "width","height","from","to","offset","ms","count","index" }) Field(k, "integer");
         foreach (string k in new[] { "visible","enabled","trimmed" }) Field(k, "boolean");
         w.WriteStartObject("value");
@@ -132,7 +133,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
                 if (op == "assert")
                 {
                     int targets = new[] { "id", "state", "collection", "computed" }.Count(keys.Contains);
-                    bool nodeAssertion = !string.IsNullOrWhiteSpace(id) && keys.Overlaps(["text","visible","enabled","trimmed"]) &&
+                    bool nodeAssertion = !string.IsNullOrWhiteSpace(id) && keys.Overlaps(["text","visible","enabled","trimmed","visibleNumber","containsText"]) &&
                         !keys.Overlaps(["index","field","count","value"]);
                     bool countAssertion = keys.SetEquals(["op","collection","count"]);
                     bool rowAssertion = keys.SetEquals(["op","collection","index","field","value"]);
@@ -154,6 +155,11 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
                         case "width": Int(step,k,200,1200); break;
                         case "height": Int(step,k,80,1200); break;
                         case "text": String(step,k,true); break;
+                        case "containsText": String(step,k); break;
+                        case "visibleNumber":
+                            if (step.GetProperty(k).ValueKind!=JsonValueKind.Number || !step.GetProperty(k).TryGetDecimal(out _))
+                                throw new ArgumentException("visibleNumber must be a decimal.");
+                            break;
                         case "computed" or "state" or "collection" or "field": String(step,k); break;
                         case "count" or "index" or "to" or "from" or "offset" or "ms": Int(step,k,0,86400000); break;
                         case "enabled" or "visible" or "trimmed": Bool(step,k); break;
@@ -219,7 +225,7 @@ internal sealed record PreviewStep(string Op, string? Id, JsonElement Args)
         "table_add" => key is "id" or "field" or "value",
         "table_edit" => key is "id" or "field" or "value" or "index",
         "scroll" => key is "id" or "offset",
-        "assert" => key is "id" or "state" or "collection" or "computed" or "text" or "value" or "visible" or "enabled" or "trimmed" or "count" or "index" or "field",
+        "assert" => key is "id" or "state" or "collection" or "computed" or "text" or "containsText" or "visibleNumber" or "value" or "visible" or "enabled" or "trimmed" or "count" or "index" or "field",
         "input" or "select" or "toggle" => key is "id" or "value",
         _ => key == "id"
     });

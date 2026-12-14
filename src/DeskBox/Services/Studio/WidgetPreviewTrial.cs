@@ -181,6 +181,24 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         if (plan.Focus is not null && !vm.Manifest.EnumerateAllNodes().Any(n => n.Id == plan.Focus)) Failure ??= "unknown_focus_id";
     }
 
+    // Read a single numeric value, never a substring of a different value or an unrelated metric.
+    internal static bool SingleNumber(string text, decimal expected)
+    {
+        int first=-1,last=-1;
+        for(int i=0;i<text.Length;i++)
+        {
+            if(!char.IsAsciiDigit(text[i])) continue;
+            if(first<0) first=i;
+            last=i;
+        }
+        if(first<0) return false;
+        if(first>0 && text[first-1]=='-') first--;
+        if(first>0 && text[first-1] is '.' or ',' or '−') return false;
+        return decimal.TryParse(text.AsSpan(first,last-first+1),
+            System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint,
+            System.Globalization.CultureInfo.InvariantCulture,out decimal value) && value==expected;
+    }
+
     internal static string? CheckNode(JsonElement args, PreviewNode? node, bool incomplete)
     {
         if (node is null && incomplete) return "unmeasured";
@@ -188,6 +206,12 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             return "visibility_mismatch";
         if (args.TryGetProperty("text", out var text) && (node is not { Visible:true } || node.Text != text.GetString()))
             return "text_mismatch";
+        if (args.TryGetProperty("containsText",out var part) &&
+            (node is not {Visible:true,Text:{ } label} || !label.Contains(part.GetString()!,StringComparison.Ordinal)))
+            return "text_fragment_mismatch";
+        if (args.TryGetProperty("visibleNumber",out var number) &&
+            (node is not {Visible:true,Text:{ } content} || !SingleNumber(content,number.GetDecimal())))
+            return "visible_number_mismatch";
         if (args.TryGetProperty("enabled", out var enabled) && node?.Enabled != enabled.GetBoolean())
             return "enabled_mismatch";
         if (args.TryGetProperty("trimmed", out var trimmed) && node?.Trimmed != trimmed.GetBoolean())

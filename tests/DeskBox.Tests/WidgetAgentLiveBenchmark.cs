@@ -92,6 +92,11 @@ public sealed partial class WidgetAgentLiveBenchmark
             provider != resolved.Preset.Id || resolved.UsesCustomEndpoint || !new Uri(resolved.Endpoint).IsAbsoluteUri ||
             !resolved.Endpoint.StartsWith("https://",StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Configure a built-in provider in DeskBox before running the live benchmark.");
+        if(config.TryGetProperty("field50",out var field50) && field50.GetBoolean())
+        {
+            await FieldAsync(root,provider,source,resolved.Endpoint,resolved.Model,config);
+            return;
+        }
         var handler = new Guard(new Uri(resolved.Endpoint), limit);
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
         var ai = new DeskBoxAiService(credentials, prefs, client);
