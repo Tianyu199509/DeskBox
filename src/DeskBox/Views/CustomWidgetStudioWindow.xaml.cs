@@ -1791,7 +1791,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
         if (decision == DiscardDecision.SaveDraftAndClose)
         {
-            if (!_stageViewport.AcceptManualChanges()) return false;
+            if (!_stageViewport.SaveManualDraftBeforeLeaving()) return false;
             if (_session.IsI18nQueueRunning &&
                 !string.IsNullOrWhiteSpace(_session.ActiveI18nWorkingManifestJson) &&
                 _session.ActiveI18nWorkingCatalog is not null)
@@ -1819,13 +1819,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (!_stageViewport.AcceptManualChanges())
-        {
-            args.Cancel = true;
-            return;
-        }
-
-        if (!_session.HasUnsavedWork)
+        if (!_session.HasUnsavedWork && !_stageViewport.HasManualChanges)
         {
             _allowClose = true;
             return;
@@ -1856,6 +1850,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
         else if (decision == DiscardDecision.SaveDraftAndClose)
         {
+            if (!_stageViewport.SaveManualDraftBeforeLeaving()) return;
             if (_session.IsI18nQueueRunning &&
                 !string.IsNullOrWhiteSpace(_session.ActiveI18nWorkingManifestJson) &&
                 _session.ActiveI18nWorkingCatalog is not null)

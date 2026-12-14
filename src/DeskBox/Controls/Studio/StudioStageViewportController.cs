@@ -1278,7 +1278,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
 
     internal void ShowPreviewPage(bool justLoaded, bool startBlank = false)
     {
-        if (!AcceptManualChanges()) return;
+        if (IsManualEditing) return;
         _shell.ComposerBuilder.ClearPageLifecycleCallbacks();
         _shell.ChannelOnboarding.ResetUiDelegates();
         _shell.StartGallery.RefreshAgentStageBanner = null;
@@ -1412,13 +1412,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _runtimeAnomalyDiagnoseButton = null;
 
         var header = BuildWorkspaceHeaderBar(hasLiveManifest, effectiveManifest);
-        var manualHeader = new TextBlock
-        {
-            Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            Visibility = Visibility.Collapsed
-        };
+        var manualHeader = new Border { Visibility = Visibility.Collapsed };
         root.Children.Add(new Grid { MinHeight = 32, Children = { header, manualHeader } });
 
         // Row 1 — Optional Draft Recovery + Incoming External Agent Stage Banners

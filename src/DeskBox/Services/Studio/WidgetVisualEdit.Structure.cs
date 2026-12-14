@@ -88,6 +88,28 @@ internal sealed partial class WidgetVisualEdit
         return (edge.Parent,edge.Index);
     }
 
+    internal (string? Parent, int Index, int Count) SiblingPosition(string id)
+    {
+        string? parent = Layers().FirstOrDefault(item => item.Id == id)?.Parent;
+        if (parent is null || (!IsContainer(Node(parent)) && Node(parent)?["type"]?.ToString() != "Tabs") ||
+            Node(parent)?["children"] is not JsonArray siblings ||
+            siblings.Any(child => child is not JsonValue v || !v.TryGetValue<string>(out _))) return (null, -1, 0);
+        int index = Array.IndexOf(Children(parent), id);
+        return index < 0 ? (null, -1, 0) : (parent, index, siblings.Count);
+    }
+
+    internal string MoveSibling(string id, int offset)
+    {
+        var (parent, index, count) = SiblingPosition(id);
+        int target = index + offset;
+        if (parent is null || offset is not (-1 or 1) || target < 0 || target >= count)
+            throw new ArgumentException("Cannot move beyond the first or last sibling.");
+        var ordered = Children(parent);
+        (ordered[index], ordered[target]) = (ordered[target], ordered[index]);
+        Reorder(parent, ordered);
+        return id;
+    }
+
     internal string ContainerFor(string selected)
     {
         if (IsContainer(Node(selected))) return selected;

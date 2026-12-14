@@ -12,24 +12,27 @@ namespace DeskBox.Controls.Studio;
 internal sealed partial class StudioStageViewportController
 {
     private Action? _layoutWorkspace;
-    private Action<FrameworkElement?>? _showEditor;
-    private Func<bool>? _acceptEditor;
+    private sealed record EditorSurface(FrameworkElement Header, FrameworkElement Navigation, FrameworkElement Body);
+    private Action<EditorSurface?>? _showEditor;
+    private Func<bool, bool>? _acceptEditor;
+    private Func<bool>? _hasManualChanges;
     private Action? _cancelEditor;
     private Action<int>? _travelEditor;
-    private Button? _exportPackage;
-    private ToolkitControls.SegmentedItem? _editTab;
+    private Button? _manualButton;
+    private Button? _planButton;
 
     private string UX(string key) => _loc.T("CustomWidget.Workshop.UX." + key);
 
     internal bool IsManualEditing => _acceptEditor is not null;
-    internal bool AcceptManualChanges() => _acceptEditor?.Invoke() ?? true;
+    internal bool HasManualChanges => _hasManualChanges?.Invoke() == true;
+    internal bool SaveManualDraftBeforeLeaving() => _acceptEditor?.Invoke(false) ?? true;
     internal void StepManualEdit(int step) => _travelEditor?.Invoke(step);
 
     internal void RefreshWorkspaceCommands()
     {
-        bool available = !_session.IsAnyStudioJobRunning && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
-        if (_editTab is not null) _editTab.IsEnabled = available || IsManualEditing;
-        if (_exportPackage is not null) _exportPackage.IsEnabled = available;
+        if (_manualButton is not null)
+            _manualButton.IsEnabled = !_session.IsAnyStudioJobRunning && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
+        if (_planButton is not null) _planButton.IsEnabled = !_session.IsAnyStudioJobRunning;
     }
 
     private void ResetWorkspace()
@@ -37,11 +40,11 @@ internal sealed partial class StudioStageViewportController
         _cancelEditor?.Invoke();
         _layoutWorkspace = null;
         _showEditor = null;
-        _editTab = null;
-        _exportPackage = null;
+        _manualButton = null;
+        _planButton = null;
     }
 
-    private void MountWorkspace(Grid body, FrameworkElement header, TextBlock manualHeader, FrameworkElement banners,
+    private void MountWorkspace(Grid body, FrameworkElement header, Border manualHeader, FrameworkElement banners,
         ToolkitControls.GridSplitter splitter, Grid stageTop, StackPanel stageBottom, ScrollViewer scroll)
     {
         var column = _stageColumn!;
@@ -57,25 +60,17 @@ internal sealed partial class StudioStageViewportController
         body.Children.Add(side);
         var bar = new Grid();
         side.Children.Add(bar);
-        var tabs = new ToolkitControls.Segmented
+        bar.ColumnDefinitions.Add(new ColumnDefinition());
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var chatLabel = new TextBlock
         {
-            SelectionMode = ListViewSelectionMode.Single,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Height = 32
+            Text = UX("Chat"),
+            Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0)
         };
-        ToolkitControls.SegmentedItem Tab(string label, string glyph)
-        {
-            var item = new ToolkitControls.SegmentedItem { Content = label, Icon = new FontIcon { Glyph = glyph, FontSize = 13 } };
-            AutomationProperties.SetName(item, label);
-            tabs.Items.Add(item);
-            return item;
-        }
-        var chat = Tab(UX("Chat"), "\uE8BD");
-        var edit = _editTab = Tab(UX("Edit"), "\uE70F");
-        tabs.SelectedItem = chat;
-        WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(tabs);
-        tabs.ActualThemeChanged += (_, _) => WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(tabs);
-        bar.Children.Add(tabs);
+        bar.Children.Add(chatLabel);
+        var navigation = new Border { Visibility = Visibility.Collapsed };
+        bar.Children.Add(navigation);
         var tools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 4 };
         var zoom = new ToggleButton { Content = "1:1", MinWidth = 44, Height = 32 };
         ToolTipService.SetToolTip(zoom, UX("Actual"));
@@ -84,12 +79,13 @@ internal sealed partial class StudioStageViewportController
         toggle.Width = toggle.Height = 32;
         tools.Children.Add(zoom);
         tools.Children.Add(toggle);
+        Grid.SetColumn(tools, 1);
         bar.Children.Add(tools);
 
         FrameworkElement refine = _shell.ChatPanel.BuildRefinePanel();
         Grid.SetRow(refine, 1);
         side.Children.Add(refine);
-        var editor = new Grid { Visibility = Visibility.Collapsed };
+        var editor = new Border { Visibility = Visibility.Collapsed };
         Grid.SetRow(editor, 1);
         side.Children.Add(editor);
 
@@ -151,31 +147,19 @@ internal sealed partial class StudioStageViewportController
                 Remember(column.ActualWidth / body.ActualWidth);
         };
 
-        bool syncing = false;
+        // Never infer an edit decision from control selection. Template application may
+        // change a selection during Measure, where replacing the page is illegal.
         _showEditor = panel =>
         {
             bool manual = panel is not null;
-            syncing = true;
-            tabs.SelectedItem = manual ? edit : chat;
-            syncing = false;
-            refine.Visibility = header.Visibility = banners.Visibility = stageTop.Visibility = stageBottom.Visibility =
-                manual ? Visibility.Collapsed : Visibility.Visible;
-            if (manual) manualHeader.Text = $"{UX("Edit")}   ·   {_nameText?.Text ?? _loc.T("Common.NewWidget")}";
-            manualHeader.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
-            editor.Children.Clear();
-            if (panel is not null) editor.Children.Add(panel);
-            editor.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+            refine.Visibility = header.Visibility = banners.Visibility = chatLabel.Visibility =
+                stageTop.Visibility = stageBottom.Visibility = manual ? Visibility.Collapsed : Visibility.Visible;
+            manualHeader.Child = panel?.Header;
+            navigation.Child = panel?.Navigation;
+            editor.Child = panel?.Body;
+            manualHeader.Visibility = navigation.Visibility = editor.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
             if (manual && hidden) { hidden = false; Layout(); }
             RefreshWorkspaceCommands();
-        };
-        tabs.SelectionChanged += (_, _) =>
-        {
-            if (syncing || _showEditor is null) return;
-            if (ReferenceEquals(tabs.SelectedItem, edit) && !IsManualEditing) OpenVisualEditor();
-            else if (ReferenceEquals(tabs.SelectedItem, chat) && IsManualEditing) AcceptManualChanges();
-            syncing = true;
-            tabs.SelectedItem = IsManualEditing ? edit : chat;
-            syncing = false;
         };
         RefreshWorkspaceCommands();
     }

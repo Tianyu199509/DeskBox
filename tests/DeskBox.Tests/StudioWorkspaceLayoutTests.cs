@@ -5,6 +5,16 @@ namespace DeskBox.Tests;
 public class StudioWorkspaceLayoutTests
 {
     [Theory]
+    [InlineData(0, 1)]
+    [InlineData(280, 1)]
+    [InlineData(360, 2)]
+    [InlineData(639, 2)]
+    [InlineData(640, 4)]
+    [InlineData(872, 4)]
+    public void ComponentPaletteAdaptsToTheInspectorWidth(double width, int columns) =>
+        Assert.Equal(columns, StudioWorkspaceLayout.PaletteColumns(width));
+
+    [Theory]
     [InlineData(true, false, false, false, true)]
     [InlineData(false, false, false, false, false)]
     [InlineData(true, true, false, false, true)]

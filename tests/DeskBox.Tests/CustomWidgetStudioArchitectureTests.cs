@@ -444,6 +444,23 @@ public sealed class CustomWidgetStudioArchitectureTests
         return (single, two);
     }
 
+    [Fact]
+    public void BlankEditor_MountAndTemplateSelectionCannotCommitOrReplaceThePage()
+    {
+        // WinUI raises SelectionChanged during Segmented.OnApplyTemplate. Replacing the
+        // page from that handler previously failed in PageHost.Children.Clear (0x800F1000).
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(StudioStageViewportController);
+        var mount = ReadCalledMethods(type.GetMethod("MountWorkspace", flags)!);
+        Assert.NotEmpty(mount);
+        Assert.DoesNotContain(mount, call => call.Name == "add_SelectionChanged");
+        Assert.DoesNotContain(mount, call => call.Name is "SetPage" or "AddRevision" or "SaveManualDraftBeforeLeaving");
+
+        var preview = ReadCalledMethods(type.GetMethod("ShowPreviewPage", flags)!);
+        Assert.DoesNotContain(preview, call => call.Name is "AcceptManualChanges" or "SaveManualDraftBeforeLeaving");
+        Assert.Contains(preview, call => call.Name == "get_IsManualEditing");
+    }
+
     private static List<MethodBase> ReadCalledMethods(MethodBase method)
     {
         MethodBody? body = method.GetMethodBody();

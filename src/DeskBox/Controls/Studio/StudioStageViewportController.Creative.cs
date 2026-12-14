@@ -15,9 +15,6 @@ internal sealed partial class StudioStageViewportController
 
     private IEnumerable<MenuFlyoutItemBase> CreativeActions()
     {
-        var tasks=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"}};
-        tasks.Click+=(_,_)=>OpenWorkPlan(_shell.ChatPanel.RefineTextBox?.Text);
-        yield return tasks;
         foreach (string command in new[] {"Designs","Combine","Update"})
         {
             if (command=="Update" && !HasOfficialUpdate()) continue;

@@ -327,6 +327,23 @@ internal static class StudioUiPrimitives
         return row;
     }
 
+    internal static Button CreateHeaderAction(Grid header, string glyph, string title, double compactBelow)
+    {
+        var icon = new FontIcon { Glyph = glyph, FontSize = 14 };
+        var caption = new TextBlock { Text = title, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis };
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 6,
+            Children = { icon, caption }
+        };
+        var button = new Button { Content = content, Height = 32, Padding = new Thickness(10, 0, 10, 0) };
+        ToolTipService.SetToolTip(button, title);
+        AutomationProperties.SetName(button, title);
+        header.SizeChanged += (_, e) => caption.Visibility = e.NewSize.Width < compactBelow
+            ? Visibility.Collapsed : Visibility.Visible;
+        return button;
+    }
+
     internal static Grid CreateSmallIconLabel(string glyph, string text)
     {
         var row = new Grid { ColumnSpacing = 6 };

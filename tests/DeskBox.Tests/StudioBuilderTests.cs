@@ -20,6 +20,58 @@ public sealed class StudioBuilderTests
         """;
 
     [Fact]
+    public void BlankEditor_CanRenderBeforeAnyEdit_AndUndoBackToAnEmptyDraft()
+    {
+        var edit = Blank();
+        var original = edit.Document.DeepClone().AsObject();
+        var initial = edit.Build(null);
+        Assert.NotNull(CustomWidgetManifestParser.Parse(initial.Manifest).Manifest);
+        Assert.Empty(edit.Children(edit.Root));
+        Assert.Empty(edit.Changes());
+        Assert.Equal((null, -1, 0), edit.SiblingPosition(edit.Root));
+
+        string child = edit.Add(edit.Root, "Text", text: "今日阅读");
+        Assert.Equal((edit.Root, 0, 1), edit.SiblingPosition(child));
+        Assert.NotEmpty(edit.Changes());
+        Assert.NotNull(CustomWidgetManifestParser.Parse(edit.Build(null).Manifest).Manifest);
+        edit.Restore(original);
+        Assert.Empty(edit.Children(edit.Root));
+        Assert.Empty(edit.Changes());
+    }
+
+    [Fact]
+    public void InspectorMove_StaysInTheSameGroupAndPreservesButtonActions()
+    {
+        var edit = Blank();
+        edit.Apply(JsonNode.Parse(Counter)!.AsObject());
+        Assert.Equal(("first", 1, 2), edit.SiblingPosition("plus"));
+        Assert.Equal("plus", edit.MoveSibling("plus", -1));
+        Assert.Equal(["plus", "amount"], edit.Children("first"));
+        Assert.Throws<ArgumentException>(() => edit.MoveSibling("plus", -1));
+        Assert.Throws<ArgumentException>(() => edit.MoveSibling("body", 1));
+        Assert.Equal(["first", "second"], edit.Children(edit.Root));
+        var plus = CustomWidgetManifestParser.Parse(edit.Build(null).Manifest).Manifest!.EnumerateAllNodes()
+            .Single(n => n.Id == "plus");
+        Assert.Equal("state.count", plus.OnClick.Single().Key);
+        edit.MoveSibling("plus", 1);
+        Assert.Equal(["amount", "plus"], edit.Children("first"));
+    }
+
+    [Fact]
+    public void InspectorMove_InGridKeepsCoordinatesWithTheirSlots()
+    {
+        var edit = Blank();
+        string grid = edit.Add(edit.Root, "Grid");
+        string left = edit.Add(grid, "Text");
+        string right = edit.Add(grid, "Button");
+        edit.MoveSibling(right, -1);
+        Assert.Equal([right, left], edit.Children(grid));
+        Assert.Equal("0", edit.Node(right)!["column"]!.ToString());
+        Assert.Equal("1", edit.Node(left)!["column"]!.ToString());
+        Assert.NotNull(CustomWidgetManifestParser.Parse(edit.Build(null).Manifest).Manifest);
+    }
+
+    [Fact]
     public void EveryPaletteEntryCreatesACompilableNodeWithUniqueIDs()
     {
         foreach (string type in WidgetVisualEdit.Palette)

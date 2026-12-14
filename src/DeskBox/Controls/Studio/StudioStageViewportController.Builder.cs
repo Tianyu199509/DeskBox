@@ -28,32 +28,22 @@ internal sealed partial class StudioStageViewportController
     }
 
     // Both the palette and tree use pointer capture so the drop can end over the scaled WinUI preview.
-    private void BuildTreeRail(StackPanel rail,Expander components,Expander layers,TextBox filter,WidgetVisualEdit edit,string selected,
-        Func<CustomWidgetContent?> active,Action<string> select,Action<Func<string>> change,
-        Action undo,Action redo,bool canUndo,bool canRedo,TextBlock message)
+    private Action BindEditorLibrary(EditorView view, WidgetVisualEdit edit, Func<string> selection,
+        Func<CustomWidgetContent?> active, Action<string> select, Action<Func<string>> change)
     {
-        rail.Children.Clear();
-        var toolRow=new StackPanel {Orientation=Orientation.Horizontal,Spacing=6};
-        var layerList=edit.Layers().ToList();
-        var layer=layerList.FirstOrDefault(x=>x.Id==selected);
-        var brushes=new Dictionary<string,Border>();
-        var rows=new StackPanel { Spacing=2 };
-        var hover=StudioUiPrimitives.ThemeBrush(_shell,"SubtleFillColorSecondaryBrush");
-        var clear=new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        var accent=StudioUiPrimitives.ThemeBrush(_shell,"AccentFillColorDefaultBrush");
-        void Tool(string glyph,string label,bool enabled,Action operation)
-        {
-            var control=StudioUiPrimitives.CreateIconButton(glyph,_loc.T(label));
-            control.IsEnabled=enabled;
-            control.Width=control.Height=32;
-            control.Click+=(_,_)=>operation();
-            toolRow.Children.Add(control);
-        }
-        Tool("\uE7A7","CustomWidget.Workshop.Preview.Undo",canUndo,undo);
-        Tool("\uE7A6","CustomWidget.Workshop.Preview.Redo",canRedo,redo);
-        Tool("\uE8C8","Common.Copy",layer?.CanMove==true,()=>change(()=>edit.Duplicate(selected)));
-        Tool("\uE74D","Common.Delete",layer?.CanMove==true,()=>change(()=>edit.Remove(selected)));
-        rail.Children.Add(toolRow);
+        var layerList = edit.Layers().ToList();
+        var brushes = new Dictionary<string, Border>();
+        var hover = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorSecondaryBrush");
+        var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        var accent = StudioUiPrimitives.ThemeBrush(_shell, "AccentFillColorDefaultBrush");
+        var filter = view.Filter;
+        var shelf = view.Shelf;
+        var rows = view.Layers;
+
+        view.MoveUp.Click += (_, _) => change(() => edit.MoveSibling(selection(), -1));
+        view.MoveDown.Click += (_, _) => change(() => edit.MoveSibling(selection(), 1));
+        view.Duplicate.Click += (_, _) => change(() => edit.Duplicate(selection()));
+        view.Delete.Click += (_, _) => change(() => edit.Remove(selection()));
 
         static bool Contains(FrameworkElement element,PointerRoutedEventArgs args)
         {
@@ -63,7 +53,7 @@ internal sealed partial class StudioStageViewportController
         }
         string? Target(PointerRoutedEventArgs args)
         {
-            if (layers.IsExpanded && Contains(layers,args))
+            if (view.Page == InspectorPage.Layers && Contains(rows,args))
             {
                 foreach(var (id,item) in brushes) if(Contains(item,args)) return id;
             }
@@ -84,10 +74,14 @@ internal sealed partial class StudioStageViewportController
             void Highlight(string? id)
             {
                 if (marked==id) return;
-                if(marked is not null && brushes.TryGetValue(marked,out var prior)) prior.BorderBrush=marked==selected?accent:clear;
+                if(marked is not null && brushes.TryGetValue(marked,out var prior)) prior.BorderBrush=marked==selection()?accent:clear;
                 marked=id;
                 if (id is not null && brushes.TryGetValue(id,out var next)) next.BorderBrush=accent;
-                if(active() is {} view) view.SelectedNodePath="#"+(id??selected);
+                if (active() is { } preview)
+                {
+                    string focus = id ?? selection();
+                    preview.SelectedNodePath = focus == edit.Root && id is null ? null : "#" + focus;
+                }
             }
             void Drop(string? target)
             {
@@ -96,7 +90,7 @@ internal sealed partial class StudioStageViewportController
                 if (moving is not null && !dragged) { select(moving);return; }
                 change(()=>
                 {
-                    string destination=target??selected;
+                    string destination=target??selection();
                     string parent=edit.ContainerFor(destination);
                     int? at=null;
                     if(target is not null && target!=parent)
@@ -117,7 +111,7 @@ internal sealed partial class StudioStageViewportController
             handle.ManipulationMode=ManipulationModes.None;
             handle.PointerPressed+=(_,args)=>
             {
-                var point=args.GetCurrentPoint(rail);
+                var point=args.GetCurrentPoint(handle);
                 if(!point.Properties.IsLeftButtonPressed || !handle.CapturePointer(args.Pointer))return;
                 down=true;dragged=false;x=point.Position.X;y=point.Position.Y;
                 args.Handled=true;
@@ -125,26 +119,26 @@ internal sealed partial class StudioStageViewportController
             handle.PointerMoved+=(_,args)=>
             {
                 if(!down || !movable)return;
-                var p=args.GetCurrentPoint(rail).Position;
+                var p=args.GetCurrentPoint(handle).Position;
                 if (!dragged && Math.Abs(p.X-x)+Math.Abs(p.Y-y)<7) return;
                 dragged=true;
                 handle.Opacity=0.68;
                 string? target=Target(args);
                 Highlight(target);
-                message.Text=target is null?BuilderLabel("Drag"):BuilderLabel("Destination")+"  #"+target;
+                view.Notice(target is null ? "" : BuilderLabel("Destination") + " · " + DescribeElement(edit, target));
                 args.Handled=true;
             };
             handle.PointerReleased+=(_,args)=>
             {
                 if(!down)return;
-                var p=args.GetCurrentPoint(rail).Position;
+                var p=args.GetCurrentPoint(handle).Position;
                 dragged|=movable && Math.Abs(p.X-x)+Math.Abs(p.Y-y)>=7;
                 var target=dragged?Target(args):null;
                 down=false;
                 handle.ReleasePointerCapture(args.Pointer);
                 handle.Opacity=1;
                 Highlight(null);
-                message.Text=BuilderLabel("Drag");
+                view.Notice("");
                 args.Handled=true;
                 Drop(target);
             };
@@ -155,59 +149,89 @@ internal sealed partial class StudioStageViewportController
                 args.Handled=true;dragged=false;Drop(null);
             };
         }
-        if (components.Content is StackPanel existing) existing.Children.Clear();
+        // Keep the search box and the tile collection mounted across selections and resizes.
+        var tiles = new List<(string Search, Border Tile)>();
+        for (int i = 0; i < 4; i++) shelf.ColumnDefinitions.Add(new ColumnDefinition());
+        foreach (var type in WidgetVisualEdit.Palette)
         {
-            var shelf=new Grid {ColumnSpacing=6,RowSpacing=6};
-            for(int c=0;c<3;c++) shelf.ColumnDefinitions.Add(new ColumnDefinition());
-            var tiles=new List<(string Search, Border Tile)>();
-            foreach (var type in WidgetVisualEdit.Palette)
+            string glyph = type switch
             {
-                string glyph=type switch
+                "Stack" => "\uE8FD", "Grid" => "\uE80A", "Card" => "\uE8A1", "Text" => "\uE8D2",
+                "Input" => "\uE70F", "NumberBox" => "\uE1D0", "Toggle" => "\uF19E", "List" => "\uE8FD",
+                "Slider" => "\uE9E9", "ProgressBar" => "\uE9D5", "Table" => "\uE80A",
+                "Button" => "\uE8A7", "Badge" => "\uE8EC", "Divider" => "\uE738", _ => "\uE710"
+            };
+            string label = ComponentLabel(type);
+            var tile = new Border
+            {
+                CornerRadius = new CornerRadius(5), Padding = new Thickness(12, 0, 8, 0), MinHeight = 44, Margin = new Thickness(0, 0, 0, 8),
+                Background = hover, IsTabStop = true, HorizontalAlignment = HorizontalAlignment.Stretch,
+                Child = StudioUiPrimitives.CreateSmallIconLabel(glyph, label)
+            };
+            ToolTipService.SetToolTip(tile, label + "\n" + BuilderLabel("Drag"));
+            AutomationProperties.SetName(tile, label);
+            Drag(tile, null, type, true);
+            shelf.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            shelf.Children.Add(tile);
+            tiles.Add((label + " " + type, tile));
+        }
+
+        void ArrangeTiles()
+        {
+            int columns = StudioWorkspaceLayout.PaletteColumns(shelf.ActualWidth);
+            int index = 0;
+            foreach (var (text, tile) in tiles)
+            {
+                bool matches = text.Contains(filter.Text.Trim(), StringComparison.CurrentCultureIgnoreCase);
+                tile.Visibility = matches ? Visibility.Visible : Visibility.Collapsed;
+                if (!matches) continue;
+                Grid.SetColumnSpan(tile, 4 / columns);
+                Grid.SetColumn(tile, index % columns * (4 / columns));
+                Grid.SetRow(tile, index / columns);
+                index++;
+            }
+            view.NoMatches.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        filter.TextChanged += (_, _) => ArrangeTiles();
+        shelf.SizeChanged += (_, _) => ArrangeTiles();
+        ArrangeTiles();
+
+        return () =>
+        {
+            string id = selection();
+            layerList = edit.Layers().ToList();
+            bool movable = layerList.Any(item => item.Id == id && item.CanMove);
+            var (_, at, count) = edit.SiblingPosition(id);
+            view.MoveUp.IsEnabled = at > 0;
+            view.MoveDown.IsEnabled = at >= 0 && at + 1 < count;
+            view.Duplicate.Visibility = view.Delete.Visibility = movable ? Visibility.Visible : Visibility.Collapsed;
+            view.MoveUp.Visibility = view.MoveDown.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            rows.Children.Clear();
+            brushes.Clear();
+            foreach (var item in layerList)
+            {
+                bool current = item.Id == id;
+                string text = DescribeElement(edit, item.Id);
+                var line = new Grid { ColumnSpacing = 10 };
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+                line.ColumnDefinitions.Add(new ColumnDefinition());
+                line.Children.Add(new FontIcon { Glyph = item.CanMove ? "\uE700" : "\uE8A9", FontSize = 12 });
+                var caption = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis };
+                Grid.SetColumn(caption, 1);
+                line.Children.Add(caption);
+                var row = new Border
                 {
-                    "Stack"=>"\uE8FD","Grid" or "Table"=>"\uE80A","Card"=>"\uE8A1","Text"=>"\uE8D2",
-                    "Input" or "NumberBox"=>"\uE70F","Toggle"=>"\uF19E","List"=>"\uE8FD",
-                    "Slider" or "ProgressBar"=>"\uE9E9", _=>"\uE710"
+                    Background = current ? hover : clear, BorderBrush = current ? accent : clear,
+                    BorderThickness = new Thickness(3, 0, 0, 0), CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(Math.Min(96, item.Depth * 18) + 10, 9, 8, 9),
+                    IsTabStop = true, Child = line
                 };
-                string label=ComponentLabel(type);
-                var tile=new Border {CornerRadius=new CornerRadius(4),Padding=new Thickness(8,9,4,9),
-                    Background=hover, IsTabStop=true,Child=StudioUiPrimitives.CreateSmallIconLabel(glyph,label)};
-                ToolTipService.SetToolTip(tile,label+" · "+type);
-                AutomationProperties.SetName(tile,label);
-                Drag(tile,null,type,true);
-                tiles.Add((label+" "+type,tile));
+                AutomationProperties.SetName(row, text);
+                ToolTipService.SetToolTip(row, text + " · #" + item.Id);
+                brushes[item.Id] = row;
+                Drag(row, item.Id, null, item.CanMove);
+                rows.Children.Add(row);
             }
-            void Populate()
-            {
-                shelf.Children.Clear();
-                shelf.RowDefinitions.Clear();
-                int i=0;
-                foreach(var (text,tile) in tiles)
-                {
-                    if(!text.Contains(filter.Text.Trim(),StringComparison.CurrentCultureIgnoreCase)) continue;
-                    if(i%3==0)shelf.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
-                    Grid.SetColumn(tile,i%3);
-                    Grid.SetRow(tile,i/3);
-                    shelf.Children.Add(tile);
-                    i++;
-                }
-            }
-            filter.Tag=(Action)Populate;
-            Populate();
-            components.Content=new StackPanel { Spacing=8, Children={filter,shelf} };
-        }
-        foreach(var item in layerList)
-        {
-            bool current=item.Id==selected;
-            var text=DescribeElement(edit,item.Id);
-            var row=new Border {Background=current?hover:clear,BorderBrush=current?accent:clear,BorderThickness=new Thickness(2,0,0,0),
-                Padding=new Thickness(Math.Min(54,item.Depth*12)+4,7,3,7),IsTabStop=true,CornerRadius=new CornerRadius(4),
-                Child=new TextBlock {Text=(item.CanMove?"≡  ":"•  ")+text,FontSize=12,TextTrimming=TextTrimming.CharacterEllipsis}};
-            AutomationProperties.SetName(row,text);
-            ToolTipService.SetToolTip(row,text+" · #"+item.Id);
-            brushes[item.Id]=row;
-            Drag(row,item.Id,null,item.CanMove);
-            rows.Children.Add(row);
-        }
-        layers.Content=rows;
+        };
     }
 }

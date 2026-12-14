@@ -476,25 +476,21 @@ internal sealed class StudioStartGalleryView : IDisposable
         startMoreBtn.BorderThickness = new Thickness(1);
         startMoreBtn.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush");
         var startMoreFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
-        Button ActionButton(string glyph,string key)
-        {
-            var button=new Button {Content=StudioUiPrimitives.CreateSmallIconLabel(glyph,_loc.T(key)),Height=32};
-            AutomationProperties.SetName(button,_loc.T(key));
-            ToolTipService.SetToolTip(button,_loc.T(key));
-            startHeroActions.Children.Add(button);
-            return button;
-        }
-        var blank=ActionButton("\uE710","CustomWidget.Workshop.Builder.Blank");
-        blank.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
-        var import=ActionButton("\uE8E5","CustomWidget.Workshop.ImportPackageButton");
-        import.Click+=(_,_)=>_=StudioUiPrimitives.SafeInvokeAsync(_shell,"StudioImport",_shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
-        startHeroRow.SizeChanged+=(_,e)=>
-        {
-            bool icons=e.NewSize.Width<780 || startHeroActions.ActualWidth>e.NewSize.Width*0.56;
-            if(icons==(blank.Content is FontIcon))return;
-            blank.Content=icons?new FontIcon {Glyph="\uE710",FontSize=14}:StudioUiPrimitives.CreateSmallIconLabel("\uE710",_loc.T("CustomWidget.Workshop.Builder.Blank"));
-            import.Content=icons?new FontIcon {Glyph="\uE8E5",FontSize=14}:StudioUiPrimitives.CreateSmallIconLabel("\uE8E5",_loc.T("CustomWidget.Workshop.ImportPackageButton"));
-        };
+        startHeroActions.Children.Add(startMoreBtn);
+
+        var plan = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE9D5", _loc.T("CustomWidget.Workshop.Plan.Title"), 860);
+        plan.Click += (_, _) => _shell.StageViewport.OpenWorkPlan(_shell.ComposerBuilder.StartIdeaTextBox?.Text);
+        startHeroActions.Children.Add(plan);
+
+        var blank = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE710", _loc.T("CustomWidget.Workshop.Builder.Blank"), 720);
+        blank.Click += (_, _) => _shell.StageViewport.OpenVisualEditor();
+        startHeroActions.Children.Add(blank);
+
+        var import = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE8E5", _loc.T("CustomWidget.Workshop.ImportPackageButton"), 860);
+        import.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
+            _shell, "StudioImport", _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
+        startHeroActions.Children.Add(import);
+
         var chooseIcon = new MenuFlyoutItem
         {
             Text = _loc.T("CustomWidget.Workshop.Composer.EmojiPickerTooltip"),
@@ -505,9 +501,6 @@ internal sealed class StudioStartGalleryView : IDisposable
             if (startMoreBtn.IsLoaded) _shell.ComposerBuilder.ShowStartIconPicker(startMoreBtn);
         });
         startMoreFlyout.Items.Add(chooseIcon);
-        var plan=new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.Plan.Title"),Icon=new FontIcon {Glyph="\uE9D5"}};
-        plan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan(_shell.ComposerBuilder.StartIdeaTextBox?.Text);
-        startMoreFlyout.Items.Add(plan);
         _shell.AddMenuItem(startMoreFlyout,"\uE8A1","CustomWidget.ApiDocs.Button",async ()=>
         {
             if (!_shell.IsApiDocsDrawerOpen) await _shell.ShowApiDocsDialogInStudioAsync();
@@ -521,7 +514,7 @@ internal sealed class StudioStartGalleryView : IDisposable
         startGuideItem.Click += (_, _) => _shell.ChannelOnboarding.StartChannelStepTour(_session.ResolveEffectiveStudioChannel(out _));
         startMoreFlyout.Items.Add(startGuideItem);
         startMoreBtn.Flyout = startMoreFlyout;
-        startHeroActions.Children.Add(startMoreBtn);
+
 
         Grid.SetColumn(startHeroActions, 1);
         startHeroRow.Children.Add(startHeroActions);

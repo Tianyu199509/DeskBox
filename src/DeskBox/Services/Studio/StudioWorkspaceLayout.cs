@@ -23,6 +23,8 @@ internal static class StudioWorkspaceLayout
         return Math.Clamp(desired, MinStage, ceiling);
     }
 
+    internal static int PaletteColumns(double width) => width >= 640 ? 4 : width >= 300 ? 2 : 1;
+
     internal static bool ShouldSubmit(bool sendOnEnter, bool control, bool shift, bool alt) =>
         !shift && !alt && (sendOnEnter || control);
 }

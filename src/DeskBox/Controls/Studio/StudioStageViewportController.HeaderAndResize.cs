@@ -211,6 +211,20 @@ internal sealed partial class StudioStageViewportController
             }
             if (hasCurrentCode)
             {
+                var export = new MenuFlyoutItem
+                {
+                    Text = _loc.T("CustomWidget.Workshop.More.ExportPackage"),
+                    Icon = new FontIcon { Glyph = "\uEDE1" },
+                    IsEnabled = !_session.IsAnyStudioJobRunning
+                };
+                export.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ExportWidget", async () =>
+                {
+                    if (_session.CurrentManifestJson is not { Length: > 0 } json || _session.IsAnyStudioJobRunning) return;
+                    await _shell.CommitAndWorkspace.ExportWidgetBundleInteractiveAsync(
+                        json, _session.CurrentLogicJs, _session.ActiveI18nWorkingCatalog ?? _session.CurrentLocales,
+                        _nameText?.Text ?? _session.TargetWidgetName);
+                });
+                sessionMoreFlyout.Items.Add(export);
                 _shell.AddMenuItem(
                     sessionMoreFlyout,
                     "\uE943",
@@ -300,25 +314,16 @@ internal sealed partial class StudioStageViewportController
                 _shell.ChatPanel.ConfirmAndClearCoCreationHistoryAsync);
         };
         sessionMoreBtn.Flyout = sessionMoreFlyout;
-        var export = _exportPackage = new Button
-        {
-            Content = StudioUiPrimitives.CreateSmallIconLabel("\uEDE1", UX("Export")),
-            Height = 32, Padding = new Thickness(10, 4, 10, 4)
-        };
-        ToolTipService.SetToolTip(export, _loc.T("CustomWidget.Workshop.More.ExportPackage"));
-        AutomationProperties.SetName(export, UX("Export"));
-        export.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ExportWidget", async () =>
-        {
-            if (_session.CurrentManifestJson is not { Length: > 0 } json || _session.IsAnyStudioJobRunning) return;
-            await _shell.CommitAndWorkspace.ExportWidgetBundleInteractiveAsync(
-                json, _session.CurrentLogicJs, _session.ActiveI18nWorkingCatalog ?? _session.CurrentLocales,
-                _nameText?.Text ?? _session.TargetWidgetName);
-        });
-        header.SizeChanged += (_, e) => export.Content = e.NewSize.Width < 900
-            ? new FontIcon { Glyph = "\uEDE1", FontSize = 14 }
-            : StudioUiPrimitives.CreateSmallIconLabel("\uEDE1", UX("Export"));
-        rightActions.Children.Add(export);
         rightActions.Children.Add(sessionMoreBtn);
+
+        var plan = _planButton = StudioUiPrimitives.CreateHeaderAction(header, "\uE9D5",
+            _loc.T("CustomWidget.Workshop.Plan.Title"), 980);
+        plan.Click += (_, _) => OpenWorkPlan(_shell.ChatPanel.RefineTextBox?.Text);
+        rightActions.Children.Add(plan);
+
+        var edit = _manualButton = StudioUiPrimitives.CreateHeaderAction(header, "\uE70F", UX("Edit"), 880);
+        edit.Click += (_, _) => OpenVisualEditor();
+        rightActions.Children.Add(edit);
 
         _shell.LocaleCenter.I18nHeaderIcon = new FontIcon
         {

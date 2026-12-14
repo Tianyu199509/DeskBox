@@ -37,64 +37,15 @@ internal sealed partial class StudioStageViewportController
         }
         if (_session.SelectedTargetNode is { } picked) selected=SourceId(picked.NodePath);
         bool building=false,closed=false;
-        string[] ids=edit.Elements.Select(kv=>kv.Key).ToArray();
         string Label(string id) => DescribeElement(edit, id);
-        if (blank) ShowPreviewPage(justLoaded:false, startBlank:true);
+        string title = blank ? _loc.T("Common.NewWidget") :
+            (_nameText?.Text ?? manifest.ResolveLocalizedName(_loc.CurrentCultureName));
+        var view = new EditorView(_loc.T, title, blank);
+        var play = view.Try;
+        var done = view.Done;
+        if (blank) ShowPreviewPage(justLoaded: false, startBlank: true);
         if (_stageViewbox is not { } preview || _showEditor is null) return;
         var original = preview.Child;
-        var fields = new StackPanel { Spacing=10 };
-        var status = new TextBlock
-        {
-            TextWrapping=TextWrapping.Wrap, FontSize=12, MaxLines=3, Text=T("Hint"),
-            Foreground=StudioUiPrimitives.ThemeBrush(_shell,"TextFillColorSecondaryBrush")
-        };
-        var selection = new ComboBox { ItemsSource=ids.Select(Label).ToList(), HorizontalAlignment=HorizontalAlignment.Stretch };
-        AutomationProperties.SetName(selection,BuilderLabel("Tree"));
-        var play = new ToggleButton { Content=BuilderLabel("Try"), MinWidth=64, Height=32 };
-        var modes = new CommunityToolkit.WinUI.Controls.Segmented { SelectionMode=ListViewSelectionMode.Single, Height=32 };
-        foreach (string caption in new[]{T("Node"),_loc.T("Settings.Nav.Appearance"),T("Order"),BuilderLabel("Bindings")})
-            modes.Items.Add(new CommunityToolkit.WinUI.Controls.SegmentedItem { Content=caption });
-        modes.SelectedIndex=0;
-        WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(modes);
-        var tree = new StackPanel {Spacing=8};
-        var components = new Expander { Header=BuilderLabel("Components"), IsExpanded=blank, HorizontalAlignment=HorizontalAlignment.Stretch };
-        var layers = new Expander { Header=BuilderLabel("Tree"), HorizontalAlignment=HorizontalAlignment.Stretch };
-        var filter = new TextBox { PlaceholderText=UX("FindControl") };
-        AutomationProperties.SetName(filter,UX("FindControl"));
-        filter.TextChanged+=(_,_) => (filter.Tag as Action)?.Invoke();
-        var toolbar = new Grid();
-        toolbar.Children.Add(tree);
-        play.HorizontalAlignment=HorizontalAlignment.Right;
-        toolbar.Children.Add(play);
-        var sections = new StackPanel
-        {
-            Spacing=10,
-            Children={components,layers,selection,modes,fields}
-        };
-        var scroll = new ScrollViewer
-        {
-            VerticalScrollBarVisibility=ScrollBarVisibility.Auto, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
-            Content=sections, Padding=new Thickness(0,0,14,8)
-        };
-        var surface = new Grid { RowSpacing=10 };
-        foreach (var height in new[]{GridLength.Auto,new GridLength(1,GridUnitType.Star),GridLength.Auto})
-            surface.RowDefinitions.Add(new RowDefinition { Height=height });
-        surface.Children.Add(toolbar);
-        Grid.SetRow(scroll,1);
-        surface.Children.Add(scroll);
-        var done = new Button { Content=_loc.T("Common.Done"),MinWidth=80, HorizontalAlignment=HorizontalAlignment.Stretch };
-        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var resource) && resource is Style accent)
-            done.Style=accent;
-        var cancel = new Button { Content=_loc.T("Common.Cancel"),MinWidth=80 };
-        var footer = new Grid { ColumnSpacing=12 };
-        footer.ColumnDefinitions.Add(new ColumnDefinition());
-        footer.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
-        var actions = new StackPanel {Orientation=Orientation.Horizontal, Spacing=8, Children={cancel,done}};
-        footer.Children.Add(status);
-        Grid.SetColumn(actions,1);
-        footer.Children.Add(actions);
-        Grid.SetRow(footer,2);
-        surface.Children.Add(footer);
         CustomWidgetViewModel? vm=null;
         CustomWidgetContent? content=null;
         WidgetPreviewBundle? candidate=null;
@@ -124,40 +75,40 @@ internal sealed partial class StudioStageViewportController
                 { IsUntrustedStagePreview=true,PreviewRuntime=new WidgetPreviewRuntime(),AllowPreviewHostStandIns=false };
                 vm.ApplyPreviewBundle(draft.Manifest,draft.Logic,draft.Locales,preserveRuntimeData:false);
                 if (_session.PreviewSampleDataJson is {Length:>0} sample) vm.ApplyPreviewSampleDataJson(sample);
-                content=new CustomWidgetContent(vm) {IsNodeSelectionEnabled=play.IsChecked!=true,SelectedNodePath=play.IsChecked==true?null:"#"+selected};
+                content=new CustomWidgetContent(vm) {IsNodeSelectionEnabled=play.IsChecked!=true,SelectedNodePath=play.IsChecked==true || selected==edit.Root ? null : "#"+selected};
                 content.NodePicked+=node=>
                 {
                     string next=SourceId(node.NodePath);
-                    if (!closed && next!=selected)
-                    {
-                        Select(next,false);
-                        selection.StartBringIntoView();
-                    }
+                    if (!closed) Select(next, false);
                 };
                 var frame=_shell.PreviewTheme.CreateWidgetFrame(vm.Manifest.Icon??"✨",vm.Manifest.ResolveLocalizedName(_loc.CurrentCultureName),
                     content,new CustomWidgetSizeSpec {Width=width,Height=height},true,out _,out _,
                     existingWidgetId:target,previewTheme:_widgetFrame?.ActualTheme);
                 preview.Child=frame;
                 candidate=draft;
-                done.IsEnabled=true;
-                status.Text=BuilderLabel(play.IsChecked==true?"Testing":"Drag");
+                done.IsEnabled = !blank || edit.Children(edit.Root).Length > 0;
+                view.Notice(play.IsChecked == true ? BuilderLabel("Testing") : "");
             }
             catch(Exception ex)
             {
-                status.Text=CreativeLabel("Unavailable");
+                view.Notice(CreativeLabel("Unavailable"));
                 _hostBridge.Log($"[Editor] Invalid draft ({ex.GetType().Name}).");
             }
         }
         var debounce=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(140) };
-        void RefreshRail()=>BuildTreeRail(tree,components,layers,filter,edit,selected,()=>content,id=>Select(id,true),
-            task=>Change(task,false),()=>Travel(undo,redo),()=>Travel(redo,undo),undo.Count>0,redo.Count>0,status);
-        void RefreshGraph(string id,bool keepMode)
+        Expander? advanced = null, design = null, bindings = null;
+        Action? refreshLibrary = null;
+        void RefreshRail()
         {
-            ids=edit.Elements.Select(p=>p.Key).ToArray();
-            building=true;
-            selection.ItemsSource=ids.Select(Label).ToList();
-            building=false;
-            Select(edit.Node(id) is null?edit.Root:id,keepMode);
+            view.Undo.IsEnabled = undo.Count > 0;
+            view.Redo.IsEnabled = redo.Count > 0;
+            view.Selection.Text = Label(selected);
+            refreshLibrary?.Invoke();
+        }
+
+        void RefreshGraph(string id, bool keepMode)
+        {
+            Select(edit.Node(id) is null ? edit.Root : id, keepMode);
             Render();
         }
         void Travel(List<(JsonObject Graph,string Selected)> from,List<(JsonObject Graph,string Selected)> to)
@@ -189,13 +140,12 @@ internal sealed partial class StudioStageViewportController
                 edit.Build(null);
                 Remember(before,old);
                 RefreshGraph(chosen,keepMode);
-                status.Text=BuilderLabel("Applied")+" · "+Label(chosen);
-            }
+                }
             catch(Exception ex)
             {
                 edit.Restore(before);
                 Render();
-                status.Text=BuilderLabel("Invalid");
+                view.Notice(BuilderLabel("Invalid"));
                 _hostBridge.Log($"[Editor] Operation rejected ({ex.GetType().Name}).");
             }
         }
@@ -213,203 +163,151 @@ internal sealed partial class StudioStageViewportController
                 Remember(before,selected);
                 debounce.Start();
             }
-            catch (ArgumentException) { status.Text=CreativeLabel("Unavailable"); }
+            catch (ArgumentException) { view.Notice(CreativeLabel("Unavailable")); }
         }
-        void Select(string next,bool keepMode)
+        void Select(string next, bool keepMode)
         {
-            selected=next;
-            if (content is not null && play.IsChecked!=true) content.SelectedNodePath="#"+selected;
-            building=true;
-            selection.SelectedIndex=Array.IndexOf(ids,selected);
-            if (!keepMode) modes.SelectedIndex=0;
-            building=false;
-            BuildFields();
+            if (closed) return;
+            bool different = selected != next;
+            selected = next;
+            if (content is not null && play.IsChecked != true) content.SelectedNodePath = selected == edit.Root ? null : "#" + selected;
+            if (!keepMode) view.ShowProperties();
+            BuildFields(keepMode && !different);
             RefreshRail();
         }
-        void Row(string label,FrameworkElement control)
-        {
-            var row=new Grid {ColumnSpacing=12};
-            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(120)});
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.Children.Add(new TextBlock {Text=label,FontSize=14,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap});
-            AutomationProperties.SetName(control,label);
-            Grid.SetColumn(control,1);
-            control.HorizontalAlignment=HorizontalAlignment.Stretch;
-            row.Children.Add(control);
-            fields.Children.Add(row);
-        }
-        void Choice(string key,string[] values,string? active,Action<string?> onChange,bool locked=false)
-        {
-            string[] labels=[_loc.T("Weather.Layout.Auto"),..values.Select(EditorValue)];
-            int index=Array.IndexOf(values,active);
-            if (index<0 && active is not null) labels[0]=active;
-            var combo=new ComboBox {ItemsSource=labels,SelectedIndex=index+1,IsEnabled=!locked,MinWidth=0};
-            combo.SelectionChanged+=(_,_)=>{ if (combo.SelectedIndex>=0) onChange(combo.SelectedIndex==0?null:values[combo.SelectedIndex-1]); };
-            Row(T(key),combo);
-        }
-        void BuildFields()
+
+        void BuildFields(bool preserveSections)
         {
             if (closed || building) return;
-            building=true;
+            building = true;
             try
             {
+                var fields = view.Fields;
                 fields.Children.Clear();
-                string id=selected;
-                var node=edit.Node(id)!;
-                string type=node["type"]!.ToString();
-                if (modes.SelectedIndex==3) BuildBindingFields(fields,edit,id,task=>Change(task,true));
-                else if (modes.SelectedIndex==1)
+                string id = selected;
+                var node = edit.Node(id)!;
+                string type = node["type"]!.ToString();
+                var common = new EditorFields();
+                var extra = new EditorFields();
+                var appearance = new EditorFields();
+
+                Expander Section(string label, FrameworkElement child, Expander? previous)
                 {
-                    var presets=WidgetVisualEdit.Presets.Keys.ToArray();
-                    var preset=new ComboBox
+                    var section = new Expander
                     {
-                        ItemsSource=presets.Select(EditorValue).ToList(),
-                        PlaceholderText=_loc.T("Settings.Density.Custom"),
-                        SelectedIndex=Array.IndexOf(presets,edit.MatchingPreset())
+                        Header = label,
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        Content = child,
+                        IsExpanded = preserveSections && previous?.IsExpanded == true
                     };
-                    preset.SelectionChanged+=(_,_) =>
+                    fields.Children.Add(section);
+                    return section;
+                }
+                ComboBox Choice(string[] values, string? active, Action<string?> onChange, bool locked = false)
+                {
+                    string[] labels = [_loc.T("Weather.Layout.Auto"), ..values.Select(EditorValue)];
+                    int index = Array.IndexOf(values, active);
+                    if (index < 0 && active is not null) labels[0] = active;
+                    var combo = new ComboBox { ItemsSource = labels, SelectedIndex = index + 1, IsEnabled = !locked, MinWidth = 0 };
+                    combo.SelectionChanged += (_, _) =>
                     {
-                        if (building || closed || preset.SelectedIndex<0) return;
-                        Update(()=>edit.Preset(presets[preset.SelectedIndex]));
-                        BuildFields();
+                        if (!building && !closed && combo.SelectedIndex >= 0)
+                            onChange(combo.SelectedIndex == 0 ? null : values[combo.SelectedIndex - 1]);
                     };
-                    Row(T("preset"),preset);
-                    foreach (string key in WidgetVisualEdit.DesignKeys)
-                        Choice(key,CustomWidgetDesign.Choices[key],edit.Document["design"]?[key]?.ToString(),value=>
-                        {
-                            Update(()=>edit.Design(key,value));
-                            building=true;
-                            try { preset.SelectedIndex=Array.IndexOf(presets,edit.MatchingPreset()); }
-                            finally { building=false; }
-                        });
+                    return combo;
                 }
-                else if (modes.SelectedIndex==2)
+
+                foreach (string key in new[] { "text", "icon" })
                 {
-                    string parent=id;
-                    if (id!=edit.Root && StudioManifestInspector.TryGetParentNodePath(edit.Document,"#"+id,out string path))
-                        parent=path.TrimStart('#');
-                    string[] children=edit.Children(parent);
-                    bool allowed=children.Length>1 && edit.Node(parent)?["type"]?.ToString() is "Stack" or "Grid" or "Card" or "Wrap" or "Tabs";
-                    fields.Children.Add(new TextBlock {Text=allowed?T("Drag"):T("NoOrder"),FontSize=12,TextWrapping=TextWrapping.Wrap});
-                    if (!allowed) return;
-                    var rows=children.ToList();
-                    var list=new StackPanel {Spacing=0};
-                    var handles=new List<Border>();
-                    var captions=new List<TextBlock>();
-                    var accent=StudioUiPrimitives.ThemeBrush(_shell,"AccentFillColorDefaultBrush");
-                    var transparent=new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                    int currentRow=Math.Max(0,rows.IndexOf(id));
-                    int dragging=-1;
-                    double startY=0;
-                    const int rowHeight=40;
-                    void Paint(int destination=-1)
+                    if (!WidgetVisualEdit.Supports(type, key) || key == "text" && node["text"] is null) continue;
+                    bool bound = WidgetVisualEdit.Bound(node, key);
+                    var text = new TextBox
                     {
-                        for(int i=0;i<handles.Count;i++)
-                        {
-                            captions[i].Text="≡   "+Label(rows[i]);
-                            handles[i].BorderBrush=i==destination || i==currentRow ? accent : transparent;
-                            handles[i].BorderThickness=i==destination && destination!=currentRow ?
-                                new Thickness(0,destination<currentRow?2:0,0,destination>currentRow?2:0) : new Thickness(3,0,0,0);
-                            handles[i].Opacity=dragging==i ? 0.75 : 1;
-                        }
-                    }
-                    void FocusRow(int index)
-                    {
-                        currentRow=index;
-                        selected=rows[index];
-                        building=true;
-                        selection.SelectedIndex=Array.IndexOf(ids,selected);
-                        building=false;
-                        if (content is not null) content.SelectedNodePath="#"+selected;
-                        Paint();
-                    }
-                    void Move(int to)
-                    {
-                        if (to<0 || to>=rows.Count || currentRow==to) { Paint();return; }
-                        string item=rows[currentRow];
-                        rows.RemoveAt(currentRow);
-                        rows.Insert(to,item);
-                        FocusRow(to);
-                        Update(()=>edit.Reorder(parent,rows));
-                    }
-                    int Destination(double y)=>Math.Clamp((int)Math.Floor(y/rowHeight),0,rows.Count-1);
-                    for(int i=0;i<rows.Count;i++)
-                    {
-                        int index=i;
-                        var caption=new TextBlock { VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis };
-                        var row=new Border {Height=rowHeight,Padding=new Thickness(9,0,6,0),Background=transparent,
-                            Child=caption,ManipulationMode=Microsoft.UI.Xaml.Input.ManipulationModes.None};
-                        row.PointerPressed+=(_,args)=>
-                        {
-                            var point=args.GetCurrentPoint(list);
-                            if (closed || dragging>=0 || !point.Properties.IsLeftButtonPressed || !row.CapturePointer(args.Pointer)) return;
-                            dragging=index;
-                            startY=point.Position.Y;
-                            FocusRow(index);
-                            args.Handled=true;
-                        };
-                        row.PointerMoved+=(_,args)=>
-                        {
-                            if (dragging!=index) return;
-                            Paint(Destination(args.GetCurrentPoint(list).Position.Y));
-                            args.Handled=true;
-                        };
-                        row.PointerReleased+=(_,args)=>
-                        {
-                            if (dragging!=index) return;
-                            double y=args.GetCurrentPoint(list).Position.Y;
-                            dragging=-1;
-                            row.ReleasePointerCapture(args.Pointer);
-                            Move(Math.Abs(y-startY)<5?index:Destination(y));
-                            args.Handled=true;
-                        };
-                        row.PointerCaptureLost+=(_,_)=>{if(dragging==index) { dragging=-1;Paint(); }};
-                        captions.Add(caption);
-                        handles.Add(row);
-                        list.Children.Add(row);
-                    }
-                    Paint();
-                    fields.Children.Add(new ScrollViewer { Content=list,MaxHeight=220,VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
-                    var actions=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
-                    foreach (int offset in new[] {-1,1})
-                    {
-                        var button=new Button {Content=_loc.T(offset<0?"Widget.Stack.MoveUp":"Widget.Stack.MoveDown")};
-                        button.Click+=(_,_)=>Move(currentRow+offset);
-                        actions.Children.Add(button);
-                    }
-                    fields.Children.Add(actions);
+                        Text = bound ? BuilderLabel("Bind") : node[key]?.ToString() ?? "",
+                        IsReadOnly = bound, MaxLength = 1024, TextWrapping = TextWrapping.Wrap, MaxHeight = 88
+                    };
+                    if (bound) ToolTipService.SetToolTip(text, node[key]?.ToString());
+                    else text.TextChanged += (_, _) => Update(() => edit.Set(id, key, text.Text));
+                    common.Add(T(key), text, wide: key == "text");
                 }
-                else
+                foreach (var (key, choices) in WidgetVisualEdit.Fields)
                 {
-                    foreach (string key in new[]{"text","icon"})
-                    {
-                        if (!WidgetVisualEdit.Supports(type,key) || key=="text" && node["text"] is null) continue;
-                        var text=new TextBox { Text=node[key]?.ToString()??"",IsReadOnly=WidgetVisualEdit.Bound(node,key),MaxLength=1024,
-                            TextWrapping=TextWrapping.Wrap,MaxHeight=88 };
-                        text.TextChanged+=(_,_)=>Update(()=>edit.Set(id,key,text.Text));
-                        Row(T(key),text);
-                    }
-                    foreach (var (key,choices) in WidgetVisualEdit.Fields)
-                        if (WidgetVisualEdit.Supports(type,key))
-                            Choice(key,choices,node[WidgetVisualEdit.ActualKey(node,key)]?.ToString(),
-                                value=>Update(()=>edit.Set(id,key,value)),WidgetVisualEdit.Bound(node,key));
-                    foreach (string key in new[]{"fontSize","width","height","collapseBelow"})
-                    {
-                        if (!WidgetVisualEdit.Supports(type,key)) continue;
-                        var input=new NumberBox { Minimum=key=="fontSize"?10:1,Maximum=key=="fontSize"?96:1200,
-                            PlaceholderText=node[key]?.ToString()??_loc.T("Weather.Layout.Auto"),
-                            SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact,IsEnabled=!WidgetVisualEdit.Bound(node,key) };
-                        if (int.TryParse(node[key]?.ToString(),out int number)) input.Value=number;
-                        input.ValueChanged+=(_,args)=>Update(()=>edit.Set(id,key,double.IsNaN(args.NewValue)?null:JsonValue.Create((int)Math.Round(args.NewValue))));
-                        Row(T(key),input);
-                    }
-                    if (fields.Children.Count==0) fields.Children.Add(new TextBlock {Text=T("Component"),TextWrapping=TextWrapping.Wrap});
+                    if (!WidgetVisualEdit.Supports(type, key)) continue;
+                    var targetFields = key is "horizontalAlignment" or "verticalAlignment" or "margin" ? extra : common;
+                    targetFields.Add(T(key), Choice(choices, node[WidgetVisualEdit.ActualKey(node, key)]?.ToString(),
+                        value => Update(() => edit.Set(id, key, value)), WidgetVisualEdit.Bound(node, key)));
                 }
+                foreach (string key in new[] { "fontSize", "width", "height", "collapseBelow" })
+                {
+                    if (!WidgetVisualEdit.Supports(type, key)) continue;
+                    var input = new NumberBox
+                    {
+                        Minimum = key == "fontSize" ? 10 : 1, Maximum = key == "fontSize" ? 96 : 1200,
+                        PlaceholderText = node[key]?.ToString() ?? _loc.T("Weather.Layout.Auto"),
+                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, IsEnabled = !WidgetVisualEdit.Bound(node, key)
+                    };
+                    if (int.TryParse(node[key]?.ToString(), out int number)) input.Value = number;
+                    input.ValueChanged += (_, args) => Update(() => edit.Set(id, key,
+                        double.IsNaN(args.NewValue) ? null : JsonValue.Create((int)Math.Round(args.NewValue))));
+                    (key == "fontSize" ? common : extra).Add(T(key), input);
+                }
+                if (common.Panel.Children.Count > 0) fields.Children.Add(common.Panel);
+                else if (extra.Panel.Children.Count == 0)
+                    fields.Children.Add(new TextBlock { Text = T("Component"), TextWrapping = TextWrapping.Wrap });
+                if (extra.Panel.Children.Count > 0 && common.Panel.Children.Count == 0)
+                    fields.Children.Add(extra.Panel);
+                else if (extra.Panel.Children.Count > 0)
+                    advanced = Section(UX("SizeAndAlignment"), extra.Panel, advanced);
+
+                var presets = WidgetVisualEdit.Presets.Keys.ToArray();
+                var preset = new ComboBox
+                {
+                    ItemsSource = presets.Select(EditorValue).ToList(),
+                    PlaceholderText = _loc.T("Settings.Density.Custom"),
+                    SelectedIndex = Array.IndexOf(presets, edit.MatchingPreset())
+                };
+                preset.SelectionChanged += (_, _) =>
+                {
+                    if (building || closed || preset.SelectedIndex < 0) return;
+                    string name = presets[preset.SelectedIndex];
+                    if (edit.MatchingPreset() == name) return;
+                    Update(() => edit.Preset(name));
+                    _shell.DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (!closed && preset.IsLoaded && selected == id) BuildFields(true);
+                    });
+                };
+                appearance.Add(T("preset"), preset, wide: true);
+                foreach (string key in WidgetVisualEdit.DesignKeys)
+                {
+                    appearance.Add(T(key), Choice(CustomWidgetDesign.Choices[key], edit.Document["design"]?[key]?.ToString(), value =>
+                    {
+                        Update(() => edit.Design(key, value));
+                        building = true;
+                        try { preset.SelectedIndex = Array.IndexOf(presets, edit.MatchingPreset()); }
+                        finally { building = false; }
+                    }));
+                }
+                design = Section(UX("WidgetLook"), appearance.Panel, design);
+
+                var data = new StackPanel { Spacing = 8 };
+                bindings = Section(BuilderLabel("Bindings"), data, bindings);
+                void PopulateBindings()
+                {
+                    if (!closed && data.Children.Count == 0)
+                        BuildBindingFields(data, edit, id, task => Change(task, true));
+                }
+                bindings.Expanding += (_, _) => PopulateBindings();
+                if (bindings.IsExpanded) PopulateBindings();
             }
-            finally {building=false;}
+            finally { building = false; }
         }
-        selection.SelectionChanged+=(_,_)=>{ if(!closed && !building && selection.SelectedIndex>=0) Select(ids[selection.SelectedIndex],true); };
-        modes.SelectionChanged+=(_,_)=>BuildFields();
+
+        refreshLibrary = BindEditorLibrary(view, edit, () => selected, () => content,
+            id => Select(id, false), task => Change(task, false));
+        view.Undo.Click += (_, _) => Travel(undo, redo);
+        view.Redo.Click += (_, _) => Travel(redo, undo);
         play.Click+=(_,_)=>Render();
         void CloseEditor()
         {
@@ -419,6 +317,7 @@ internal sealed partial class StudioStageViewportController
             DisposeFrame();
             preview.Child=original;
             _acceptEditor=null;
+            _hasManualChanges=null;
             _cancelEditor=null;
             _travelEditor=null;
             _showEditor?.Invoke(null);
@@ -429,38 +328,44 @@ internal sealed partial class StudioStageViewportController
             CloseEditor();
             if (blank && !_shell.IsClosed) _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
         }
-        bool Accept()
+        bool Accept(bool returnToChat)
         {
             if (closed || _shell.IsClosed) return false;
             debounce.Stop();
             if (candidate is null) Render();
-            if (candidate is null) return false;
-            if (edit.Changes().Count==0 && !blank) { CloseEditor(); return true; }
+            if (candidate is null || (returnToChat && !done.IsEnabled)) return false;
+            if (edit.Changes().Count == 0) { CloseEditor(); return true; }
             if (_session.TargetWidgetId!=target || _session.IsAnyStudioJobRunning ||
                 (blank ? !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) :
                 _session.CurrentManifestJson is not { } now ||
                 new WidgetPreviewBundle(now,_session.CurrentLogicJs,_session.CurrentLocales).Revision!=source.Revision))
             {
-                status.Text=CreativeLabel("Conflict");
+                view.Notice(CreativeLabel("Conflict"));
                 return false;
             }
             _session.AddRevision(candidate.Manifest,UX("Edit")+" · "+Label(selected),isAiChange:false,source:"manual",
                 logicJs:candidate.Logic,hasExplicitLogicJs:true,locales:candidate.Locales,hasExplicitLocales:true);
             CloseEditor();
             _session.PersistActiveDraftIfDirty();
+            if (!returnToChat) return true;
             if (blank) ShowPreviewPage(justLoaded:true);
             else ApplyLivePreviewUpdateInPlace();
             _shell.ChatPanel.RefreshTargetNodePillChrome();
             return true;
         }
         _acceptEditor=Accept;
+        _hasManualChanges=()=>edit.Changes().Count > 0;
         _cancelEditor=CloseEditor;
         _travelEditor=step=>{ if (step<0) Travel(undo,redo); else Travel(redo,undo); };
-        done.Click+=(_,_)=>Accept();
-        cancel.Click+=(_,_)=>Cancel();
+        done.Click += (_, _) =>
+        {
+            if (closed || _shell.IsClosed || !done.IsEnabled) return;
+            Accept(returnToChat: true);
+        };
+        view.Cancel.Click += (_, _) => Cancel();
         try
         {
-            _showEditor(surface);
+            _showEditor(view.Surface);
             Select(selected,true);
             Render();
         }
