@@ -270,12 +270,6 @@ public sealed partial class SettingsWindow
 
         foreach (SettingsSearchCatalogEntry entry in SettingsSearchCatalog.Entries)
         {
-            // General has shortcuts to the canonical settings on the other pages.
-            if (entry.SectionTag == "General" && entry.HeaderKey is
-                "Settings.Nav.Appearance" or "Settings.GlobalHotkey.Title" or
-                "Settings.CollapseBehavior.Title" or "Settings.DesktopDoubleClick.Title")
-                continue;
-
             // Store-channel filter (route 1): the entries flagged by the
             // policy only have UI in the direct-installer build, so their
             // search results would dead-end in Store builds. The key set is
@@ -400,16 +394,17 @@ public sealed partial class SettingsWindow
 
     private void ScheduleSettingsSearchTarget(SettingsSearchResult result)
     {
+        ClearTemporaryDetail();
         if (result.TargetSectionTag is not string targetSectionTag ||
             result.TargetHeaderKey is not string targetHeaderKey)
         {
             return;
         }
 
-        int navigationGeneration = _settingsNavigationGeneration;
+        int searchGeneration = _settingsSearchGeneration;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_isClosed || navigationGeneration != _settingsNavigationGeneration ||
+            if (_isClosed || searchGeneration != _settingsSearchGeneration ||
                 !_settingsSectionElements.TryGetValue(targetSectionTag, out FrameworkElement? section))
             {
                 return;
@@ -421,7 +416,7 @@ public sealed partial class SettingsWindow
                 onLoaded = (_, _) =>
                 {
                     section.Loaded -= onLoaded;
-                    if (_isClosed || navigationGeneration != _settingsNavigationGeneration)
+                    if (_isClosed || searchGeneration != _settingsSearchGeneration)
                     {
                         return;
                     }
@@ -430,7 +425,7 @@ public sealed partial class SettingsWindow
                         section,
                         targetSectionTag,
                         targetHeaderKey,
-                        navigationGeneration);
+                        searchGeneration);
                 };
                 section.Loaded += onLoaded;
                 return;
@@ -440,7 +435,7 @@ public sealed partial class SettingsWindow
                 section,
                 targetSectionTag,
                 targetHeaderKey,
-                navigationGeneration);
+                searchGeneration);
         });
     }
 
@@ -448,7 +443,7 @@ public sealed partial class SettingsWindow
         FrameworkElement section,
         string targetSectionTag,
         string targetHeaderKey,
-        int navigationGeneration)
+        int searchGeneration)
     {
         section.UpdateLayout();
         FrameworkElement? target = FindSettingsSearchTargetWithLocation(
@@ -462,14 +457,14 @@ public sealed partial class SettingsWindow
             return;
         }
 
-        RevealSettingsDetail(targetSectionTag, targetHeaderKey);
+        RevealSettingsDetail(target);
         RevealContainingSettingsSubPage(targetSectionTag, target);
         ExpandSettingsSearchTargetAncestors(target);
         section.UpdateLayout();
 
         if (owningExpander is not null)
         {
-            owningExpander.IsExpanded = true;
+            ExpandForSettingsSearch(owningExpander);
             owningExpander.StartBringIntoView(new BringIntoViewOptions
             {
                 AnimationDesired = false,
@@ -482,7 +477,7 @@ public sealed partial class SettingsWindow
 
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_isClosed || navigationGeneration != _settingsNavigationGeneration || section.XamlRoot is null)
+            if (_isClosed || searchGeneration != _settingsSearchGeneration || section.XamlRoot is null)
             {
                 return;
             }
@@ -624,14 +619,14 @@ public sealed partial class SettingsWindow
         return false;
     }
 
-    private static void ExpandSettingsSearchTargetAncestors(DependencyObject target)
+    private void ExpandSettingsSearchTargetAncestors(DependencyObject target)
     {
         DependencyObject? current = target;
         while (current is not null)
         {
             if (current is CommunityToolkit.WinUI.Controls.SettingsExpander expander)
             {
-                expander.IsExpanded = true;
+                ExpandForSettingsSearch(expander);
             }
 
             current = VisualTreeHelper.GetParent(current);
@@ -1107,7 +1102,7 @@ public sealed partial class SettingsWindow
             EnsureSettingsSectionCreated(inlineSectionTag);
         }
         PrepareDeferredNoticeInfoBars();
-        UpdateSettingsDetails(visibleSectionTag, resetLocal: true);
+        ClearTemporaryDetail();
         foreach ((string tag, FrameworkElement sectionElement) in _settingsSectionElements)
         {
             bool isPrimarySection = string.Equals(

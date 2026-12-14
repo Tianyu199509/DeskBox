@@ -104,4 +104,64 @@ public sealed class SettingsPersonalizationTests : IDisposable
         Assert.True(SettingsDetailPolicy.IsAdvanced("Settings.Animation.Easing.Title"));
         Assert.False(SettingsDetailPolicy.IsAdvanced("Settings.Opacity.Title"));
     }
+
+    [Fact]
+    public void BasicGeneral_KeepsOneStartupGroupAndNoDuplicateShortcuts()
+    {
+        var doc = XDocument.Load(TestPaths.FromRepository("src/DeskBox/Views/SettingsWindow.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XName key = XName.Get("Localized.HeaderKey", "using:DeskBox.Services");
+        var general = doc.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "GeneralSection");
+        var rows = general.Elements().SelectMany(e => e.Elements()).Where(e => e.Attribute(key) != null).ToList();
+        string[] basic = ["Settings.Language.Title", "Settings.AutoStart.Title", "Settings.Advanced.Title",
+            "Settings.Onboarding.Title", "Settings.About.StoreSupportTitle"];
+        Assert.Equal(basic, rows.Select(e => e.Attribute(key)!.Value).Where(k => !SettingsDetailPolicy.IsAdvanced(k)));
+        Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute(x + "Name") == "PageDetailsButton");
+
+        var startup = rows.Single(e => (string?)e.Attribute(key) == "Settings.AutoStart.Title");
+        Assert.Equal("SettingsExpander", startup.Name.LocalName);
+        foreach (string setting in new[] { "Settings.AutoStart.Mode.Title", "Settings.AutoStart.Health", "Settings.SilentStartup.Title" })
+        {
+            Assert.Contains(startup.Descendants(), e => (string?)e.Attribute(key) == setting);
+            Assert.False(SettingsDetailPolicy.IsAdvanced(setting));
+        }
+        foreach (string setting in new[] { "Settings.GlobalHotkey.Title", "Settings.CollapseBehavior.Title", "Settings.DesktopDoubleClick.Title" })
+        {
+            var entry = Assert.Single(SettingsSearchCatalog.Entries, e => e.HeaderKey == setting);
+            Assert.Equal("Interaction", entry.SectionTag);
+        }
+    }
+
+    [Fact]
+    public void BasicPersonalization_KeepsFourCollapsedGroupsAndApplicableMaterialControls()
+    {
+        var doc = XDocument.Load(TestPaths.FromRepository("src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml"));
+        XName key = XName.Get("Localized.HeaderKey", "using:DeskBox.Services");
+        XName condition = XName.Get("SettingsDetailVisibility.Applicable", "using:DeskBox.Controls");
+        var groups = doc.Descendants().Where(e => e.Name.LocalName == "SettingsExpander").ToList();
+        string[] basic = ["Settings.Theme.Title", "Settings.Material.Title", "Settings.Density.Title", "Settings.Group.Animation.Title"];
+        Assert.Equal(basic, groups.Select(g => g.Attribute(key)!.Value).Where(k => !SettingsDetailPolicy.IsAdvanced(k)));
+        Assert.All(groups, g => Assert.Equal("False", (string?)g.Attribute("IsExpanded")));
+        var material = groups.Single(g => (string?)g.Attribute(key) == "Settings.Material.Title");
+        var opacity = material.Descendants().Single(e => (string?)e.Attribute(key) == "Settings.Opacity.Title");
+        Assert.Contains("ShowOpacitySlider", opacity.Attribute("Visibility")!.Value);
+        foreach (string name in new[] { "Settings.MaterialIntensity.Title", "Settings.WidgetBackground.Fit.Title",
+            "Settings.WidgetBackground.Dim.Title", "Settings.WidgetBackground.PerWidget.Title" })
+        {
+            var item = material.Descendants().Single(e => (string?)e.Attribute(key) == name);
+            Assert.NotNull(item.Attribute(condition));
+            Assert.True(SettingsDetailPolicy.IsAdvanced(name));
+        }
+    }
+
+    [Fact]
+    public void BasicInteraction_RetainsRelatedOptionsInsideExistingExpanders()
+    {
+        foreach (string setting in new[] { "Settings.ClickRaiseScope.Title", "Settings.ShowDesktopBehavior.Title",
+            "Settings.DesktopDoubleClick.Title", "Settings.FileWidget.OpenAndMenu.Title", "Settings.OpenMethod.Title" })
+            Assert.False(SettingsDetailPolicy.IsAdvanced(setting));
+        foreach (string setting in new[] { "Settings.Section.WidgetGroups", "Settings.Displays.Title",
+            "Settings.FileMenu.Title", "Settings.About.Diagnostics.Title" })
+            Assert.True(SettingsDetailPolicy.IsAdvanced(setting));
+    }
 }

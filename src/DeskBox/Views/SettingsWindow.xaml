@@ -3627,18 +3627,6 @@
                     <TextBlock Style="{StaticResource SectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" svc:Localized.Key="Settings.Section.General" />
                     <StackPanel Margin="0,8,0,0" Spacing="4">
                         <toolkit:SettingsCard
-                            Click="NestedSettingsButton_Click"
-                            Tag="Appearance"
-                            HorizontalContentAlignment="Right"
-                            IsClickEnabled="True"
-                            svc:Localized.HeaderKey="Settings.Nav.Appearance">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE790;" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <TextBlock x:Name="GeneralThemeName" MaxWidth="180" TextTrimming="CharacterEllipsis"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"
                             svc:Localized.DescriptionKey="Settings.Language.Description"
                             svc:Localized.HeaderKey="Settings.Language.Title">
@@ -3756,45 +3744,6 @@
 
                         <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"
-                            svc:Localized.HeaderKey="Settings.GlobalHotkey.Title">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE765;" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <Button x:Name="GeneralHotkeyButton"
-                                Click="ChangeGlobalHotkeyButton_Click"
-                                Style="{StaticResource ShortcutCaptureButtonStyle}"
-                                svc:Localized.AutomationNameKey="Settings.GlobalHotkey.Title" />
-                        </toolkit:SettingsCard>
-
-                        <toolkit:SettingsCard x:Name="GeneralCollapseCard"
-                            HorizontalContentAlignment="Right"
-                            Description="{Binding CollapseSummaryText}"
-                            svc:Localized.HeaderKey="Settings.CollapseBehavior.Title">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE73F;" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <ComboBox svc:Localized.AutomationNameKey="Settings.CollapseBehavior.Title"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                ItemsSource="{Binding AvailableCollapseBehaviorOptions}"
-                                controls:SettingsComboBox.Value="{Binding CollapseBehavior, Mode=TwoWay}" />
-                        </toolkit:SettingsCard>
-
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.DescriptionKey="Settings.DesktopDoubleClick.Description"
-                            svc:Localized.HeaderKey="Settings.DesktopDoubleClick.Title">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE962;" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <ToggleSwitch x:Name="GeneralDoubleClickToggle"
-                                MinWidth="0" OnContent="" OffContent=""
-                                Toggled="DesktopDoubleClickToggle_Toggled"
-                                svc:Localized.AutomationNameKey="Settings.DesktopDoubleClick.Title" />
-                        </toolkit:SettingsCard>
-
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
                             svc:Localized.DescriptionKey="Settings.Advanced.Description"
                             svc:Localized.HeaderKey="Settings.Advanced.Title">
                             <toolkit:SettingsCard.HeaderIcon>
@@ -3806,23 +3755,6 @@
                                 svc:Localized.AutomationNameKey="Settings.Advanced.Title" />
                         </toolkit:SettingsCard>
 
-                        <toolkit:SettingsCard
-                            Click="ShowStoreSupportDialogButton_Click"
-                            IsClickEnabled="True" IsActionIconVisible="False"
-                            HorizontalContentAlignment="Right"
-                            Visibility="{Binding StoreSupportCardVisibility}"
-                            svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
-                            svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
-                                Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
-                                svc:Localized.Key="Settings.About.StoreSupportAction" />
-                        </toolkit:SettingsCard>
-                    </StackPanel>
-
-                    <StackPanel Spacing="4">
                         <toolkit:SettingsExpander
                             x:Name="PerformanceInlineCard"
                             HorizontalContentAlignment="Stretch"
@@ -3972,14 +3904,24 @@
                                 </StackPanel>
                             </Button>
                         </toolkit:SettingsCard>
+
+                        <toolkit:SettingsCard
+                            Click="ShowStoreSupportDialogButton_Click"
+                            IsClickEnabled="True" IsActionIconVisible="False"
+                            HorizontalContentAlignment="Right"
+                            Visibility="{Binding StoreSupportCardVisibility}"
+                            svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
+                            svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
+                            <toolkit:SettingsCard.HeaderIcon>
+                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
+                            </toolkit:SettingsCard.HeaderIcon>
+                            <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
+                                Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
+                                svc:Localized.Key="Settings.About.StoreSupportAction" />
+                        </toolkit:SettingsCard>
                     </StackPanel>
                 </StackPanel>
 
-                    <HyperlinkButton
-                        x:Name="PageDetailsButton"
-                        HorizontalAlignment="Center"
-                        Visibility="Collapsed"
-                        Click="PageDetailsButton_Click" />
                 </StackPanel>
                 </ScrollViewer>
             </Grid>

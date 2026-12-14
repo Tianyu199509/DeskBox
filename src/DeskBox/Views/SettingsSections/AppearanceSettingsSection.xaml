@@ -148,7 +148,7 @@
                 <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        IsEnabled="{Binding ShowOpacitySlider}"
+                        Visibility="{Binding ShowOpacitySlider, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                         svc:Localized.DescriptionKey="Settings.Opacity.Description"
                         svc:Localized.HeaderKey="Settings.Opacity.Title"
                         svc:InfoTip.TitleKey="Settings.Opacity.InfoTip.Title"
@@ -173,7 +173,7 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        IsEnabled="{Binding ShowMaterialIntensitySlider}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding ShowMaterialIntensitySlider}"
                         svc:Localized.DescriptionKey="Settings.MaterialIntensity.Description"
                         svc:Localized.HeaderKey="Settings.MaterialIntensity.Title">
                         <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
@@ -268,7 +268,7 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        Visibility="{Binding ShowUnifiedBackgroundOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding ShowUnifiedBackgroundOptions}"
                         svc:Localized.HeaderKey="Settings.WidgetBackground.Fit.Title">
                         <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetBackground.Fit.Title"
                             MinWidth="{StaticResource SettingsControlMinWidth}"
@@ -279,7 +279,7 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        Visibility="{Binding ShowImageBackgroundOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding ShowImageBackgroundOptions}"
                         svc:Localized.HeaderKey="Settings.WidgetBackground.Dim.Title">
                         <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
                             <TextBlock Style="{StaticResource SliderSettingValueTextStyle}" Text="{Binding WidgetBackgroundDimValueText}" />
@@ -301,7 +301,7 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        Visibility="{Binding HasPerWidgetBackgroundOverrides, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding HasPerWidgetBackgroundOverrides}"
                         svc:Localized.DescriptionKey="Settings.WidgetBackground.PerWidget.Description"
                         svc:Localized.HeaderKey="Settings.WidgetBackground.PerWidget.Title">
                         <Button
@@ -471,7 +471,7 @@
                 <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        IsEnabled="{Binding IsDirectionEnabled}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding IsDirectionEnabled}"
                         svc:Localized.DescriptionKey="Settings.Animation.Direction.Description"
                         svc:Localized.HeaderKey="Settings.Animation.Direction.Title">
                         <ComboBox svc:Localized.AutomationNameKey="Settings.Animation.Direction.Title"
@@ -495,7 +495,7 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        IsEnabled="{Binding IsEasingEnabled}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding IsEasingEnabled}"
                         svc:Localized.DescriptionKey="Settings.Animation.Easing.Description"
                         svc:Localized.HeaderKey="Settings.Animation.Easing.Title">
                         <ComboBox svc:Localized.AutomationNameKey="Settings.Animation.Easing.Title"
@@ -507,7 +507,7 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        IsEnabled="{Binding IsStaggerEnabled}"
+                        controls:SettingsDetailVisibility.Applicable="{Binding IsStaggerEnabled}"
                         svc:Localized.DescriptionKey="Settings.Animation.Stagger.Description"
                         svc:Localized.HeaderKey="Settings.Animation.Stagger.Title">
                         <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Animation.Stagger.Title"

@@ -386,7 +386,7 @@ public sealed partial class SettingsWindow
 
     private void RefreshGlobalHotkeyControls()
     {
-        if (GeneralHotkeyButton is null)
+        if (GlobalHotkeyCaptureButton is null)
         {
             return;
         }
@@ -399,12 +399,6 @@ public sealed partial class SettingsWindow
                 _hotkeyActions.GetRuntimeState() is { IsRegistered: false }
                 ? KeyVisualState.Warning
                 : KeyVisualState.Normal;
-            GeneralDoubleClickToggle.IsOn = _settingsService.Settings.Core.DesktopDoubleClickEnabled;
-            GeneralHotkeyButton.Content = KeyVisualControl.CreateInlineButtonContent(
-                currentActivation, _interactionSettingsViewModel.HotkeyText,
-                showEditIcon: true, state: visualState,
-                doubleTapBadgeText: _localizationService.T("Settings.HotkeyRecorder.DoubleTapBadge"));
-            if (GlobalHotkeyCaptureButton is null) return;
             GlobalHotkeyCaptureButton.Content = KeyVisualControl.CreateInlineButtonContent(
                 currentActivation,
                 _interactionSettingsViewModel.HotkeyText,

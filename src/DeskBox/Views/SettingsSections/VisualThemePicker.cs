@@ -50,6 +50,7 @@ internal sealed class VisualThemePicker
     private bool _stacked;
 
     public Grid Root { get; } = new();
+    public string CurrentName => _current.Text;
     public event Action<VisualThemeOption>? Selected;
     public event Action? UndoRequested;
     public event Action? SaveRequested;

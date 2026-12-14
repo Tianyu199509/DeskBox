@@ -1,4 +1,5 @@
 using CommunityToolkit.WinUI.Controls;
+using DeskBox.Controls;
 using DeskBox.Services;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -9,93 +10,89 @@ namespace DeskBox.Views;
 
 public sealed partial class SettingsWindow
 {
-    private readonly Dictionary<string, DetailIndex> _pageDetails = new(StringComparer.Ordinal);
-    private bool _localDetails;
+    // A search result can be a child of an advanced expander. Reveal only
+    // its owning branch, even before the expander has realized its children.
+    private readonly Dictionary<FrameworkElement, FrameworkElement> _detailOwners = [];
+    private readonly Dictionary<SettingsExpander, long> _searchOpenedGroups = [];
+    private FrameworkElement? _temporaryDetail;
+    private int _settingsSearchGeneration;
 
-    // Index the logical tree once when a deferred page is created. Expander
-    // items can be absent from the visual tree until the first expansion.
-    private sealed class DetailIndex
+    private void RegisterSettingsDetails(DependencyObject? node, FrameworkElement? owner = null)
     {
-        private readonly List<FrameworkElement> _rows = [];
-        private readonly HashSet<string> _searchTargets = new(StringComparer.Ordinal);
-        public bool HasRows => _rows.Count > 0;
-        public bool Contains(string header) => _searchTargets.Contains(header);
-
-        public void Show(bool visible)
+        if (node is null) return;
+        if (node is FrameworkElement element && Localized.GetHeaderKey(element) is { Length: > 0 } key)
         {
-            foreach (var row in _rows)
+            // Leave feature/channel-specific Visibility bindings in control.
+            if (owner is null && SettingsDetailPolicy.IsAdvanced(key) &&
+                element.ReadLocalValue(UIElement.VisibilityProperty) == DependencyProperty.UnsetValue)
             {
-                row.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                owner = element;
+                SettingsDetailVisibility.SetIncluded(owner, _preferences.Advanced);
             }
+            if (owner is not null) _detailOwners[element] = owner;
         }
 
-        public void Collect(DependencyObject? node, bool insideDetail = false)
+        switch (node)
         {
-            if (node is null) return;
-            if (node is FrameworkElement element && Localized.GetHeaderKey(element) is { Length: > 0 } key)
-            {
-                // Never replace a feature, licensing, or channel-specific visibility binding.
-                if (!insideDetail && SettingsDetailPolicy.IsAdvanced(key) &&
-                    element.ReadLocalValue(UIElement.VisibilityProperty) == DependencyProperty.UnsetValue)
-                {
-                    _rows.Add(element);
-                    insideDetail = true;
-                }
-                if (insideDetail) _searchTargets.Add(key);
-            }
-
-            switch (node)
-            {
-                case SettingsExpander group:
-                    foreach (var item in group.Items.OfType<DependencyObject>()) Collect(item, insideDetail);
-                    break;
-                case Panel panel:
-                    foreach (var child in panel.Children) Collect(child, insideDetail);
-                    break;
-                case UserControl control:
-                    Collect(control.Content, insideDetail);
-                    break;
-                case Border border:
-                    Collect(border.Child, insideDetail);
-                    break;
-                case ContentControl { Content: DependencyObject child }:
-                    Collect(child, insideDetail);
-                    break;
-            }
+            case SettingsExpander group:
+                foreach (var item in group.Items.OfType<DependencyObject>()) RegisterSettingsDetails(item, owner);
+                break;
+            case Panel panel:
+                foreach (var child in panel.Children) RegisterSettingsDetails(child, owner);
+                break;
+            case UserControl control:
+                RegisterSettingsDetails(control.Content, owner);
+                break;
+            case Border border:
+                RegisterSettingsDetails(border.Child, owner);
+                break;
+            case ContentControl { Content: DependencyObject child }:
+                RegisterSettingsDetails(child, owner);
+                break;
         }
     }
 
-    private void RegisterSettingsDetails(string tag, FrameworkElement root)
+    private void RevealSettingsDetail(FrameworkElement target)
     {
-        var index = new DetailIndex();
-        index.Collect(root);
-        _pageDetails[tag] = index;
-        index.Show(_preferences.Advanced);
+        if (_preferences.Advanced || !_detailOwners.TryGetValue(target, out var owner)) return;
+        _temporaryDetail = owner;
+        SettingsDetailVisibility.SetIncluded(owner, true);
     }
 
-    private void UpdateSettingsDetails(string tag, bool resetLocal = false)
+    private void ExpandForSettingsSearch(SettingsExpander expander)
     {
-        if (resetLocal) _localDetails = false;
-        _pageDetails.TryGetValue(tag, out var page);
-        page?.Show(_preferences.Advanced || _localDetails);
-        PageDetailsButton.Visibility = !_preferences.Advanced && page?.HasRows == true
-            ? Visibility.Visible : Visibility.Collapsed;
-        PageDetailsButton.Content = _localizationService.T(_localDetails
-            ? "Settings.Advanced.Less" : "Settings.Advanced.More");
+        if (expander.IsExpanded) return;
+        expander.IsExpanded = true;
+        if (!expander.IsExpanded || _searchOpenedGroups.ContainsKey(expander)) return;
+        // If the user collapses and reopens a group, it belongs to them again.
+        _searchOpenedGroups[expander] = expander.RegisterPropertyChangedCallback(
+            SettingsExpander.IsExpandedProperty, (sender, _) =>
+            {
+                if (sender is SettingsExpander { IsExpanded: false } group &&
+                    _searchOpenedGroups.Remove(group, out long token))
+                    group.UnregisterPropertyChangedCallback(SettingsExpander.IsExpandedProperty, token);
+            });
     }
 
-    private void PageDetailsButton_Click(object sender, RoutedEventArgs e)
+    private void ReleaseSearchGroups(bool collapse)
     {
-        _localDetails = !_localDetails;
-        UpdateSettingsDetails(_currentSettingsSection);
+        foreach (var (group, token) in _searchOpenedGroups)
+        {
+            group.UnregisterPropertyChangedCallback(SettingsExpander.IsExpandedProperty, token);
+            if (collapse) group.IsExpanded = false;
+        }
+        _searchOpenedGroups.Clear();
     }
 
-    private void RevealSettingsDetail(string section, string headerKey)
+    private void ClearTemporaryDetail()
     {
-        if (_preferences.Advanced || _localDetails ||
-            !_pageDetails.TryGetValue(section, out var details) || !details.Contains(headerKey)) return;
-        _localDetails = true;
-        UpdateSettingsDetails(section);
+        // Two consecutive results can be on the same page. Invalidate any
+        // deferred work for the previous result even if navigation didn't change.
+        ++_settingsSearchGeneration;
+        ReleaseSearchGroups(collapse: true);
+        if (_temporaryDetail is not { } row) return;
+        _temporaryDetail = null;
+        SettingsDetailVisibility.SetIncluded(row, _preferences.Advanced);
     }
 
     private void AdvancedSettingsToggle_Toggled(object sender, RoutedEventArgs e)
@@ -106,7 +103,12 @@ public sealed partial class SettingsWindow
             AdvancedSettingsToggle.IsOn = _preferences.Advanced;
             return;
         }
-        UpdateSettingsDetails(_currentSettingsSection, resetLocal: true);
+
+        ClearTemporaryDetail();
+        foreach (var row in _detailOwners.Values.Distinct())
+        {
+            SettingsDetailVisibility.SetIncluded(row, _preferences.Advanced);
+        }
     }
 
     private void SettingsSearchBox_SizeChanged(object sender, SizeChangedEventArgs e) =>

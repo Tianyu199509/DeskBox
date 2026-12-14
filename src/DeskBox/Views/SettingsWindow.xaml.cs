@@ -628,6 +628,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         args.Cancel = true;
+        ClearTemporaryDetail();
         _appWindow.Hide();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();

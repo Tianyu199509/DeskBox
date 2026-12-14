@@ -19,7 +19,6 @@ public sealed partial class SettingsWindow
         if (_currentSettingsSection == "General")
         {
             RefreshAiSettingsEntrySummary();
-            RefreshGlobalHotkeyControls();
         }
         if (_currentSettingsSection == "AppearanceDetail")
         {
@@ -276,7 +275,7 @@ public sealed partial class SettingsWindow
             section.DataContext = _groupNavigationSettingsViewModel;
         }
 
-        RegisterSettingsDetails(sectionTag, section);
+        RegisterSettingsDetails(section);
         section.Loaded += DeferredSettingsSection_Loaded;
         if (sectionTag == "CustomWidgetSettings")
         {
@@ -285,7 +284,7 @@ public sealed partial class SettingsWindow
         }
         else
         {
-            ContentHost.Children.Insert(ContentHost.Children.IndexOf(PageDetailsButton), section);
+            ContentHost.Children.Add(section);
         }
         App.Log(
             $"[SettingsPerf] Section created tag={sectionTag} " +
@@ -305,7 +304,7 @@ public sealed partial class SettingsWindow
         UpdateResponsiveLayout(GetWindowWidth());
     }
 
-    private static FrameworkElement? FindSettingsSearchTargetWithLocation(
+    private FrameworkElement? FindSettingsSearchTargetWithLocation(
         DependencyObject root,
         string headerKey,
         HashSet<DependencyObject> visited,
@@ -339,7 +338,7 @@ public sealed partial class SettingsWindow
                         out SettingsExpander? nestedExpander,
                         out int nestedIndex) is { } target)
                 {
-                    expander.IsExpanded = true;
+                    ExpandForSettingsSearch(expander);
                     owningExpander = nestedExpander ?? expander;
                     expanderItemIndex = nestedExpander is not null ? nestedIndex : i;
                     return target;

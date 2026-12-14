@@ -17,11 +17,9 @@ public sealed partial class SettingsWindow
     private void InitializeSettingsPersonalization()
     {
         _preferences = _preferencesStore.Read();
-        GeneralCollapseCard.DataContext = _capsuleSettingsViewModel;
         AdvancedSettingsToggle.IsOn = _preferences.Advanced;
         AdvancedSettingsToggle.Toggled += AdvancedSettingsToggle_Toggled;
-        RegisterSettingsDetails("General", GeneralSection);
-        UpdateSettingsDetails("General");
+        RegisterSettingsDetails(GeneralSection);
         _appearanceSettingsViewModel.PropertyChanged += AppearanceEditorChanged;
         _settingsService.SettingsChanged += QueueThemeRefresh;
         _themeService.AppearanceChanged += QueueThemeRefresh;
@@ -42,13 +40,14 @@ public sealed partial class SettingsWindow
             picker.SavedThemeRequested -= ApplyPersonalTheme;
             picker.PreviewRequested -= PreviewVisualTheme;
         }
-        _pageDetails.Clear();
+        ReleaseSearchGroups(collapse: false);
+        _detailOwners.Clear();
+        _temporaryDetail = null;
     }
 
     private void RefreshPersonalizationLanguage()
     {
         _themePicker?.RefreshLanguage();
-        UpdateSettingsDetails(_currentSettingsSection);
         RefreshThemePicker();
     }
 
@@ -84,12 +83,12 @@ public sealed partial class SettingsWindow
 
     private void RefreshThemePicker()
     {
+        if (_themePicker is null) return;
         var value = VisualTheme.Capture(_settingsService.Settings);
         var builtIn = VisualTheme.BuiltIn.FirstOrDefault(item => item.Style == value);
         string name = value == _preferences.SavedTheme && _preferences.ThemeName is { } saved
             ? saved : _localizationService.T(builtIn?.NameKey ?? "Settings.Density.Custom");
-        GeneralThemeName.Text = name;
-        _themePicker?.Display(value, name, _preferences, _undoTheme is not null, _themeService.GetEffectiveAccentColor());
+        _themePicker.Display(value, name, _preferences, _undoTheme is not null, _themeService.GetEffectiveAccentColor());
     }
 
     private void SelectVisualTheme(VisualThemeOption theme) => ApplyVisualTheme(theme.Style);
@@ -165,7 +164,7 @@ public sealed partial class SettingsWindow
         await ShowDialogWhenFreeAsync(() => new ContentDialog
         {
             XamlRoot = SettingsRoot.XamlRoot,
-            Title = GeneralThemeName.Text,
+            Title = _themePicker.CurrentName,
             Content = _themePicker.CreatePreview(),
             CloseButtonText = _localizationService.T("Common.Close")
         });

@@ -414,8 +414,6 @@
   "Settings.Nav.Appearance": "Персонализация",
   "Settings.Advanced.Title": "Показывать расширенные настройки",
   "Settings.Advanced.Description": "Дополнительные параметры на всех страницах. Если их скрыть, изменения сохранятся.",
-  "Settings.Advanced.More": "Показать ещё параметры на этой странице",
-  "Settings.Advanced.Less": "Скрыть дополнительные параметры",
   "Settings.Personalize.Choose": "Выберите тему для применения",
   "Settings.Personalize.Dark": "Тёмная слюда",
   "Settings.Personalize.Glow": "Сияние",

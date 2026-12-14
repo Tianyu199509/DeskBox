@@ -414,8 +414,6 @@
   "Settings.Nav.Appearance": "個人用設定",
   "Settings.Advanced.Title": "詳細設定を表示",
   "Settings.Advanced.Description": "すべてのページで詳細設定を表示します。非表示にしても変更内容は有効です。",
-  "Settings.Advanced.More": "このページの詳細設定を表示",
-  "Settings.Advanced.Less": "このページの詳細設定を隠す",
   "Settings.Personalize.Choose": "適用するテーマを選択",
   "Settings.Personalize.Dark": "ダークマイカ",
   "Settings.Personalize.Glow": "光彩",

@@ -15,7 +15,7 @@ namespace DeskBox.Tests;
 public sealed class SettingsEntryRowHitAreaContractTests
 {
     [Theory]
-    [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 10)]
+    [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 9)]
     [InlineData("src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 0)]
     [InlineData("src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 0)]
     [InlineData("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 3)]
