@@ -89,10 +89,10 @@ public sealed class AppSettingsFacadeNarrowingContractTests
 
     private static HashSet<string> SerializeMemberNames()
     {
-        // Legacy prop and the schema-v10 background fields set non-default so
-        // every WhenWritingNull member is emitted too.
+        // Exercise both WhenWritingDefault and WhenWritingNull fields in the complete wire contract.
         var settings = new AppSettings
         {
+            AutoStartPreference = StartupPreference.Fast,
             LegacyWidgetCapsuleModeEnabled = true,
             WidgetBackgroundMode = "Panorama",
             WidgetBackgroundUnifiedImage = "background.png",
