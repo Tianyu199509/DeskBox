@@ -143,6 +143,8 @@ public static class CustomWidgetCommandRunner
         using var process = new Process { StartInfo = psi };
         try
         {
+            (await ProcessEnvironmentSyncService.GetAsync().ConfigureAwait(false)).Apply(psi);
+            ct.ThrowIfCancellationRequested();
             if (!process.Start())
             {
                 return new CustomWidgetCommandOutcome(

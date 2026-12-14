@@ -595,12 +595,11 @@ public sealed class CustomWidgetSystemControlService
         {
             try
             {
-                using Process? proc = Process.Start(new ProcessStartInfo("taskmgr.exe")
-                {
-                    UseShellExecute = true,
-                    ErrorDialog = false
-                });
-                return true;
+                var launch = await ShellLaunchService.LaunchRunner.RunAsync(
+                    () => DeskBox.Platform.Win32Helper.OpenWithDefaultVerbLocally(
+                        Path.Combine(Environment.SystemDirectory, "taskmgr.exe"), Environment.SystemDirectory),
+                    CancellationToken.None).ConfigureAwait(false);
+                return launch.Started && launch.Value;
             }
             catch
             {

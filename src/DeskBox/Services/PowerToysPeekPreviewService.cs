@@ -303,6 +303,7 @@ public sealed class PowerToysPeekPreviewService
                 WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty
             };
             startInfo.ArgumentList.Add(path);
+            ProcessEnvironmentSyncService.Apply(startInfo);
             using Process? process = Process.Start(startInfo);
             return process is not null;
         }

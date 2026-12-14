@@ -9,6 +9,7 @@ mod media_session;
 #[cfg(windows)]
 mod windows_proxy {
     mod extension_menu;
+    mod shell_launch;
     use std::{
         cell::RefCell,
         ffi::{OsStr, OsString, c_void},
@@ -214,6 +215,7 @@ mod windows_proxy {
     #[derive(Debug)]
     enum ProxyRequest {
         SelfTest,
+        ShellLaunch,
         Extract {
             path: PathBuf,
             size: i32,
@@ -673,6 +675,10 @@ mod windows_proxy {
     pub fn run() -> Result<i32, String> {
         let _ = isolate_protocol_stdout();
         match parse_request()? {
+            ProxyRequest::ShellLaunch => {
+                let _com = initialize_com()?;
+                shell_launch::run()
+            }
             ProxyRequest::SelfTest => {
                 let pixels = vec![
                     0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
@@ -774,6 +780,9 @@ mod windows_proxy {
         let mut first = arguments
             .next()
             .ok_or_else(|| "missing path argument".to_string())?;
+        if first == "--shell-launch-v1" && arguments.next().is_none() {
+            return Ok(ProxyRequest::ShellLaunch);
+        }
         if first == "--self-test" {
             if arguments.next().is_some() {
                 return Err("unexpected extra arguments".to_string());

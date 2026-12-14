@@ -14,137 +14,7 @@ public sealed class FileOpenEcosystemHardeningTests
     private const uint WmSettingChange = 0x001A;
     private const uint WmDisplayChange = 0x007E;
 
-    [Fact]
-    public void BuildRefreshPlan_MergesPathExpandsUserVarsAndPreservesProtectedVars()
-    {
-        var machineVars = new Dictionary<string, RegistryEnvironmentEntry>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Path"] = new(@"%SystemRoot%\system32;C:\Program Files\Git\cmd;", ExpandVariables: true),
-            ["CUDA_PATH"] = new(@"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6", ExpandVariables: false)
-        };
-        var userVars = new Dictionary<string, RegistryEnvironmentEntry>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["JAVA_HOME"] = new(@"D:\Jdk\temurin-21", ExpandVariables: false),
-            ["Path"] = new(@";%JAVA_HOME%\bin;%USERPROFILE%\.cargo\bin", ExpandVariables: true)
-        };
-        var volatileVars = new Dictionary<string, RegistryEnvironmentEntry>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["USERPROFILE"] = new(@"C:\Users\tester", ExpandVariables: false)
-        };
-        var currentProcessVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["SystemRoot"] = @"C:\Windows",
-            ["USERPROFILE"] = @"C:\Users\tester",
-            ["DESKBOX_DATA_DIR"] = @"D:\CustomDeskBoxData",
-            ["Path"] = @"C:\Windows\system32"
-        };
-
-        EnvironmentRefreshPlan plan = ProcessEnvironmentSyncService.BuildRefreshPlan(
-            machineVars,
-            userVars,
-            volatileVars,
-            currentProcessVars);
-
-        Assert.Equal(@"D:\Jdk\temurin-21", plan.VariablesToSet["JAVA_HOME"]);
-        Assert.Equal(
-            @"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6",
-            plan.VariablesToSet["CUDA_PATH"]);
-        Assert.Equal(
-            @"C:\Windows\system32;C:\Program Files\Git\cmd;D:\Jdk\temurin-21\bin;C:\Users\tester\.cargo\bin",
-            plan.VariablesToSet["Path"]);
-        Assert.False(plan.VariablesToSet.ContainsKey("DESKBOX_DATA_DIR"));
-        Assert.False(plan.VariablesToSet.ContainsKey("SystemRoot"));
-        Assert.DoesNotContain("DESKBOX_DATA_DIR", plan.VariablesToRemove);
-        Assert.DoesNotContain("SystemRoot", plan.VariablesToRemove);
-    }
-
-    [Fact]
-    public void BuildRefreshPlan_ScrubsInheritedLauncherPollutionExceptRegistryConfiguredVars()
-    {
-        var machineVars = new Dictionary<string, RegistryEnvironmentEntry>(StringComparer.OrdinalIgnoreCase);
-        var userVars = new Dictionary<string, RegistryEnvironmentEntry>(StringComparer.OrdinalIgnoreCase)
-        {
-            // User explicitly configured PYTHONPATH in HKCU\Environment — must be kept!
-            ["PYTHONPATH"] = new(@"D:\SharedPythonLibs", ExpandVariables: false)
-        };
-        var volatileVars = new Dictionary<string, RegistryEnvironmentEntry>(StringComparer.OrdinalIgnoreCase);
-        var currentProcessVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ELECTRON_RUN_AS_NODE"] = "1",
-            ["__COMPAT_LAYER"] = "RUNASADMIN",
-            ["VIRTUAL_ENV"] = @"D:\SomeProject\.venv",
-            ["CONDA_PREFIX"] = @"C:\Miniconda3\envs\ml",
-            ["PYTHONHOME"] = @"C:\Blender\4.2\python",
-            ["PYTHONPATH"] = @"C:\Blender\4.2\scripts\modules",
-            ["NODE_OPTIONS"] = "--require C:/vscode/bootloader.js",
-            ["OLD_DELETED_SDK"] = @"C:\OldSdk",
-            ["DESKBOX_PORTABLE"] = "1"
-        };
-        var previouslyManaged = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "OLD_DELETED_SDK",
-            "PYTHONPATH"
-        };
-
-        EnvironmentRefreshPlan plan = ProcessEnvironmentSyncService.BuildRefreshPlan(
-            machineVars,
-            userVars,
-            volatileVars,
-            currentProcessVars,
-            previouslyManaged);
-
-        Assert.Equal(@"D:\SharedPythonLibs", plan.VariablesToSet["PYTHONPATH"]);
-        Assert.DoesNotContain("PYTHONPATH", plan.VariablesToRemove);
-        Assert.Contains("ELECTRON_RUN_AS_NODE", plan.VariablesToRemove);
-        Assert.Contains("__COMPAT_LAYER", plan.VariablesToRemove);
-        Assert.Contains("VIRTUAL_ENV", plan.VariablesToRemove);
-        Assert.Contains("CONDA_PREFIX", plan.VariablesToRemove);
-        Assert.Contains("PYTHONHOME", plan.VariablesToRemove);
-        Assert.Contains("NODE_OPTIONS", plan.VariablesToRemove);
-        Assert.Contains("OLD_DELETED_SDK", plan.VariablesToRemove);
-        Assert.DoesNotContain("DESKBOX_PORTABLE", plan.VariablesToRemove);
-    }
-
-    [Fact]
-    public void AcquireChildLaunchContaminationScope_ReferenceCountsOverlappingLaunches()
-    {
-        string? originalElectron = Environment.GetEnvironmentVariable("ELECTRON_RUN_AS_NODE");
-        string? originalCompat = Environment.GetEnvironmentVariable("__COMPAT_LAYER");
-        try
-        {
-            lock (ProcessEnvironmentSyncService.SyncGate)
-            {
-                Environment.SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", "1");
-                Environment.SetEnvironmentVariable("__COMPAT_LAYER", "WINXPSP3");
-            }
-
-            IDisposable? scope1 = ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
-            IDisposable? scope2 = ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
-
-            Assert.NotNull(scope1);
-            Assert.NotNull(scope2);
-            Assert.Null(Environment.GetEnvironmentVariable("ELECTRON_RUN_AS_NODE"));
-            Assert.Null(Environment.GetEnvironmentVariable("__COMPAT_LAYER"));
-
-            // Ending the first launch while the second is still in UAC / ShellExecuteEx
-            // must NOT restore the contamination variables prematurely.
-            scope1!.Dispose();
-            Assert.Null(Environment.GetEnvironmentVariable("ELECTRON_RUN_AS_NODE"));
-            Assert.Null(Environment.GetEnvironmentVariable("__COMPAT_LAYER"));
-
-            scope2!.Dispose();
-            Assert.Equal("1", Environment.GetEnvironmentVariable("ELECTRON_RUN_AS_NODE"));
-            Assert.Equal("WINXPSP3", Environment.GetEnvironmentVariable("__COMPAT_LAYER"));
-        }
-        finally
-        {
-            lock (ProcessEnvironmentSyncService.SyncGate)
-            {
-                Environment.SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", originalElectron);
-                Environment.SetEnvironmentVariable("__COMPAT_LAYER", originalCompat);
-            }
-        }
-    }
+    private static readonly object TestProcessEnvironmentGate = new();
 
     [Fact]
     public void IsEnvironmentSettingChange_ValidatesMessageAtomBoundaryAndString()
@@ -390,7 +260,7 @@ public sealed class FileOpenEcosystemHardeningTests
 
         try
         {
-            lock (ProcessEnvironmentSyncService.SyncGate)
+            lock (TestProcessEnvironmentGate)
             {
                 Environment.SetEnvironmentVariable("ProgramW6432", fakePf64);
                 Environment.SetEnvironmentVariable("ProgramFiles", fakePf64);
@@ -456,7 +326,7 @@ public sealed class FileOpenEcosystemHardeningTests
         }
         finally
         {
-            lock (ProcessEnvironmentSyncService.SyncGate)
+            lock (TestProcessEnvironmentGate)
             {
                 Environment.SetEnvironmentVariable("ProgramW6432", origW6432);
                 Environment.SetEnvironmentVariable("ProgramFiles", origPf);

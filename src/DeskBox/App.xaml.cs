@@ -1437,12 +1437,12 @@ public partial class App : Application
             // machine plus several registry hives; none of it gates startup,
             // so keep it off the UI thread's first-render path. The queued
             // log writer is thread-safe.
+            ProcessEnvironmentSyncService.WarmUp();
             _ = Task.Run(() =>
             {
                 try
                 {
                     _ = LegacySearchIndexCleanupService.TryCleanup();
-                    ProcessEnvironmentSyncService.RefreshProcessEnvironmentFromRegistry("startup");
                     Log($"Process integrity {GetProcessIntegrityReport()} pid={Environment.ProcessId} processPath={Environment.ProcessPath ?? "unknown"} baseDir={AppContext.BaseDirectory}");
                     Log($"Process parent {(EnableStartupProcessSnapshotDiagnostics ? GetParentProcessReport() : "parent=skipped")} commandLine={Environment.CommandLine}");
                     Log($"UAC {GetUacPolicyReport()}");

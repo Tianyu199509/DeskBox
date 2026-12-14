@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 
 namespace DeskBox.Services;
 
@@ -470,7 +469,7 @@ internal static class SearchWebAndUrlEvaluator
         return false;
     }
 
-    public static bool TryLaunchSafeExternalUri(string? candidate)
+    public static async Task<bool> TryLaunchSafeExternalUriAsync(string? candidate)
     {
         if (!TryNormalizeSafeExternalUri(candidate, out string safeUri))
         {
@@ -479,12 +478,7 @@ internal static class SearchWebAndUrlEvaluator
 
         try
         {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = safeUri,
-                UseShellExecute = true
-            });
-            return true;
+            return await ShellLaunchService.OpenProtocolAsync(safeUri).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

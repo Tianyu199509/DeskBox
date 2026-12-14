@@ -191,7 +191,7 @@ public partial class App
         _studioHostLocalizationService = localization;
         _studioHostThemeService = theme;
 
-        _ = Task.Run(() => ProcessEnvironmentSyncService.RefreshProcessEnvironmentFromRegistry("studio-startup"));
+        ProcessEnvironmentSyncService.WarmUp();
 
         var remoteBridge = new RemoteStudioHostBridge(
             client,

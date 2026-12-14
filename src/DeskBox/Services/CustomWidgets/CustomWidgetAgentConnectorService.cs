@@ -296,7 +296,7 @@ public static class CustomWidgetAgentConnectorService
         return list;
     }
 
-    public static bool TryLaunchMcpInstallDeepLink(
+    public static async Task<bool> TryLaunchMcpInstallDeepLinkAsync(
         string targetClient,
         string? exePathOverride = null,
         bool? isPackagedOverride = null)
@@ -315,15 +315,7 @@ public static class CustomWidgetAgentConnectorService
 
         try
         {
-            using (ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope())
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = uri,
-                    UseShellExecute = true
-                });
-            }
-            return true;
+            return await ShellLaunchService.OpenProtocolAsync(uri).ConfigureAwait(false);
         }
         catch
         {
@@ -1154,13 +1146,14 @@ public static class CustomWidgetAgentConnectorService
         string args = File.Exists(manifestFile)
             ? $"\"{workspaceDirectory}\" \"{manifestFile}\""
             : $"\"{workspaceDirectory}\"";
-        using IDisposable? _ = ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
-        Process.Start(new ProcessStartInfo
+        var start = new ProcessStartInfo
         {
             FileName = exePath,
             Arguments = args,
             WorkingDirectory = Directory.Exists(workspaceDirectory) ? workspaceDirectory : string.Empty,
             UseShellExecute = false
-        });
+        };
+        ProcessEnvironmentSyncService.Apply(start);
+        using var process = Process.Start(start);
     }
 }

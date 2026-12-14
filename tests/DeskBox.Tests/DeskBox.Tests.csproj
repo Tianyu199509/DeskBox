@@ -139,4 +139,13 @@
     </Copy>
   </Target>
 
+  <Target Name="CopyShellLaunchHostForTests" AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(DeskBoxShellThumbnailProxy)' != 'false'">
+    <ItemGroup>
+      <_ShellHost Include="%(ReferenceCopyLocalPaths.RootDir)%(ReferenceCopyLocalPaths.Directory)DeskBox.ThumbnailProxy.exe"
+                  Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'DeskBox.dll'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ShellHost)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>

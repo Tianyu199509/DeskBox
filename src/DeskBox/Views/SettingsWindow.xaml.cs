@@ -1247,6 +1247,9 @@ public sealed partial class SettingsWindow : Window
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
+            DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
+
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {
             return WindowShellState.ApplyMinTrackSizeWithWorkAreaClamp(

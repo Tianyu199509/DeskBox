@@ -1553,13 +1553,13 @@ public sealed partial class SearchPopupWindow
                 Glyph: "\uE774",
                 ShortcutDisplay: null,
                 Keywords: "web browser search bing google baidu 网页 浏览器 搜索",
-                ExecuteAsync: () =>
+                ExecuteAsync: async () =>
                 {
-                    if (SearchWebAndUrlEvaluator.TryLaunchSafeExternalUri(webUri))
+                    if (await SearchWebAndUrlEvaluator.TryLaunchSafeExternalUriAsync(webUri))
                     {
                         HidePopup();
                     }
-                    return Task.FromResult(true);
+                    return true;
                 }));
         }
 

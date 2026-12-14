@@ -59,7 +59,7 @@ public sealed class ExplorerShellLaunchContractTests
             "ExplorerShellLaunchService.TryOpen",
             StringComparison.Ordinal);
         int localFallback = method.IndexOf(
-            "ElevatedLaunchNativeMethods.ShellExecuteEx(ref executeInfo)",
+            "IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode)",
             StringComparison.Ordinal);
 
         Assert.True(explorerLaunch >= 0, "Missing Explorer-hosted launch.");

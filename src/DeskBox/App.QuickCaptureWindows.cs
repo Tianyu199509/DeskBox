@@ -211,14 +211,14 @@ public partial class App
         if (actionId.StartsWith(SearchWebAndUrlEvaluator.OpenUrlActionPrefix, StringComparison.Ordinal))
         {
             string targetUrl = actionId[SearchWebAndUrlEvaluator.OpenUrlActionPrefix.Length..].Trim();
-            SearchWebAndUrlEvaluator.TryLaunchSafeExternalUri(targetUrl);
+            _ = SearchWebAndUrlEvaluator.TryLaunchSafeExternalUriAsync(targetUrl);
             return;
         }
 
         if (actionId.StartsWith(SearchWebAndUrlEvaluator.WebSearchActionPrefix, StringComparison.Ordinal))
         {
             string searchUrl = actionId[SearchWebAndUrlEvaluator.WebSearchActionPrefix.Length..].Trim();
-            SearchWebAndUrlEvaluator.TryLaunchSafeExternalUri(searchUrl);
+            _ = SearchWebAndUrlEvaluator.TryLaunchSafeExternalUriAsync(searchUrl);
             return;
         }
 
