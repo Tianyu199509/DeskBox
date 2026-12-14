@@ -247,6 +247,15 @@ internal static class StudioUiPrimitives
         };
     }
 
+    // Expander aligns its presenter separately from its own outer box.
+    internal static Expander CreateChatDetails(object header, FrameworkElement body) => new()
+    {
+        Header = header,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        Content = body
+    };
+
     /// <summary>
     /// 技术详情折叠块。异常原文只放这里，不再占据提示正文——
     /// 之前 6 处直接把 ex.Message 当正文，用户看到的是
@@ -254,21 +263,17 @@ internal static class StudioUiPrimitives
     /// </summary>
     internal static UIElement BuildFailureTechDetails(CustomWidgetStudioWindow shell, string detail)
     {
-        return new Expander
+        return CreateChatDetails(new TextBlock
         {
-            Header = new TextBlock
-            {
-                Text = shell.Localization.T("CustomWidget.Workshop.Diag.TechDetailsHeader"),
-                FontSize = 12
-            },
-            Content = new TextBlock
-            {
-                Text = detail,
-                IsTextSelectionEnabled = true,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 11.5
-            }
-        };
+            Text = shell.Localization.T("CustomWidget.Workshop.Diag.TechDetailsHeader"),
+            FontSize = 12
+        }, new TextBlock
+        {
+            Text = detail,
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 11.5
+        });
     }
 
     internal static Button CreateIconButton(string glyph, string tooltip)

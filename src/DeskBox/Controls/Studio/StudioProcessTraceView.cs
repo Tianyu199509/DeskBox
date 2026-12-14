@@ -919,12 +919,9 @@ internal static class StudioProcessTraceView
                 continue;
             }
 
-            var row = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
             row.Children.Add(new FontIcon
             {
                 Glyph = "\uE738",
@@ -932,15 +929,16 @@ internal static class StudioProcessTraceView
                 Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorSecondaryBrush"),
                 VerticalAlignment = VerticalAlignment.Center
             });
-            row.Children.Add(new TextBlock
+            var label = new TextBlock
             {
                 Text = item.Trim(),
                 FontSize = 11.5,
                 Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorSecondaryBrush"),
-                MaxWidth = 340,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            Grid.SetColumn(label, 1);
+            row.Children.Add(label);
 
             var pill = new Border
             {
@@ -978,16 +976,11 @@ internal static class StudioProcessTraceView
         var loc = shell.Localization;
         string label = loc.T("CustomWidget.Workshop.UX.Details");
         string meta = ExtractCompactModelTimeSummary(msg.ExecutionSummary);
-        var expander = new Expander
+        var expander = StudioUiPrimitives.CreateChatDetails(new TextBlock
         {
-            Header = new TextBlock
-            {
-                Text = string.IsNullOrWhiteSpace(meta) ? label : $"{label} · {meta}",
-                TextTrimming = TextTrimming.CharacterEllipsis
-            },
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = details
-        };
+            Text = string.IsNullOrWhiteSpace(meta) ? label : $"{label} · {meta}",
+            TextTrimming = TextTrimming.CharacterEllipsis
+        }, details);
         if (hasTrace)
         {
             bool materialized = false;
@@ -1278,6 +1271,7 @@ internal static class StudioProcessTraceView
             MaxHeight = 190,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Content = detailText
         };
         shell.ChatPanel.AttachScrollerWheelHandoff(detailScroller);

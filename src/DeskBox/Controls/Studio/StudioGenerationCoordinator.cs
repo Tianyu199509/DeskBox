@@ -231,22 +231,6 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
 
             // P0：用户层只保留「发生了什么 + 下一步动作」；
             // 英文技术诊断折叠到可展开、可选中、可复制的详情区，不再与口语文案混排。
-            UIElement BuildTechDetails() => new Expander
-            {
-                Header = new TextBlock
-                {
-                    Text = _loc.T("CustomWidget.Workshop.Diag.TechDetailsHeader"),
-                    FontSize = 12
-                },
-                Content = new TextBlock
-                {
-                    Text = techLine,
-                    IsTextSelectionEnabled = true,
-                    TextWrapping = TextWrapping.Wrap,
-                    FontSize = 11.5
-                }
-            };
-
             StopWaitingElapsedTimer();
             _session.IsInPlaceGenerating = false;
             if (_session.Page == StudioPage.Preview)
@@ -258,7 +242,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 _loc.T("CustomWidget.Workshop.Diag.ErrorTitle"),
                 _loc.T("CustomWidget.Workshop.Diag.ErrorBody"),
                 CreateRepairButton(),
-                BuildTechDetails());
+                StudioUiPrimitives.BuildFailureTechDetails(_shell, techLine));
             return false;
         }
 

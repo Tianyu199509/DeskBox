@@ -45,6 +45,9 @@ internal static class StudioWorkspaceLayout
         return draft.Contains(requested, StringComparison.Ordinal) ? existing : existing + "\n" + example;
     }
 
-    internal static bool ShouldSubmit(bool sendOnEnter, bool control, bool shift, bool alt) =>
-        !shift && !alt && (sendOnEnter || control);
+    // Plain Enter may be the keystroke that just selected an IME candidate. Ctrl+Enter is
+    // explicit, and can send immediately once the input method has finished composition.
+    internal static bool ShouldSubmit(bool sendOnEnter, bool control, bool shift, bool alt,
+        bool imeOwnsKey = false, bool justComposed = false) =>
+        !imeOwnsKey && !shift && !alt && (control || (sendOnEnter && !justComposed));
 }

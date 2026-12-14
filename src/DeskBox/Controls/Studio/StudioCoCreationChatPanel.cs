@@ -807,16 +807,13 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
                 if (msg.DecisionChanges.Count > 0)
                 {
-                    var receipt = new Expander
-                    {
-                        Header = _loc.T("CustomWidget.Workshop.CoCreate.BriefButtonActive"),
-                        IsExpanded = false,
-                        Content = new TextBlock
+                    var receipt = StudioUiPrimitives.CreateChatDetails(
+                        _loc.T("CustomWidget.Workshop.CoCreate.BriefButtonActive"),
+                        new TextBlock
                         {
                             Text = string.Join("\n", msg.DecisionChanges),
                             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
-                        }
-                    };
+                        });
                     userStack.Children.Add(receipt);
                 }
 
@@ -1052,6 +1049,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                         Content = new TextBlock
                         {
                             Text = capturedPill,
+                            TextWrapping = TextWrapping.Wrap,
                             FontSize = 11,
                             Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush")
                         }

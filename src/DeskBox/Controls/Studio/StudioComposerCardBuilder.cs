@@ -222,6 +222,7 @@ internal sealed class StudioComposerCardBuilder
             }
         };
         long lastStopClickTickMs = 0;
+        bool submitting = false;
         bool HasPrompt() => !string.IsNullOrWhiteSpace(box.Text) || GetComposerImages().Count > 0;
         bool CanSend() => !_session.IsI18nQueueRunning && (_session.IsInPlaceGenerating || HasPrompt());
 
@@ -237,18 +238,61 @@ internal sealed class StudioComposerCardBuilder
                 }
                 return;
             }
-            if (!CanSend() || (lastStopClickTickMs > 0 && Environment.TickCount64 - lastStopClickTickMs < 450)) return;
-            await _shell.Generation.BeginGenerationAsync(box.Text);
+            if (submitting || !CanSend() || (allowStop && lastStopClickTickMs > 0 && Environment.TickCount64 - lastStopClickTickMs < 450)) return;
+            submitting = true;
+            try { await _shell.Generation.BeginGenerationAsync(box.Text); }
+            finally { submitting = false; }
         });
+
+        // Handle the chord before a multiline TextBox can consume Enter as a newline.
+        // The native accelerator also covers focus on a button inside the same composer.
+        bool CanUseKeyboard() => card.IsLoaded && !_shell.IsClosed && !_shell.IsDialogOpen &&
+            !_shell.StageViewport.IsManualEditing && !_session.IsAnyStudioJobRunning &&
+            (_session.Page == StudioPage.Preview) == isPreviewPage;
+
+        var enterKey = new StudioComposerShortcut(
+            callback => CanUseKeyboard() && _shell.DispatcherQueue.TryEnqueue(() => callback()),
+            () =>
+            {
+                // Read the prompt after a pending IME commit. Never treat a keyboard submit as Stop.
+                if (CanUseKeyboard() && !ImeCompositionGuard.IsActivelyComposing(box)) Submit(allowStop: false);
+            });
+
+        static bool Down(VirtualKey key) =>
+            (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
+        void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key != VirtualKey.Enter && e.OriginalKey != VirtualKey.Enter) return;
+            bool ctrl = Down(VirtualKey.Control) || Down(VirtualKey.LeftControl) || Down(VirtualKey.RightControl);
+            if (!ctrl && !isBoxFocused) return;
+            bool imeKey = ImeCompositionGuard.IsVkProcessKey(e.Key, e.OriginalKey) ||
+                ImeCompositionGuard.IsActivelyComposing(box);
+            if (enterKey.Preview(_prefs.SendOnEnter, ctrl, Down(VirtualKey.Shift), Down(VirtualKey.Menu),
+                imeKey, ImeCompositionGuard.IsComposingOrWithinGrace(), e.KeyStatus.WasKeyDown))
+                e.Handled = true;
+        }
+
+        card.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnPreviewKeyDown), handledEventsToo: true);
+        card.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler((_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter || e.OriginalKey == VirtualKey.Enter) enterKey.Release();
+        }), handledEventsToo: true);
+
+        var sendAccelerator = new KeyboardAccelerator
+        {
+            Key = VirtualKey.Enter, Modifiers = VirtualKeyModifiers.Control, ScopeOwner = card
+        };
+        sendAccelerator.Invoked += (_, args) =>
+        {
+            args.Handled = enterKey.Accelerate(ImeCompositionGuard.IsActivelyComposing(box),
+                Down(VirtualKey.Shift), Down(VirtualKey.Menu));
+        };
+        card.KeyboardAccelerators.Add(sendAccelerator);
 
         box.PreviewKeyDown += (_, e) =>
         {
-            if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
-            {
-                return;
-            }
-
-            if (e.Key == VirtualKey.Escape &&
+            if (e.Key == VirtualKey.Escape && !ImeCompositionGuard.IsImeCompositionKeyEvent(e) &&
                 _session.Page == StudioPage.Preview &&
                 (_session.IsInspectorModeEnabled || _session.SelectedTargetNode is not null))
             {
@@ -263,24 +307,7 @@ internal sealed class StudioComposerCardBuilder
                 _shell.StageViewport.RefreshStageToolbarChrome();
                 _shell.ChatPanel.RefreshTargetNodePillChrome();
                 e.Handled = true;
-                return;
             }
-
-            if (e.Key != VirtualKey.Enter)
-            {
-                return;
-            }
-
-            CoreVirtualKeyStates shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
-            CoreVirtualKeyStates ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-            CoreVirtualKeyStates altState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu);
-            bool shiftDown = (shiftState & CoreVirtualKeyStates.Down) != 0;
-            bool ctrlDown = (ctrlState & CoreVirtualKeyStates.Down) != 0;
-            bool altDown = (altState & CoreVirtualKeyStates.Down) != 0;
-
-            if (!StudioWorkspaceLayout.ShouldSubmit(_prefs.SendOnEnter, ctrlDown, shiftDown, altDown)) return;
-            e.Handled = true;
-            if (!e.KeyStatus.WasKeyDown) Submit(allowStop: false);
         };
         box.Paste += (_, e) =>
         {
