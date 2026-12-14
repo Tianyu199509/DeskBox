@@ -11,7 +11,11 @@ namespace DeskBox.Views.SettingsSections;
 /// <summary>One native button for navigation. Icon, commands and switch are independent hit targets.</summary>
 internal sealed class SettingsWidgetGalleryCard
 {
-    internal static CustomWidgetUniformGridPanel CreatePanel() => new() { MinItemWidth = 284, Spacing = 14 };
+    // Keep both tabs on the same grid. Three columns fit the default settings content width (668 DIP).
+    internal static CustomWidgetUniformGridPanel CreatePanel() => new()
+    {
+        MinItemWidth = 212, Spacing = 12, MaxColumns = 3
+    };
 
     internal Grid Root { get; } = new();
     internal Button Open { get; } = new()
@@ -39,12 +43,7 @@ internal sealed class SettingsWidgetGalleryCard
         FontSize = 12, MaxLines = 2, MinHeight = 34, TextWrapping = TextWrapping.Wrap,
         TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false
     };
-    private readonly FontIcon _arrow = new()
-    {
-        Glyph = "\uE76C", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
-    };
-
-    internal SettingsWidgetGalleryCard(FrameworkElement icon, UIElement commands, ToggleSwitch? toggle)
+    internal SettingsWidgetGalleryCard(FrameworkElement icon, ToggleSwitch? toggle, FrameworkElement? commands = null)
     {
         Root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(152) });
         Root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -54,37 +53,39 @@ internal sealed class SettingsWidgetGalleryCard
         AutomationProperties.SetAccessibilityView(Preview, AccessibilityView.Raw);
         Root.Children.Add(Preview);
 
-        var meta = new Grid { Margin = new Thickness(14, 8, 14, 6), ColumnSpacing = 7, RowSpacing = 3 };
+        var meta = new Grid
+        {
+            Margin = new Thickness(12, 7, 12, commands is null ? 12 : 6),
+            ColumnSpacing = 6, RowSpacing = 2
+        };
         meta.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         meta.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         meta.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        meta.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 28 });
+        meta.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 32 });
         meta.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         meta.Children.Add(icon);
         Grid.SetColumn(_title, 1);
         meta.Children.Add(_title);
-        Grid.SetColumn(_arrow, 2);
-        meta.Children.Add(_arrow);
+        if (toggle is not null)
+        {
+            toggle.MinWidth = 44;
+            toggle.MinHeight = 32;
+            toggle.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(toggle, 2);
+            meta.Children.Add(toggle);
+        }
         Grid.SetRow(_description, 1);
         Grid.SetColumnSpan(_description, 3);
         meta.Children.Add(_description);
         Grid.SetRow(meta, 1);
         Root.Children.Add(meta);
 
-        var actions = new Grid { ColumnSpacing = 6, Margin = new Thickness(12, 0, 12, 10) };
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        actions.Children.Add(commands);
-        if (toggle is not null)
+        if (commands is not null)
         {
-            toggle.MinWidth = 44;
-            toggle.MinHeight = 32;
-            toggle.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(toggle, 1);
-            actions.Children.Add(toggle);
+            commands.Margin = new Thickness(10, 0, 10, 10);
+            Grid.SetRow(commands, 2);
+            Root.Children.Add(commands);
         }
-        Grid.SetRow(actions, 2);
-        Root.Children.Add(actions);
         Root.ActualThemeChanged += (_, _) => ApplyTheme();
         Root.Loaded += (_, _) => ApplyTheme();
     }
@@ -94,7 +95,6 @@ internal sealed class SettingsWidgetGalleryCard
         _title.Text = title;
         _description.Text = description;
         Open.IsEnabled = navigable;
-        _arrow.Visibility = navigable ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(Open, title);
         AutomationProperties.SetHelpText(Open, description);
         ToolTipService.SetToolTip(Open, string.IsNullOrWhiteSpace(description) ? title : title + "\n" + description);
@@ -103,9 +103,10 @@ internal sealed class SettingsWidgetGalleryCard
     private void ApplyTheme()
     {
         Brush? Brush(string key) => NeutralInteractionBrush.ResolveThemedResource(key, Root);
-        Preview.Background = Brush("LayerOnMicaBaseAltFillColorSecondaryBrush");
+        Open.Background = Brush("CardBackgroundFillColorDefaultBrush");
+        Open.BorderBrush = Brush("CardStrokeColorDefaultBrush");
+        Preview.Background = Brush("SubtleFillColorSecondaryBrush");
         Preview.BorderBrush = Brush("DividerStrokeColorDefaultBrush");
         _description.Foreground = Brush("TextFillColorSecondaryBrush");
-        _arrow.Foreground = Brush("TextFillColorTertiaryBrush");
     }
 }

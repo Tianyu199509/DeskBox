@@ -173,6 +173,8 @@ public sealed partial class SettingsWindow
                 break;
             case CustomWidgetSettingsSection customWidgetSettings:
                 customWidgetSettings.Configure(_widgetActions, _hWnd, _localizationService, _settingsService);
+                customWidgetSettings.InstanceCountUpdated -= UpdateCustomWidgetsTabCount;
+                customWidgetSettings.InstanceCountUpdated += UpdateCustomWidgetsTabCount;
                 customWidgetSettings.SubPageChanged -= OnCustomWidgetSubPageChanged;
                 customWidgetSettings.SubPageChanged += OnCustomWidgetSubPageChanged;
                 customWidgetSettings.NavigateToAiSettingsRequested -= OnNavigateToAiSettingsRequested;
@@ -503,6 +505,13 @@ public sealed partial class SettingsWindow
         }
     }
 
+
+    private void UpdateCustomWidgetsTabCount(int count)
+    {
+        if (_isClosed || FeatureWidgetsHubSelectorBar is not { } tabs || tabs.Items.Count < 2) return;
+        string title = _localizationService.T("CustomWidget.Settings.Title");
+        tabs.Items[1].Text = count > 0 ? $"{title} ({count})" : title;
+    }
 
     private void OnCustomWidgetSubPageChanged(object? sender, EventArgs e)
     {

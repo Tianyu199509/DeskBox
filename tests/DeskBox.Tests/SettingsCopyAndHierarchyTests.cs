@@ -337,10 +337,12 @@ public sealed class SettingsCopyAndHierarchyTests
             StringComparison.Ordinal);
         Assert.Contains("Mode = WidgetTitleIconModeNames.Color", source, StringComparison.Ordinal);
         Assert.Contains("IconSize = 16", source, StringComparison.Ordinal);
-        Assert.Contains("new SettingsWidgetGalleryCard(icon, label, toggle)", source, StringComparison.Ordinal);
+        Assert.Contains("new SettingsWidgetGalleryCard(icon, toggle)", source, StringComparison.Ordinal);
         string shell = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs"));
         Assert.Contains("meta.Children.Add(icon)", shell);
-        Assert.Contains("Spacing = 14", shell);
+        Assert.Contains("Spacing = 12", shell);
+        Assert.Contains("MaxColumns = 3", shell);
+        Assert.Contains("MinItemWidth = 212", shell);
         Assert.Contains("toggle.MinWidth = 44", shell);
     }
 

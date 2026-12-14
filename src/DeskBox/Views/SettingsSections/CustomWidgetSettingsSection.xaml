@@ -22,13 +22,6 @@
             Visibility="Collapsed" />
 
         <StackPanel x:Name="StudioViewPanel" Spacing="6">
-            <StackPanel Margin="4,0,4,0" Spacing="2">
-                <TextBlock
-                    x:Name="MyWidgetsSectionHeaderText"
-                    Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                    AutomationProperties.HeadingLevel="Level2" />
-            </StackPanel>
-
             <toolkit:SettingsCard
                 x:Name="EmptyMyWidgetsCard"
                 HorizontalContentAlignment="Right"

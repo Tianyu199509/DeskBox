@@ -552,7 +552,7 @@ public sealed class CustomWidgetAgentStudioTests
         int quickCreateBtnIndex = windowXaml.IndexOf("Click=\"CustomWidgetsQuickCreateButton_Click\"", StringComparison.Ordinal);
         Assert.True(importBtnIndex > 0 && quickCreateBtnIndex > importBtnIndex);
 
-        // CustomWidgetSettingsSection hosts StudioViewPanel (MyWidgets header + empty card + list) and DetailViewPanel without nested Segmented tabs
+        // The count belongs to the tab. Both galleries share one page heading and no extra list heading.
         Assert.DoesNotContain("x:Name=\"StudioTabSegmented\"", sectionXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("Style=\"{StaticResource SectionTitleTextStyle}\"", sectionXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("x:Name=\"QuickCreateHeroCard\"", sectionXaml, StringComparison.Ordinal);
@@ -560,15 +560,18 @@ public sealed class CustomWidgetAgentStudioTests
         Assert.DoesNotContain("x:Name=\"AiKeyExpander\"", sectionXaml, StringComparison.Ordinal);
         int statusInfoIndex = sectionXaml.IndexOf("x:Name=\"StudioStatusInfoBar\"", StringComparison.Ordinal);
         int studioPanelIndex = sectionXaml.IndexOf("x:Name=\"StudioViewPanel\"", StringComparison.Ordinal);
-        int myWidgetsHeaderIndex = sectionXaml.IndexOf("x:Name=\"MyWidgetsSectionHeaderText\"", StringComparison.Ordinal);
+        Assert.DoesNotContain("MyWidgetsSectionHeaderText", sectionXaml);
+        Assert.Contains("InstanceCountUpdated?.Invoke(instances.Count)", File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml.cs")));
+        Assert.DoesNotContain("SetKey(FeatureWidgetsHubTitleText,", File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Views/SettingsWindow.Navigation.cs")));
         int emptyCardIndex = sectionXaml.IndexOf("x:Name=\"EmptyMyWidgetsCard\"", StringComparison.Ordinal);
         int myWidgetsListIndex = sectionXaml.IndexOf("x:Name=\"MyWidgetsListPanel\"", StringComparison.Ordinal);
         int detailPanelIndex = sectionXaml.IndexOf("x:Name=\"DetailViewPanel\"", StringComparison.Ordinal);
         Assert.True(
             statusInfoIndex > 0 &&
             studioPanelIndex > statusInfoIndex &&
-            myWidgetsHeaderIndex > studioPanelIndex &&
-            emptyCardIndex > myWidgetsHeaderIndex &&
+            emptyCardIndex > studioPanelIndex &&
             myWidgetsListIndex > emptyCardIndex &&
             detailPanelIndex > myWidgetsListIndex);
 

@@ -102,8 +102,12 @@ public sealed class SettingsEntryRowHitAreaContractTests
         }
         Assert.Contains("Grid.SetRowSpan(Open, 3)", shell, StringComparison.Ordinal);
         Assert.Contains("Root.Children.Add(Open)", shell, StringComparison.Ordinal);
-        Assert.Contains("Root.Children.Add(actions)", shell, StringComparison.Ordinal);
-        Assert.Contains("actions.Children.Add(toggle)", shell, StringComparison.Ordinal);
+        Assert.Contains("Root.Children.Add(commands)", shell, StringComparison.Ordinal);
+        Assert.Contains("meta.Children.Add(toggle)", shell, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetColumn(toggle, 2)", shell);
+        Assert.DoesNotContain("card.Open.BorderBrush", custom);
+        Assert.Contains("locateBtn.Visibility = lastEnabled ? Visibility.Visible : Visibility.Collapsed", custom);
+        Assert.DoesNotContain("ToggleLabel", builtIn);
         Assert.Contains("AutomationProperties.SetName(Open, title)", shell, StringComparison.Ordinal);
         Assert.Contains("entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag)", builtIn);
         Assert.Contains("card.Open.Click += FeatureWidgetSettingsButton_Click;", builtIn);

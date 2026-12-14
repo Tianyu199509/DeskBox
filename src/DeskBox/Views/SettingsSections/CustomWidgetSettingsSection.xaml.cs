@@ -76,6 +76,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         RegisterPropertyChangedCallback(VisibilityProperty, OnVisibilityChanged);
     }
 
+    internal event Action<int>? InstanceCountUpdated;
     public event EventHandler? SubPageChanged;
 
     public bool IsDetailViewOpen =>
@@ -324,6 +325,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             return;
         }
 
+        InstanceCountUpdated?.Invoke(instances.Count);
         bool animateDetailEnter = false;
         if (!string.IsNullOrWhiteSpace(_pendingDetailWidgetId))
         {
@@ -366,7 +368,6 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
 
         StudioViewPanel.Visibility = Visibility.Visible;
         DetailViewPanel.Visibility = Visibility.Collapsed;
-        UpdateSubsectionHeadersUi(instances.Count);
 
         if (instances.Count == 0)
         {
@@ -382,13 +383,6 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         }
     }
 
-    private void UpdateSubsectionHeadersUi(int instanceCount)
-    {
-        MyWidgetsSectionHeaderText.Text = Localization.Format(
-            "CustomWidget.Studio.Tab.MyWidgets",
-            instanceCount);
-    }
-
     private async Task BuildMyWidgetsListAsync(IReadOnlyList<GlanceWidgetInstanceInfo> instances)
     {
         var gallery = SettingsWidgetGalleryCard.CreatePanel();
@@ -398,7 +392,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             InstanceCardMetadata meta = await ReadInstanceMetadataAsync(info.Id, forGallery: true);
             if (!_isSectionLoaded || IsDetailViewOpen) return;
             bool isHighlighted = string.Equals(info.Id, _highlightedWidgetId, StringComparison.Ordinal);
-            var card = CreateWidgetGalleryCard(info, meta, isHighlighted);
+            var card = CreateWidgetGalleryCard(info, meta);
             gallery.Children.Add(card);
             if (isHighlighted) highlightedCard = card;
         }
@@ -477,9 +471,10 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         string widgetId,
         string widgetName,
         string? glyph,
-        VerticalAlignment verticalAlignment = VerticalAlignment.Top)
+        VerticalAlignment verticalAlignment = VerticalAlignment.Top,
+        bool compact = false)
     {
-        Brush subtleBg = ResolveBrush(
+        Brush subtleBg = compact ? new SolidColorBrush(Colors.Transparent) : ResolveBrush(
             "SubtleFillColorSecondaryBrush",
             Color.FromArgb(0x14, 0x80, 0x80, 0x80));
         Brush hoverBg = ResolveBrush(
@@ -488,12 +483,13 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
 
         string liveGlyph = glyph ?? "🧩";
 
+        double size = compact ? 24 : 36;
         var btn = new Button
         {
-            Width = 36,
-            Height = 36,
-            MinWidth = 36,
-            MinHeight = 36,
+            Width = size,
+            Height = size,
+            MinWidth = size,
+            MinHeight = size,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(6),
             VerticalAlignment = verticalAlignment,
@@ -530,8 +526,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
 
     private Grid CreateWidgetGalleryCard(
         GlanceWidgetInstanceInfo info,
-        InstanceCardMetadata meta,
-        bool isHighlighted)
+        InstanceCardMetadata meta)
     {
         string widgetId = info.Id;
         string widgetName = !string.IsNullOrWhiteSpace(info.Name) &&
@@ -558,7 +553,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         aiEditPanel.Children.Add(editLabel);
         var aiEditBtn = new Button
         {
-            MinWidth = 32, Padding = new Thickness(9, 0, 9, 0), HorizontalAlignment = HorizontalAlignment.Left,
+            MinWidth = 32, MinHeight = 32, Padding = new Thickness(10, 4, 10, 4), HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center, Content = aiEditPanel
         };
         ToolTipService.SetToolTip(aiEditBtn, editText);
@@ -573,11 +568,12 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         var locateBtn = new Button
         {
             Style = (Style)Resources["IconActionButtonStyle"],
-            IsEnabled = info.IsEnabled,
+            Width = 32, Height = 32,
+            Visibility = info.IsEnabled ? Visibility.Visible : Visibility.Collapsed,
             VerticalAlignment = VerticalAlignment.Center,
-            Content = new FontIcon { Glyph = "\uE81D", FontSize = 14 }
+            Content = new FontIcon { Glyph = "\uE81D", FontSize = 15 }
         };
-        string locateTip = Localization.T("Glance.Instances.Locate");
+        string locateTip = Localization.T("CustomWidget.MyWidgets.LocateButton");
         ToolTipService.SetToolTip(locateBtn, locateTip);
         AutomationProperties.SetName(locateBtn, $"{widgetName} - {locateTip}");
         locateBtn.Click += async (_, _) =>
@@ -601,7 +597,8 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         {
             Style = (Style)Resources["IconActionButtonStyle"],
             VerticalAlignment = VerticalAlignment.Center,
-            Content = new FontIcon { Glyph = "\uE712", FontSize = 14 },
+            Width = 32, Height = 32,
+            Content = new FontIcon { Glyph = "\uE712", FontSize = 15 },
             Flyout = BuildCardMoreFlyout(widgetId, widgetName, includeRename: true)
         };
         string moreTip = Localization.T("Glance.Instances.More");
@@ -632,7 +629,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
                 {
                     await _widgetActions.SetCustomWidgetInstanceEnabledAsync(widgetId, visibleToggle.IsOn);
                     lastEnabled = visibleToggle.IsOn;
-                    locateBtn.IsEnabled = lastEnabled;
+                    locateBtn.Visibility = lastEnabled ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
             catch (Exception ex)
@@ -647,16 +644,10 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             }
         };
 
-        var icon = CreateInteractiveWidgetIconButton(widgetId, widgetName, meta.IconGlyph, VerticalAlignment.Center);
-        icon.Width = icon.Height = icon.MinWidth = icon.MinHeight = 28;
-        var card = new SettingsWidgetGalleryCard(icon, actions, visibleToggle);
+        var icon = CreateInteractiveWidgetIconButton(widgetId, widgetName, meta.IconGlyph, VerticalAlignment.Center, compact: true);
+        var card = new SettingsWidgetGalleryCard(icon, visibleToggle, actions);
         card.SetText(widgetName, meta.Description);
         card.Open.Click += async (_, _) => await OpenWidgetDetailAsync(widgetId);
-        if (isHighlighted)
-        {
-            card.Open.BorderBrush = ResolveBrush("AccentFillColorDefaultBrush", Colors.DodgerBlue);
-            card.Open.BorderThickness = new Thickness(2);
-        }
 
         card.Preview.Child = CreateIconGlyphContent(meta.IconGlyph,
             ResolveBrush("TextFillColorPrimaryBrush", Colors.Gray), 42, 36);

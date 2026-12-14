@@ -32,7 +32,6 @@ public sealed partial class SettingsWindow : Window
     private sealed record FeatureWidgetRowElements(
         SettingsWidgetGalleryCard Gallery,
         DeskBox.Controls.WidgetTitleIcon TitleIcon,
-        TextBlock ToggleLabel,
         string Culture,
         ToggleSwitch? Toggle,
         bool HasSettingsPage,
@@ -727,6 +726,7 @@ public sealed partial class SettingsWindow : Window
             section.Loaded -= DeferredSettingsSection_Loaded;
             if (section is CustomWidgetSettingsSection customWidgetSection)
             {
+                customWidgetSection.InstanceCountUpdated -= UpdateCustomWidgetsTabCount;
                 customWidgetSection.SubPageChanged -= OnCustomWidgetSubPageChanged;
                 customWidgetSection.NavigateToAiSettingsRequested -= OnNavigateToAiSettingsRequested;
             }

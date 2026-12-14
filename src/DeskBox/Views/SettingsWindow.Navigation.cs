@@ -1605,7 +1605,6 @@ public sealed partial class SettingsWindow
 
         if (string.Equals(sectionTag, "FeatureWidgets", StringComparison.Ordinal))
         {
-            Localized.SetKey(FeatureWidgetsHubTitleText, "Settings.Section.FeatureWidgets");
             FeatureWidgetsHubHeaderPanel.Visibility = Visibility.Visible;
             CustomWidgetsToolbarPanel.Visibility = Visibility.Collapsed;
             FeatureWidgetListHost.Visibility = Visibility.Visible;
@@ -1617,7 +1616,6 @@ public sealed partial class SettingsWindow
             bool isDetailOpen =
                 _settingsSectionElements.TryGetValue("CustomWidgetSettings", out FrameworkElement? customEl) &&
                 customEl is CustomWidgetSettingsSection { IsDetailViewOpen: true };
-            Localized.SetKey(FeatureWidgetsHubTitleText, "CustomWidget.Settings.Title");
             FeatureWidgetsHubHeaderPanel.Visibility = isDetailOpen ? Visibility.Collapsed : Visibility.Visible;
             CustomWidgetsToolbarPanel.Visibility = isDetailOpen ? Visibility.Collapsed : Visibility.Visible;
             FeatureWidgetListHost.Visibility = Visibility.Collapsed;

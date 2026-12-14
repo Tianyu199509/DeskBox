@@ -2465,6 +2465,7 @@ public sealed partial class CustomWidgetNativeRenderer
 public sealed partial class CustomWidgetUniformGridPanel : Panel
 {
     public int Columns { get; set; }
+    internal int MaxColumns { get; init; } = int.MaxValue;
     public double MinItemWidth { get; set; } = 108;
     public double Spacing { get; set; } = 8;
 
@@ -2481,7 +2482,7 @@ public sealed partial class CustomWidgetUniformGridPanel : Panel
         }
 
         double minW = Math.Max(24, MinItemWidth);
-        return Math.Max(1, (int)Math.Floor((availableWidth + Spacing) / (minW + Spacing)));
+        return Math.Clamp((int)Math.Floor((availableWidth + Spacing) / (minW + Spacing)), 1, Math.Max(1, MaxColumns));
     }
 
     protected override Size MeasureOverride(Size availableSize)

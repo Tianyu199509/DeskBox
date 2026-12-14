@@ -222,26 +222,15 @@ public sealed partial class SettingsWindow
         var toggle = entry.ShowToggle
             ? new ToggleSwitch()
             : null;
-        var label = new TextBlock
-        {
-            FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-            MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
-            Visibility = toggle is not null ? Visibility.Visible : Visibility.Collapsed
-        };
-        var card = new SettingsWidgetGalleryCard(icon, label, toggle);
+        var card = new SettingsWidgetGalleryCard(icon, toggle);
         card.Preview.Child = BuiltInWidgetPreview.Create(entry, key => _localizationService.T(key));
-        var row = new FeatureWidgetRowElements(card, icon, label, _localizationService.CurrentCultureName,
+        var row = new FeatureWidgetRowElements(card, icon, _localizationService.CurrentCultureName,
             toggle, entry.HasSettingsPage, entry.ShowToggle);
         UpdateFeatureWidgetRow(row, entry);
         card.Open.Click += FeatureWidgetSettingsButton_Click;
         if (toggle is not null)
         {
             toggle.Toggled += FeatureWidgetToggle_Toggled;
-            label.Tapped += (_, e) =>
-            {
-                e.Handled = true;
-                if (toggle.IsEnabled) toggle.IsOn = !toggle.IsOn;
-            };
         }
         return row;
     }
@@ -258,11 +247,10 @@ public sealed partial class SettingsWindow
             toggle.Tag = entry.Kind;
             toggle.IsOn = entry.IsEnabled;
             toggle.IsEnabled = entry.CanToggle;
-            row.ToggleLabel.Text = _localizationService.T("CustomWidget.Studio.Card.ShowOnDesktop");
-            row.ToggleLabel.Opacity = entry.CanToggle ? 1 : 0.5;
+            string tooltip = _localizationService.T("CustomWidget.Studio.Card.ShowOnDesktop");
             ClearToggleSwitchContent(toggle);
-            ToolTipService.SetToolTip(toggle, row.ToggleLabel.Text);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, $"{entry.Title} - {row.ToggleLabel.Text}");
+            ToolTipService.SetToolTip(toggle, tooltip);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, $"{entry.Title} - {tooltip}");
         }
     }
 

@@ -1202,7 +1202,7 @@
 
                                 <Grid
                                     x:Name="FeatureWidgetsHubBarGrid"
-                                    Margin="0,2,0,0"
+                                    MinHeight="34"
                                     ColumnSpacing="8"
                                     RowSpacing="8">
                                     <Grid.RowDefinitions>
@@ -1275,13 +1275,13 @@
                                 </Grid>
                             </StackPanel>
 
-                            <StackPanel x:Name="FeatureWidgetListHost" Margin="0,8,0,0" Spacing="4">
+                            <StackPanel x:Name="FeatureWidgetListHost" Spacing="0">
                                 <StackPanel
                                     x:Name="FeatureWidgetList"
                                     Spacing="4" />
                             </StackPanel>
 
-                            <StackPanel x:Name="CustomWidgetHostPanel" Margin="0,6,0,0" />
+                            <StackPanel x:Name="CustomWidgetHostPanel" Spacing="0" />
                         </StackPanel>
                     </DataTemplate>
                     <DataTemplate x:Key="QuickCaptureSettingsSectionTemplate" x:DataType="quickCapture:QuickCaptureSettingsViewModel">
