@@ -246,10 +246,10 @@ public sealed class CustomWidgetCompilerAndGridGeometryTests
         double wideStage = CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(availableWidth: 1100, widgetWidth: 640);
         double narrowWindowStage = CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(availableWidth: 960, widgetWidth: 600);
 
-        Assert.InRange(standardStage, 276, 460);
-        Assert.InRange(wideStage, 276, 560);
+        Assert.InRange(standardStage, 550, 640);
+        Assert.InRange(wideStage, 640, 1100-424);
         Assert.True(wideStage > standardStage);
-        Assert.True(narrowWindowStage <= 560);
+        Assert.InRange(narrowWindowStage, 480, 960-424);
     }
 
     [Fact]

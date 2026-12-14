@@ -32,7 +32,7 @@ using ToolkitControls = CommunityToolkit.WinUI.Controls;
 
 namespace DeskBox.Controls.Studio;
 
-internal sealed class StudioGenerationCoordinator : IDisposable
+internal sealed partial class StudioGenerationCoordinator : IDisposable
 {
     private readonly CustomWidgetStudioWindow _shell;
     private LocalizationService _loc => _shell.Localization;
@@ -327,6 +327,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         IReadOnlyList<string>? planChecklist = null,
         bool repairLoopOwnsReview = false)
     {
+        if (WidgetEditConstraints.Check(_session.BriefMarkdown, _session.CurrentManifestJson, _session.CurrentLogicJs,
+            normalizedManifestJson, hasExplicitLogicJs ? nextLogicJs : _session.CurrentLogicJs) is { } conflict)
+        {
+            _shell.ShowPageMessage(InfoBarSeverity.Warning, _loc.T("CustomWidget.Workshop.Lock.Blocked"), conflict, null);
+            return false;
+        }
         bool editSystemComposed = !string.IsNullOrWhiteSpace(prompt) &&
                                   (!string.IsNullOrWhiteSpace(displayPrompt) || _session.IsSystemComposedPrompt(prompt));
         if (!suppressUserPromptMessage && !string.IsNullOrWhiteSpace(prompt))
@@ -444,7 +450,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         _session.PendingDisplayPrompt = null;
 
         string assistantText = didMutateRevision
-            ? _loc.T("CustomWidget.Workshop.Review.Unmeasured")
+            ? _loc.T("CustomWidget.Workshop.Simple.Checking")
             : _loc.T("CustomWidget.Workshop.CoCreate.NoOpEditReply");
         List<StudioActionChip> effectiveActionChips = actionChips is { Count: > 0 }
             ? [.. actionChips]
@@ -519,6 +525,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
         _shell.StageViewport.RefreshScriptErrorBannerChrome();
         _shell.ChatPanel.RefreshSuggestionChips();
+        if (isAi && _planRun is null && !repairLoopOwnsReview && WidgetDesignOptions.Requested(displayPrompt ?? prompt))
+            _shell.DispatcherQueue.TryEnqueue(()=>_shell.StageViewport.OpenCreative());
 
         return true;
     }
@@ -722,15 +730,24 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             receiptSummary,
             carriedImages);
 
-        await BeginGenerationAsync(composedPrompt);
+        if (confirmedChecklist.Count is >=2 and <=StudioWorkPlan.Limit &&
+            confirmedChecklist.All(s=>!string.IsNullOrWhiteSpace(s) && s.Length<=600) &&
+            _session.WorkPlan is not { Complete:false } && !_session.IsAnyStudioJobRunning)
+        {
+            _session.SaveWorkPlan(StudioWorkPlan.Create(confirmedChecklist,_session.ActiveRevision));
+            await RunWorkPlanAsync(continuous:true,confirmedRequest:composedPrompt);
+        }
+        else await BeginGenerationAsync(composedPrompt);
     }
 
     internal async Task BeginGenerationAsync(
         string? idea,
         string? displayPrompt = null,
         bool isFromInspirationOrTemplate = false,
-        StudioRequestBudget? requestBudget = null)
+        StudioRequestBudget? requestBudget = null,
+        bool planOnly = false)
     {
+        if (_planRun is not null && !ReferenceEquals(_planAllowance,requestBudget)) return;
         void CancelPendingContinuationOnEarlyAbort()
         {
             if (_session.ActivePlanContinuation is { } pendingCont)
@@ -758,6 +775,17 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         {
             CancelPendingContinuationOnEarlyAbort();
             _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty, _loc.T("CustomWidget.Workshop.EmptyIdea"), null);
+            return;
+        }
+
+        if (_localEditBusy) return;
+        if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
+            await TryLocalPreviewEditAsync(trimmed)) return;
+
+        if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
+            _session.WorkPlan is {Complete:false} && trimmed.ToLowerInvariant() is "继续" or "继续下一步" or "繼續" or "continue")
+        {
+            await RunWorkPlanAsync(continuous:false);
             return;
         }
 
@@ -795,6 +823,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         }
 
         StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out string? directProviderId);
+        bool structureOnly = false;
         if (channel == StudioAiChannelKind.DirectApi)
         {
             if (directProviderId is null)
@@ -831,7 +860,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                         return;
                     }
 
-                    if (decision != NonVisionSendDecision.Proceed)
+                    structureOnly = decision == NonVisionSendDecision.StructureOnly;
+                    if (!structureOnly && decision != NonVisionSendDecision.Proceed)
                     {
                         CancelPendingContinuationOnEarlyAbort();
                         return;
@@ -876,7 +906,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             return;
         }
 
-        List<StudioReferenceImageAttachment> directImages = isSystemComposed ? [] : [.. composerImages];
+        List<StudioReferenceImageAttachment> directImages = isSystemComposed ? [] :
+            [.. composerImages.Select(img => structureOnly ? img with { StructureOnly=true } : img)];
         await RunDirectGenerationAsync(
             directProviderId!,
             trimmed,
@@ -885,7 +916,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             directImages,
             isPreviewComposer,
             isFromInspirationOrTemplate,
-            requestBudget);
+            requestBudget,planOnly);
     }
 
     private async Task RunDirectGenerationAsync(
@@ -896,10 +927,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
         IReadOnlyList<StudioReferenceImageAttachment>? attachedImages = null,
         bool fromPreviewComposer = true,
         bool isFromInspirationOrTemplate = false,
-        StudioRequestBudget? requestBudget = null)
+        StudioRequestBudget? requestBudget = null,
+        bool planOnly = false)
     {
-        CancelGeneration();
-        var cts = new CancellationTokenSource();
+        CancelCurrentTurn();
+        var cts = _planRun is null ? new CancellationTokenSource() :
+            CancellationTokenSource.CreateLinkedTokenSource(_planRun.Token);
         _generationCts = cts;
 
         string? normalizedDisplayPrompt = string.IsNullOrWhiteSpace(displayPrompt) ? null : displayPrompt.Trim();
@@ -954,6 +987,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
             isProposalStarter: prompt == _loc.T("CustomWidget.Workshop.Start.ComparePrompt") ||
                 prompt == _loc.T("CustomWidget.Workshop.Review.PlanPrompt"));
 
+        if (planOnly) turnIntent=StudioTurnIntent.Confirm;
+        if (_planRun is not null) turnIntent=StudioTurnIntent.Edit;
         ResolvedAiInvocation baseResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
         AiProviderCredentialEntry? credEntry = CustomWidgetAiCredentialStore.Shared.Get(baseResolved.Preset.Id);
         AiThinkingMode? uiThinkingOverride = StudioAiTurnOrchestrator.ResolveAdaptiveStudioThinkingOverride(
@@ -1017,10 +1052,36 @@ internal sealed class StudioGenerationCoordinator : IDisposable
 
         (int defaultWidgetWidth, int defaultWidgetHeight) = _hostBridge.GetDefaultWidgetSize();
         string? runtimeTraceSummary = _shell.StageViewport.PreviewVm?.RuntimeTrace.FormatForAiPrompt(6);
+        bool checkPerformance = WidgetPerformanceMonitor.Requested(prompt);
+        if (_shell.StageViewport.PreviewVm?.DescribePerformance() is { } performance &&
+            (checkPerformance || performance["issues"] is System.Text.Json.Nodes.JsonArray { Count: > 0 }))
+            runtimeTraceSummary += "\nPreview diagnostics: " + performance.ToJsonString();
         AiCallTelemetrySnapshot telemetryBefore = DeskBoxAiService.Shared.GetTelemetrySnapshot();
         string? lastAppliedProgressiveManifest = null;
         try
         {
+            if (checkPerformance && _session.TargetWidgetId is { Length:>0 } target)
+            {
+                try
+                {
+                    async Task<string?> ReadLiveAsync() =>
+                        await _hostBridge.ReadWidgetPerformanceAsync(target).WaitAsync(TimeSpan.FromSeconds(2),cts.Token);
+
+                    string? live = await ReadLiveAsync();
+                    if (live is not null && System.Text.Json.Nodes.JsonNode.Parse(live)?["hostProcess"] is
+                        System.Text.Json.Nodes.JsonObject host && host["cpuPercent"] is null)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(5100),cts.Token);
+                        live = await ReadLiveAsync();
+                    }
+                    runtimeTraceSummary += "\nLive widget diagnostics (hostProcess is shared, not per-widget): " + (live ?? "unavailable");
+                }
+                catch (Exception ex) when (!cts.IsCancellationRequested)
+                {
+                    _hostBridge.Log($"[Studio] Performance unavailable ({ex.GetType().Name}).");
+                }
+                cts.Token.ThrowIfCancellationRequested();
+            }
             StudioTurnResult result = await CustomWidgetAiGeneratorService.Shared.RunStudioTurnAsync(
                 providerId: providerId,
                 userMessage: prompt,
@@ -1192,7 +1253,7 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     result.LogicJsPatchMode,
                     result.LogicJs);
                 CustomWidgetLocaleCatalog? mergedTurnLocales = result.Locales ?? currentLocales;
-                ApplyValidatedEditTurn(
+                bool appliedStep = ApplyValidatedEditTurn(
                     result.ManifestJson,
                     result.ParseResult,
                     continuation is not null ? null : prompt,
@@ -1220,7 +1281,8 @@ internal sealed class StudioGenerationCoordinator : IDisposable
                     referenceImages: effectiveAttachedImages,
                     suppressUserPromptMessage: continuation is not null,
                     planChecklist: effectiveChecklist,
-                    repairLoopOwnsReview: requestBudget is not null);
+                    repairLoopOwnsReview: requestBudget is not null && _planRun is null);
+                if (_planRun is not null) _stepApplied=appliedStep;
                 return;
             }
 
@@ -1547,6 +1609,12 @@ internal sealed class StudioGenerationCoordinator : IDisposable
     }
 
     internal void CancelGeneration()
+    {
+        _planRun?.Cancel();
+        CancelCurrentTurn();
+    }
+
+    private void CancelCurrentTurn()
     {
         CancellationTokenSource? active = _generationCts;
         _generationCts = null;

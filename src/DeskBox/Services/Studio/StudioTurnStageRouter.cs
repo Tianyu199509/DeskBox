@@ -34,27 +34,6 @@ public static class StudioTurnStageRouter
         "add ", "support ", "change to ", "replace with ", "include "
     ];
 
-    private static readonly string[] ExplicitDirectBuildPhrases =
-    [
-        "直接生成", "直接做", "直接开始", "开始构建", "按所选方案", "按默认方案", "不用确认", "无需确认",
-        "build directly", "just build", "start building", "confirmed plan"
-    ];
-
-    private static readonly string[] MinimalistSelfContainedPhrases =
-    [
-        "极简", "最简", "简单", "minimal", "minimalist", "simple"
-    ];
-
-    private static readonly string[] ExternalOrOpenScopeDomainKeywords =
-    [
-        "热点", "热搜", "热榜", "榜单", "资讯", "新闻", "头条", "日报",
-        "股票", "行情", "A股", "港股", "美股", "基金", "加密货币", "币价", "汇率",
-        "天气", "空气质量", "赛事", "比分", "票房", "监控", "看板", "仪表盘",
-        "trending", "news", "stock", "market", "crypto", "weather", "dashboard", "monitor", "feed"
-    ];
-
-    internal static bool MentionsOpenScopeDomain(string prompt) => ContainsAny(prompt, ExternalOrOpenScopeDomainKeywords);
-
     public static bool IsDiagnosticComplaintOnly(string? prompt)
     {
         if (string.IsNullOrWhiteSpace(prompt))
@@ -109,43 +88,7 @@ public static class StudioTurnStageRouter
             }
         }
 
-        string trimmed = userPrompt.Trim();
-        if (ContainsAny(trimmed, ExplicitDirectBuildPhrases))
-        {
-            return false;
-        }
-
-        if (ContainsAny(trimmed, MinimalistSelfContainedPhrases) &&
-            !ContainsAny(trimmed, ExternalOrOpenScopeDomainKeywords))
-        {
-            return false;
-        }
-
-        bool hasExplicitUrl = trimmed.Contains("https://", StringComparison.OrdinalIgnoreCase) ||
-                              trimmed.Contains("http://", StringComparison.OrdinalIgnoreCase);
-
-        int cjkCount = CountCjkChars(trimmed);
-        int clauseSeparators = CountClauseSeparators(trimmed);
-
-        // Detailed multi-clause specifications (such as Start Gallery inspiration cards) have concrete structure & interactions
-        bool isDetailedSpec = (cjkCount >= 46 || trimmed.Length >= 120) && clauseSeparators >= 2;
-        if (isDetailedSpec && (!ContainsAny(trimmed, ExternalOrOpenScopeDomainKeywords) || hasExplicitUrl || cjkCount >= 56))
-        {
-            return false;
-        }
-
-        // Broad/open-ended one-liners or live-data topics without explicit feed/URL/breakdown benefit from fast Turn-0 confirmation
-        if (cjkCount > 0 ? cjkCount <= 36 : trimmed.Length <= 80)
-        {
-            return true;
-        }
-
-        if (ContainsAny(trimmed, ExternalOrOpenScopeDomainKeywords) && !hasExplicitUrl && clauseSeparators <= 2)
-        {
-            return true;
-        }
-
-        return false;
+        return WidgetCreationIntent.NeedsDecision(userPrompt,false);
     }
 
     public static AiThinkingMode ResolveAdaptiveStudioThinkingMode(
@@ -341,32 +284,5 @@ public static class StudioTurnStageRouter
             }
         }
         return false;
-    }
-
-    private static int CountCjkChars(ReadOnlySpan<char> text)
-    {
-        int count = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            if ((c >= '\u4E00' && c <= '\u9FFF') || (c >= '\u3400' && c <= '\u4DBF'))
-            {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private static int CountClauseSeparators(ReadOnlySpan<char> text)
-    {
-        int count = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] is '，' or '；' or '。' or '：' or ',' or ';' or ':')
-            {
-                count++;
-            }
-        }
-        return count;
     }
 }

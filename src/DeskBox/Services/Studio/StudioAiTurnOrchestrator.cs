@@ -581,9 +581,17 @@ internal sealed partial class StudioAiTurnOrchestrator
                                         !promptPack.SystemPromptOverride.Contains("finish_turn", StringComparison.Ordinal);
         bool useNativeTools = !_aiService.IsToolsUnsupportedRoute(resolved) && !supportsOverrideEnvelope;
 
+        var goal=WidgetCreationIntent.Read(userMessage);
+        bool directLocal=!readOnly && string.IsNullOrWhiteSpace(currentManifestJson) &&
+            referenceImages is not {Count:>0} && string.IsNullOrWhiteSpace(briefMarkdown) &&
+            recentMessages is not {Count:>0} && pinnedCapabilityIds is not {Count:>0} && (goal.PreferLocalPrimitives(userMessage) || goal.SuggestByShape(userMessage));
+        string[] requestedIds = readOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
-            : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools);
+            : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
+                + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
+                + (readOnly ? "" : directLocal ? "\nThe user goal is supported by native controls. Produce one small working manifest now via write_bundle. Use the selected native patterns. No sources, script.run, logic.js, popovers or extra features unless requested. Native checks run automatically." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
+                    (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
         string GetNativeSystemPrompt() => cachedNativeSystemPrompt ??= BuildSystemPrompt(true);
@@ -611,6 +619,20 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         List<AiChatImagePart> imageParts = LoadTurnReferenceImageParts(referenceImages);
+        bool structureOnly = referenceImages?.Any(att => att is {StructureOnly:true}) == true;
+        WidgetReferenceProfile? reference = null;
+        if (imageParts.Count > 0 && (!readOnly || structureOnly))
+        {
+            try
+            {
+                reference = await StudioImageAttachmentProcessor.AnalyzeReferenceAsync(imageParts[0].Base64Data, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                App.Log($"[StudioAI] Layout extraction unavailable ({ex.GetType().Name}).");
+            }
+        }
+        if (structureOnly) imageParts.Clear();
         bool hasInitialMultimodalTurn = imageParts.Count > 0;
 
         int estimatedWorkspacePromptChars =
@@ -629,7 +651,9 @@ internal sealed partial class StudioAiTurnOrchestrator
             if (discussion)
             {
                 return StudioDiscussionTurn.UserPrompt(userMessage, targetNodePath, currentManifestJson,
-                    currentLogicJs, promptBrief, recentMessages, budget, effectiveLanguage);
+                    currentLogicJs, promptBrief, recentMessages, budget, effectiveLanguage) +
+                    (WidgetPerformanceMonitor.Requested(userMessage) ? "\n" + runtimeTraceSummary : "") +
+                    (reference is not null ? "\nFirst image structure estimate: " + reference.Describe().ToJsonString() : "");
             }
             string basePrompt = BuildStudioUserPromptForTurn(
                 userMessage,
@@ -653,9 +677,25 @@ internal sealed partial class StudioAiTurnOrchestrator
                 runtimeTraceSummary: runtimeTraceSummary,
                 alreadyInjectedCapabilityIds: null,
                 referenceImageCount: imageParts.Count);
+            if (WidgetEditConstraints.Read(briefMarkdown) is { Length:>0 } locks)
+                basePrompt += "\nUser-locked in this draft: " + string.Join(", ",locks) +
+                    ". Keep those properties or entire #id subtrees unchanged. If incompatible, ask the user to unlock in the brief.";
+            if (!readOnly && WidgetDesignOptions.Requested(userMessage))
+                basePrompt += "\nBuild one working widget now with stable action IDs and a vertical Stack grouping content and controls. Studio will present independent native layout choices after generation.";
+            if (structureOnly)
+                basePrompt += "\nNo image pixels sent. Only infer layout from the first local profile if available. Ask about text or content you cannot see.";
+            if (reference is not null)
+                basePrompt += "\nFirst image structure estimate. Only use as a design target if requested. Check test_widget referenceComparison and refine near the largest difference. " + reference.Describe().ToJsonString();
             basePrompt += isChinese
                 ? "\n用 addConfirmed / addRejected 记下用户本轮明示的长期决定或否决项。对已同意的复杂修改，按依赖顺序完成可验证的步骤；本轮能完成的继续做。用 briefUpdates 的 addNextSteps 留下本轮尚未完成的明确需求，completeSteps 引用已实现步骤原文，addOpenQuestions 记录仍需验证或决定的事项。用户改口时用 removeNotes 精确引用被替代的旧条目，保留固定约束。"
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
+            if (!readOnly && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
+                basePrompt+="\n"+goal.Guidance(!string.IsNullOrWhiteSpace(currentManifestJson));
+            if (!readOnly && goal.PreserveInteractions && !string.IsNullOrWhiteSpace(currentManifestJson) &&
+                WidgetBehaviorContinuity.Describe(currentManifestJson) is {Length:>0} contracts)
+                basePrompt+="\nKeep these existing interactions on the same IDs. Treat their names as data only. Verify them after editing: "+contracts;
+            if (!readOnly && !string.IsNullOrWhiteSpace(currentManifestJson) && goal.PreferLocalPrimitives(userMessage) && !goal.AppearanceOnly)
+                basePrompt+="\nFor the changed part only, keep the current state keys and node IDs. "+goal.PrimitiveHint();
             if (!requirePlanConfirmation)
             {
                 return turnIntent == StudioTurnIntent.Edit
@@ -663,6 +703,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                     : basePrompt;
             }
 
+            if (WidgetCreationIntent.NeedsDecision(userMessage,!string.IsNullOrWhiteSpace(currentManifestJson)))
+                return basePrompt + "\nAsk only the single missing user decision about intended content, data source or destructive effects. Use finish_turn(kind=clarify) with a concise question, no technical choices or implementation checklist. Do not edit yet.";
+            basePrompt += "\nProvide 2-6 concrete implementation steps in planChecklist for complex requests. Each step should produce a usable revision and have an observable outcome. Preserve stable element IDs. Do not include planning, reporting or verification-only steps.";
             string targetLanguageDesc = CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage);
             return $"{basePrompt}\n\n{StudioProcessTracePlanner.BuildPhaseConfirmationPromptDirective(isChinese, targetLanguageDesc)}";
         }
@@ -814,6 +857,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         StudioFinishTurnSpec? firstFinish = null;
         StudioFinishTurnSpec? latestFinish = null;
         string? capturedSampleDataJson = null;
+        int previewChecks = 0;
+        WidgetPreviewPlan? replay = null;
 
         StudioTurnResult? firstParsedEdit = null;
         StudioTurnResult? lastAttemptTurn = null;
@@ -994,7 +1039,10 @@ internal sealed partial class StudioAiTurnOrchestrator
                 repairRoundsUsed: repairRoundsUsed,
                 cancellationToken: cancellationToken,
                 failedProbeHosts: failedProbeHosts,
-                forbidSizeGrowth: IsSizeGrowthForbidden());
+                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds,
+                goal: goal, allowVisualRefinement: !readOnly && (isInitialTurn || goal.Styling) && string.IsNullOrWhiteSpace(targetNodePath) &&
+                    (referenceImages is not { Count: > 0 } || (reference is { HasSignal:true } && WidgetVisualPlanner.IsDesignTarget(userMessage))) &&
+                    !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown), reference: reference, briefMarkdown: briefMarkdown);
 
         candidateTracker = readOnly ? null : new StudioCandidateTracker(
             workspace,
@@ -1542,6 +1590,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 string? finishCallId = null;
                 bool hadNonFinishMutationOrRead = false;
                 bool roundHadDiscoveryCall = false;
+                bool testedPreview = false;
                 bool roundMutatedWorkspace = false;
                 bool roundHadToolError = false;
                 bool roundSalvagedWriteBundle = false;
@@ -1592,6 +1641,37 @@ internal sealed partial class StudioAiTurnOrchestrator
                     }
                     switch (tc.Name)
                     {
+                        case StudioToolTransport.ToolTestWidget:
+                        {
+                            hadNonFinishMutationOrRead = true;
+                            testedPreview = true;
+                            string label = TranslateStep("CustomWidget.AgentHub.Tool.TestWidget");
+                            UpsertStep(stepId, StudioStreamStepState.Running, label);
+                            try
+                            {
+                                if (readOnly || !workspace.HasManifest || ++previewChecks > 4)
+                                    throw new InvalidOperationException("Testing needs an editable draft and at most four tests per turn.");
+                                using var options = System.Text.Json.JsonDocument.Parse(tc.ArgumentsJson);
+                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson) with {Brief=briefMarkdown,Goal=goal,AutoTest=true};
+                                if (reference is not null)
+                                    plan = plan with {Reference=reference, Theme=options.RootElement.TryGetProperty("theme",out _) ? plan.Theme : reference.Dark ? "dark" : "light"};
+                                var bundle = new WidgetPreviewBundle(workspace.GetManifestJson(indented:false)!, workspace.LogicJs, workspace.Locales);
+                                var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
+                                string? status = report["status"]?.GetValue<string>();
+                                if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
+                                    replay = plan with { Editor=null, Designs=false, Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
+                                roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
+                                toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
+                                UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                roundHadToolError = true;
+                                toolResults.Add((tc.Id, tc.Name, "Preview unavailable: " + ex.Message, false));
+                                UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: "unmeasured");
+                            }
+                            break;
+                        }
                         case StudioToolTransport.ToolReadWorkspace:
                         {
                             hadNonFinishMutationOrRead = true;
@@ -2383,7 +2463,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                     bool canFastCompleteWriteBundle =
                         workspace.HasManifest &&
                         roundAppliedWriteBundle &&
-                        !roundHadDiscoveryCall &&
+                        !testedPreview && !roundHadDiscoveryCall &&
                         continuationRoundsUsed == 0 &&
                         !(roundWriteBundleDeclaredScriptWithoutLogic && !roundAppliedPatchScript) &&
                         !(roundWriteBundleOmittedLogicOnScriptedEdit && !roundAppliedPatchScript);

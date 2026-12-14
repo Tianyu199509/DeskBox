@@ -366,6 +366,49 @@ public sealed class CustomWidgetAgentStageStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task McpLocks_BlockConflictingRestageAndRecheckAfterApproval()
+    {
+        const string manifest = """{"schemaVersion":1,"id":"custom.locks","name":"Locks","root":"title","elements":{"title":{"type":"Text","text":"first"}}}""";
+        const string script = "export function onInit(ctx) {}";
+        string first = Stage(null, manifest, script, null);
+        var settings = new SettingsService(Path.Combine(_root, "settings"));
+        await settings.LoadAsync();
+        var files = new FileService();
+        var manager = new WidgetManager(settings, files, TestOrganizerServices.Create(settings, files),
+            new ThemeService(settings), new QuickCaptureService(new QuickCaptureStore(Path.Combine(_root, "notes"))),
+            () => Path.Combine(_root, "desktop"), recycleManagedFolderDeletes: false);
+        string? stage = first;
+        string? pin = "## Pinned constraints\n- @lock #title";
+        bool approved = false;
+        await using var bridge = new DeskBoxAgentBridgeServer("locked-" + Guid.NewGuid().ToString("N"), () => manager,
+            studioContextProvider: _ => Task.FromResult(JsonSerializer.Serialize(new { ok=true, result = new {
+                isOpen=true, revision="current", stageRevision="current", pendingPreviewStageId=stage,
+                manifestJson=manifest, logicJs=script, briefMarkdown=pin }})),
+            commitApprovalProvider: _ =>
+            {
+                pin = "## Pinned constraints\n- @lock #title";
+                approved = true;
+                return Task.FromResult(true);
+            });
+        var edit = new { baseStageId = first, baseRevision="current", upsertElements = new { title = new { type = "Text", text = "second" } } };
+        var blocked = await CallMcpAsync(bridge,"deskbox_upsert_widget",edit);
+        Assert.True(blocked.Error,blocked.Text);
+        Assert.Contains("@lock #title",blocked.Text);
+        Assert.True(CustomWidgetAgentStageStore.TryReadBundle(first,out _,out _));
+        pin = null;
+        var ok = await CallMcpAsync(bridge,"deskbox_upsert_widget",edit);
+        Assert.False(ok.Error,ok.Text);
+        using var staged = JsonDocument.Parse(ok.Text);
+        stage = staged.RootElement.GetProperty("stageId").GetString();
+        var commit = await CallMcpAsync(bridge,"deskbox_upsert_widget",new { commit=true,stageId=stage });
+        Assert.True(approved,commit.Text);
+        Assert.True(commit.Error,commit.Text);
+        Assert.Contains("@lock #title",commit.Text);
+        Assert.False(CustomWidgetAgentStageStore.HasPendingCommitLease(stage!));
+        Assert.True(CustomWidgetAgentStageStore.TryReadBundle(stage,out _,out _));
+    }
+
+    [Fact]
     public async Task McpRestage_PreservesPriorEditsAndSidecars_RejectsStaleBase()
     {
         const string manifest = """{"schemaVersion":1,"id":"custom.rounds","name":"Rounds","root":"title","elements":{"title":{"type":"Text","text":"first"}}}""";

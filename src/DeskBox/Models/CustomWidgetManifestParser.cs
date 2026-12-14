@@ -191,6 +191,14 @@ public static partial class CustomWidgetManifestParser
                 return new(null, diagnostics);
             }
 
+            if (!WidgetComposition.TryExpand(root, diagnostics, out var compiledDocument, out var componentOrigins)) return new(null,diagnostics);
+            using var expanded = compiledDocument;
+            if (expanded is not null)
+            {
+                root = expanded.RootElement;
+                json = root.GetRawText();
+            }
+
             int schemaVersion = CurrentSchemaVersion;
             if (root.TryGetProperty("schemaVersion", out JsonElement schemaVerEl) &&
                 schemaVerEl.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
@@ -238,6 +246,15 @@ public static partial class CustomWidgetManifestParser
                     $"Unsupported schemaVersion {schemaVersion}. DeskBox Custom Widgets require \"schemaVersion\": {CurrentSchemaVersion} with the canonical Flat Element Graph (top-level \"root\" and \"elements\" map).",
                     IsError: true,
                     Code: "UnsupportedSchemaVersion"));
+            }
+
+            if (root.TryGetProperty("requiredFeatures",out var requiredFeatures) &&
+                (requiredFeatures.ValueKind!=JsonValueKind.Array || requiredFeatures.EnumerateArray().Any(f =>
+                    f.ValueKind!=JsonValueKind.String || !DeskBox.Services.WidgetFeatureRequirements.Supports(f.GetString()!))))
+            {
+                diagnostics.Add(new("$.requiredFeatures",DeskBox.Services.Localized.Format(
+                    "CustomWidget.ClientUpgrade.AppTooOld","requiredFeatures"), IsError:true,
+                    Code:CustomWidgetDiagnosticCodes.IncompatibleAppVersion));
             }
 
             if (minSchemaVersion is { } reqSchema && reqSchema > CurrentSchemaVersion)
@@ -422,11 +439,14 @@ public static partial class CustomWidgetManifestParser
                 Capabilities = capabilities,
                 MinSize = minSize,
                 DefaultSize = defaultSize,
+                Design = CustomWidgetDesign.Parse(root, diagnostics),
                 AutoSize = autoSize,
                 Settings = settings,
                 State = state,
                 StateJson = stateJson,
                 Collections = collections,
+                ComponentOrigins = componentOrigins,
+                FormulaPlan = DeskBox.Services.WidgetComputedPlan.Parse(root, script is not null, collections, diagnostics),
                 Sources = sources,
                 Script = script,
                 OnDrop = onDrop,
@@ -1217,6 +1237,7 @@ public static partial class CustomWidgetManifestParser
             ScanDomainTokens(node.Collection, ref usesPomodoroTokens, ref usesCountdownTokens, ref usesAiMonitorTokens, ref usesProcessTokens);
 
             InspectExpression(node.When, $"{path}.when");
+            InspectExpression(node.EnabledWhen, $"{path}.enabled");
             InspectExpression(node.Text, $"{path}.text");
             InspectExpression(node.Title, $"{path}.title");
             InspectExpression(node.Subtitle, $"{path}.subtitle");
@@ -1303,6 +1324,8 @@ public static partial class CustomWidgetManifestParser
             for (int i = 0; i < node.TableColumns.Count; i++)
             {
                 InspectExpression(node.TableColumns[i].Header, $"{path}.columns[{i}].header");
+                InspectExpression(node.TableColumns[i].Format, $"{path}.columns[{i}].format");
+                InspectExpression(node.TableColumns[i].Color, $"{path}.columns[{i}].color");
             }
 
             for (int i = 0; i < node.Series.Count; i++)
@@ -1409,6 +1432,8 @@ public static partial class CustomWidgetManifestParser
             }
         }
 
+        foreach (var (key, formula) in manifest.FormulaPlan.Entries)
+            InspectExpression(formula, "$.computed." + key);
         InspectNode(manifest.View, !string.IsNullOrWhiteSpace(manifest.View.NodePath) ? manifest.View.NodePath : "$.root");
         for (int i = 0; i < manifest.Popovers.Count; i++)
         {

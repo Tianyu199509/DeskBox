@@ -1,0 +1,8 @@
+{
+  "widgetName": "极简记账本",
+  "widgetDescription": "录入或导入支出，筛选并合计金额",
+  "hint": "显示使用提示",
+  "name": "项目",
+  "day": "日期",
+  "amount": "金额"
+}

@@ -60,6 +60,7 @@ public sealed record StudioPersistedRevision
     public string? LogicJs { get; init; }
     public CustomWidgetLocaleCatalog? Locales { get; init; }
     public string? CoalesceGroupKey { get; init; }
+    internal string? WorkPlanJson { get; init; }
     public string? BriefMarkdown { get; init; }
 }
 
@@ -115,6 +116,7 @@ public sealed record StudioChatMessage
 
 public sealed record StudioDraftSnapshot
 {
+    internal string? WorkPlanJson { get; init; }
     internal string? BaseSnapshotId { get; init; }
     public long UpdatedAtUtcTicks { get; init; } = DateTimeOffset.UtcNow.UtcTicks;
     public string? TargetWidgetId { get; init; }
@@ -1232,6 +1234,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             writer.WriteString("refineDraftIdea", draft.RefineDraftIdea);
             writer.WriteNumber("selectedRevisionIndex", draft.SelectedRevisionIndex);
             writer.WriteString("briefMarkdown", ClampUtf8Length(draft.BriefMarkdown, MaxStoredBriefBytes));
+            if (draft.WorkPlanJson is {} plan) writer.WriteString("workPlan",plan);
             if (!string.IsNullOrWhiteSpace(draft.PreviewSampleDataJson))
             {
                 writer.WriteString("previewSampleDataJson", draft.PreviewSampleDataJson);
@@ -1340,6 +1343,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             return new StudioDraftSnapshot
             {
                 BaseSnapshotId = baseId,
+                WorkPlanJson = GetOptionalString(root,"workPlan"),
                 UpdatedAtUtcTicks = GetInt64OrDefault(root, "updatedAtUtcTicks", DateTimeOffset.UtcNow.UtcTicks),
                 TargetWidgetId = GetOptionalString(root, "targetWidgetId"),
                 IsExternalImportSession = GetBoolOrDefault(root, "isExternalImportSession"),
@@ -1616,6 +1620,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             {
                 writer.WriteString("coalesceGroupKey", rev.CoalesceGroupKey);
             }
+            if (rev.WorkPlanJson is {} workPlan) writer.WriteString("workPlan",workPlan);
             if (!string.IsNullOrWhiteSpace(rev.BriefMarkdown))
             {
                 writer.WriteString("briefMarkdown", ClampUtf8Length(rev.BriefMarkdown, MaxStoredBriefBytes));
@@ -1703,6 +1708,7 @@ public sealed partial class CustomWidgetStudioSessionStore
                 LogicJs = logicJs,
                 Locales = locales,
                 CoalesceGroupKey = GetOptionalString(item, "coalesceGroupKey"),
+                WorkPlanJson = GetOptionalString(item,"workPlan"),
                 BriefMarkdown = GetOptionalString(item, "briefMarkdown")
             };
             target.Add(ShareUnchangedArtifacts(revision, target.Count > 0 ? target[^1] : null));
@@ -2051,6 +2057,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             writer.WriteNumber("width", Math.Max(0, img.Width));
             writer.WriteNumber("height", Math.Max(0, img.Height));
             writer.WriteNumber("byteLength", Math.Max(0, img.ByteLength));
+            if (img.StructureOnly) writer.WriteBoolean("structureOnly",true);
             if (!string.IsNullOrWhiteSpace(img.DisplayName))
             {
                 writer.WriteString("displayName", TruncateLine(img.DisplayName, 80));
@@ -2133,7 +2140,7 @@ public sealed partial class CustomWidgetStudioSessionStore
                 Height: height,
                 ByteLength: byteLength,
                 DisplayName: displayName,
-                FullFilePath: fullFilePath));
+                FullFilePath: fullFilePath) { StructureOnly = GetBoolOrDefault(el,"structureOnly") });
         }
 
         return list;

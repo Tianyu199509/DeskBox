@@ -1990,7 +1990,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             string trimmedEmoji = newEmoji.Trim();
             Interlocked.Exchange(ref _lastLocalDetailWriteTick, Environment.TickCount64);
             CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(widgetId);
-            string rawJson = await store.ReadOrCreateManifestJsonAsync(createIfMissing: false);
+            string rawJson = await store.ReadOrCreateManifestJsonAsync(createIfMissing: false, applyOfficialUpdates:false);
             if (string.IsNullOrWhiteSpace(rawJson))
             {
                 return;

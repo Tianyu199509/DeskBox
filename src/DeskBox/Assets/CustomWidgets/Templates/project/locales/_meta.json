@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "baseLocale": "zh-CN",
+  "hashes": {
+    "widgetName": "5165f80c",
+    "widgetDescription": "2b32d5cd",
+    "hint": "2fe35f5d",
+    "task": "5253040d",
+    "owner": "a5253462",
+    "hours": "b24c8b90",
+    "status": "6320b4a8",
+    "status_waiting": "5b715411",
+    "status_active": "dc9591e5",
+    "status_done": "f28461bb"
+  }
+}

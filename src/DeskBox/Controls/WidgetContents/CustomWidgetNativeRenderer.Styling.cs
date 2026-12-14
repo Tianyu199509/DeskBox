@@ -256,9 +256,12 @@ public sealed partial class CustomWidgetNativeRenderer
         }
     }
 
-    private double RadiusSmall => EffectiveAppearance.ResolveCornerRadii().Small;
-    private double RadiusMedium => EffectiveAppearance.ResolveCornerRadii().Medium;
-    private double RadiusLarge => EffectiveAppearance.ResolveCornerRadii().Large;
+    private CustomWidgetDesign Design => _viewModel.Manifest.Design;
+    private double DesignSpacingScale => EffectiveAppearance.DensityMultiplier * Design.SpaceScale;
+    private bool AllowMotion => !Design.ReducedMotion && _viewModel.PreviewRuntime is null && FluentMotionHelper.AreAnimationsEnabled;
+    private double RadiusSmall => Design.Radius(EffectiveAppearance.ResolveCornerRadii()).Small;
+    private double RadiusMedium => Design.Radius(EffectiveAppearance.ResolveCornerRadii()).Medium;
+    private double RadiusLarge => Design.Radius(EffectiveAppearance.ResolveCornerRadii()).Large;
 
     private CornerRadius CornerSmall => new(RadiusSmall);
     private CornerRadius CornerMedium => new(RadiusMedium);
@@ -285,11 +288,14 @@ public sealed partial class CustomWidgetNativeRenderer
         "WidgetLayerStrokeBrush",
         IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0));
 
-    private Brush CardStrokeBrush => IsDark
+    private bool OutlineCards => Design.Material=="outline" && !WindowsCompatibilityService.IsHighContrast;
+    private Brush CardStrokeBrush => OutlineCards
+        ? GetOrCreateSolidBrush(IsDark ? Color.FromArgb(70,255,255,255) : Color.FromArgb(58,0,0,0))
+        : IsDark
         ? GetOrCreateSolidBrush(Colors.Transparent)
         : GetOrCreateSolidBrush(Color.FromArgb(16, 0, 0, 0));
 
-    private Thickness CardBorderThickness => IsDark
+    private Thickness CardBorderThickness => IsDark && !OutlineCards
         ? new Thickness(0)
         : new Thickness(1);
 
@@ -457,6 +463,37 @@ public sealed partial class CustomWidgetNativeRenderer
         btn.Resources["ButtonBorderBrushPressed"] = pressedBorder;
     }
 
+    private bool HasCustomAccent => Design.Accent != "system" && !WindowsCompatibilityService.IsHighContrast;
+
+    private Brush AccentTextBrush()
+    {
+        if (!HasCustomAccent)
+            return GetBrush("TextOnAccentFillColorPrimaryBrush", IsDark ? Color.FromArgb(255, 16, 18, 22) : Colors.White);
+        Color fill = ResolveSemanticBrush("accent").Color;
+        return GetOrCreateSolidBrush(CustomWidgetDesign.UseDarkInk(fill.R, fill.G, fill.B) ? Colors.Black : Colors.White);
+    }
+
+    private void ApplyDesignAccent(Button button)
+    {
+        var fill = ResolveSemanticBrush("accent");
+        var c = fill.Color;
+        // Opaque state fills preserve contrast on both acrylic and solid backgrounds.
+        SolidColorBrush Shade(double step)
+        {
+            double end = CustomWidgetDesign.UseDarkInk(c.R,c.G,c.B) ? 255 : 0;
+            byte Shift(byte value) => (byte)Math.Round(value + (end - value) * step);
+            return GetOrCreateSolidBrush(Color.FromArgb(255,Shift(c.R),Shift(c.G),Shift(c.B)));
+        }
+        button.Background = fill;
+        button.Foreground = AccentTextBrush();
+        button.BorderBrush = GetOrCreateSolidBrush(Colors.Transparent);
+        button.BorderThickness = new Thickness(0);
+        button.CornerRadius = CornerMedium;
+        ApplyButtonStateOverrides(button, Shade(0.09), Shade(0.17), button.BorderBrush, button.BorderBrush);
+        button.Resources["ButtonForegroundPointerOver"] = button.Foreground;
+        button.Resources["ButtonForegroundPressed"] = button.Foreground;
+    }
+
     private void ApplyTypography(TextBlock tb, string style)
     {
         ReadOnlySpan<char> s = style.AsSpan().Trim();
@@ -501,6 +538,17 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             tb.FontSize = BodyFontSize;
         }
+        if (Design.Typography!="system")
+        {
+            tb.FontSize=Math.Round(tb.FontSize * Design.TextScale(style)*2)/2;
+            if (Design.Typography=="numeric" && style is "hero" or "metric")
+            {
+                SetTabularNumerals(tb);
+                tb.FontWeight=FontWeights.Bold;
+            }
+            if (Design.Typography=="reading" && style is "body" or "bodyStrong" or "default")
+                tb.CharacterSpacing=16;
+        }
     }
 
     /// <summary>
@@ -511,7 +559,7 @@ public sealed partial class CustomWidgetNativeRenderer
     private SolidColorBrush ResolveSemanticBrush(string semanticToken)
     {
         bool dark = IsDark;
-        ReadOnlySpan<char> token = semanticToken.AsSpan().Trim();
+        ReadOnlySpan<char> token = Design.ResolveAccent(semanticToken).AsSpan().Trim();
         if (WindowsCompatibilityService.IsHighContrast)
         {
             Color hcColor;
@@ -533,7 +581,13 @@ public sealed partial class CustomWidgetNativeRenderer
         }
 
         Color color;
-        if (token.Equals("coral", StringComparison.OrdinalIgnoreCase) ||
+        if (token.Equals("indigo",StringComparison.OrdinalIgnoreCase))
+            color=dark ? Color.FromArgb(255,165,180,252) : Color.FromArgb(255,67,56,202);
+        else if (token.Equals("rose",StringComparison.OrdinalIgnoreCase))
+            color=dark ? Color.FromArgb(255,253,164,175) : Color.FromArgb(255,190,18,60);
+        else if (token.Equals("teal",StringComparison.OrdinalIgnoreCase))
+            color=dark ? Color.FromArgb(255,94,234,212) : Color.FromArgb(255,15,118,110);
+        else if (token.Equals("coral", StringComparison.OrdinalIgnoreCase) ||
             token.Equals("orange", StringComparison.OrdinalIgnoreCase))
         {
             color = dark
@@ -656,7 +710,24 @@ public sealed partial class CustomWidgetNativeRenderer
                 IsDark ? Colors.Black : Colors.White);
         }
 
-        ReadOnlySpan<char> t = tone.AsSpan().Trim();
+        if (string.Equals(tone, "default", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(tone))
+        {
+            if (Design.Surface=="default")
+            {
+                if (Design.Material=="outline") return GetOrCreateSolidBrush(Colors.Transparent);
+                if (Design.Material=="solid") return GetOrCreateSolidBrush(IsDark ? Color.FromArgb(255,43,43,43) : Colors.White);
+                if (Design.Material=="tinted") tone="accent";
+            }
+            if (tone!="accent") tone=Design.Surface;
+        }
+        ReadOnlySpan<char> t = Design.ResolveAccent(tone).AsSpan().Trim();
+        if (t.Equals("indigo",StringComparison.OrdinalIgnoreCase) || t.Equals("rose",StringComparison.OrdinalIgnoreCase) ||
+            t.Equals("teal",StringComparison.OrdinalIgnoreCase))
+        {
+            var fill=ResolveSemanticBrush(t.ToString()).Color;
+            return GetOrCreateSolidBrush(Color.FromArgb(IsDark?(byte)34:(byte)22,fill.R,fill.G,fill.B));
+        }
+        if (t.Equals("clear", StringComparison.OrdinalIgnoreCase)) return GetOrCreateSolidBrush(Colors.Transparent);
         if (t.Equals("subtle", StringComparison.OrdinalIgnoreCase))
             return GetOrCreateSolidBrush(IsDark ? Color.FromArgb(12, 255, 255, 255) : Color.FromArgb(12, 0, 0, 0));
         if (t.Equals("accent", StringComparison.OrdinalIgnoreCase))
@@ -731,7 +802,7 @@ public sealed partial class CustomWidgetNativeRenderer
             return (hcBg, hcFg);
         }
 
-        return tone.Trim().ToLowerInvariant() switch
+        return Design.ResolveAccent(tone).Trim().ToLowerInvariant() switch
         {
             "subtle" or "muted" or "secondary" or "default" => (
                 GetOrCreateSolidBrush(IsDark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(16, 0, 0, 0)),
@@ -874,7 +945,7 @@ public sealed partial class CustomWidgetNativeRenderer
         double axisMultiplier = isHorizontal
             ? profile.HorizontalSpacingMultiplier
             : profile.VerticalSpacingMultiplier;
-        double combined = profile.DensityMultiplier * axisMultiplier;
+        double combined = profile.DensityMultiplier * axisMultiplier * Design.SpaceScale;
         if (Math.Abs(combined - 1.0) <= 0.001)
         {
             return baseline;
@@ -889,7 +960,7 @@ public sealed partial class CustomWidgetNativeRenderer
         Thickness pad = ResolveRootSafePadding(
             raw,
             isFullBleed,
-            EffectiveAppearance.DensityMultiplier);
+            DesignSpacingScale);
         if (!isFullBleed &&
             pad.Top > 0 &&
             pad.Left > 0 &&

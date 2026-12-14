@@ -119,7 +119,15 @@ public sealed record CustomWidgetTableColumnSpec(
     string Width = "*",
     string Align = "left",
     string? Color = null,
-    string? Format = null);
+    string? Format = null)
+{
+    public string CellType { get; init; } = "text";
+    public bool Editable { get; init; }
+    public int Priority { get; init; }
+    public string? Aggregate { get; init; }
+    public IReadOnlyList<string> Choices { get; init; } = [];
+    public bool Numeric => CellType is "currency" or "number" or "percent" or "progress";
+}
 
 public sealed record CustomWidgetChartSeriesSpec(
     string Name,
@@ -280,9 +288,12 @@ public sealed record CustomWidgetNodeSpec
     public string NodePath { get; init; } = "$.view";
     public string? Id { get; init; }
     public string? When { get; init; }
+    public string? EnabledWhen { get; init; }
 
     // Layout & Free Raw Styling properties
     public string Orientation { get; init; } = "vertical";
+    /// <summary>Opt-in breakpoint in container DIPs. Zero leaves the original layout intact.</summary>
+    public double CollapseBelow { get; init; }
     public double? Flex { get; init; }
     public double Spacing { get; init; } = 8;
     public bool HasExplicitSpacing { get; init; }
@@ -416,6 +427,10 @@ public sealed record CustomWidgetNodeSpec
     public string? PinTrailingGroup { get; init; }
 
     // Table properties
+    public bool TableSearchable { get; init; }
+    public bool TableAllowAdd { get; init; }
+    public bool TableAllowImport { get; init; }
+    public int TablePageSize { get; init; }
     public IReadOnlyList<CustomWidgetTableColumnSpec> TableColumns { get; init; } = [];
     public bool ShowHeader { get; init; } = true;
     public bool Striped { get; init; }
@@ -668,6 +683,9 @@ public sealed record CustomWidgetManifest
         (int)DeskBox.Services.SettingsService.MinWidgetWidth,
         (int)DeskBox.Services.SettingsService.MinWidgetHeight);
     public CustomWidgetSizeSpec DefaultSize { get; init; } = new(360, 460);
+    public CustomWidgetDesign Design { get; init; } = CustomWidgetDesign.Default;
+    internal IReadOnlyDictionary<string,WidgetComponentOrigin>? ComponentOrigins { get; init; }
+    internal DeskBox.Services.WidgetComputedPlan FormulaPlan { get; init; } = DeskBox.Services.WidgetComputedPlan.Empty;
     public CustomWidgetAutoSizeSpec AutoSize { get; init; } = CustomWidgetAutoSizeSpec.None;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> I18n { get; init; } = EmptyI18nCatalog;
     public string? I18nBaseLocale { get; init; }

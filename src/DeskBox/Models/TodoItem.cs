@@ -25,6 +25,13 @@ public sealed class TodoItem
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
+    // Per-list identity supplied by an external sync provider. Retained on deletion.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalSource { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalId { get; set; }
+
     public string Text { get; set; } = string.Empty;
 
     public bool IsCompleted { get; set; }

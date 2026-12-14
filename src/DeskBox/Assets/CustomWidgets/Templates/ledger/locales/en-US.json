@@ -1,0 +1,8 @@
+{
+  "widgetName": "Quick Expense Tracker",
+  "widgetDescription": "Enter or import expenses and total filtered amounts",
+  "hint": "Show usage hint",
+  "name": "Item",
+  "day": "Date",
+  "amount": "Amount"
+}

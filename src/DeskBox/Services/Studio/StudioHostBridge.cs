@@ -75,6 +75,10 @@ internal interface IStudioHostBridge
 
     bool TryReadAgentStage(string stageId, out AgentStageBundle? bundle, out string error);
 
+    Task NotifyCatalogChangedAsync() => Task.CompletedTask;
+
+    Task<string?> ReadWidgetPerformanceAsync(string widgetId) => Task.FromResult<string?>(null);
+
     Task<string> CommitAgentStageAsync(string stageId);
 
     Task DiscardAgentStageAsync(string stageId);
@@ -245,6 +249,9 @@ internal sealed class InProcessStudioHostBridge : IStudioHostBridge
     public void ShowNotification(string title, string body) =>
         DeskBox.Platform.UiDispatch.RunOrDefer(
             () => _getNotificationService()?.TryShow(title, body));
+
+    public Task<string?> ReadWidgetPerformanceAsync(string widgetId) =>
+        _getWidgetManager()?.ReadWidgetPerformanceAsync(widgetId) ?? Task.FromResult<string?>(null);
 
     public IReadOnlyList<AgentStageSummary> GetPendingAgentStages() =>
         CustomWidgetAgentStageStore.ListPending();

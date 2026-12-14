@@ -57,6 +57,10 @@ public static class CustomWidgetTemplates
     public const string WeatherDeskTemplateId = "weather-desk";
     public const string TodoAgendaTemplateId = "todo-agenda";
 
+    public const string ProjectTemplateId = "project";
+    public const string LedgerTemplateId = "ledger";
+    public const string ScheduleTemplateId = "schedule";
+
     private static readonly BuiltInTemplateMetadata[] BuiltInTemplateCatalog =
     [
         new(SystemPulseTemplateId, "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "📊", "#2563EB", "CustomWidget.Template.SystemPulse.Tag", "\uE9D9"),
@@ -72,6 +76,9 @@ public static class CustomWidgetTemplates
         new(HydrationStarterId, "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "💧", "#0EA5E9", "", "\uEB42"),
         new(AiInboxStarterId, "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "✨", "#8B5CF6", "", "\uE8F2"),
         new(NewsRssStarterId, "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "📰", "#F59E0B", "", "\uE90A"),
+        new(ProjectTemplateId, "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", "📋", "#0E7490", "", "\uE8FC"),
+        new(LedgerTemplateId, "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", "🧾", "#0E7490", "", "\uE8C7"),
+        new(ScheduleTemplateId, "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", "🗓️", "#0E7490", "", "\uE8F1"),
         new(AgentHudTemplateId, "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "🤖", "#3B82F6", "", "\uE99A")
     ];
 
@@ -211,7 +218,7 @@ public static class CustomWidgetTemplates
           - `FileChip`: Interactive file attachment pill (`fileName`, `filePath`, `storageMode`).
           - `Popover` & Root `popovers`: Define `"popovers": { "detail": { "title": "...", "width": 300, "height": 240, "placement": "bottom", "root": "detail_root" } }` where `"root"` references an element ID inside `"elements"`, and open via `Button` (`"popover": "detail"`), `Popover` node (`"popoverId": "detail"`), or actions `popover.open` / `popover.close` / `popover.toggle`.
           - `Markdown`: Native GFM renderer (`text`, optional `bind` + `onChange` for interactive `- [x]` task list toggles).
-          - `Table`: Multi-column data grid (`collection`/`items`, `columns`: `[{ "key": "...", "header": "...", "width": "1*", "align": "left|right|center" }]`, `sortable`, `striped`, `onRowClick`).
+          - `Table`: Multi-column data grid (`collection`/`items`, `columns`: `[{ "key": "...", "header": "...", "width": "1*", "align": "left|right|center" }]`, `sortable`, `striped`, `searchable`, `pageSize`, `allowAdd`, `allowImport`, `onRowClick`). Use editable on individual columns only. Types: text, number, currency, percent, date, status (options), progress, checkbox. Use priority for adaptive layout, aggregate for sum/avg/count/min/max.
           - `DonutChart` & Multi-Series `Chart`: `DonutChart` (`collection`, `titleField`, `valueField`, `colorField`, `centerTitle`, `centerValue`, `showLegend`); `Chart` (`chartKind`: `line`|`bar`|`area`, `collection`, `xField`, `series`: `[{ "field": "...", "label": "...", "color": "#..." }]`, `showLegend`, `showGrid`).
           - `Canvas`: Pure native 2D vector surface (`viewBox`, static `elements` or dynamic `elementsSource`: `"${$computed.shapes}"` supporting `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` SVG `d`, `text`, `rotation`, and `onItemClick`/`onClick` passing `{ id, x, y }`).
           - `DatePicker`, `TimePicker`, `AutoSuggestInput`, `ColorPicker`, `RadioGroup`, `Rating`: Rich native WinUI 3 inputs bound via `bind`/`value` + `onChange`.
@@ -296,6 +303,7 @@ public static class CustomWidgetTemplates
             "name": { "type": "string", "minLength": 1 },
             "version": { "type": "string" },
             "minAppVersion": { "type": "string" },
+            "requiredFeatures": { "type":"array", "items":{"type":"string"} },
             "origin": { "type": "string", "enum": ["official", "local", "package", "community", "agent", "ai"] },
             "isCustomized": { "type": "boolean" },
             "forkedFromId": { "type": "string" },
@@ -311,6 +319,19 @@ public static class CustomWidgetTemplates
             "icon": { "type": "string" },
             "minSize": { "$ref": "#/$defs/sizeSpec" },
             "defaultSize": { "$ref": "#/$defs/sizeSpec" },
+            "design": {
+              "type":"object","additionalProperties":false,
+              "properties":{
+                "density":{"enum":["compact","standard","comfortable"]},
+                "accent":{"enum":["system","violet","emerald","cyan","coral","amber","indigo","rose","teal"]},
+                "surface":{"enum":["default","subtle","clear"]},
+                "corners":{"enum":["system","soft","square"]},
+                "motion":{"enum":["system","reduced","expressive"]},
+                "typography":{"enum":["system","reading","numeric","display"]},
+                "icons":{"enum":["system","compact","prominent"]},
+                "material":{"enum":["system","outline","tinted","solid"]}
+              }
+            },
             "autoSize": {
               "oneOf": [
                 { "type": "boolean" },
@@ -329,6 +350,9 @@ public static class CustomWidgetTemplates
               "type": "array",
               "items": { "$ref": "#/$defs/settingDef" }
             },
+            "computed":{"type":"object","maxProperties":48,"additionalProperties":{"type":"string","maxLength":1024}},
+            "events":{"type":"object","additionalProperties":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/actionSpec"}}},
+            "components":{"type":"object","additionalProperties":{"type":"object","required":["root","elements"],"properties":{"root":{"type":"string"},"params":{"type":"object"},"state":{"type":"object"},"elements":{"type":"object","additionalProperties":{"$ref":"#/$defs/nodeSpec"}}}}},
             "state": {
               "type": "object",
               "additionalProperties": { "type": ["string", "number", "boolean", "array", "object"] }
@@ -473,6 +497,7 @@ public static class CustomWidgetTemplates
                 "type": {
                   "type": "string",
                   "enum": [
+                    "event.emit",
                     "state.set",
                     "state.toggle",
                     "state.increment",
@@ -618,13 +643,30 @@ public static class CustomWidgetTemplates
                 "subtitle": { "type": "string" }
               }
             },
+            "tableColumn": {
+              "type":"object",
+              "anyOf":[{"required":["key"]},{"required":["field"]}],
+              "properties":{
+                "key":{"type":"string","minLength":1},"field":{"type":"string","minLength":1},
+                "header":{"type":"string"},"width":{"type":["string","number"]},"align":{"enum":["left","center","right"]},
+                "type":{"enum":["text","number","currency","percent","date","checkbox","progress","status"]},
+                "priority":{"type":"integer"},"editable":{"type":"boolean"},"options":{"type":"array","items":{"type":"string"}},
+                "aggregate":{"enum":["count","sum","avg","min","max"]},"color":{"type":"string"},"format":{"type":"string"}
+              }
+            },
             "nodeSpec": {
               "type": "object",
+              "allOf":[
+                {"if":{"properties":{"type":{"const":"Table"}}},
+                 "then":{"properties":{"columns":{"type":"array","items":{"oneOf":[{"type":"string"},{"$ref":"#/$defs/tableColumn"}]}},"editable":false}}},
+                {"if":{"properties":{"type":{"const":"ItemsGrid"}}},"then":{"properties":{"columns":{"type":["integer","string"]}}}}
+              ],
               "required": ["type"],
               "properties": {
                 "type": {
                   "type": "string",
                   "enum": [
+                    "Component",
                     "Stack",
                     "Wrap",
                     "Spacer",
@@ -670,6 +712,7 @@ public static class CustomWidgetTemplates
                     "HeatmapGrid",
                     "CalendarGrid",
                     "DropZone",
+                    "RecycleBin",
                     "ControlTile",
                     "Divider",
                     "ProgressBar",
@@ -694,10 +737,15 @@ public static class CustomWidgetTemplates
                 "id": { "type": "string" },
                 "when": { "type": ["string", "boolean"] },
                 "visible": { "type": ["string", "boolean"] },
+                "enabled": { "type": ["string", "boolean"], "description": "Button or IconButton availability. Boolean or state expression." },
                 "orientation": { "type": "string", "enum": ["vertical", "horizontal"] },
-                "spacing": { "type": "number" },
+                "spacing": { "oneOf":[{"type":"number"},{"enum":["none","xs","sm","md","lg","xl"]}] },
+                "gap": { "description":"Alias of spacing", "type": ["string","number"] },
                 "padding": { "type": ["string", "number"] },
                 "columns": { "type": ["string", "integer", "array"] },
+                "component": { "type": "string" },
+                "props": { "type": "object", "additionalProperties": { "type": ["string","number","boolean"] } },
+                "collapseBelow": { "type": "number", "minimum": 1, "maximum": 4096, "description": "Grid or horizontal Stack: reflow children vertically in source order below this container width in DIP." },
                 "columnsCount": { "type": ["integer", "string"] },
                 "rows": { "type": ["string", "array"] },
                 "column": { "type": "integer" },
@@ -787,6 +835,10 @@ public static class CustomWidgetTemplates
                 "viewBox": { "type": "string" },
                 "elementsSource": { "type": "string" },
                 "elements": { "type": "array", "items": { "type": "object" } },
+                "searchable": { "type": "boolean" },
+                "allowAdd": { "type": "boolean" },
+                "allowImport": { "type": "boolean" },
+                "pageSize": { "type": "integer", "minimum": 1, "maximum": 200 },
                 "sortable": { "type": "boolean" },
                 "striped": { "type": "boolean" },
                 "showHeader": { "type": "boolean" },
@@ -1395,7 +1447,7 @@ public static class CustomWidgetTemplates
                     resolvedId,
                     manifestJson,
                     remoteBundle.Locales ?? fallbackBundle.Locales,
-                    !string.IsNullOrWhiteSpace(remoteBundle.LogicJs) ? remoteBundle.LogicJs : fallbackBundle.LogicJs);
+                    remoteBundle.LogicJs);
             }
 
             return new CustomWidgetTemplateBundle(resolvedId, manifestJson, remoteBundle.Locales, remoteBundle.LogicJs);
@@ -2242,6 +2294,10 @@ public static class CustomWidgetTemplates
             userMessage,
             isChinese,
             out bool isRecording);
+        var goal=WidgetCreationIntent.Read(normalizedMessage);
+        bool directLocal = !hasExistingManifest && referenceImageCount==0 && effectivePinnedIds is not {Count:>0} &&
+            string.IsNullOrWhiteSpace(briefMarkdown) && recentMessages is not {Count:>0} &&
+            (goal.PreferLocalPrimitives(normalizedMessage) || string.IsNullOrWhiteSpace(blueprintBlock) && goal.SuggestByShape(normalizedMessage));
         bool compactRecording = isRecording && !hasExistingManifest && referenceImageCount == 0;
         int compositionQuota = !hasExistingManifest || !string.IsNullOrWhiteSpace(blueprintBlock) ? 2 : 0;
         (IReadOnlyList<CustomWidgetCapabilitySpec> pinnedSpecs, IReadOnlyList<CustomWidgetCapabilitySpec> autoSpecs) =
@@ -2255,6 +2311,16 @@ public static class CustomWidgetTemplates
                 compactRecording: compactRecording);
 
         var promptBuilder = new StringBuilder(4096);
+        if (WidgetCompositionGuide.Relevant(userMessage) && !directLocal)
+            promptBuilder.AppendLine(WidgetCompositionGuide.Guide);
+        if (!hasExistingManifest || referenceImageCount > 0 || CustomWidgetDesign.IsDesignRequest(userMessage))
+            promptBuilder.AppendLine(WidgetCompositionGuide.PlanPrompt(userMessage,clampedWidth,clampedHeight,hasExistingManifest));
+        if (referenceImageCount > 0 || CustomWidgetDesign.IsDesignRequest(userMessage))
+        {
+            promptBuilder.AppendLine(CustomWidgetDesign.ShortGuide);
+            if (hasExistingManifest)
+                promptBuilder.AppendLine("""For style-only edits, use edit_manifest directly. Example: {"patchRoot":{"design":{"accent":"cyan","surface":"subtle"}},"upsertElements":{"value":{"style":"hero"},"primary":{"variant":"accent"}}}. Substitute the actual IDs. Keep actions, bindings and size. No extra capability lookup is needed.""");
+        }
         promptBuilder.AppendLine(isChinese
             ? $"## 默认尺寸基准 (`{clampedWidth} × {clampedHeight}` px)：标准竖卡锚定 `{clampedWidth}` 宽（参考高 `{clampedHeight}`），仅宽屏/双栏再加宽；外观底板与字号梯队由宿主自动接管。"
             : $"## Default Size Baseline (`{clampedWidth} × {clampedHeight}` px): Anchor standard cards to `{clampedWidth}` width (ref height `{clampedHeight}`); widen only for horizontal/split layouts. Host owns backdrop surface and type ramp.");
@@ -2326,7 +2392,13 @@ public static class CustomWidgetTemplates
             ? $"- **当前本地日期锚点**: `{todayIso}`（本月 `{currentMonthIso}`）；任何按今天/本周/本月过滤的脚本逻辑与示例记录都必须围绕该当前日期生成，禁止硬编码过去年份。"
             : $"- **Current Local Date Anchor**: `{todayIso}` (current month `{currentMonthIso}`); any date filters and sample records must revolve around this real current date—never hardcode past years.");
 
-        if (!string.IsNullOrWhiteSpace(blueprintBlock))
+        if (directLocal)
+        {
+            promptBuilder.AppendLine(goal.PrimitiveHint());
+            if (normalizedMessage.Length<=12 && goal.Records && !goal.Total && WidgetAuthoringRecipes.Choose(normalizedMessage) is { } recipe)
+                promptBuilder.AppendLine(WidgetAuthoringRecipes.Guide(recipe));
+        }
+        else if (!string.IsNullOrWhiteSpace(blueprintBlock))
         {
             promptBuilder.AppendLine();
             promptBuilder.AppendLine(blueprintBlock);
@@ -2338,7 +2410,7 @@ public static class CustomWidgetTemplates
         IReadOnlyList<CustomWidgetCapabilitySpec> filteredAutoSpecs = alreadyInjectedCapabilityIds is { Count: > 0 }
             ? autoSpecs.Where(s => !alreadyInjectedCapabilityIds.Contains(s.Id)).ToList()
             : autoSpecs;
-        string selectedCapsulesBlock = CustomWidgetCapabilityRegistry.FormatSelectedCapsulesPromptBlock(filteredPinnedSpecs, filteredAutoSpecs);
+        string selectedCapsulesBlock = CustomWidgetCapabilityRegistry.FormatSelectedCapsulesPromptBlock(filteredPinnedSpecs, directLocal ? [] : filteredAutoSpecs);
         if (!string.IsNullOrWhiteSpace(selectedCapsulesBlock))
         {
             promptBuilder.AppendLine();
@@ -2452,14 +2524,14 @@ public static class CustomWidgetTemplates
                 : $"## Preferred Widget Emoji Icon: set top-level `\"icon\": \"{preferredEmoji!.Trim()}\"` and use the same glyph for static `capsule.glyph`.");
         }
 
-        if (allowSampleData && compactRecording)
+        if (allowSampleData && compactRecording && !directLocal)
         {
             string sampleLocation = useNativeTools ? "sampleData" : "deskbox-sample";
             promptBuilder.AppendLine(isChinese
-                ? $"首次使用验收：manifest.state 和 onInit 是用户真正的初始数据。除非用户提供起始值，记录次数和页数从 0 开始，书名和最近记录时间留空。首次点击后应从 0 变成 1。纯计数格子可以直接预览空状态；如需演示记录，只放入独立的 {sampleLocation}。"
-                : $"First-use check: manifest.state and onInit are real user defaults. Unless the user supplied initial data, start counts and pages at 0 and leave the title and last-recorded time empty. The first press changes 0 to 1. A counter can preview its empty state; put any demo entries only in the separate {sampleLocation}.");
+                ? $"首次使用验收：manifest.state 和 onInit 是用户真正的初始数据。除非用户提供起始值，记录次数和页数从 0 开始，书名和最近记录时间留空。首次点击后应从 0 变成 {goal.Delta ?? 1}。纯计数格子可以直接预览空状态；如需演示记录，只放入独立的 {sampleLocation}。"
+                : $"First-use check: manifest.state and onInit are real user defaults. Unless the user supplied initial data, start counts and pages at 0 and leave the title and last-recorded time empty. The first press changes 0 to {goal.Delta ?? 1}. A counter can preview its empty state; put any demo entries only in the separate {sampleLocation}.");
         }
-        else if (allowSampleData)
+        else if (allowSampleData && !directLocal)
         {
             promptBuilder.AppendLine();
             if (useNativeTools)

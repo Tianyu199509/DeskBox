@@ -370,7 +370,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     public IReadOnlyDictionary<string, string> Secrets => _secrets;
     public IReadOnlyDictionary<string, string> State => _state;
     public IReadOnlyDictionary<string, JsonElement> StateJson => _stateJson;
-    public IReadOnlyDictionary<string, JsonElement> Computed => _computedView;
+    public IReadOnlyDictionary<string, JsonElement> Computed => _manifest.FormulaPlan.IsEmpty ? _computedView : CreateEvaluationContext().Computed;
     public IReadOnlyDictionary<string, List<CustomWidgetRecord>> Collections => _collections;
     public CustomWidgetJobBus JobBus => _jobBus;
     public string? RawLogicJs => _scriptRuntime.RawLogicJs;
@@ -732,6 +732,12 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     /// or unconfirmed Studio stage preview) where side-effecting local file/command/LAN sources must not auto-run.
     /// </summary>
     public bool IsUntrustedStagePreview { get; set; }
+    internal WidgetPerformanceMonitor Performance { get; } = new();
+    internal System.Text.Json.Nodes.JsonObject DescribePerformance(bool live = false) =>
+        Performance.Snapshot(_manifest.Script?.TickIntervalMs ?? 0, ResolveEffectiveScriptTickIntervalMs(),
+            PreviewRuntime is not null, includeHost: live);
+
+    internal WidgetPreviewRuntime? PreviewRuntime { get; init; }
 
     /// <summary>
     /// Fired when an action requests opening, closing, or toggling an anchored popover (`(mode, popoverId)`).
@@ -851,7 +857,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             rawJson = await _store.ReadOrCreateManifestJsonAsync(
                 defaultTemplateId,
                 _remoteCatalogService,
-                createIfMissing: false);
+                createIfMissing: false, applyOfficialUpdates: false);
             if (_isDisposed)
             {
                 return;
@@ -950,7 +956,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             string rawJson = await _store.ReadOrCreateManifestJsonAsync(
                 defaultTemplateId,
                 _remoteCatalogService,
-                createIfMissing: false);
+                createIfMissing: false, applyOfficialUpdates: !_isPreviewOnly);
             if (string.IsNullOrWhiteSpace(rawJson) || _isDisposed)
             {
                 App.LogVerbose($"[CustomWidget] Reload skipped for {Config.Id}: manifest missing on disk or disposed.");
@@ -1160,6 +1166,9 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     }
 
     public CustomWidgetEvaluationContext CreateEvaluationContext() =>
+        ApplyComputedValues(CreateRawContext());
+
+    private CustomWidgetEvaluationContext CreateRawContext() =>
         new()
         {
             I18n = _manifest.ResolveI18nDictionary(ActiveCultureName),
@@ -1180,6 +1189,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             TransformResult = _lastTransformResult,
             CultureName = ActiveCultureName,
             WidgetId = Config.Id,
+            ClockOverride = PreviewRuntime?.Now,
             SearchShortcutText = ResolveHostSearchShortcutText()
         };
 
@@ -1257,7 +1267,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         }
 
         RefreshCapsuleProjection(bumpLiveState: false);
-        if (effectiveTransientScrub || (notifyLiveBindings && valueChanged))
+        if (effectiveTransientScrub || ((notifyLiveBindings || !_manifest.FormulaPlan.IsEmpty) && valueChanged))
         {
             NotifyMetricsRefreshed();
         }
@@ -1852,6 +1862,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     {
         _computed.Clear();
         _computedView.ClearCache();
+        InvalidateFormulaCache();
         _hasDirtyStateSinceLastScriptInit = false;
         var secretKeys = new HashSet<string>(
             _manifest.Settings
@@ -2054,7 +2065,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
         }
 
-        if (ManifestUsesStorageDrives())
+        if (PreviewRuntime is null && ManifestUsesStorageDrives())
         {
             RefreshStorageDrivesNow(triggerRebuild: false);
         }
@@ -2071,7 +2082,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs,
             persistIfMutated: !_isPreviewOnly);
 
-        if (ManifestUsesNetworkSources())
+        if (PreviewRuntime is null && ManifestUsesNetworkSources())
         {
             HydrateNetworkSourcesFromDiskCache();
         }
@@ -2960,7 +2971,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
 
     private void UpdateSourceSubscriptions()
     {
-        if (_isDisposed)
+        if (_isDisposed || PreviewRuntime is not null)
         {
             return;
         }

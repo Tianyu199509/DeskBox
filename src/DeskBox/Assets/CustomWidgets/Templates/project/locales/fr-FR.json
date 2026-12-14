@@ -1,0 +1,12 @@
+{
+  "widgetName": "Suivi de projet",
+  "widgetDescription": "Attribuez les tâches et suivez les heures et le statut",
+  "hint": "Afficher le conseil",
+  "task": "Tâche",
+  "owner": "Responsable",
+  "hours": "Heures",
+  "status": "Statut",
+  "status_waiting": "À faire",
+  "status_active": "En cours",
+  "status_done": "Terminé"
+}

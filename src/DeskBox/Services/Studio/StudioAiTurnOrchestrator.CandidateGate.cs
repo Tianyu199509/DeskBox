@@ -105,7 +105,10 @@ internal sealed partial class StudioAiTurnOrchestrator
             int repairRoundsUsed,
             CancellationToken cancellationToken,
             IReadOnlyDictionary<string, string>? failedProbeHosts = null,
-            bool forbidSizeGrowth = false)
+            bool forbidSizeGrowth = false,
+            WidgetPreviewPlan? replay = null,
+            IReadOnlyList<string>? requiredIds = null,
+            bool allowVisualRefinement = false, WidgetReferenceProfile? reference = null, string? briefMarkdown = null, WidgetCreationIntent? goal=null)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -123,7 +126,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             providerId: providerId,
             effectiveModel: effectiveModel,
             runCompilerPipeline: true,
-            forbidSizeGrowth: forbidSizeGrowth);
+            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true, requestedAccent: goal?.Native.Accent);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -133,7 +136,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         if (structurallyValid && compilerResult is not null)
         {
-            bool overflowResolved = !forbidSizeGrowth && TryResolveVerticalOverflowDeterministically(
+            bool overflowResolved = !forbidSizeGrowth && goal?.AppearanceOnly!=true && TryResolveVerticalOverflowDeterministically(
                 ref candidateTurn,
                 compilerResult,
                 effectiveTurnJs);
@@ -150,6 +153,44 @@ internal sealed partial class StudioAiTurnOrchestrator
                 candidateTurn.Locales,
                 sampleForSmoke,
                 skipResolvedVerticalOverflow: overflowResolved).ConfigureAwait(false);
+            if (requiredIds is { Count: > 0 } && compilerResult.Manifest is { } manifest && gate.Facts is { } facts)
+            {
+                var missing = WidgetElementRequirements.Check(manifest, requiredIds);
+                if (missing.Count > 0)
+                {
+                    string note = string.Join("\n",missing.Select(x => x.Message));
+                    var group = new StudioAggregatedDiagnostic("element.required_id",missing.Count,requiredIds,note,note);
+                    gate = new(false,true,false,(gate.PreflightFeedback + "\n" + note).Trim(),
+                        facts with { BlockingGroups = [.. facts.BlockingGroups,group] });
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
+                (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
+                    new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
+                    sampleForSmoke, replay, allowVisualRefinement, cancellationToken, reference, briefMarkdown,goal).ConfigureAwait(false);
+            if (!gate.HasBlockingFailure && goal?.PreserveInteractions==true && !string.IsNullOrWhiteSpace(originalManifestJson))
+            {
+                var check=await WidgetBehaviorContinuity.CheckAsync(
+                    new WidgetPreviewBundle(originalManifestJson,originalLogicJs,originalLocales),
+                    new WidgetPreviewBundle(candidateTurn.ManifestJson,effectiveTurnJs,candidateTurn.Locales??originalLocales),
+                    cancellationToken).ConfigureAwait(false);
+                App.Log($"[StudioAI] Prior behavior status={check.Status} assertions={check.Assertions}");
+                if (check.Conflict is { } changed)
+                {
+                    var factsBefore=gate.Facts??BuildStructuralFacts(candidateTurn);
+                    var finding=new StudioAggregatedDiagnostic("behavior.regressed",1,[],changed,changed);
+                    gate=new(false,true,false,(gate.PreflightFeedback+"\n"+changed).Trim(),
+                        factsBefore with {BlockingGroups=[..factsBefore.BlockingGroups,finding]});
+                }
+            }
+            if (WidgetEditConstraints.Check(briefMarkdown, originalManifestJson, originalLogicJs,
+                    candidateTurn.ManifestJson, effectiveTurnJs) is { } conflict)
+            {
+                var group = new StudioAggregatedDiagnostic("design.locked",1,[],conflict,conflict);
+                var lockedFacts = gate.Facts ?? BuildStructuralFacts(candidateTurn);
+                gate = new(false,true,false,(gate.PreflightFeedback + "\n" + conflict).Trim(),
+                    lockedFacts with { BlockingGroups = [.. lockedFacts.BlockingGroups,group] });
+            }
             App.Log(
                 $"[StudioAI] Validate mode=studio kind={candidateTurn.Kind} repair={repairRoundsUsed} structural=true manifestId={candidateTurn.ParseResult?.Manifest?.Id ?? "(none)"} diags={candidateTurn.ParseResult?.Diagnostics.Count ?? 0} preflightChars={gate.PreflightFeedback?.Length ?? 0}");
             return (gate, candidateTurn);
@@ -294,12 +335,37 @@ internal sealed partial class StudioAiTurnOrchestrator
         string providerId,
         string effectiveModel,
         bool runCompilerPipeline = true,
-        bool forbidSizeGrowth = false)
+        bool forbidSizeGrowth = false,
+        IReadOnlyList<string>? requiredIds = null,
+        bool appearanceOnly = false, string? requestedAccent=null)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
+        if (isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) &&
+            string.IsNullOrWhiteSpace(candidateWorkspace.LogicJs) && requiredIds is { Count: > 0 } &&
+            candidateWorkspace.ManifestRoot is { } draft && WidgetElementRequirements.RestoreNamedKeys(draft,requiredIds))
+            wasAutoRepaired = true;
         string manifestJson = candidateWorkspace.GetManifestJson(indented: true) ?? string.Empty;
         string? effectiveLogicJs = candidateWorkspace.LogicJs;
+
+        bool protectedEdit=appearanceOnly && !isInitialCreation && !string.IsNullOrWhiteSpace(originalManifestJson);
+        if (protectedEdit)
+        {
+            try
+            {
+                string projected=WidgetAppearanceEdit.Apply(originalManifestJson!,manifestJson,requestedAccent);
+                wasAutoRepaired |= !JsonNode.DeepEquals(JsonNode.Parse(projected),JsonNode.Parse(manifestJson)) ||
+                    effectiveLogicJs!=originalLogicJs;
+                manifestJson=projected;
+            }
+            catch (Exception ex) when (ex is ArgumentException or System.Text.Json.JsonException or InvalidOperationException)
+            {
+                // Fail the structural gate rather than fall back to an unguarded replacement.
+                manifestJson="{}";
+            }
+            effectiveLogicJs=originalLogicJs;
+            forbidSizeGrowth=true;
+        }
 
         manifestJson = WidgetAiI18nTranslationService.ExtractInlineManifestLocalesAndStrip(manifestJson, candidateWorkspace.Locales, out CustomWidgetLocaleCatalog? inlineLocales);
         CustomWidgetLocaleCatalog? effectiveLocales = WidgetAiI18nTranslationService.MergeLocaleCatalogs(originalLocales, candidateWorkspace.Locales ?? inlineLocales);
@@ -313,6 +379,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             effectiveLanguage,
             out effectiveLocales);
         effectiveLocales = WidgetAiI18nTranslationService.OverlayFreshTurnTranslations(effectiveLocales, inlineLocales);
+        if (protectedEdit) effectiveLocales=originalLocales;
         if (isInitialCreation && (originalLocales is null || originalLocales.IsEmpty))
         {
             effectiveLocales = PruneIncompleteInitialSecondaryLocales(effectiveLocales);
@@ -325,7 +392,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 isInitialCreation ? null : originalManifestJson);
         }
 
-        string? effectiveCapturedSample = !string.IsNullOrWhiteSpace(capturedSampleDataJson)
+        string? effectiveCapturedSample = protectedEdit ? null : !string.IsNullOrWhiteSpace(capturedSampleDataJson)
             ? capturedSampleDataJson
             : candidateWorkspace.ExtractedInlineSampleDataJson;
 
@@ -382,7 +449,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         string widgetTitle = ResolveHumanWidgetTitle(parseRes.Manifest, effectiveLocales, effectiveLanguage);
-        IReadOnlyList<string> finePills = isInitialCreation
+        IReadOnlyList<string> finePills = isInitialCreation || protectedEdit
             ? []
             : candidateWorkspace.BuildFineGrainedDiffPills(effectiveLanguage);
 

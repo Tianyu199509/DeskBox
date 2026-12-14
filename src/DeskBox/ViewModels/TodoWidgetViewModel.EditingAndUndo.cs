@@ -722,7 +722,10 @@ public sealed partial class TodoWidgetViewModel
         string title,
         DateTimeOffset? dueDate,
         TodoPriority priority,
-        string? explicitItemId = null)
+        string? explicitItemId = null,
+        string? externalSource = null,
+        string? externalId = null,
+        bool completed = false)
     {
         string normalizedText = NormalizeText(title);
         if (string.IsNullOrWhiteSpace(normalizedText))
@@ -742,6 +745,10 @@ public sealed partial class TodoWidgetViewModel
         var item = new TodoItem
         {
             Id = string.IsNullOrWhiteSpace(explicitItemId) ? Guid.NewGuid().ToString("N") : explicitItemId,
+            ExternalSource = externalSource,
+            ExternalId = externalId,
+            IsCompleted = completed,
+            CompletedAt = completed ? now : null,
             Text = normalizedText,
             IsImportant = isImportant,
             ColorMarker = colorMarker,
@@ -978,7 +985,8 @@ public sealed partial class TodoWidgetViewModel
         string? title,
         DateTimeOffset? dueDate,
         bool updateDueDate,
-        TodoPriority? priority)
+        TodoPriority? priority,
+        bool? completed = null)
     {
         TodoItemViewModel? item = FindLiveItemByIdCaseInsensitive(itemId);
         if (item is null)
@@ -987,7 +995,7 @@ public sealed partial class TodoWidgetViewModel
         }
 
         string? normalizedText = string.IsNullOrWhiteSpace(title) ? null : NormalizeText(title);
-        if (normalizedText is null && !updateDueDate && priority is null)
+        if (normalizedText is null && !updateDueDate && priority is null && !completed.HasValue)
         {
             return false;
         }
@@ -1004,6 +1012,8 @@ public sealed partial class TodoWidgetViewModel
                 ? TodoWidgetStore.NormalizeAllDayDueDate(dueDate.Value)
                 : null;
             item.HasDueTime = false;
+            item.Item.ReminderLastNotifiedAt = null;
+            item.Item.ReminderDismissedForDueDate = null;
             item.SnoozedUntil = null;
             item.Item.SnoozeLastNotifiedAt = null;
         }
@@ -1022,6 +1032,11 @@ public sealed partial class TodoWidgetViewModel
             }
         }
 
+        // Use the same recurrence and deferred occurrence handling, with a single save.
+        if (completed.HasValue && item.IsCompleted != completed.Value)
+        {
+            return await ToggleExternalItemAsync(itemId);
+        }
         item.UpdatedAt = now;
         item.Item.DeviceId = DeviceIdentity.Id;
         item.RefreshDateDependentProperties();

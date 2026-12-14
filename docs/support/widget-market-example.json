@@ -1,0 +1,8 @@
+{
+  "revision": 1,
+  "templates": [
+    { "id": "project", "category": "tools", "tags": ["项目", "表格", "project"], "featured": true, "sortOrder": 1 },
+    { "id": "ledger", "category": "tools", "tags": ["记账", "ledger"], "sortOrder": 2 },
+    { "id": "schedule", "category": "tools", "tags": ["课表", "排班", "schedule"], "sortOrder": 3 }
+  ]
+}

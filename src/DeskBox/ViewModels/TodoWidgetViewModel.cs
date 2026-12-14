@@ -124,6 +124,8 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     private const int MaxRetainedTombstones = 500;
     private bool _isInitialized;
     private bool _isDisposed;
+    internal IEnumerable<TodoItem> SyncItems => Items.Select(i => i.Item).Concat(_tombstones);
+    internal bool SyncReadOnly => _store.IsReadOnly;
     internal bool IsDisposed => _isDisposed;
     internal SettingsService? SettingsService => _settingsService;
     internal string PreviewCacheScope => TodoAttachmentViewModel.GetTodoPreviewCacheScope(_config.Id);

@@ -351,7 +351,10 @@ public sealed partial class StudioWorkspaceEngine
                     }
                     else
                     {
-                        _manifestRoot[key] = kv.Value.DeepClone();
+                        if (key is "design" or "components" or "computed" or "events" &&
+                            _manifestRoot[key] is JsonObject currentMap && kv.Value is JsonObject changes)
+                            MergeNamedEntries(currentMap, changes);
+                        else _manifestRoot[key] = kv.Value.DeepClone();
                         ctx.Touched.Add($"$.{key}");
                         _mutations.Add(new StudioMutationRecord("set", $"$.{key}", null, key));
                     }
@@ -564,6 +567,15 @@ public sealed partial class StudioWorkspaceEngine
     /// Applies one element upsert with merge/replace/unset semantics and the structural + read-before-write guards.
     /// Returns false (and records a violation that embeds the element's current JSON) when the op is rejected.
     /// </summary>
+    private static void MergeNamedEntries(JsonObject existing, JsonObject changes)
+    {
+        foreach (var (property, token) in changes)
+        {
+            if (token is null) existing.Remove(property);
+            else existing[property] = token.DeepClone();
+        }
+    }
+
     private bool TryApplyElementUpsert(
         FlatEditContext ctx,
         string elemId,
@@ -620,7 +632,11 @@ public sealed partial class StudioWorkspaceEngine
             next = (JsonObject)existing.DeepClone();
             foreach (KeyValuePair<string, JsonNode?> kv in clean.ToList())
             {
-                next[kv.Key] = kv.Value?.DeepClone();
+                if (kv.Key == "props" && existing["type"]?.ToString() == "Component" &&
+                    (clean["component"] is null || JsonNode.DeepEquals(existing["component"],clean["component"])) &&
+                    next["props"] is JsonObject props && kv.Value is JsonObject changes)
+                    MergeNamedEntries(props,changes);
+                else next[kv.Key] = kv.Value?.DeepClone();
             }
         }
 

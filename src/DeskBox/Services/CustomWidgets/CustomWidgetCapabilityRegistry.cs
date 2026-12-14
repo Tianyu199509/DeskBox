@@ -716,7 +716,7 @@ public static partial class CustomWidgetCapabilityRegistry
             "script" or "logic.js" or "logic-js" => "script-sandbox",
             "canvas" or "svg" => "vector-canvas",
             "popover" or "popovers" or "markdown" => "popover-and-markdown",
-            "chart" or "charts" or "donutchart" or "table" => "data-charts-and-tables",
+            "chart" or "charts" or "donutchart" or "table" or "datagrid" or "datatable" => "data-charts-and-tables",
             "datepicker" or "timepicker" or "colorpicker" or "autosuggestinput" or "radiogroup" or "rating" or "styling" => "advanced-inputs-and-styling",
             "immersive" or "zstack" or "itemsgrid" or "selectorbar" or "flipview" or "splitview" or "splitbutton" or "dropdownbutton" or "infobar" or "infobadge" or "teachingtip" or "richtext" or "codeblock" or "radialgauge" => "rich-controls-and-shells",
             "mediaplayer" or "audio" or "audio.play" or "audio.cue" or "sound" or "whitenoise" => "native-media-and-audio",
@@ -891,10 +891,14 @@ public static partial class CustomWidgetCapabilityRegistry
         }
 
         string q = query.Trim().ToLowerInvariant();
+        var node = WidgetAuthoringRecipes.NodeName(q);
+        string? direct = WidgetAuthoringRecipes.ModuleForNode(node) ?? WidgetAuthoringRecipes.Intent(q);
         return source
             .Select(spec => (
                 Spec: spec,
-                Score: ScoreQueryMatch(spec, q)))
+                Score: (spec.Id == direct ? 100 : 0) +
+                    (node is not null && spec.TriggerNodeTypes.Contains(node, StringComparer.OrdinalIgnoreCase) ? 60 : 0) +
+                    ScoreQueryMatch(spec, q)))
             .Where(x => x.Score > 0)
             .OrderByDescending(x => x.Score)
             .Select(x => x.Spec)
@@ -903,7 +907,9 @@ public static partial class CustomWidgetCapabilityRegistry
 
     private static int ScoreQueryMatch(CustomWidgetCapabilitySpec spec, string q)
     {
-        int score = 0;
+        // A request may contain a keyword, not just be a prefix of a catalog entry.
+        int score = spec.TriggerKeywords.Any(k => k.Length >= 2 && q.Contains(k, StringComparison.OrdinalIgnoreCase)
+            && (k.Any(c => c > 127) || k.Length >= 4 || q.Split(' ').Contains(k, StringComparer.OrdinalIgnoreCase))) ? 10 : 0;
         if (spec.Id.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 10;
         if (spec.TitleZh.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 9;
         if (spec.TitleEn.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 9;
@@ -927,6 +933,7 @@ public static partial class CustomWidgetCapabilityRegistry
         if (isChinese)
         {
             sb.AppendLine("## DeskBox 原生能力与组件总目录 (Schema v1 扁平元素图)");
+            sb.AppendLine("- Grid 和横向 Stack 用 collapseBelow 在窄容器里转为单列。查询 design 获取 WinUI 设计规范。");
             sb.AppendLine("- 根字段: `schemaVersion: 1`, `id` (`custom.<slug>`), `name`（多语言包可用 `${$i18n.widgetName}`）, `icon`（优先用表达主题的 Emoji，如 `🌤️`；节点 `icon` 统一用语义名如 `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`/`copy`/`search`/`check`/`close`/`settings`/`download`/`upload`/`volume`/`mute`/`pin`/`sparkles`，禁手写 PUA 码）, `defaultSize: { width, height }`（仅控制初始尺寸；最小尺寸由宿主统一接管，禁写 `minSize`）, `autoSize`（可选：`\"height\"` 或 `{ \"mode\": \"height\", \"minHeight\": 80, \"maxHeight\": 680 }`，用于一言/日签/短笺等动态高度卡片自动随内容伸缩窗口高度）, `\"settings\"`, `state`（原生支持布尔/数字/数组/对象）, `collections`, `sources`, `script`, `popovers`（`{ \"popId\": { \"title\", \"width\", \"root\": \"pop_body\" } }`）, `onDrop`, `capsule`, `root`（根元素 ID，如 `\"main\"`）, `elements`（扁平字典 `{ \"<elemId>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`，容器存子元素 ID 字符串数组，`itemTemplate`/`pane`/`actionButton` 存元素 ID 字符串）。");
             sb.AppendLine("- 布局与导航容器: `Stack` (vertical|horizontal), `ZStack` (叠层), `ModuleStack` (`bind`: `\"settings.modules\"`，子模块声明 `id`，相邻窄卡片可设 `compactPair: true` 自动并排成双列), `Grid` (`columns` 如 `\"*,*\"`/`\"148,*\"`/`\"*,*,*\"`/`\"${...}\"`, `rows` 如 `\"Auto,*,Auto\"`, 子元素显式设 `column`, `row`, `columnSpan`, `rowSpan`；多列看板务必显式标注顶底栏 `columnSpan` 与各列 `column: 0..N-1`), `ItemsGrid` (`items`/`collection`, `minItemWidth` 或 `columns`, `itemTemplate`), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, `displayMode`, `pane`), `Wrap`, `Scroll`, `Card` (`tone`: default|subtle|accent|success|warning|danger，最多嵌套 2 层), `Expander`, `Popover` (配合顶层 `\"popovers\"` 与 `Button.popover`), `Divider`, `Spacer`。");
             sb.Append("- 富文本、媒体与反馈: `Text` (`style`: caption|body|bodyStrong|subtitle|title|hero|mono, `fontSize`: 连续数值 `6..96` 或 `${state.fontSize}`/`${$settings.fontSize}`, `lineHeight`: 倍数如 `1.6` 或像素值, `maxLines`, `animateChange`), `RichText` (`fontSize`, `lineHeight`, `spans`: `[{ text, fontSize, fontWeight, italic, color, mono, href, onClick }]`), `CodeBlock` (`text`/`bind`, `language`, `fontSize`, `copyable`, `wrapText`, `autoScrollTail`, `maxHeight`), `Markdown` (`text`, `bind`, `fontSize`), `Image` (`src`, `height`, `stretch`), `MediaPlayer` (`src`, `poster`, `autoPlay`, `loop`, `muted`, `volume`, `showTransport`), `Badge`, `InfoBadge` (`value`, `tone`), `InfoBar` (`severity`: informational|success|warning|error, `title`, `subtitle`, `isClosable`), `TeachingTip` (`id`, `target`, `title`, `subtitle`), `KeyValueRow`, `EmptyState`。");
@@ -962,6 +969,7 @@ public static partial class CustomWidgetCapabilityRegistry
         }
 
         sb.AppendLine("## DeskBox Native Capability & Component Directory (Schema v1 Flat Element Graph)");
+        sb.AppendLine("- Grid and horizontal Stack reflow below collapseBelow (DIP). Query design for WinUI tokens.");
         sb.AppendLine("- Root Keys: `schemaVersion: 1`, `id` (`custom.<slug>`), `name` (supports `${$i18n.widgetName}`), `icon` (prefer expressive Emoji e.g. `🌤️`; on UI nodes use semantic icon names like `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`/`copy`/`search`/`check`/`close`/`settings`/`download`/`upload`/`volume`/`mute`/`pin`/`sparkles` — never guess PUA hex), `defaultSize: { width, height }` (initial size only; minimum resize bounds are host-unified — never emit `minSize`), `autoSize` (optional `\"height\"` or `{ \"mode\": \"height\", \"minHeight\": 80, \"maxHeight\": 680 }` for variable-length quote/calendar/note cards whose window height auto-fits content), `\"settings\"`, `state` (native booleans/numbers/arrays/objects), `collections`, `sources`, `script`, `popovers` (`{ \"popId\": { \"title\", \"width\", \"root\": \"pop_body\" } }`), `onDrop`, `capsule`, `root` (root element ID e.g. `\"main\"`), `elements` (flat dictionary `{ \"<elemId>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }` where containers store string ID arrays and `itemTemplate`/`pane`/`actionButton` store element ID strings).");
         sb.AppendLine("- Shell & Layout Containers: `Stack` (vertical|horizontal), `ZStack` (z-order overlay stack), `ModuleStack` (`bind`: `\"settings.modules\"`, drag-reorderable/toggleable child sections each with `id`; set `compactPair: true` on adjacent narrow children to pair them side-by-side in 2 columns), `Grid` (`columns` track list e.g. `\"*,*\"`/`\"148,*\"`/`\"*,*,*\"`/`\"${...}\"`, `rows` e.g. `\"Auto,*,Auto\"`, explicit child `column`, `row`, `columnSpan`, `rowSpan` — multi-column boards must set explicit `columnSpan` on header/footer and `column: 0..N-1` on each column), `ItemsGrid` (`items`/`collection`, `minItemWidth` (alias `minColumnWidth`) or `columnsCount` (alias `columns`), `itemTemplate`), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options` or `children`), `FlipView` (carousel: `items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, `displayMode`, explicit `pane` element ID or `[paneId, contentId]` children), `Wrap`, `Scroll`, `Card` (`tone`: default|subtle|accent|success|warning|danger, max 2 nested levels), `Expander`, `Popover` (plus root `\"popovers\"` & `Button.popover`), `Divider`, `Spacer`.");
         sb.Append("- Rich Typography, Media, Feedback & Styling: `Text` (`style`: caption|body|bodyStrong|subtitle|title|hero|mono, `fontSize`: continuous `6..96` or `${state.fontSize}`/`${$settings.fontSize}`, `lineHeight`: multiplier e.g. `1.6` or px, `maxLines`; `hero` gets an automatic 150ms opacity change-highlight pulse, `animateChange: true` enables the same pulse on any other style), `RichText` (`fontSize`, `lineHeight`, `spans`: `[{ text, fontSize, fontWeight, italic, color, mono, href, onClick }]`, `href` dispatches `url.open`), `CodeBlock` (`text`/`bind`, `language`, `fontSize`, `copyable`, `wrapText`, `autoScrollTail`, `maxHeight`), `Markdown` (GFM + interactive `- [x]` toggles via `bind`, `fontSize`), `Image` (`src`, `height`, `stretch`), `MediaPlayer` (native WinRT video/audio: `src`, `poster`, `autoPlay`, `loop`, `muted`, `volume`, `showTransport`), `Badge`, `InfoBadge` (`value`, `tone`), `InfoBar` (`severity`: informational|success|warning|error, `title`, `subtitle`, `isClosable`), `TeachingTip` (`id`, `target`, `title`, `subtitle`), `KeyValueRow`, `EmptyState`. ");
@@ -1084,11 +1092,12 @@ public static partial class CustomWidgetCapabilityRegistry
         string combined = $"{userPrompt ?? string.Empty}\n{briefMarkdown ?? string.Empty}".ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(combined))
         {
+            string? intent = WidgetAuthoringRecipes.Intent(combined);
             var scored = All
                 .Where(c => !excludedIds.Contains(c.Id))
                 .Select(c => (
                     Spec: c,
-                    Score: c.TriggerKeywords.Count(kw =>
+                    Score: (c.Id == intent ? 30 : 0) + c.TriggerKeywords.Count(kw =>
                         !(compactRecording && c.Id == "micro-charts" && (kw is "打卡" or "habit")) &&
                         combined.Contains(kw.ToLowerInvariant(), StringComparison.Ordinal)) * 3 +
                            c.TriggerSourceOrActionTypes.Count(a => combined.Contains(a.ToLowerInvariant(), StringComparison.Ordinal)) * 4))
@@ -1545,7 +1554,8 @@ public static partial class CustomWidgetCapabilityRegistry
                 TriggerTokenPrefixes: ReadStringList(item, "triggerTokenPrefixes"),
                 TriggerKeywords: ReadStringList(item, "triggerKeywords"),
                 Members: ReadMemberDocs(item, "members"),
-                CompactContractMarkdown: ReadReqString(item, "compactContractMarkdown"),
+                CompactContractMarkdown: ReadReqString(item, "compactContractMarkdown") +
+                    (ReadReqString(item, "id") == WidgetAuthoringRecipes.TableId ? "\n" + WidgetAuthoringRecipes.TableHelp : ""),
                 GoldenSnippetJson: ReadReqString(item, "goldenSnippetJson"))
             {
                 CompositionGroup = ReadReqString(item, "compositionGroup")

@@ -97,7 +97,7 @@ public sealed record CustomWidgetEffectivePromptPack(
 public sealed class CustomWidgetRemotePromptService
 {
     public const int CurrentPromptSchemaVersion = 1;
-    public const int BuiltInPromptVersion = 2;
+    public const int BuiltInPromptVersion = 3;
 
     public const string PrimaryPromptUrl = "https://deskbox.fun/widgets/prompts.v1.json";
     public const string MirrorPromptUrl = "https://raw.githubusercontent.com/Tianyu199509/DeskBox/main/catalog/prompts.v1.json";
@@ -197,18 +197,18 @@ public sealed class CustomWidgetRemotePromptService
     {
         if (remote is not null && IsValidCompatibleOverride(remote))
         {
-            string effectiveSkill = !string.IsNullOrWhiteSpace(remote.SkillMarkdown)
-                ? remote.SkillMarkdown.Trim()
-                : CustomWidgetTemplates.DefaultAiAgentSkillMarkdown;
+            // Tool names, the edit protocol and runtime guarantees ship with this client.
+            // Signed v1 documents can still supply additive design rules and capability notes.
+            string effectiveSkill = CustomWidgetTemplates.DefaultAiAgentSkillMarkdown;
             string extraRules = remote.ExtraDesignRules?.Trim() ?? string.Empty;
             IReadOnlyList<CustomWidgetCapabilityPatchDto> patches = NormalizeCapabilityPatches(remote.CapabilityPatches);
 
             return new CustomWidgetEffectivePromptPack(
                 PromptVersion: remote.PromptVersion,
                 IsRemoteOverride: true,
-                SystemPromptOverride: string.IsNullOrWhiteSpace(remote.SystemPrompt) ? null : remote.SystemPrompt.Trim(),
-                SystemPromptZh: string.IsNullOrWhiteSpace(remote.SystemPromptZh) ? null : remote.SystemPromptZh.Trim(),
-                SystemPromptEn: string.IsNullOrWhiteSpace(remote.SystemPromptEn) ? null : remote.SystemPromptEn.Trim(),
+                SystemPromptOverride: null,
+                SystemPromptZh: null,
+                SystemPromptEn: null,
                 ExtraDesignRules: extraRules,
                 SkillMarkdown: AppendExtraRulesToSkillIfNeeded(effectiveSkill, extraRules),
                 CapabilityPatches: patches);

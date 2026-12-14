@@ -63,8 +63,8 @@ public sealed class StudioProcessTraceAndPlanGateTests
     [Fact]
     public void ShouldRequestPlanConfirmation_DistinguishesNewCreationMajorOverhaulMinorTweaksAndOverrides()
     {
-        // 1. Turn-0 new widget creation pauses for confirmation by default
-        Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+        // 1. A local creation can be previewed without a plan card.
+        Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "做一个温和亲切的「小日常微习惯打卡贴」格子，包含 2×3 打卡卡片与 28 天热力格",
             hasExistingManifest: false));
 
@@ -101,7 +101,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
             hasExistingManifest: false,
             isConfirmedContinuation: true));
 
-        // 5. Existing widget full overhaul or new live data source integration requests confirmation
+        // 5. Choosing an external data source can require a decision.
         Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "把这个组件整体改版重做，接入实时天气接口数据源",
             hasExistingManifest: true));
@@ -671,7 +671,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
             hasExistingManifest: false,
             hasReferenceImages: true));
 
-        // 14-locale SkipConfirmMarkers and MajorEditOverhaulMarkers + Turkish dotted-I normalization.
+        // 14-locale direct edits and source decisions + Turkish dotted-I normalization.
         Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "İklim kartını doğrudan oluştur",
             hasExistingManifest: false));
@@ -684,12 +684,12 @@ public sealed class StudioProcessTraceAndPlanGateTests
         Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "Kartı sıfırdan oluştur ve canlı veri kaynağı ekle",
             hasExistingManifest: true));
-        Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+        Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "このウィジェットを全面改修して",
             hasExistingManifest: true));
 
         // Word-boundary protection for Latin build/consult tokens (e.g. "shadow" contains "how").
-        Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+        Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "A weather card with soft shadow",
             hasExistingManifest: false));
 

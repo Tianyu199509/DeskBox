@@ -1528,7 +1528,8 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
         bool clipViewport,
         out DeskBox.Controls.WidgetTitleIcon titleIcon,
         out TextBlock titleText,
-        string? existingWidgetId = null)
+        string? existingWidgetId = null,
+        ElementTheme? previewTheme = null)
     {
         var frame = new Border
         {
@@ -1742,7 +1743,7 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
 
         frame.Child = grid;
 
-        ApplyWidgetFrameTheme(frame, content, titleText, editGlyph, divider, _shell.ShellRootGrid.ActualTheme);
+        ApplyWidgetFrameTheme(frame, content, titleText, editGlyph, divider, previewTheme ?? _shell.ShellRootGrid.ActualTheme);
         return frame;
     }
 

@@ -1,0 +1,12 @@
+{
+  "widgetName": "Plan del proyecto",
+  "widgetDescription": "Asigna tareas, cambia estados y suma horas",
+  "hint": "Mostrar sugerencia",
+  "task": "Tarea",
+  "owner": "Responsable",
+  "hours": "Horas",
+  "status": "Estado",
+  "status_waiting": "Pendiente",
+  "status_active": "En curso",
+  "status_done": "Hecho"
+}

@@ -185,6 +185,42 @@ public sealed partial class CustomWidgetNativeRenderer
             collapsedOutOfRangeIndices,
             out bool hasStarRow);
 
+        bool compact = false;
+        void ReflowGrid()
+        {
+            if (!compact)
+            {
+                ApplyGridTrackDefinitionsAndPlacement(grid, spec, builtChildren, lastCols, lastRows,
+                    collapsedOutOfRangeIndices, out hasStarRow);
+                return;
+            }
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (int i = 0; i < builtChildren.Count; i++)
+            {
+                if (builtChildren[i] is not FrameworkElement child) continue;
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(child, 0);
+                Grid.SetRow(child, i);
+                Grid.SetColumnSpan(child, 1);
+                Grid.SetRowSpan(child, 1);
+                if (collapsedOutOfRangeIndices.Remove(i)) child.Visibility = Visibility.Visible;
+            }
+        }
+
+        ScrollViewer? responsiveRoot = null;
+        void SetCompact(bool next)
+        {
+            compact = next;
+            ReflowGrid();
+            if (responsiveRoot is not null)
+            {
+                responsiveRoot.VerticalScrollMode = compact || !hasStarRow ? ScrollMode.Auto : ScrollMode.Disabled;
+                responsiveRoot.VerticalScrollBarVisibility = compact || !hasStarRow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            }
+        }
+
         bool hasDynamicCols = spec.Columns?.Contains("${", StringComparison.Ordinal) == true;
         bool hasDynamicRows = spec.Rows?.Contains("${", StringComparison.Ordinal) == true;
         if (hasDynamicCols || hasDynamicRows)
@@ -202,14 +238,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 {
                     lastCols = nextCols;
                     lastRows = nextRows;
-                    ApplyGridTrackDefinitionsAndPlacement(
-                        grid,
-                        spec,
-                        builtChildren,
-                        nextCols,
-                        nextRows,
-                        collapsedOutOfRangeIndices,
-                        out _);
+                    ReflowGrid();
                     grid.InvalidateMeasure();
                 }
             });
@@ -246,11 +275,13 @@ public sealed partial class CustomWidgetNativeRenderer
             });
         }
 
-        if (isRoot && !hasStarRow)
+        if (spec.CollapseBelow > 0) styledGrid = new CustomWidgetBreakpointPanel(styledGrid, spec.CollapseBelow, SetCompact);
+        if (isRoot && (!hasStarRow || spec.CollapseBelow > 0))
         {
-            return new ScrollViewer
+            return responsiveRoot = new ScrollViewer
             {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollMode = hasStarRow ? ScrollMode.Disabled : ScrollMode.Auto,
+                VerticalScrollBarVisibility = hasStarRow ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Content = WrapInShadowHostGrid(styledGrid)
             };
@@ -1189,7 +1220,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     !IsInteractiveElement(colFe))
                 {
                     rightMetaFadeTarget = colFe;
-                    if (FluentMotionHelper.AreAnimationsEnabled)
+                    if (AllowMotion)
                     {
                         try
                         {
@@ -1266,7 +1297,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 IsHitTestVisible = false,
                 Child = hoverPanel
             };
-            if (isFlatRow && FluentMotionHelper.AreAnimationsEnabled)
+            if (isFlatRow && AllowMotion)
             {
                 try
                 {
@@ -1579,7 +1610,7 @@ public sealed partial class CustomWidgetNativeRenderer
             var innerGrid = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
             innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            iconEl = CreateInlineIconElement(icon ?? string.Empty, 10.5, tb.Foreground);
+            iconEl = CreateInlineIconElement(icon ?? string.Empty, Design.IconSize(10.5), tb.Foreground);
             iconEl.Visibility = string.IsNullOrWhiteSpace(icon) ? Visibility.Collapsed : Visibility.Visible;
             Grid.SetColumn(iconEl, 0);
             Grid.SetColumn(tb, 1);
@@ -1938,6 +1969,9 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             IsOn = isOn,
             MinWidth = 0,
+            // With both content labels removed the native switch can shrink to the 20 DIP track.
+            // Size the control itself, not just its containing row. Respect explicit constraints.
+            MinHeight = Math.Min(spec.Height ?? 32, spec.MaxHeight ?? 32),
             OnContent = null,
             OffContent = null,
             VerticalAlignment = VerticalAlignment.Center
@@ -2233,7 +2267,7 @@ public sealed partial class CustomWidgetNativeRenderer
         return new Border
         {
             CornerRadius = CornerMedium,
-            Padding = ScaleDefaultThickness(10, 8, 10, 8, EffectiveAppearance.DensityMultiplier),
+            Padding = ScaleDefaultThickness(10, 8, 10, 8, DesignSpacingScale),
             Background = ResolveCardBackground("default"),
             BorderThickness = CardBorderThickness,
             BorderBrush = CardStrokeBrush,

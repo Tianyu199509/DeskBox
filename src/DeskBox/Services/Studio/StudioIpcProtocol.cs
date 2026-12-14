@@ -31,6 +31,8 @@ internal static class StudioIpcMethods
     public const string LocateWidget = "studio.locate";
     public const string RemoveWidget = "studio.remove";
     public const string ShowNotification = "studio.notify";
+    public const string CatalogChanged = "studio.catalog-changed";
+    public const string ReadWidgetPerformance = "studio.widget-performance";
     public const string CommitAgentStage = "studio.stage-commit";
     public const string DiscardAgentStage = "studio.stage-discard";
 

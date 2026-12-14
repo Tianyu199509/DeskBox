@@ -231,86 +231,6 @@ public static class StudioProcessTracePlanner
         "তৈরি"
     ];
 
-    private static readonly string[] MajorEditOverhaulMarkers =
-    [
-        // zh-CN / zh-TW
-        "重做",
-        "推翻",
-        "彻底改",
-        "整體改版",
-        "彻底改版",
-        "整体改版",
-        "全部重写",
-        "全部重寫",
-        "徹底改",
-        "换成另一个",
-        "換成另一個",
-        "改成一个",
-        "改成一個",
-        "新增一套",
-        "加一个完整的",
-        "加一個完整的",
-        "接入接口",
-        "接入实时",
-        "接入即時",
-        "数据源",
-        "資料源",
-        // en-US
-        "rebuild",
-        "from scratch",
-        "overhaul",
-        "redesign the whole",
-        "replace the entire",
-        // tr-TR
-        "baştan yap",
-        "sıfırdan yap",
-        "sıfırdan oluştur",
-        "tamamen yenile",
-        "komple değiştir",
-        "baştan tasarla",
-        "canlı veri kaynağı",
-        // ja-JP
-        "作り直し",
-        "全面改修",
-        "最初から作り",
-        "ライブデータ",
-        // ko-KR
-        "처음부터 다시",
-        "전면 개편",
-        "완전히 새로",
-        "실시간 데이터",
-        // de-DE
-        "komplett neu",
-        "von grund auf",
-        "grundlegend überarbeiten",
-        // fr-FR
-        "refaire à zéro",
-        "repenser entièrement",
-        "refonte complète",
-        // es-ES
-        "rehacer desde cero",
-        "rediseñar por completo",
-        "reemplazar todo",
-        // pt-BR
-        "refazer do zero",
-        "redesenhar tudo",
-        "reformular completamente",
-        // ru-RU
-        "переделай с нуля",
-        "полностью переработай",
-        "полная переделка",
-        // ar-SA
-        "أعد البناء",
-        "من الصفر",
-        "إعادة تصميم كاملة",
-        // hi-IN
-        "नए सिरे से बनाएं",
-        "पूरी तरह बदलें",
-        // bn-BD
-        "নতুন করে তৈরি",
-        "সম্পূর্ণ নতুনভাবে"
-    ];
-
     private static readonly string[] ExplicitPlanOrDivergenceMarkers =
     [
         "给个方案", "给我方案", "给我一个方案", "给我个方案", "提供两个方案", "出两种方案", "提供兩個方案",
@@ -351,13 +271,7 @@ public static class StudioProcessTracePlanner
     ];
 
     /// <summary>
-    /// Decides whether a Studio turn should pause at the end of Phase 1 (<c>理解需求</c>)
-    /// to present the inline Plan Confirmation Card before mutating the workspace:
-    /// <list type="bullet">
-    /// <item>Turn-0 new widget creation pauses for confirmation unless the user explicitly asks to build directly, starts from an inspiration/template seed or attached reference images without asking for plan divergence, or only asks a pure question.</item>
-    /// <item>Targeted node tweaks, minor refinements, system auto-repairs, and continuations from a confirmed plan run straight through Phases 1–4.</item>
-    /// <item>Existing-widget requests pause only when asking for a full overhaul or brand-new live data integration.</item>
-    /// </list>
+    /// Clarify material decisions, not ordinary presentation choices. Explicit proposals stay read-only.
     /// </summary>
     public static bool ShouldRequestPlanConfirmation(
         string? prompt,
@@ -390,6 +304,8 @@ public static class StudioProcessTracePlanner
             return StudioTurnIntent.Edit;
         }
 
+        if (WidgetNativeAuthoring.ExplicitQuestion(trimmed)) return StudioTurnIntent.Confirm;
+
         if (followingProposal && !isProposalStarter &&
             (trimmed.Contains("有什么区别", StringComparison.Ordinal) || ContainsMarker(trimmed, "how do they differ")))
         {
@@ -405,6 +321,11 @@ public static class StudioProcessTracePlanner
         {
             return StudioTurnIntent.Answer;
         }
+
+        // Context can supply a missing goal, never consent to erase data or access an account.
+        bool hasContext=hasExistingManifest || hasPriorClarifyTurn || isFromInspirationOrTemplate || hasReferenceImages;
+        if (WidgetCreationIntent.NeedsDecision(trimmed,hasContext) && !LooksLikePureConsultationQuestion(trimmed))
+            return StudioTurnIntent.Confirm;
 
         if (SkipConfirmMarkers.Any(marker => ContainsMarker(trimmed, marker)))
         {
@@ -422,27 +343,8 @@ public static class StudioProcessTracePlanner
                 ? StudioTurnIntent.Edit : StudioTurnIntent.Propose;
         }
 
-        if (!string.IsNullOrWhiteSpace(targetNodePath))
-        {
-            return StudioTurnIntent.Edit;
-        }
-
-        if (!hasExistingManifest)
-        {
-            return hasPriorClarifyTurn || isFromInspirationOrTemplate || hasReferenceImages ||
-                IsConcreteLocalBuild(trimmed) || !StudioTurnStageRouter.ShouldPreferInitialClarification(trimmed, false, null)
-                ? StudioTurnIntent.Edit : StudioTurnIntent.Confirm;
-        }
-
-        return MajorEditOverhaulMarkers.Any(marker => ContainsMarker(trimmed, marker))
-            ? StudioTurnIntent.Confirm : StudioTurnIntent.Edit;
+        return StudioTurnIntent.Edit;
     }
-
-    private static bool IsConcreteLocalBuild(string prompt) =>
-        BuildIntentMarkers.Any(marker => ContainsMarker(prompt, marker)) &&
-        !StudioTurnStageRouter.MentionsOpenScopeDomain(prompt) &&
-        (prompt.Contains("点一下", StringComparison.Ordinal) || prompt.Contains("点一次", StringComparison.Ordinal) ||
-         prompt.Contains("点击", StringComparison.Ordinal) || ContainsMarker(prompt, "on click"));
 
     private static bool HasExplicitPlanOrDivergenceRequest(string normalizedPrompt)
     {

@@ -1453,7 +1453,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
                 : new Thickness(24, 12, 24, 18);
             if (_stageColumn is not null)
             {
-                double maxStage = Math.Clamp(Math.Min(w - 400, w * 0.48), 300, 840);
+                double maxStage = Math.Clamp(Math.Min(w - 424, w * 0.62), 300, 840);
                 _stageColumn.MaxWidth = maxStage;
                 if (!_stageWidthManuallyAdjusted)
                 {

@@ -88,7 +88,9 @@ internal sealed record WorkshopCardSpec(
     string? LogicJs = null,
     string Version = "1.0.0",
     bool IsRemoteOnly = false,
-    bool IsRemoteUpgraded = false);
+    bool IsRemoteUpgraded = false,
+    WidgetMarketRelease? Market = null,
+    bool PackageRequired = false);
 
 internal sealed record StudioShellVisualSettings(
     double DefaultWidgetWidth,

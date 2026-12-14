@@ -52,9 +52,9 @@ internal sealed partial class StudioHealthRepairController
             }
             string summary = review.Issues.Count > 0
                 ? _loc.Format("CustomWidget.Workshop.RepairAll.Remaining", review.Issues.Count)
-                : _loc.T(review.Measured ? "CustomWidget.Workshop.RepairAll.Resolved" : "CustomWidget.Workshop.Review.Unmeasured");
+                : _loc.T(review.Measured ? "CustomWidget.Workshop.Simple.Ready" : "CustomWidget.Workshop.Review.Unmeasured");
             var lines = new List<string> { summary };
-            if (summary != review.Scope) lines.Add(review.Scope);
+            string? scope = summary == review.Scope ? null : review.Scope;
             lines.AddRange(review.Issues.OrderByDescending(issue => issue.IsBlocking).Take(3).Select(issue => issue.Message));
             if (!StudioEditRegressionAnalyzer.RequestsRemoval(prompt) &&
                 FindRemovedFeatures(baseline, previousScript, revision) is { Count: > 0 } removed)
@@ -75,10 +75,24 @@ internal sealed partial class StudioHealthRepairController
                     ["verticalOverflowPx"] = review.Measured ? report?.VerticalOverflowPx : null,
                     ["issueCount"] = review.Issues.Count, ["issueCodes"] = codes
                 };
+                if (review.Measured && _shell.StageViewport.PreviewContent is { } content)
+                {
+                    try
+                    {
+                        var inspection = WidgetPreviewInspection.Read(content, content.Renderer, content.ViewModel.Manifest,
+                            _session.EffectivePreviewCultureName);
+                        receipt["nodeCount"] = inspection.Nodes.Count;
+                        receipt["layoutFindings"] = inspection.Findings(12);
+                        receipt["visualReview"] = inspection.Visual.Json(samples:false);
+                        receipt["performance"] = content.ViewModel.DescribePerformance();
+                        receipt["layoutComplete"] = inspection.Measured && !inspection.Incomplete;
+                    }
+                    catch (Exception) { receipt["layoutComplete"] = false; }
+                }
                 _session.ReviewedStageId = stage;
                 _session.StageReview = receipt;
             }
-            RecordRepairReceipt(revision.RevisionId, string.Join("\n", lines), persist);
+            RecordRepairReceipt(revision.RevisionId, string.Join("\n", lines), persist, scope);
             _shell.HostBridge.Log($"[Studio] CandidateReview source={revision.Source} revision={revision.RevisionId} measured={review.Measured} issues={review.Issues.Count}");
         });
     }

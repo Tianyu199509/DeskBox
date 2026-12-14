@@ -25,7 +25,7 @@ public sealed class CustomWidgetTests
     [InlineData(CustomWidgetTemplates.TodoAgendaTemplateId)]
     public void BuiltInPresetTemplates_ParseWithoutErrors(string templateId)
     {
-        Assert.Equal(14, CustomWidgetTemplates.BuiltInTemplateIds.Count);
+        Assert.Equal(17, CustomWidgetTemplates.BuiltInTemplateIds.Count);
         CustomWidgetTemplateBundle bundle = CustomWidgetTemplates.GetTemplateBundle(templateId);
         Assert.DoesNotContain("\"i18n\"", bundle.ManifestJson, StringComparison.Ordinal);
         Assert.NotNull(bundle.Locales);
@@ -415,9 +415,9 @@ public sealed class CustomWidgetTests
         Assert.True(CustomWidgetTemplates.IsEmojiIcon("🗂️"));
         Assert.True(CustomWidgetTemplates.IsEmojiIcon("⏱️"));
 
-        // All 14 built-in presets carry distinct Emoji icons plus distinct Segoe Fluent PUA monochrome fallbacks
+        // All built-in presets carry distinct Emoji icons plus distinct Segoe Fluent PUA monochrome fallbacks
         string[] presetIcons = CustomWidgetTemplates.Presets.Select(p => p.IconGlyph).ToArray();
-        Assert.Equal(14, presetIcons.Length);
+        Assert.Equal(17, presetIcons.Length);
         Assert.Equal(presetIcons.Length, presetIcons.Distinct(StringComparer.Ordinal).Count());
         Assert.All(presetIcons, icon =>
         {
@@ -975,6 +975,9 @@ public sealed class CustomWidgetTests
                 CustomWidgetTemplates.HydrationStarterId,
                 CustomWidgetTemplates.AiInboxStarterId,
                 CustomWidgetTemplates.NewsRssStarterId,
+                CustomWidgetTemplates.ProjectTemplateId,
+                CustomWidgetTemplates.LedgerTemplateId,
+                CustomWidgetTemplates.ScheduleTemplateId,
                 CustomWidgetTemplates.AgentHudTemplateId
             ],
             CustomWidgetTemplates.Presets.Select(static p => p.Id).ToArray());

@@ -1,0 +1,12 @@
+{
+  "widgetName": "進捗表",
+  "widgetDescription": "担当・状態の編集と工数の集計",
+  "hint": "ヒントを表示",
+  "task": "タスク",
+  "owner": "担当",
+  "hours": "時間",
+  "status": "状態",
+  "status_waiting": "未着手",
+  "status_active": "進行中",
+  "status_done": "完了"
+}

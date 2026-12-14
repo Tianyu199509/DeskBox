@@ -65,6 +65,10 @@ DeskBox 基于 C#、WinUI 3、.NET 10 Native AOT 与 Rust 原生层构建，在�
 - **沙盒脚本与细粒度权限门禁**：交互式自定义组件支持内置隔离的 QuickJS 脚本沙箱（`logic.js`），受指令步数、运行耗时与内存配额硬上限保护，并提供按组件独立管控的能力权限开关（公网、局域网/本机、剪贴板与系统控制、本地文件读写、终端命令执行）。
 - **三通道创作与 Agent 生态**：支持**自有 API 直连**、**外部编程智能体接入**（`--mcp` 标准输入输出桥接与 CLI Skill，无缝联动 Claude Code、Cursor、Codex、Windsurf 等）及**零配置网页 AI 提示词协同**；内置 14 款 14 语种官方模板、ECDSA P-256 签名远程目录与提示词热更新、`.dbxwidget` 导入导出、`deskbox://` 协议深链，以及外部变更落盘前的**原生宿主授权与暂存预览确认（stage-and-preview）**。
 
+工坊提供项目进度、记账与课表示例。原生表格支持搜索、编辑、导入和汇总。第三方同步程序可通过 MCP 或本地管道按外部 ID 读写待办。详见[数据表格与待办同步](docs/support/widget-tables-and-todo-sync.md)。工坊和外部 Agent 还可以在隔离副本上检查原生布局、执行交互断言和验证局部修复，参见[原生预览测试](docs/support/widget-preview-testing.md)和 [WinUI 设计、视觉审查与模型基准](docs/support/widget-design-and-benchmark.md)。
+
+还可以[定义参数化组件、计算属性和命名事件](docs/support/widget-composition-and-refinement.md)，在隔离预览里比较多种排版，再对选定方案进行精修。
+
 ### 4. 胶囊模式、原生材质与多屏记忆
 
 - **智能胶囊与快速唤起**：任意格子可收起为桌面胶囊或组合成可拖拽胶囊栏，支持悬停展开、敏感内容隐私遮蔽；可通过托盘、`F7`、双击 `Ctrl`、`Alt+Space`、空白桌面双击或自定义全局快捷键唤起「快捷唤起层」。

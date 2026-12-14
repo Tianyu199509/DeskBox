@@ -1959,6 +1959,26 @@ public sealed partial class StudioWorkspaceEngine
         return true;
     }
 
+    // Some models put the root node inline but still return a flat elements dictionary.
+    // Lift only a self-contained node. Never overwrite an ID or reinterpret an ambiguous graph.
+    internal static bool LiftInlineRoot(JsonObject manifest)
+    {
+        if (manifest["root"] is not JsonObject inline || manifest["elements"] is not JsonObject elements ||
+            inline["type"] is not JsonValue type || !type.TryGetValue<string>(out var kind) || string.IsNullOrWhiteSpace(kind) ||
+            (inline.ContainsKey("children") && (inline["children"] is not JsonArray children ||
+                children.Any(n => n is not JsonValue child || !child.TryGetValue<string>(out _))))) return false;
+        string id = "widgetRoot";
+        if (inline.ContainsKey("id"))
+        {
+            if (inline["id"] is not JsonValue key || !key.TryGetValue<string>(out var value) || string.IsNullOrWhiteSpace(value)) return false;
+            id = value.Trim();
+        }
+        if (elements.Any(p => string.Equals(p.Key,id,StringComparison.OrdinalIgnoreCase))) return false;
+        manifest["root"] = id;
+        elements[id] = inline;
+        return true;
+    }
+
     public bool NormalizeDomInPlace()
     {
         if (_manifestRoot is null)
@@ -1966,7 +1986,7 @@ public sealed partial class StudioWorkspaceEngine
             return false;
         }
 
-        bool changed = false;
+        bool changed = LiftInlineRoot(_manifestRoot);
 
         if (!_manifestRoot.ContainsKey("schemaVersion"))
         {
@@ -2144,7 +2164,7 @@ public sealed partial class StudioWorkspaceEngine
         if (_manifestRoot["elements"] is JsonObject flatElementsObj)
         {
             var visitedElemIds = new HashSet<string>(StringComparer.Ordinal);
-            string? flatRootId = _manifestRoot["root"]?.GetValue<string?>()?.Trim();
+            string? flatRootId = _manifestRoot["root"] is JsonValue rootValue && rootValue.TryGetValue<string>(out var id) ? id?.Trim() : null;
             if (!string.IsNullOrWhiteSpace(flatRootId))
             {
                 changed |= NormalizeFlatElementGraphSubtree(
@@ -2198,11 +2218,13 @@ public sealed partial class StudioWorkspaceEngine
             }
 
             changed |= AlignTabsInitialStateInPlace(_manifestRoot, flatElementsObj);
+            if (_lockedCanonicalPath is null && string.IsNullOrWhiteSpace(_logicJs))
+                changed |= NormalizeLocalBindings(_manifestRoot,flatElementsObj);
         }
 
         if ((!_manifestRoot.ContainsKey("capsule") || _manifestRoot["capsule"] is null) &&
             _manifestRoot["elements"] is JsonObject elemsForCap &&
-            _manifestRoot["root"]?.GetValue<string?>() is { Length: > 0 } capRootId &&
+            _manifestRoot["root"] is JsonValue rootForCapsule && rootForCapsule.TryGetValue<string>(out var capRootId) && !string.IsNullOrWhiteSpace(capRootId) &&
             SynthesizeSafeCapsuleFallback(_manifestRoot, elemsForCap, capRootId.Trim()) is JsonObject synthesizedCapsule)
         {
             _manifestRoot["capsule"] = synthesizedCapsule;
@@ -2408,6 +2430,28 @@ public sealed partial class StudioWorkspaceEngine
         return changed;
     }
 
+    // With no column definition WinUI puts all unpositioned children in cell 0.
+    // Only infer an exact one-child-per-row layout or an explicit adaptive single-row strip.
+    internal static bool NormalizeImplicitGridTracks(JsonObject grid, JsonObject elements)
+    {
+        if (grid["type"]?.ToString() != "Grid" || grid["children"] is not JsonArray { Count: >= 2 } children ||
+            grid.Any(p => p.Key is "cols" or "columnCount" or "columnsCount" or "gridTemplateColumns") ||
+            grid["rows"] is not JsonValue value || !value.TryGetValue<string>(out var rows) ||
+            rows.Contains("${",StringComparison.Ordinal) ||
+            !CustomWidgetGridTrackNormalizer.TryNormalizeTrackSpecs(rows,out string normalized)) return false;
+        bool vertical = !grid.ContainsKey("columns") && normalized.Split(',').Length == children.Count;
+        bool adaptiveRow = children.Count <= 4 && normalized is ("*" or "Auto") &&
+            grid["columns"]?.ToString() == "*" && grid["collapseBelow"] is JsonValue raw &&
+            raw.TryGetValue<double>(out var breakpoint) && breakpoint is >= 1 and <= 4096;
+        if (!vertical && !adaptiveRow) return false;
+        foreach (var key in children)
+            if (key is not JsonValue id || !id.TryGetValue<string>(out var k) || elements[k] is not JsonObject child ||
+                child.Any(p => p.Key is "row" or "column" or "col" or "columnSpan" or "colSpan" or "rowSpan" or "rowspan"
+                    or "when" or "$when" or "visible")) return false;
+        grid["columns"] = adaptiveRow ? string.Join(",",Enumerable.Repeat("*",children.Count)) : "*";
+        return true;
+    }
+
     private static bool NormalizeFlatElementGraphSubtree(
         JsonObject elementsMap,
         string elemId,
@@ -2438,6 +2482,8 @@ public sealed partial class StudioWorkspaceEngine
             out string? effectiveNodeType,
             out bool isPlainCardShell);
 
+        if (lockedCanonicalPath is null && effectiveNodeType == "Grid")
+            changed |= NormalizeImplicitGridTracks(elemObj, elementsMap);
         int nextCardDepth = string.Equals(effectiveNodeType, "Card", StringComparison.OrdinalIgnoreCase)
             ? cardAncestorDepth + 1
             : cardAncestorDepth;

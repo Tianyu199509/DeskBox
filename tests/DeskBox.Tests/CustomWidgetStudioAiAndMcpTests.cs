@@ -349,7 +349,7 @@ public sealed class CustomWidgetStudioAiAndMcpTests
     }
 
     [Fact]
-    public async Task McpProtocol_Exposes8AnnotatedTools_CompactSpec_BidirectionalStudioContext_AndDshSnippet()
+    public async Task McpProtocol_Exposes13AnnotatedTools_CompactSpec_BidirectionalStudioContext_AndDshSnippet()
     {
         string dshYaml = CustomWidgetAgentConnectorService.BuildMcpSnippet(
             McpConfigFormat.DeepSeekHarnessYaml,
@@ -422,7 +422,7 @@ public sealed class CustomWidgetStudioAiAndMcpTests
         using (JsonDocument listDoc = JsonDocument.Parse(lines[1]))
         {
             JsonElement tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-            Assert.Equal(8, tools.GetArrayLength());
+            Assert.Equal(13, tools.GetArrayLength());
             foreach (JsonElement tool in tools.EnumerateArray())
             {
                 Assert.False(tool.GetProperty("inputSchema").GetProperty("additionalProperties").GetBoolean());

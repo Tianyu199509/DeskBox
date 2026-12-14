@@ -144,7 +144,8 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
 
     public static bool IsRuntimeRenderCode(string? code) =>
         string.Equals(code, RenderOverlapCode, StringComparison.Ordinal) ||
-        string.Equals(code, RenderClippedCode, StringComparison.Ordinal);
+        string.Equals(code, RenderClippedCode, StringComparison.Ordinal) ||
+        code?.StartsWith("visual.", StringComparison.Ordinal) == true;
 
     /// <summary>Pure geometry analysis over collected text boxes (no WinUI dependency).</summary>
     internal static IReadOnlyList<CustomWidgetHealthIssue> AnalyzeTextGeometry(
@@ -343,7 +344,11 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
             double width = content.ActualWidth;
             double height = content.ActualHeight;
             List<StudioProbeTextBox> boxes = CollectTextBoxes(content, content.Renderer.SnapshotElementIdsByElement());
-            issues = AnalyzeTextGeometry(boxes, width, height, _cultureProvider());
+            string culture = _cultureProvider() ?? "en-US";
+            issues = AnalyzeTextGeometry(boxes, width, height, culture);
+            var visual = WidgetPreviewInspection.Read(content, content.Renderer, content.ViewModel.Manifest, culture, visualOnly: true);
+            if (visual.Measured && !visual.Incomplete && visual.Visual.Findings.Count > 0)
+                issues = [.. issues, .. visual.Visual.ForStudio(culture)];
         }
         catch (Exception ex)
         {
@@ -365,7 +370,7 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         return true;
     }
 
-    private static List<StudioProbeTextBox> CollectTextBoxes(
+    internal static List<StudioProbeTextBox> CollectTextBoxes(
         FrameworkElement root,
         IReadOnlyDictionary<FrameworkElement, string> idsByElement)
     {

@@ -24,6 +24,10 @@ public static class CustomWidgetArchetypeCatalog
             return string.Empty;
         }
 
+        if (WidgetAuthoringRecipes.Choose(userMessage) is { } recipe)
+            return recipe == "schedule"
+                ? (isChinese ? BuildChineseBlock() : BuildEnglishBlock()) + "\n" + WidgetAuthoringRecipes.Guide(recipe)
+                : WidgetAuthoringRecipes.Guide(recipe);
         FocusedArchetype? focused = SelectFocusedArchetype(userMessage);
         isRecording = focused?.Template == CustomWidgetTemplates.HydrationStarterId;
         return focused is null

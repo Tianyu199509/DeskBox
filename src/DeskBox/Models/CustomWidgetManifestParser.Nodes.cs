@@ -397,21 +397,42 @@ public static partial class CustomWidgetManifestParser
         double? rawFlex = TryGetOptionalDouble(el, "flex");
         double? normalizedFlex = rawFlex is double fv && double.IsFinite(fv) && fv > 0 ? fv : null;
 
+        string spaceKey = el.TryGetProperty("spacing",out _) ? "spacing" : "gap";
+        string? rawSpacing = TryGetScalarAsString(el, spaceKey);
+        double? namedSpacing = CustomWidgetDesign.Space(rawSpacing);
+        if (rawSpacing is not null && namedSpacing is null && !rawSpacing.Contains("${", StringComparison.Ordinal) &&
+            !double.TryParse(rawSpacing, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            diagnostics.Add(new(path + "." + spaceKey,"Use a DIP number or none/xs/sm/md/lg/xl.",false,"design.invalid"));
+        double breakpoint = 0;
+        if (el.TryGetProperty("collapseBelow", out var threshold))
+        {
+            if (!(type.Equals("Grid", StringComparison.OrdinalIgnoreCase) ||
+                (type.Equals("Stack", StringComparison.OrdinalIgnoreCase) && normalizedOrientation == "horizontal")) ||
+                threshold.ValueKind != JsonValueKind.Number || !threshold.TryGetDouble(out breakpoint) ||
+                !double.IsFinite(breakpoint) || breakpoint is < 1 or > 4096)
+            {
+                diagnostics.Add(new(path + ".collapseBelow", "Use a numeric breakpoint (1..4096 DIP) on Grid or horizontal Stack.", false, "layout.invalid_breakpoint"));
+                breakpoint = 0;
+            }
+        }
+
         return new CustomWidgetNodeSpec
         {
             Type = type,
+            CollapseBelow = breakpoint,
             NodePath = path,
             Id = TryGetString(el, "id") ?? implicitElementId,
             When = TryGetString(el, "$when") ?? TryGetString(el, "when") ?? TryGetScalarAsString(el, "visible"),
+            EnabledWhen = TryGetScalarAsString(el,"enabled") ?? TryGetScalarAsString(el,"isEnabled"),
             Orientation = normalizedOrientation,
             Flex = normalizedFlex,
-            Spacing = GetDouble(el, "spacing", 8),
-            HasExplicitSpacing = el.TryGetProperty("spacing", out _),
+            Spacing = namedSpacing ?? GetDouble(el, spaceKey, 8),
+            HasExplicitSpacing = el.TryGetProperty(spaceKey, out _),
             ColumnSpacing = TryGetOptionalDouble(el, "columnSpacing"),
             RowSpacing = TryGetOptionalDouble(el, "rowSpacing"),
             Dir = normalizedDir,
-            Padding = TryGetScalarAsString(el, "padding"),
-            Margin = TryGetScalarAsString(el, "margin"),
+            Padding = CustomWidgetDesign.Length(TryGetScalarAsString(el, "padding")),
+            Margin = CustomWidgetDesign.Length(TryGetScalarAsString(el, "margin")),
             Columns = parsedColumns,
             Rows = parsedRows,
             Column = el.TryGetProperty("column", out _) ? GetInt(el, "column", 0) : GetInt(el, "col", 0),
@@ -550,7 +571,11 @@ public static partial class CustomWidgetManifestParser
             PairGroup = TryGetString(el, "pairGroup"),
             PairWidth = TryGetString(el, "pairWidth"),
             PinTrailingGroup = TryGetString(el, "pinTrailingGroup"),
-            TableColumns = ParseTableColumns(el),
+            TableColumns = type.Equals("Table", StringComparison.OrdinalIgnoreCase) ? ParseTableColumns(el, path, diagnostics) : [],
+            TableSearchable = GetBool(el, "searchable", false),
+            TableAllowAdd = GetBool(el, "allowAdd", false),
+            TableAllowImport = GetBool(el, "allowImport", false),
+            TablePageSize = Math.Clamp(GetInt(el, "pageSize", 0), 0, 200),
             ShowHeader = GetBool(el, "showHeader", true),
             Striped = GetBool(el, "striped", false),
             Sortable = GetBool(el, "sortable", true),
@@ -868,8 +893,14 @@ public static partial class CustomWidgetManifestParser
         return list;
     }
 
-    private static IReadOnlyList<CustomWidgetTableColumnSpec> ParseTableColumns(JsonElement el)
+    private static IReadOnlyList<CustomWidgetTableColumnSpec> ParseTableColumns(JsonElement el, string path, List<CustomWidgetValidationDiagnostic> diagnostics)
     {
+        void Report(string prop, string detail) => diagnostics.Add(new(path + "." + prop, detail, false, "table.invalid"));
+        if (el.TryGetProperty("editable", out _)) Report("editable", "Set editable on each editable column, not on Table.");
+        if (el.TryGetProperty("columns", out var raw) && raw.ValueKind != JsonValueKind.Array)
+            Report("columns", "Table.columns must be an array of {key,header} objects. Grid tracks are only for Grid.");
+        if (el.TryGetProperty("pageSize", out _) && GetInt(el, "pageSize", 0) is < 1 or > 200)
+            Report("pageSize", "Table.pageSize must be 1..200.");
         JsonElement colsEl = default;
         if (el.TryGetProperty("columns", out JsonElement cProp) && cProp.ValueKind == JsonValueKind.Array)
         {
@@ -885,8 +916,10 @@ public static partial class CustomWidgetManifestParser
         }
 
         var cols = new List<CustomWidgetTableColumnSpec>();
+        int index = 0;
         foreach (JsonElement item in colsEl.EnumerateArray())
         {
+            string location = $"columns[{index++}]";
             if (item.ValueKind == JsonValueKind.Object)
             {
                 string field = GetString(item, "field", GetString(item, "key", string.Empty));
@@ -897,14 +930,40 @@ public static partial class CustomWidgetManifestParser
                 string? format = TryGetString(item, "format");
                 if (!string.IsNullOrWhiteSpace(field))
                 {
-                    cols.Add(new CustomWidgetTableColumnSpec(field, header, width, align, color, format));
+                    string cellType = GetString(item, "type", "text").Trim().ToLowerInvariant();
+                    string? aggregate = TryGetString(item, "aggregate")?.Trim().ToLowerInvariant();
+                    var choices = ParseStringArray(item, "options");
+                    bool edit = GetBool(item, "editable", false);
+                    if (cellType is not ("text" or "currency" or "number" or "percent" or "date" or "status" or "progress" or "checkbox"))
+                        Report(location + ".type", "Use text, currency, number, percent, date, status, progress or checkbox.");
+                    if (aggregate is not (null or "count" or "sum" or "avg" or "min" or "max"))
+                        Report(location + ".aggregate", "Use count, sum, avg, min or max.");
+                    if (edit && cellType == "status" && choices.Count == 0)
+                        Report(location + ".options", "An editable status needs a list of string options.");
+                    if (edit && (field is "id" or "createdAt" or "timeText" or "dateText" or "isToday" || field.IndexOfAny(['.', '[']) >= 0))
+                        Report(location + ".key", "Use a writable top-level record field.");
+                    if (item.TryGetProperty("editable", out var flag) && flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        Report(location + ".editable", "editable must be a boolean.");
+                    if (!IsValidStaticGridTrackList(width) || width.Contains(','))
+                        Report(location + ".width", "Use a single column width, e.g. 96, * or 2*.");
+                    foreach (var p in item.EnumerateObject())
+                        if (p.Name is not ("field" or "key" or "header" or "title" or "label" or "width" or "align" or
+                            "color" or "textColor" or "format" or "type" or "aggregate" or "options" or "editable" or "priority"))
+                            Report(location + "." + p.Name, $"Unsupported Table column property '{p.Name}'.");
+                    cols.Add(new CustomWidgetTableColumnSpec(field, header, width, align, color, format)
+                    {
+                        CellType = cellType, Aggregate = aggregate, Editable = edit,
+                        Priority = GetInt(item, "priority", 0), Choices = choices
+                    });
                 }
+                else Report(location, "Table column requires a key or field.");
             }
             else if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
             {
                 string f = item.GetString()!.Trim();
                 cols.Add(new CustomWidgetTableColumnSpec(f, f));
             }
+            else Report(location, "Expected a column object or non-empty field name.");
         }
 
         return cols;

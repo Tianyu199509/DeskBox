@@ -25,7 +25,8 @@ internal enum NonVisionSendDecision
 {
     Cancel = 0,
     Proceed = 1,
-    OpenAiSettings = 2
+    OpenAiSettings = 2,
+    StructureOnly = 3
 }
 
 internal readonly record struct StudioVisionGuidanceEvaluation(
@@ -1098,9 +1099,23 @@ internal static class StudioReferenceImageStripBuilder
                 dialog.Style = dialogStyle;
             }
 
+            var structure = new CheckBox
+            {
+                Content = new TextBlock { Text = loc.T("CustomWidget.Workshop.Image.StructureOnly"),
+                    TextWrapping = TextWrapping.Wrap, MaxWidth = 400 }
+            };
+            dialog.Content = new StackPanel { Spacing = 10, Children = { bodyText, structure } };
+            string primary = dialog.PrimaryButtonText;
+            string secondary = dialog.SecondaryButtonText;
+            structure.Click += (_,_) =>
+            {
+                dialog.PrimaryButtonText = structure.IsChecked == true ? loc.T("CustomWidget.Workshop.Image.SendStructure") : primary;
+                dialog.SecondaryButtonText = structure.IsChecked == true ? string.Empty : secondary;
+            };
             ContentDialogResult choice = await dialog.ShowAsync();
             if (choice == ContentDialogResult.Primary)
             {
+                if (structure.IsChecked == true) return NonVisionSendDecision.StructureOnly;
                 if (primaryVisionOpt is not null)
                 {
                     ApplyVisionCapableModelSwitch(primaryVisionOpt, shell.Preferences, CustomWidgetAiCredentialStore.Shared);

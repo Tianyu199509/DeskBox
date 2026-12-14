@@ -199,7 +199,8 @@ public sealed class StudioTurnResilienceAndContextBudgetTests
         Assert.Equal(2, capturedBodies.Count);
 
         string[] round0Tools = ExtractToolNames(capturedBodies[0]);
-        Assert.Equal(7, round0Tools.Length);
+        Assert.Equal(8, round0Tools.Length);
+        Assert.Contains("test_widget", round0Tools);
         Assert.Contains("write_bundle", round0Tools);
         Assert.Contains("edit_manifest", round0Tools);
         Assert.Contains("patch_script", round0Tools);

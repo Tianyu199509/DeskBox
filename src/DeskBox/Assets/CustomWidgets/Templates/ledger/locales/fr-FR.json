@@ -1,0 +1,8 @@
+{
+  "widgetName": "Budget & Dépenses",
+  "widgetDescription": "Saisissez ou importez vos dépenses pour les filtrer et les totaliser",
+  "hint": "Afficher le conseil",
+  "name": "Libellé",
+  "day": "Date",
+  "amount": "Montant"
+}

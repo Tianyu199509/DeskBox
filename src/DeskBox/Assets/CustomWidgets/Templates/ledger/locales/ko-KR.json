@@ -1,0 +1,8 @@
+{
+  "widgetName": "간편 가계부",
+  "widgetDescription": "지출을 입력하거나 가져와 필터링 및 합산",
+  "hint": "사용 팁 표시",
+  "name": "항목",
+  "day": "날짜",
+  "amount": "금액"
+}

@@ -1,0 +1,12 @@
+{
+  "widgetName": "Project tracker",
+  "widgetDescription": "Assign tasks, update status and total work hours",
+  "hint": "Show usage hint",
+  "task": "Task",
+  "owner": "Owner",
+  "hours": "Hours",
+  "status": "Status",
+  "status_waiting": "Pending",
+  "status_active": "Active",
+  "status_done": "Done"
+}

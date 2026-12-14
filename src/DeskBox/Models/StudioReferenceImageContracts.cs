@@ -54,6 +54,7 @@ public sealed record StudioReferenceImageAttachment(
     string? DisplayName = null,
     string? FullFilePath = null)
 {
+    public bool StructureOnly { get; init; }
     public const int MaxAttachmentsPerTurn = 4;
     public const int MaxImageDimensionPx = 1568;
     public const int MaxEncodedBytes = 800 * 1024;

@@ -162,6 +162,21 @@ internal static class StudioTurnResponseParser
         var sb = new StringBuilder(2048);
         if (string.Equals(request.Action, "inspectCapabilities", StringComparison.OrdinalIgnoreCase))
         {
+            if (await WidgetRemix.InspectMarketAsync(request.Query,cancellationToken) is { } templates)
+            {
+                if (request.CapabilityIds.Count==0) return templates;
+                sb.AppendLine(templates);
+            }
+            if (WidgetCompositionGuide.Lookup(request.Query) is string composition)
+            {
+                if (request.CapabilityIds.Count == 0) return composition;
+                sb.AppendLine(composition);
+            }
+            if (CustomWidgetDesign.IsDesignQuery(request.Query))
+            {
+                if (request.CapabilityIds.Count == 0) return CustomWidgetDesign.Guide;
+                sb.AppendLine(CustomWidgetDesign.ShortGuide);
+            }
             App.Log(
                 $"[StudioAI] AgenticAction action=inspectCapabilities nativeTools={useNativeTools} caps={string.Join(',', request.CapabilityIds)} queryChars={request.Query?.Length ?? 0}");
             var matched = new List<CustomWidgetCapabilitySpec>();

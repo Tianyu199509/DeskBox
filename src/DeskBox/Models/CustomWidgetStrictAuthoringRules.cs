@@ -18,7 +18,7 @@ public static class CustomWidgetStrictAuthoringRules
     public const string SecretInterpolationForbiddenInViewOrState = CustomWidgetDiagnosticCodes.SecretInterpolationForbiddenInViewOrState;
 
     public static bool IsStrictAuthoringCode(string? code) =>
-        code is StrayViewPropertiesAtManifestRoot
+        code is "design.invalid" or "layout.invalid_breakpoint" or "table.invalid" or StrayViewPropertiesAtManifestRoot
             or ConflictingCollectionAndChildren
             or RootViewConditionalWhen
             or DeadStateSwitchBranch

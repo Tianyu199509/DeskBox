@@ -780,6 +780,8 @@ public static partial class CustomWidgetHealthAnalyzer
             }
         }
 
+        foreach (string formula in manifest.FormulaPlan.Formulas) RecordExprReads(formula, isUiRead: true);
+
         void ScanActions(IReadOnlyList<CustomWidgetActionSpec>? actions, string path)
         {
             if (actions is null)
