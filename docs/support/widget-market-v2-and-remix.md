@@ -12,18 +12,18 @@
 
 ## Agent 和 MCP
 
-内置 Agent 使用 `inspect_capabilities(query="market")` 查看目录，使用 `market/project` 等查询读取模板结构。
+内置 Agent 使用 `inspect_capabilities(query="market")` 查看目录，使用 `market/sys-pulse` 等查询读取模板结构。
 
 外部客户端使用 `deskbox_get_widget_spec` 的以下参数组合。
 
 | 目的 | 参数 |
 | --- | --- |
 | 浏览市场 | `{"detail":"market"}` |
-| 分类和搜索 | `{"detail":"market","category":"tools","query":"project"}` |
-| 取得可编辑的模板副本 | `{"detail":"market","templateId":"project"}` |
+| 分类和搜索 | `{"detail":"market","category":"tools","query":"world-clock"}` |
+| 取得可编辑的模板副本 | `{"detail":"market","templateId":"sys-pulse"}` |
 | 基于已有格子二创 | `{"detail":"remix","widgetId":"A"}` |
 | 组合两个格子 | `{"detail":"remix","widgetId":"A","extraWidgetId":"B"}` |
-| 在已有格子里组合官方模板 | `{"detail":"remix","widgetId":"A","templateId":"ledger"}` |
+| 组合可嵌入的纯声明式模板 | `{"detail":"remix","widgetId":"A","templateId":"<兼容模板的短 ID>"}` |
 | 尝试合并官方更新 | `{"detail":"remix","widgetId":"A","mergeUpdate":true}` |
 
 二创返回清单和可用的脚本及语言包。保留这些配套文件，核对 `sourceRevision`，然后通过 `deskbox_upsert_widget` 暂存。副本应作为新格子暂存。将组合结果或更新写回原格子前需确认用户意图。使用 `deskbox_test_widget`，传入 `{"stageId":"当前暂存 ID","designs":true}`，可再提供明确的 `steps`。在 `designOptions` 检查各方案的状态、断言数及问题，只有通过检查的方案提供可使用的清单。对照 `designRevision` 并使用原脚本和语言包重新暂存。分页方案会在原有动作前切到目标页，并检查目标页是否可见。其他宽度和主题的矩阵只检查布局。
@@ -32,14 +32,14 @@
 
 旧版目录继续服务原客户端。新版客户端读取旧目录的可选字段 `marketIndex: true` 后会检查新版索引。未部署新索引时不要开启该字段。旧目录仍保留内置模板和兼容更新。不要在旧目录中重复内联新版独有的 .dbxwidget 包。
 
-在仓库根目录运行以下命令。第一条检查三个表格模板，第二条根据[完整市场配置](../../catalog/widget-market.source.json)准备 17 个独立包和未签名索引。每次使用新的输出目录。
+在仓库根目录运行以下命令。第一条检查三个内置模板，第二条根据[完整市场配置](../../catalog/widget-market.source.json)准备 14 个独立包和未签名索引。每次使用新的输出目录。
 
 ```powershell
-./scripts/Test-WidgetCatalog.ps1 -BuiltIn project,ledger,schedule
+./scripts/Test-WidgetCatalog.ps1 -BuiltIn sys-pulse,hydration,world-clock
 ./scripts/New-WidgetMarket.ps1 -Source ./catalog/widget-market.source.json -OutputDirectory .artifacts/market-candidate
 ```
 
-只验证表格时可改用[三个模板的示例配置](widget-market-example.json)。每条记录默认从内置目录读取文件，也可以指定相对于配置文件的 `folder`。脚本只打包清单、可选脚本和语言文件，不包含真实存储、聊天记录和附件。
+只验证部分模板时可改用[三个模板的示例配置](widget-market-example.json)。每条记录默认从内置目录读取文件，也可以指定相对于配置文件的 `folder`。脚本只打包清单、可选脚本和语言文件，不包含真实存储、聊天记录和附件。
 
 - `revision` 是单调递增的目录修订号。不可用同一版本号替换已上架的包。需要回退时以更高版本重新签发经过验证的内容。
 - 同一短 ID 可声明多条版本记录。客户端在 `minAppVersion` 和可选的 `maxAppVersion` 范围内选择最高可用版本。下架使用单独的 `deprecated: true` 记录。已安装实例不删除。

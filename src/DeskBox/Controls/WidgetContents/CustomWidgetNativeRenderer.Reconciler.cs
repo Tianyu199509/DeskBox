@@ -104,7 +104,7 @@ public sealed partial class CustomWidgetNativeRenderer
         while (pending.Count > 0)
         {
             DependencyObject current = pending.Pop();
-            _inspectableNodes.Remove(current);
+            ForgetInspectionHost(current);
 
             if (current is TeachingTip currentTip)
             {

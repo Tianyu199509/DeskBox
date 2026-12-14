@@ -15,7 +15,7 @@ public sealed class CustomWidgetAgentStudioTests
     [Fact]
     public void StudioStarters_And_ManifestJsonSchema_AreAllValidWithoutDiagnostics()
     {
-        Assert.Equal(17, CustomWidgetTemplates.Presets.Count);
+        Assert.Equal(14, CustomWidgetTemplates.Presets.Count);
         Assert.Contains(CustomWidgetTemplates.Presets, p => p.Id == CustomWidgetTemplates.AiInboxStarterId);
         Assert.Contains(CustomWidgetTemplates.Presets, p => p.Id == CustomWidgetTemplates.HydrationStarterId);
         Assert.Contains(CustomWidgetTemplates.Presets, p => p.Id == CustomWidgetTemplates.NewsRssStarterId);
@@ -1479,7 +1479,7 @@ public sealed class CustomWidgetAgentStudioTests
     [Fact]
     public void AllThirteenOfficialTemplatesAndStarters_ParseCleanly_And_RenderLocalizedCopyInChineseAndEnglish()
     {
-        Assert.Equal(17, CustomWidgetTemplates.BuiltInTemplateIds.Count);
+        Assert.Equal(14, CustomWidgetTemplates.BuiltInTemplateIds.Count);
 
         foreach (string templateId in CustomWidgetTemplates.BuiltInTemplateIds)
         {
@@ -2907,7 +2907,7 @@ public sealed class CustomWidgetAgentStudioTests
                 tempCacheDir,
                 new StubAiHttpMessageHandler((_, _) => throw new HttpRequestException("offline")));
             IReadOnlyList<CustomWidgetCatalogEntry> official = catalog.GetMergedOfficialTemplates();
-            Assert.Equal(17, official.Count);
+            Assert.Equal(14, official.Count);
             Assert.Contains(official, e => e.Id == CustomWidgetTemplates.WorldClockTemplateId);
             Assert.Contains(official, e => e.Id == CustomWidgetTemplates.DevToolboxTemplateId);
             Assert.Contains(official, e => e.Id == CustomWidgetTemplates.FocusDialTemplateId);

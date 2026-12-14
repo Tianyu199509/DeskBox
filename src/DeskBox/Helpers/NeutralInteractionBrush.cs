@@ -145,7 +145,6 @@ public static class NeutralInteractionBrush
     {
         if (scope is FrameworkElement element)
         {
-            ElementTheme nearestRequested = ElementTheme.Default;
             for (DependencyObject? current = element;
                  current is not null;
                  current = VisualTreeHelper.GetParent(current))
@@ -153,13 +152,13 @@ public static class NeutralInteractionBrush
                 if (current is FrameworkElement candidate &&
                     candidate.RequestedTheme is ElementTheme.Light or ElementTheme.Dark)
                 {
-                    nearestRequested = candidate.RequestedTheme;
-                    break;
+                    // A preview can supply its own theme before the tree is attached to a window.
+                    return candidate.RequestedTheme;
                 }
             }
 
             return ResolveElementThemeCore(
-                nearestRequested,
+                ElementTheme.Default,
                 element.IsLoaded,
                 element.ActualTheme,
                 App.Current?.ThemeService?.EffectiveTheme);

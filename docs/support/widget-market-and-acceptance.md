@@ -4,7 +4,7 @@
 
 ## 模板和兼容性
 
-工坊的官方列表使用客户端合并后的模板目录。项目进度、记账和课表分别使用 `deskbox.project`、`deskbox.ledger`、`deskbox.schedule`，和其他官方模板一样存放在 `src/DeskBox/Assets/CustomWidgets/Templates/`，每个目录包含清单和 14 种语言。AI 工具从同一资源提取独立示例，移除官方来源，使用 `custom.*`。以前创建的自定义格子继续使用其原有 ID 和存储目录。
+工坊、内置 Agent 和 MCP 使用同一份官方目录。1.6.3 保留 14 个内置模板。表格仍支持用自然语言创建、手动添加和包导入。项目进度、记账和课表的创建示例与官方目录分开维护。已放到桌面的格子仍使用各自的清单和数据。
 
 新能力从 1.6.3 起可用。清单仍使用 schema 1。编译器检查根元素和组件定义，识别设计令牌、组件、公式、事件、响应式折行、表格工具、编辑、聚合和列类型。在规范化的清单及导出包中生成 `requiredFeatures` 和 `minAppVersion`，保留更高的显式版本要求。基础只读表格仍可面向旧版。遇到未知的必需能力时，客户端提示需要升级。签发前请确认正式客户端版本已达到模板的要求。
 
@@ -42,7 +42,7 @@
 在单独的交互式 Windows 桌面会话中使用最新 x64 Debug 构建和 PowerShell 7。先检查模板，再检查待签目录。签发后的输入必须通过相同版本客户端的生产公钥验证。
 
 ```powershell
-./scripts/Test-WidgetCatalog.ps1 -BuiltIn project,ledger,schedule
+./scripts/Test-WidgetCatalog.ps1 -BuiltIn sys-pulse,hydration,world-clock
 ./scripts/Test-WidgetCatalog.ps1 -Catalog ./draft.json -Draft
 ./scripts/Test-WidgetCatalog.ps1 -Catalog ./signed.json -OutputFile ./verified.json
 ```

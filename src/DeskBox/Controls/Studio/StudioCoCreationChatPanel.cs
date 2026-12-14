@@ -326,18 +326,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
-        var clearPickBtn = new Button
-        {
-            Width = 22,
-            Height = 22,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Content = new FontIcon { Glyph = "\uE711", FontSize = 10 }
-        };
-        ToolTipService.SetToolTip(clearPickBtn, _loc.T("CustomWidget.Workshop.CoCreate.ClearPick"));
-        AutomationProperties.SetName(clearPickBtn, _loc.T("CustomWidget.Workshop.CoCreate.ClearPick"));
+        var clearPickBtn = StudioUiPrimitives.CreateIconButton("\uE711", _loc.T("CustomWidget.Workshop.CoCreate.ClearPick"));
+        clearPickBtn.Height = clearPickBtn.Width = 24;
         clearPickBtn.Click += (_, _) =>
         {
             _session.SelectedTargetNode = null;
@@ -354,7 +344,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         targetPillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         targetPillGrid.Children.Add(new FontIcon
         {
-            Glyph = "\uE81D",
+            Glyph = "\uE8B0",
             FontSize = 12,
             Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
             VerticalAlignment = VerticalAlignment.Center
@@ -362,7 +352,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         Grid.SetColumn(_targetNodePillText, 1);
         targetPillGrid.Children.Add(_targetNodePillText);
         targetPillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
-        var properties=StudioUiPrimitives.CreateIconButton("\uE70F",_loc.T("CustomWidget.Workshop.Editor.Title"));
+        var properties=StudioUiPrimitives.CreateIconButton("\uE70F",_loc.T("CustomWidget.Workshop.UX.Edit"));
         properties.Height=properties.Width=24;
         properties.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
         Grid.SetColumn(properties,2);
@@ -448,8 +438,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         string nodeTag = CustomWidgetNativeRenderer.FormatPickedNodeTag(picked.NodeType, picked.DisplayLabel, _loc);
         string baseText = _loc.Format("CustomWidget.Workshop.CoCreate.PickedPillSingle", nodeTag);
         _targetNodePillText.Text = baseText;
-        ToolTipService.SetToolTip(_targetNodePillText, StudioManifestInspector.InspectNodeScriptSummary(
-            _session.CurrentManifestJson,picked.NodePath) ?? baseText);
+        ToolTipService.SetToolTip(_targetNodePillText, baseText);
         _targetNodePillBorder.Visibility = Visibility.Visible;
         if (_shell.StageInspector.StageInspectorBarBorder is {} bar) bar.Visibility=Visibility.Collapsed;
     }

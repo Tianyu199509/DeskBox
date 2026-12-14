@@ -508,61 +508,22 @@ internal sealed partial class StudioStageViewportController
             VerticalAlignment = VerticalAlignment.Top
         };
 
-        _pickElementIcon = new FontIcon
+        string pickLabel = _loc.T("CustomWidget.Workshop.CoCreate.PickElement");
+        string pickTip = _loc.T("CustomWidget.Workshop.CoCreate.PickElementTip");
+        var pickToggle = new ToggleButton
         {
-            Glyph = "\uE81D",
-            FontSize = 11.5,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _pickElementLabel = new TextBlock
-        {
-            Text = _loc.T("CustomWidget.Workshop.CoCreate.PickElement"),
-            FontSize = 12,
-            MaxLines = 1,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var pickContentRow = new Grid { ColumnSpacing = 5 };
-        pickContentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        pickContentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        pickContentRow.Children.Add(_pickElementIcon);
-        Grid.SetColumn(_pickElementLabel, 1);
-        pickContentRow.Children.Add(_pickElementLabel);
-
-        var pickToggle = new Button
-        {
-            Height = 28,
-            Padding = new Thickness(8, 0, 8, 0),
-            CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(1),
-            FontSize = 12,
+            Height = 32,
+            Padding = new Thickness(10, 0, 10, 0),
             IsEnabled = hasLiveManifest,
-            Content = pickContentRow
+            IsChecked = hasLiveManifest && _session.IsInspectorModeEnabled,
+            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8B0", pickLabel)
         };
         _pickElementButton = pickToggle;
-        if (!hasLiveManifest)
-        {
-            _session.IsInspectorModeEnabled = false;
-        }
-        ToolTipService.SetToolTip(pickToggle, _loc.T("CustomWidget.Workshop.CoCreate.PickElementTip"));
-        AutomationProperties.SetName(pickToggle, _loc.T("CustomWidget.Workshop.CoCreate.PickElement"));
-        pickToggle.Click += (_, _) =>
-        {
-            _session.IsInspectorModeEnabled = !_session.IsInspectorModeEnabled;
-            if (!_session.IsInspectorModeEnabled)
-            {
-                _session.SelectedTargetNode = null;
-            }
-
-            if (_previewContent is not null)
-            {
-                _previewContent.SelectedNodePath = _session.SelectedTargetNode?.NodePath;
-                _previewContent.IsNodeSelectionEnabled = _session.IsInspectorModeEnabled;
-            }
-
-            RefreshStageToolbarChrome();
-            _shell.ChatPanel.RefreshTargetNodePillChrome();
-        };
+        if (!hasLiveManifest) _session.IsInspectorModeEnabled = false;
+        ToolTipService.SetToolTip(pickToggle, pickTip);
+        AutomationProperties.SetName(pickToggle, pickLabel);
+        AutomationProperties.SetHelpText(pickToggle, pickTip);
+        pickToggle.Click += (_, _) => SetInspectorMode(pickToggle.IsChecked == true);
         leftTools.Children.Add(pickToggle);
 
         _sampleDataToggleButton = new Button

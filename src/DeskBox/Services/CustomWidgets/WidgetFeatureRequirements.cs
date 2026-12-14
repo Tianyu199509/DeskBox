@@ -57,17 +57,15 @@ internal static class WidgetFeatureRequirements
             doc["id"]?.ToString() is not ("deskbox.ledger" or "deskbox.project" or "deskbox.schedule") ||
             doc["version"]?.ToString() != "1.0.0" || doc["origin"]?.ToString() != "official" ||
             doc["isCustomized"] is { } marker && marker.GetValueKind() != JsonValueKind.False) return false;
-        var baseline = CustomWidgetTemplates.GetTemplateBundle(doc["id"]!.ToString());
-        if (JsonNode.Parse(baseline.ManifestJson) is not JsonObject official ||
-            official["minAppVersion"]?.ToString() != NewRuntime) return false;
+        // The retired templates are no longer in the built-in catalog. Verify the historical
+        // manifest itself so already installed copies can still open without another template.
         var comparable = doc.DeepClone().AsObject();
-        comparable["minAppVersion"] = NewRuntime;
         foreach (string key in new[] { "createdAtUtc", "updatedAtUtc", "isCustomized" })
-        {
             comparable.Remove(key);
-            official.Remove(key);
-        }
-        return JsonNode.DeepEquals(comparable, official);
+        string hash = CustomWidgets.CustomWidgetCatalogSignatureVerifier.ComputeCanonicalJsonHash(comparable.ToJsonString());
+        return hash is "e051dad16fe0de90094cb7a4b9d068fe02eac756fe80603407d1b0947c6a2f3f"
+            or "d52e91c89a5c27345c4fd94c4bab4229e458c067118db00b28151dd6f790a231"
+            or "fd9562f6712d61788401c199a3f9a92a2e9971c4d8412595044311673b75719a";
     }
 
     internal static string NormalizePreviewMinimum(string raw)

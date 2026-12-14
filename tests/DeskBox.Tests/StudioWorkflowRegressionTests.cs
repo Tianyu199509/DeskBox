@@ -225,22 +225,30 @@ public sealed class StudioWorkflowRegressionTests
     [InlineData("project")]
     [InlineData("ledger")]
     [InlineData("schedule")]
-    public async Task MarketKeepsFeatureFloorsAndDescribesEditableTables(string id)
+    public void MarketInspectionStillDescribesEditableTables(string id)
     {
-        var card=CustomWidgetRemoteCatalogService.Shared.GetMergedOfficialTemplates().Single(c=>c.Id==id);
-        Assert.Equal("1.6.3",card.MinAppVersion);
-        var response=await WidgetRemix.InspectMarketAsync("market/"+id,CancellationToken.None);
-        Assert.NotNull(response);
-        var parsed=JsonNode.Parse(response![response.IndexOf('{')..])!;
+        var bundle = new CustomWidgetTemplateBundle(id, WidgetAuthoringRecipes.Get(id));
+        var response = WidgetRemix.DescribeMarketTemplate(bundle);
+        var parsed = JsonNode.Parse(response[response.IndexOf('{')..])!;
         Assert.Equal("1.6.3", parsed["minAppVersion"]!.ToString());
-        var table=parsed["elements"]!.AsArray().Single(o=>o!["type"]!.ToString()=="Table")!;
+        var table = parsed["elements"]!.AsArray().Single(o => o!["type"]!.ToString() == "Table")!;
         Assert.True(table["interactive"]!.GetValue<bool>());
         Assert.True(table["allowAdd"]!.GetValue<bool>());
         Assert.True(table["allowImport"]!.GetValue<bool>());
         Assert.NotEmpty(table["columns"]!.AsArray());
-        Assert.All(table["columns"]!.AsArray(), col=>Assert.True(col!["editable"]!.GetValue<bool>()));
-        var old=JsonNode.Parse(card.ManifestJson!)!.AsObject();
-        old["minAppVersion"]="1.6.4";
+        Assert.All(table["columns"]!.AsArray(), col => Assert.True(col!["editable"]!.GetValue<bool>()));
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("ledger")]
+    [InlineData("schedule")]
+    public void RetiredPreviewManifestsStillOpenWithoutInstalledTemplates(string id)
+    {
+        var old = JsonNode.Parse(File.ReadAllText(TestPaths.FromRepository(
+            $"tests/DeskBox.Tests/Fixtures/RetiredTableManifests/{id}.json")))!.AsObject();
+        Assert.Equal("deskbox." + id, old["id"]!.ToString());
+        Assert.Equal("1.6.4", old["minAppVersion"]!.ToString());
         old["isCustomized"]=false;
         old["updatedAtUtc"]="2026-12-14T00:00:00Z";
         Assert.False(CustomWidgetManifestParser.IsIncompatibleClientVersion(CustomWidgetManifestParser.Parse(old.ToJsonString()).Diagnostics));
@@ -253,12 +261,25 @@ public sealed class StudioWorkflowRegressionTests
     }
 
     [Fact]
+    public void InspectionHintsOnlyUseVisibleContent()
+    {
+        var spec = new CustomWidgetNodeSpec
+        {
+            Type = "Input", Id = "private_id", NodePath = "#private_id", Bind = "state.secret"
+        };
+        var ctx = new CustomWidgetEvaluationContext();
+        Assert.Empty(DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer.ResolveNodeInspectionSummary(spec, ctx));
+        Assert.Equal("New item", DeskBox.Controls.WidgetContents.CustomWidgetNativeRenderer.ResolveNodeInspectionSummary(
+            spec with { Placeholder = "New item" }, ctx));
+    }
+
+    [Fact]
     public void CatalogVersionAndGroupingAreStable()
     {
         foreach (var entry in new CustomWidgetRemoteCatalogService(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).GetMergedOfficialTemplates())
         {
             var id=entry.Id;
-            Assert.Equal(id is "ledger" or "project" or "schedule"?"1.0.0":"1.0.1",entry.Version);
+            Assert.Equal("1.0.1",entry.Version);
             if(id is "sys-pulse" or "weather-desk" or "news-rss")Assert.Equal("live",entry.CategoryKey);
             if(id is "focus-dial" or "hydration" or "todo-agenda" or "pomodoro")Assert.Equal("habits",entry.CategoryKey);
         }

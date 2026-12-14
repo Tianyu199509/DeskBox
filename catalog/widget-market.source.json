@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "templates": [
     {"id": "todo-agenda", "category": "habits", "tags": ["日程", "待办", "agenda"], "sortOrder": 1, "minAppVersion": "1.6.2"},
     {"id": "snippet-grid", "category": "tools", "tags": ["快捷", "工具", "shortcuts"], "sortOrder": 2, "minAppVersion": "1.6.2"},
@@ -14,9 +14,6 @@
     {"id": "dev-toolbox", "category": "tools", "tags": ["文本", "工具", "developer"], "sortOrder": 11, "minAppVersion": "1.6.2"},
     {"id": "sys-pulse", "category": "live", "tags": ["系统监控", "CPU", "monitor"], "sortOrder": 12, "minAppVersion": "1.6.2"},
     {"id": "ai-pulse", "category": "ai", "tags": ["AI 监控", "额度", "usage"], "sortOrder": 13, "minAppVersion": "1.6.2"},
-    {"id": "project", "category": "tools", "tags": ["项目", "表格", "project"], "sortOrder": 14},
-    {"id": "ledger", "category": "tools", "tags": ["记账", "支出", "ledger"], "sortOrder": 15},
-    {"id": "schedule", "category": "tools", "tags": ["课表", "排班", "schedule"], "sortOrder": 16},
-    {"id": "agent-hud", "category": "ai", "tags": ["进度", "Agent"], "sortOrder": 17, "minAppVersion": "1.6.2"}
+    {"id": "agent-hud", "category": "ai", "tags": ["进度", "Agent"], "sortOrder": 14, "minAppVersion": "1.6.2"}
   ]
 }

@@ -87,7 +87,7 @@ internal sealed partial class StudioStageViewportController
             _pages[InspectorPage.Properties].Panel.ChangeView(null, 0, null, true);
         }
 
-        internal EditorView(Func<string, string> translate, string title, bool blank)
+        internal EditorView(Func<string, string> translate, string title)
         {
             string T(string key) => translate(key);
             string Label(string key) => translate("CustomWidget.Workshop.Builder." + key);
@@ -240,7 +240,7 @@ internal sealed partial class StudioStageViewportController
                 }
             };
             Surface = new EditorSurface(header, nav, body);
-            Show(blank ? InspectorPage.Components : InspectorPage.Layers);
+            Show(InspectorPage.Layers);
         }
     }
 

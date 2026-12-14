@@ -19,12 +19,10 @@ internal sealed partial class StudioStageViewportController
     private void EditLayout()
     {
         if (IsManualEditing || _shell.IsDialogOpen || _shell.IsClosed || _session.IsAnyStudioJobRunning) return;
-        bool blank=string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
-        if (blank && _session.IsEditMode) return;
+        if (_session.CurrentManifestJson is not { Length: > 0 } json) return;
         string T(string key)=>_loc.T("CustomWidget.Workshop.Editor."+key);
         string? target=_session.TargetWidgetId;
-        var source=blank?WidgetVisualEdit.Blank(_loc.T("Common.NewWidget")):
-            new WidgetPreviewBundle(_session.CurrentManifestJson!,_session.CurrentLogicJs,_session.CurrentLocales);
+        var source = new WidgetPreviewBundle(json, _session.CurrentLogicJs, _session.CurrentLocales);
         string current=source.Manifest;
         var edit=new WidgetVisualEdit(source);
         var manifest=CustomWidgetManifestParser.Parse(current).Manifest!;
@@ -55,12 +53,10 @@ internal sealed partial class StudioStageViewportController
                 visibleLabels[node.Id] = CustomWidgetNativeRenderer.FormatPickedNodeTag(node.Type, value, _loc);
             }
         }
-        string title = blank ? _loc.T("Common.NewWidget") :
-            (_nameText?.Text ?? manifest.ResolveLocalizedName(_loc.CurrentCultureName));
-        var view = new EditorView(_loc.T, title, blank);
+        string title = _nameText?.Text ?? manifest.ResolveLocalizedName(_loc.CurrentCultureName);
+        var view = new EditorView(_loc.T, title);
         var play = view.Try;
         var done = view.Done;
-        if (blank) ShowPreviewPage(justLoaded: false, startBlank: true);
         if (_stageViewbox is not { } preview || _showEditor is null) return;
         var original = preview.Child;
         CustomWidgetViewModel? vm=null;
@@ -104,7 +100,7 @@ internal sealed partial class StudioStageViewportController
                 preview.Child=frame;
                 UpdateVisibleLabels(vm);
                 candidate=draft;
-                done.IsEnabled = view.Ask.IsEnabled = !blank || edit.Children(edit.Root).Length > 0;
+                done.IsEnabled = view.Ask.IsEnabled = true;
                 play.Visibility = StudioManualEditPolicy.CanTry(edit.Elements) ? Visibility.Visible : Visibility.Collapsed;
                 view.Notice("");
             }
@@ -130,7 +126,6 @@ internal sealed partial class StudioStageViewportController
             selected = edit.Node(id) is null ? edit.Root : id;
             Render();
             Select(selected, keepMode);
-            if (blank && edit.Children(edit.Root).Length == 0) view.Show(InspectorPage.Components);
         }
 
         void Travel(bool forward)
@@ -384,11 +379,6 @@ internal sealed partial class StudioStageViewportController
             _showEditor?.Invoke(null);
             _refreshStageZoomBadgeAction?.Invoke();
         }
-        void Cancel()
-        {
-            CloseEditor();
-            if (blank && !_shell.IsClosed) _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
-        }
         bool Accept(bool returnToChat)
         {
             if (closed || _shell.IsClosed) return false;
@@ -397,9 +387,8 @@ internal sealed partial class StudioStageViewportController
             if (candidate is null || (returnToChat && !done.IsEnabled)) return false;
             if (!history.HasChanges) { CloseEditor(); return true; }
             if (_session.TargetWidgetId!=target || _session.IsAnyStudioJobRunning ||
-                (blank ? !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) :
                 _session.CurrentManifestJson is not { } now ||
-                new WidgetPreviewBundle(now,_session.CurrentLogicJs,_session.CurrentLocales).Revision!=source.Revision))
+                new WidgetPreviewBundle(now,_session.CurrentLogicJs,_session.CurrentLocales).Revision!=source.Revision)
             {
                 view.Notice(CreativeLabel("Conflict"));
                 return false;
@@ -409,8 +398,7 @@ internal sealed partial class StudioStageViewportController
             CloseEditor();
             _session.PersistActiveDraftIfDirty();
             if (!returnToChat) return true;
-            if (blank) ShowPreviewPage(justLoaded:true);
-            else ApplyLivePreviewUpdateInPlace();
+            ApplyLivePreviewUpdateInPlace();
             _shell.ChatPanel.RefreshTargetNodePillChrome();
             return true;
         }
@@ -439,16 +427,16 @@ internal sealed partial class StudioStageViewportController
             if (name.StartsWith(prefix, StringComparison.Ordinal)) name = name[prefix.Length..];
             OnPreviewNodePicked(new CustomWidgetPickedNode(node.NodePath, node.Type, name));
         };
-        view.Cancel.Click += (_, _) => Cancel();
+        view.Cancel.Click += (_, _) => CloseEditor();
         try
         {
             _showEditor(view.Surface);
             Render();
-            Select(selected, blank || _session.SelectedTargetNode is null);
+            Select(selected, _session.SelectedTargetNode is null);
         }
         catch
         {
-            Cancel();
+            CloseEditor();
             throw;
         }
     }

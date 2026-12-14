@@ -1963,27 +1963,10 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.SelectedTargetNode is not null)
+        if (_session.SelectedTargetNode is not null || _session.IsInspectorModeEnabled)
         {
             e.Handled = true;
-            _session.SelectedTargetNode = null;
-            if (_stageViewport.PreviewContent is not null)
-            {
-                _stageViewport.PreviewContent.SelectedNodePath = null;
-            }
-            _chatPanel.RefreshTargetNodePillChrome();
-            return;
-        }
-
-        if (_session.IsInspectorModeEnabled)
-        {
-            e.Handled = true;
-            _session.IsInspectorModeEnabled = false;
-            if (_stageViewport.PreviewContent is not null)
-            {
-                _stageViewport.PreviewContent.IsNodeSelectionEnabled = false;
-            }
-            _stageViewport.RefreshStageToolbarChrome();
+            _stageViewport.SetInspectorMode(false);
         }
     }
 

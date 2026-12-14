@@ -160,15 +160,26 @@ public sealed class CustomWidgetCreativeFlowTests
     }
 
     [Fact]
-    public async Task AgentMarket_ShowsOnlyStructureAndSupportsALocalizedTableRemix()
+    public async Task AgentMarket_OmitsRetiredTemplatesAndPreservesTableRemix()
     {
-        string? catalog=await WidgetRemix.InspectMarketAsync("market",CancellationToken.None);
-        Assert.Contains("ledger",catalog);
-        var profile=await WidgetRemix.InspectMarketAsync("market/project",CancellationToken.None);
-        Assert.Contains("Table",profile);
-        Assert.DoesNotContain("seedItems",profile);
-        var project=CustomWidgetTemplates.GetTemplateBundle("project");
-        var mixed=WidgetRemix.Combine(Source with {Locales=CustomWidgetLocaleCatalog.Empty},WidgetRemix.From(project),null);
+        var catalog = await WidgetRemix.InspectMarketAsync("market", CancellationToken.None);
+        Assert.Contains("sys-pulse", catalog);
+        foreach (var name in new[] { "project", "ledger", "schedule" })
+        {
+            Assert.DoesNotContain("\"template\":\"" + name + "\"", catalog);
+            Assert.Equal("No compatible template available.", await WidgetRemix.InspectMarketAsync("market/" + name, CancellationToken.None));
+        }
+        var profile = await WidgetRemix.InspectMarketAsync("market/sys-pulse", CancellationToken.None);
+        Assert.Contains("elements", profile);
+        Assert.DoesNotContain("seedItems", profile);
+
+        var example = JsonNode.Parse(WidgetAuthoringRecipes.Get("project"))!;
+        example["elements"]!["project"]!["columns"]![0]!["header"] = "${$i18n.task}";
+        var labels = new Dictionary<string,string> { ["task"]="任务" };
+        var localized = new CustomWidgetLocaleCatalog(CustomWidgetLocaleMeta.BuildFromBaseDictionary("zh-CN", labels),
+            new Dictionary<string,IReadOnlyDictionary<string,string>> { ["zh-CN"]=labels });
+        var mixed = WidgetRemix.Combine(Source with { Locales = CustomWidgetLocaleCatalog.Empty },
+            new WidgetPreviewBundle(example.ToJsonString(), null, localized), null);
         var graph=JsonNode.Parse(mixed.Manifest)!;
         Assert.Equal("part_tasks",graph["elements"]!["part_project"]!["collection"]!.ToString());
         Assert.Contains("part_task",mixed.Locales!.Locales["zh-CN"].Keys);

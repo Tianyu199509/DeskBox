@@ -676,6 +676,9 @@ public sealed partial class CustomWidgetRemoteCatalogService
         }
 
         OverlayMarket(merged);
+        // Stale inline catalogs and previously cached package indexes must not restore retired cards.
+        merged.RemoveAll(entry => CustomWidgetTemplates.IsRetiredTemplate(entry.Id) ||
+                                  CustomWidgetTemplates.IsRetiredTemplate(entry.ManifestId));
         lock (_snapshotLock)
         {
             if (ReferenceEquals(market,_marketIndex)) _cachedMergedTemplates = (remoteItems, merged);
@@ -684,7 +687,9 @@ public sealed partial class CustomWidgetRemoteCatalogService
         return merged;
     }
 
-    internal bool IsDeprecated(string? templateId) => CurrentMarket().Retired.Contains(NormalizeTemplateId(templateId)) || IsLegacyRetired(templateId);
+    internal bool IsDeprecated(string? templateId) =>
+        CustomWidgetTemplates.IsRetiredTemplate(templateId) ||
+        CurrentMarket().Retired.Contains(NormalizeTemplateId(templateId)) || IsLegacyRetired(templateId);
 
     private bool IsLegacyRetired(string? templateId) =>
         EnsureSnapshotLoaded().Any(item => item.Deprecated &&

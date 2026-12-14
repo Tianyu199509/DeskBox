@@ -1,8 +1,0 @@
-{
-  "widgetName": "極簡記帳本",
-  "widgetDescription": "輸入或匯入支出，篩選並加總金額",
-  "hint": "顯示使用提示",
-  "name": "項目",
-  "day": "日期",
-  "amount": "金額"
-}

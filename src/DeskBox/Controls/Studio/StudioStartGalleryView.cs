@@ -245,9 +245,6 @@ internal sealed class StudioStartGalleryView : IDisposable
             (CustomWidgetTemplates.DevToolboxTemplateId, "🛠️", "CustomWidget.Template.DevToolbox.Name", "CustomWidget.Template.DevToolbox.Description", string.Empty),
             (CustomWidgetTemplates.SystemPulseTemplateId, "📊", "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "CustomWidget.AiWizard.Chip.Monitor.Prompt"),
             (CustomWidgetTemplates.AiPulseTemplateId, "🧠", "CustomWidget.Template.AiPulse.Name", "CustomWidget.Template.AiPulse.Description", string.Empty),
-            (CustomWidgetTemplates.ProjectTemplateId, "📋", "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", string.Empty),
-            (CustomWidgetTemplates.LedgerTemplateId, "🧾", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", string.Empty),
-            (CustomWidgetTemplates.ScheduleTemplateId, "🗓️", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", string.Empty),
             (CustomWidgetTemplates.AgentHudTemplateId, "🤖", "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "CustomWidget.Studio.Starter.AgentHud.Prompt")
         ];
 
@@ -468,10 +465,6 @@ internal sealed class StudioStartGalleryView : IDisposable
         var plan = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE9D5", _loc.T("CustomWidget.Workshop.Plan.Title"), 860);
         plan.Click += (_, _) => _shell.StageViewport.OpenWorkPlan(_shell.ComposerBuilder.StartIdeaTextBox?.Text);
         startHeroActions.Children.Add(plan);
-
-        var blank = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE710", _loc.T("CustomWidget.Workshop.Builder.Blank"), 720);
-        blank.Click += (_, _) => _shell.StageViewport.OpenVisualEditor();
-        startHeroActions.Children.Add(blank);
 
         var import = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE8E5", _loc.T("CustomWidget.Workshop.ImportPackageButton"), 860);
         import.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(

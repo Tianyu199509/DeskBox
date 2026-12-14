@@ -296,16 +296,7 @@ internal sealed class StudioComposerCardBuilder
                 _session.Page == StudioPage.Preview &&
                 (_session.IsInspectorModeEnabled || _session.SelectedTargetNode is not null))
             {
-                _session.IsInspectorModeEnabled = false;
-                _session.SelectedTargetNode = null;
-                if (_shell.StageViewport.PreviewContent is not null)
-                {
-                    _shell.StageViewport.PreviewContent.SelectedNodePath = null;
-                    _shell.StageViewport.PreviewContent.IsNodeSelectionEnabled = false;
-                }
-
-                _shell.StageViewport.RefreshStageToolbarChrome();
-                _shell.ChatPanel.RefreshTargetNodePillChrome();
+                _shell.StageViewport.SetInspectorMode(false);
                 e.Handled = true;
             }
         };

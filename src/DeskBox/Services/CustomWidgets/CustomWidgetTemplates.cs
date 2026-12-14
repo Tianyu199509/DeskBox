@@ -57,9 +57,12 @@ public static class CustomWidgetTemplates
     public const string WeatherDeskTemplateId = "weather-desk";
     public const string TodoAgendaTemplateId = "todo-agenda";
 
-    public const string ProjectTemplateId = "project";
-    public const string LedgerTemplateId = "ledger";
-    public const string ScheduleTemplateId = "schedule";
+    internal static bool IsRetiredTemplate(string? id)
+    {
+        string? key = id?.Trim();
+        if (key?.StartsWith("deskbox.", StringComparison.OrdinalIgnoreCase) == true) key = key[8..];
+        return key?.ToLowerInvariant() is "project" or "ledger" or "schedule";
+    }
 
     private static readonly BuiltInTemplateMetadata[] BuiltInTemplateCatalog =
     [
@@ -76,9 +79,6 @@ public static class CustomWidgetTemplates
         new(HydrationStarterId, "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "💧", "#0EA5E9", "", "\uEB42"),
         new(AiInboxStarterId, "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "✨", "#8B5CF6", "", "\uE8F2"),
         new(NewsRssStarterId, "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "📰", "#F59E0B", "", "\uE90A"),
-        new(ProjectTemplateId, "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", "📋", "#0E7490", "", "\uE8FC"),
-        new(LedgerTemplateId, "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", "🧾", "#0E7490", "", "\uE8C7"),
-        new(ScheduleTemplateId, "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", "🗓️", "#0E7490", "", "\uE8F1"),
         new(AgentHudTemplateId, "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "🤖", "#3B82F6", "", "\uE99A")
     ];
 

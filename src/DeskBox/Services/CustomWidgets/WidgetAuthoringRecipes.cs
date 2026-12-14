@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using DeskBox.Models;
-using System.Text.Json;
 
 namespace DeskBox.Services;
 
@@ -77,20 +76,43 @@ internal static class WidgetAuthoringRecipes
         (recipe == "schedule" ? "Use a Table row per time slot, one editable column per weekday. " + TableHelp : TableHelp) +
         "\nAdapt labels to the user's language and fields to their data. Runnable example:\n```json\n" + Get(recipe) + "\n```";
 
-    // Generate an editable, standalone example without passing official provenance to a model.
+    // Runnable examples for the model are deliberately independent of the installable catalog.
     internal static string Get(string name)
     {
-        if (name is not ("project" or "ledger" or "schedule")) throw new ArgumentOutOfRangeException(nameof(name));
-        var template = CustomWidgetTemplates.GetTemplateBundle(name);
-        var root = JsonNode.Parse(template.ManifestJson)!.AsObject();
-        root["id"] = "custom." + name;
-        foreach (string field in new[] { "origin","author","version","isCustomized","capsule" }) root.Remove(field);
-        string json = root.ToJsonString(new JsonSerializerOptions
+        var (title, collection, columns) = name switch
         {
-            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        });
-        foreach (var (key,value) in template.Locales!.Locales["zh-CN"])
-            json = json.Replace("\"${$i18n." + key + "}\"", JsonValue.Create(value)!.ToJsonString(), StringComparison.Ordinal);
-        return json;
+            "ledger" => ("支出记录", "bills", """
+                [{"key":"name","header":"用途","editable":true,"width":"2*"},
+                 {"key":"day","header":"日期","type":"date","editable":true,"priority":1},
+                 {"key":"amount","header":"金额","type":"currency","editable":true,"align":"right","aggregate":"sum"}]
+                """),
+            "project" => ("任务清单", "tasks", """
+                [{"key":"task","header":"任务","editable":true,"width":"2*"},
+                 {"key":"owner","header":"负责人","editable":true,"priority":1},
+                 {"key":"hours","header":"工时","type":"number","editable":true,"aggregate":"sum"},
+                 {"key":"status","header":"状态","type":"status","editable":true,"options":["待办","进行中","完成"]}]
+                """),
+            "schedule" => ("工作日安排", "cells", """
+                [{"key":"slot","header":"节次","editable":true,"width":64},
+                 {"key":"mon","header":"周一","editable":true},{"key":"tue","header":"周二","editable":true},
+                 {"key":"wed","header":"周三","editable":true},{"key":"thu","header":"周四","editable":true},
+                 {"key":"fri","header":"周五","editable":true}]
+                """),
+            _ => throw new ArgumentOutOfRangeException(nameof(name))
+        };
+        var table = new JsonObject
+        {
+            ["type"] = "Table", ["collection"] = collection, ["allowAdd"] = true, ["allowImport"] = true,
+            ["pageSize"] = 5, ["columns"] = JsonNode.Parse(columns)
+        };
+        if (name != "schedule") table["searchable"] = true;
+        var root = new JsonObject
+        {
+            ["schemaVersion"] = 1, ["id"] = "custom." + name, ["name"] = title,
+            ["defaultSize"] = new JsonObject { ["width"] = name == "schedule" ? 560 : 420, ["height"] = 360 },
+            ["collections"] = new JsonObject { [collection] = new JsonObject { ["maxItems"] = 500 } },
+            ["root"] = name, ["elements"] = new JsonObject { [name] = table }
+        };
+        return WidgetFeatureRequirements.Stamp(root.ToJsonString());
     }
 }

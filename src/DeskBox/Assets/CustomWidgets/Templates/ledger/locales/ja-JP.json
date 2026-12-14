@@ -1,8 +1,0 @@
-{
-  "widgetName": "かんたん家計簿",
-  "widgetDescription": "支出を入力・取り込み、絞り込んで集計",
-  "hint": "ヒントを表示",
-  "name": "項目",
-  "day": "日付",
-  "amount": "金額"
-}

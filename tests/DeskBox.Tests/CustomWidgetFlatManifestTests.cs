@@ -358,7 +358,7 @@ public sealed class CustomWidgetFlatManifestTests
     public void All14BuiltInTemplates_AreSchemaVersion1FlatElementGraphs_WithZeroDiagnostics()
     {
         IReadOnlyList<string> ids = CustomWidgetTemplates.BuiltInTemplateIds;
-        Assert.Equal(17, ids.Count);
+        Assert.Equal(14, ids.Count);
 
         foreach (string id in ids)
         {

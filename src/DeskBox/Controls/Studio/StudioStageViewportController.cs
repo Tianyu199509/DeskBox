@@ -66,9 +66,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
     private TextBlock? _stageGeneratingStatusText;
     private Border? _frameDivider;
     private FontIcon? _frameEditGlyph;
-    private Button? _pickElementButton;
-    private FontIcon? _pickElementIcon;
-    private TextBlock? _pickElementLabel;
+    private ToggleButton? _pickElementButton;
     private ToolkitControls.Segmented? _stageViewportModeSegmented;
     private ToolkitControls.Segmented? _stageBackdropSegmented;
     private ToolkitControls.Segmented? _stageWidgetThemeSegmented;
@@ -141,6 +139,19 @@ internal sealed partial class StudioStageViewportController : IDisposable
     internal TextBlock? ScriptErrorBannerText { get => _scriptErrorBannerText; set => _scriptErrorBannerText = value; }
     internal Button? ScriptErrorFixButton { get => _scriptErrorFixButton; set => _scriptErrorFixButton = value; }
 
+    internal void SetInspectorMode(bool enabled)
+    {
+        _session.IsInspectorModeEnabled = enabled;
+        if (!enabled) _session.SelectedTargetNode = null;
+        if (_previewContent is not null)
+        {
+            _previewContent.SelectedNodePath = _session.SelectedTargetNode?.NodePath;
+            _previewContent.IsNodeSelectionEnabled = enabled;
+        }
+        RefreshStageToolbarChrome();
+        _shell.ChatPanel.RefreshTargetNodePillChrome();
+    }
+
     internal void RefreshStageToolbarChrome()
     {
         ElementTheme stageTheme = _stageBorder?.RequestedTheme == ElementTheme.Light
@@ -163,44 +174,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         {
             _pickElementButton.IsEnabled = !_session.IsCapsulePreviewMode && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
             _pickElementButton.RequestedTheme = stageTheme;
-            if (_session.IsInspectorModeEnabled && _pickElementButton.IsEnabled)
-            {
-                Brush accentStroke = StudioUiPrimitives.StageThemeBrush(_shell, "AccentFillColorDefaultBrush", stageTheme);
-                Brush accentText = StudioUiPrimitives.StageThemeBrush(_shell, "AccentTextFillColorPrimaryBrush", stageTheme);
-                Windows.UI.Color accentColor = accentStroke is SolidColorBrush scb
-                    ? scb.Color
-                    : (isLightStage
-                        ? Windows.UI.Color.FromArgb(255, 37, 99, 235)
-                        : Windows.UI.Color.FromArgb(255, 96, 165, 250));
-                _pickElementButton.Background = new SolidColorBrush(
-                    Windows.UI.Color.FromArgb((byte)(isLightStage ? 30 : 44), accentColor.R, accentColor.G, accentColor.B));
-                _pickElementButton.BorderBrush = accentStroke;
-                _pickElementButton.BorderThickness = new Thickness(1);
-                if (_pickElementIcon is not null)
-                {
-                    _pickElementIcon.Foreground = accentText;
-                }
-                if (_pickElementLabel is not null)
-                {
-                    _pickElementLabel.Foreground = accentText;
-                    _pickElementLabel.FontWeight = FontWeights.SemiBold;
-                }
-            }
-            else
-            {
-                _pickElementButton.Background = pillBg;
-                _pickElementButton.BorderBrush = pillBorder;
-                _pickElementButton.BorderThickness = new Thickness(1);
-                if (_pickElementIcon is not null)
-                {
-                    _pickElementIcon.Foreground = textSecondary;
-                }
-                if (_pickElementLabel is not null)
-                {
-                    _pickElementLabel.Foreground = textPrimary;
-                    _pickElementLabel.FontWeight = FontWeights.Normal;
-                }
-            }
+            _pickElementButton.IsChecked = _session.IsInspectorModeEnabled && _pickElementButton.IsEnabled;
         }
 
         if (_sizeQuickButton is not null)
@@ -1276,7 +1250,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         }
     }
 
-    internal void ShowPreviewPage(bool justLoaded, bool startBlank = false)
+    internal void ShowPreviewPage(bool justLoaded)
     {
         if (IsManualEditing) return;
         _shell.ComposerBuilder.ClearPageLifecycleCallbacks();
@@ -1284,7 +1258,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _shell.StartGallery.RefreshAgentStageBanner = null;
         _shell.StartGallery.RefreshTemplateGalleryFromRemote = null;
         string? json = _session.CurrentManifestJson;
-        if (!startBlank && json is null && !_session.IsInPlaceGenerating && _session.ChatMessages.Count == 0)
+        if (json is null && !_session.IsInPlaceGenerating && _session.ChatMessages.Count == 0)
         {
             _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
             return;
@@ -1377,8 +1351,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _frameEditGlyph = null;
         _shell.PreviewTheme.ResetPreviewFrameElements();
         _pickElementButton = null;
-        _pickElementIcon = null;
-        _pickElementLabel = null;
         _settingsPreviewButton = null;
         _shell.LocaleCenter.PreviewCultureOverridePillButton = null;
         _shell.LocaleCenter.I18nHeaderButton = null;
@@ -2522,8 +2494,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _frameDivider = null;
         _frameEditGlyph = null;
         _pickElementButton = null;
-        _pickElementIcon = null;
-        _pickElementLabel = null;
         _settingsPreviewButton = null;
         _stageViewportModeSegmented = null;
         _stageBackdropSegmented = null;

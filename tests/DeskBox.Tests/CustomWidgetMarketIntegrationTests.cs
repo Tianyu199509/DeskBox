@@ -32,22 +32,54 @@ public sealed class CustomWidgetMarketIntegrationTests
     [InlineData("project")]
     [InlineData("ledger")]
     [InlineData("schedule")]
-    public void OfficialAndEditableCopies_HaveDistinctIdentityAndSharedSource(string id)
+    public async Task RetiredTemplatesAreNotInstallableButTheirTableExamplesStillCompile(string id)
     {
-        var template=CustomWidgetTemplates.GetTemplateBundle(id);
-        var raw=JsonNode.Parse(template.ManifestJson)!;
-        Assert.Equal("deskbox."+id,raw["id"]!.ToString());
-        Assert.Equal("official",raw["origin"]!.ToString());
-        Assert.Equal(14,template.Locales!.Locales.Count);
-        Assert.Equal(WidgetFeatureRequirements.NewRuntime, raw["minAppVersion"]!.ToString());
-        Assert.True(WidgetFeatureRequirements.MeetsFloor(template.ManifestJson, "1.6.3"));
-        Assert.False(WidgetFeatureRequirements.MeetsFloor(template.ManifestJson, "1.6.2"));
-        Assert.False(CustomWidgetManifestParser.RequiresNewerClient(null, raw["minAppVersion"]!.ToString(), out _));
-        var example=JsonNode.Parse(WidgetAuthoringRecipes.Get(id))!;
-        Assert.Equal("custom."+id,example["id"]!.ToString());
+        var catalog = new CustomWidgetRemoteCatalogService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        Assert.True(catalog.IsDeprecated("deskbox." + id));
+        Assert.False(CustomWidgetTemplates.IsKnownBuiltInTemplate(id));
+        Assert.Null(await catalog.OpenMarketTemplateAsync(id));
+        Assert.Null(await catalog.OpenMarketTemplateAsync("deskbox." + id));
+        var example = JsonNode.Parse(WidgetAuthoringRecipes.Get(id))!;
+        Assert.Equal("custom." + id, example["id"]!.ToString());
         Assert.Null(example["origin"]);
-        Assert.Equal(raw["root"]!.ToString(),example["root"]!.ToString());
-        Assert.DoesNotContain("$i18n",example.ToJsonString());
+        Assert.DoesNotContain("$i18n", example.ToJsonString());
+        Assert.Equal(WidgetFeatureRequirements.NewRuntime, example["minAppVersion"]!.ToString());
+        Assert.True(WidgetFeatureRequirements.MeetsFloor(example.ToJsonString(), "1.6.3"));
+        Assert.False(WidgetFeatureRequirements.MeetsFloor(example.ToJsonString(), "1.6.2"));
+        Assert.False(CustomWidgetCompilerPipeline.Compile(example.ToJsonString()).HasHardErrors);
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("ledger")]
+    [InlineData("schedule")]
+    public async Task RetiredCardsStayHiddenAndInstalledCopiesKeepTheirData(string id)
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var cache = Path.Combine(temp.FullName, "catalog");
+            var catalog = new CustomWidgetRemoteCatalogService(cache, null, (_, _, _, _) => true);
+            var stale = Catalog(NewManifest).Replace("probe", id);
+            await catalog.ApplyCatalogJsonAsync(stale, null, CustomWidgetRemoteCatalogService.PrimaryCatalogUrl);
+            var cold = new CustomWidgetRemoteCatalogService(cache, null, (_, _, _, _) => true);
+            Assert.DoesNotContain(cold.GetMergedOfficialTemplates(), entry => entry.Id == id);
+            Assert.False(cold.TryGetRemoteTemplateBundle(id, out _));
+            Assert.Null(await cold.OpenMarketTemplateAsync(id));
+
+            var store = new CustomWidgetDataStore("saved", temp.FullName);
+            string installed = await File.ReadAllTextAsync(TestPaths.FromRepository(
+                $"tests/DeskBox.Tests/Fixtures/RetiredTableManifests/{id}.json"));
+            await store.WriteWorkspaceBundleAsync(installed, logicJs: null, locales: null);
+            const string data = """{"state":{"memo":"kept"}}""";
+            await File.WriteAllTextAsync(store.StorePath, data);
+            string before = await File.ReadAllTextAsync(store.ManifestPath);
+            var reopened = await store.ReadOrCreateManifestJsonAsync(catalogOverride: cold);
+            Assert.Equal(before, reopened);
+            Assert.Equal("deskbox." + id, JsonNode.Parse(reopened)!["id"]!.ToString());
+            Assert.Equal(data, await File.ReadAllTextAsync(store.StorePath));
+        }
+        finally { temp.Delete(true); }
     }
 
     [Fact]

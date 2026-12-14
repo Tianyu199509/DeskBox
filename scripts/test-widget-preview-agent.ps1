@@ -167,10 +167,11 @@ $outputDirectory = Join-Path $PSScriptRoot ("../.artifacts/preview-smoke-" + [gu
     )}
     if ($emptyRows.status -ne 'passed') { throw 'A trial leaked data into the next preview.' }
     $official=Invoke-WidgetPreviewTool deskbox_get_widget_spec @{detail='market'} | ConvertFrom-Json
-    if (!($official.templates | Where-Object templateId -EQ 'project')) { throw 'Missing official project template' }
-    $copy=Invoke-WidgetPreviewTool deskbox_get_widget_spec @{detail='market';templateId='project'} | ConvertFrom-Json
+    if ($official.templates | Where-Object { $_.templateId -in 'project','ledger','schedule' }) { throw 'Retired template in catalog' }
+    if (!($official.templates | Where-Object templateId -EQ 'sys-pulse')) { throw 'Missing official system monitor' }
+    $copy=Invoke-WidgetPreviewTool deskbox_get_widget_spec @{detail='market';templateId='sys-pulse'} | ConvertFrom-Json
     $copyJson=$copy.manifestJson | ConvertFrom-Json
-    if ($copy.committed -or $copyJson.id -notlike 'user.fork-*' -or $copyJson.forkedFromId -ne 'deskbox.project') {
+    if ($copy.committed -or $copyJson.id -notlike 'user.fork-*' -or $copyJson.forkedFromId -ne 'deskbox.sys-pulse') {
         throw 'Market fork lost identity'
     }
     $designs=Invoke-WidgetPreviewCase 'design-options' @{stageId=$newStyle.stageId;designs=$true;steps=$verify}

@@ -1,8 +1,0 @@
-{
-  "widgetName": "Gastos y presupuesto",
-  "widgetDescription": "Introduce o importa gastos para filtrar y sumar",
-  "hint": "Mostrar sugerencia",
-  "name": "Concepto",
-  "day": "Fecha",
-  "amount": "Importe"
-}

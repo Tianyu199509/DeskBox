@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
@@ -47,18 +48,14 @@ public sealed class WidgetTableTests
     }
 
     [Fact]
-    public void Gallery_IsUsableWithoutGeneratedCode()
+    public void GalleryRetiresTablePresetsWhileKeepingTableAuthoringAvailable()
     {
         var loc = new LocalizationService(new SettingsService());
-        var cards = DeskBox.Controls.Studio.StudioStartGalleryView.BuildWorkshopGallerySpecs(CustomWidgetRemoteCatalogService.Shared,loc)
-            .Where(card=>card.Id is "project" or "ledger" or "schedule").ToArray();
-        Assert.Equal(3, cards.Length);
-        foreach (var card in cards)
-        {
-            var report = CustomWidgetCompilerPipeline.Compile(card.ManifestJson,card.LogicJs,card.Locales);
-            Assert.False(report.HasHardErrors, string.Join(", ", report.HardDiagnostics.Select(x => x.Message)));
-            Assert.DoesNotContain("CustomWidget.Table.", card.ManifestJson);
-        }
+        var catalog = new CustomWidgetRemoteCatalogService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        var cards = DeskBox.Controls.Studio.StudioStartGalleryView.BuildWorkshopGallerySpecs(catalog, loc);
+        Assert.Equal(14, cards.Count);
+        Assert.DoesNotContain(cards, card => CustomWidgetTemplates.IsRetiredTemplate(card.Id));
+        Assert.Contains("Table", WidgetVisualEdit.Palette);
     }
 
     [Theory]
@@ -83,7 +80,9 @@ public sealed class WidgetTableTests
         var report = CustomWidgetCompilerPipeline.Compile(json,
             sampleDataJson: """{"collections":{"bills":[{"name":"Rice","amout":22}]}}""");
         Assert.Contains(report.SoftDiagnostics, x => x.Code == "table.field_not_in_sample" && x.Message.Contains("amount"));
-        var wrong = CustomWidgetCompilerPipeline.Compile(json.Replace("\"collection\":\"bills\"", "\"collection\":\"bils\""));
+        var draft = JsonNode.Parse(json)!;
+        draft["elements"]!["ledger"]!["collection"] = "bils";
+        var wrong = CustomWidgetCompilerPipeline.Compile(draft.ToJsonString());
         Assert.Contains(wrong.SoftDiagnostics, x => x.Code == "table.binding");
     }
 
