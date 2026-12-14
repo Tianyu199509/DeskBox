@@ -15,10 +15,9 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // ---------------------------------------------------------------- A. 常规页
 
-    // Spec A1: 「开机自动启动」is a single flat SettingsCard (the legacy
-    // Standard vs ScheduledTask mode picker was retired under Scheme A).
+    // The on/off switch stays flat. The direct-only picker lives in diagnostics.
     [Fact]
-    public void General_AutoStart_IsASingleFlatCardWithoutModePicker()
+    public void General_AutoStart_IsFlatWithSeparateDiagnostics()
     {
         string general = GeneralSectionSlice();
 
@@ -27,7 +26,12 @@ public sealed class SettingsAccordionAndOrderingContractTests
         Assert.NotNull(card);
         Assert.Null(FindOpeningTag(
             general, "toolkit:SettingsExpander", "HeaderKey=\"Settings.AutoStart.Title\""));
-        Assert.DoesNotContain("HeaderKey=\"Settings.AutoStart.Mode.Title\"", general, StringComparison.Ordinal);
+        AssertAscending(general, "Startup controls",
+            "HeaderKey=\"Settings.AutoStart.Title\"",
+            "HeaderKey=\"Settings.AutoStart.Health\"",
+            "HeaderKey=\"Settings.AutoStart.Mode.Title\"",
+            "HeaderKey=\"Settings.SilentStartup.Title\"");
+        Assert.Contains("Visibility=\"{Binding StartupPreferenceVisibility}\"", general, StringComparison.Ordinal);
     }
 
     // Spec A2: pinned GeneralSection order
@@ -44,7 +48,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
             "HeaderKey=\"Settings.Performance.Title\"",
             "HeaderKey=\"Settings.Nav.AiSettings\"",
             "HeaderKey=\"Settings.Onboarding.Title\"");
-        Assert.DoesNotContain("HeaderKey=\"Settings.AutoStart.Mode.Title\"", general, StringComparison.Ordinal);
+        Assert.Contains("StartupHealthDetails", general, StringComparison.Ordinal);
         Assert.DoesNotContain("HeaderKey=\"Settings.AttachmentStorageMode.Title\"", general, StringComparison.Ordinal);
         Assert.DoesNotContain("HeaderKey=\"Settings.Displays.Title\"", general, StringComparison.Ordinal);
     }
@@ -505,7 +509,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // ---------------------------------------------------------------- K. 词典
 
-    // Spec K (zh-CN): ScheduledTask mentions 较快, Standard stops recommending,
+    // The mode summary names the Windows mechanism without promising speed.
     // density description mentions 自定义, presets title mentions 预设.
     [Fact]
     public void Dictionary_ZhCN_AutoStartDensityAndPresetWording()
@@ -513,7 +517,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
         string json = ReadRepositoryFile("src/DeskBox/Strings/zh-CN.json");
 
         Assert.Matches(new Regex(
-            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"[^\"]*较快",
+            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"计划任务\"",
             RegexOptions.CultureInvariant), json);
         Assert.DoesNotMatch(new Regex(
             "\"Settings\\.AutoStart\\.Mode\\.Standard\"\\s*:\\s*\"[^\"]*推荐",
@@ -526,14 +530,14 @@ public sealed class SettingsAccordionAndOrderingContractTests
             RegexOptions.CultureInvariant), json);
     }
 
-    // Spec K (en-US): ScheduledTask says "faster", Standard drops "recommended".
+    // Only automatic mode is recommended.
     [Fact]
     public void Dictionary_EnUS_AutoStartWording()
     {
         string json = ReadRepositoryFile("src/DeskBox/Strings/en-US.json");
 
         Assert.Matches(new Regex(
-            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"[^\"]*faster",
+            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"Task Scheduler\"",
             RegexOptions.CultureInvariant), json);
         Assert.DoesNotMatch(new Regex(
             "\"Settings\\.AutoStart\\.Mode\\.Standard\"\\s*:\\s*\"[^\"]*recommended",

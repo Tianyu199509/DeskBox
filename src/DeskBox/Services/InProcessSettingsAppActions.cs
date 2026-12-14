@@ -211,6 +211,12 @@ public sealed class InProcessSettingsAppActions : ISettingsAppActions
     public Task<StartupOperationResult> SetAutoStartEnabledAsync(bool enabled) =>
         _app.SetAutoStartEnabledAsync(enabled);
 
+    public Task<StartupOperationResult> SetStartupPreferenceAsync(StartupPreference preference) =>
+        _app.SetStartupPreferenceAsync(preference);
+
+    public Task<StartupOperationResult> SwitchAutoStartInstallationAsync(string confirmedPath) =>
+        _app.SwitchAutoStartInstallationAsync(confirmedPath);
+
     public DragDropPermissionDiagnostic DiagnoseDragDropPermissions() =>
         DragDropPermissionService.Diagnose(_localizationService);
 

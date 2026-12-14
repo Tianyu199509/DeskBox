@@ -110,6 +110,10 @@ public interface ISettingsAppActions
 
     Task<StartupOperationResult> SetAutoStartEnabledAsync(bool enabled);
 
+    Task<StartupOperationResult> SetStartupPreferenceAsync(StartupPreference preference);
+
+    Task<StartupOperationResult> SwitchAutoStartInstallationAsync(string confirmedPath);
+
     // ── Drag-drop permissions ───────────────────────────────────────
 
     DragDropPermissionDiagnostic DiagnoseDragDropPermissions();

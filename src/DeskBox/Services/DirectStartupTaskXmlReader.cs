@@ -14,13 +14,15 @@ internal static unsafe partial class DirectStartupTaskXmlReader
     // Verified against Windows SDK taskschd.h (IUnknown 0-2, IDispatch 3-6):
     //   ITaskService:    GetFolder=7, Connect=10
     //   ITaskFolder:     GetTask=13, DeleteTask=15, RegisterTask=16
-    //   IRegisteredTask: get_Xml=20
+    //   IRegisteredTask: get_LastRunTime=15, get_LastTaskResult=16, get_Xml=20
     private const int ReleaseSlot = 2;
     private const int GetFolderSlot = 7;
     private const int ConnectSlot = 10;
     private const int GetTaskSlot = 13;
     private const int DeleteTaskSlot = 15;
     private const int RegisterTaskSlot = 16;
+    private const int GetLastRunTimeSlot = 15;
+    private const int GetLastTaskResultSlot = 16;
     private const int GetXmlSlot = 20;
 
     private const int TaskCreateOrUpdate = 6; // TASK_CREATE (2) | TASK_UPDATE (4)
@@ -34,7 +36,9 @@ internal static unsafe partial class DirectStartupTaskXmlReader
     private static readonly Guid TaskServiceInterfaceId =
         new("2FABA4C7-4DA9-4013-9697-20CC3FD40F85");
 
-    internal static string Read(string taskName)
+    internal static string Read(string taskName) => Read(taskName, false).Xml;
+
+    internal static (string Xml, int? LastResult, double? LastRun) Read(string taskName, bool includeHistory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(taskName);
         return WithRootFolder(folder =>
@@ -52,7 +56,19 @@ internal static unsafe partial class DirectStartupTaskXmlReader
                 var getXml = (delegate* unmanaged[Stdcall]<nint, nint*, int>)
                     GetSlot(task, GetXmlSlot);
                 Marshal.ThrowExceptionForHR(getXml(task, &xml));
-                return xml == 0 ? string.Empty : Marshal.PtrToStringBSTR(xml);
+                int? result = null;
+                double? lastRun = null;
+                if (includeHistory)
+                {
+                    // Diagnostics only. A failed property read can't invalidate a task.
+                    int code;
+                    double date;
+                    var getResult = (delegate* unmanaged[Stdcall]<nint, int*, int>)GetSlot(task, GetLastTaskResultSlot);
+                    var getLastRun = (delegate* unmanaged[Stdcall]<nint, double*, int>)GetSlot(task, GetLastRunTimeSlot);
+                    if (getResult(task, &code) >= 0) result = code;
+                    if (getLastRun(task, &date) >= 0 && date is > 0 and < 2958466) lastRun = date;
+                }
+                return (xml == 0 ? string.Empty : Marshal.PtrToStringBSTR(xml), result, lastRun);
             }
             finally
             {

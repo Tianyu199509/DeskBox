@@ -30,6 +30,7 @@ var
   RunningUnregisteredProcessPaths: TArrayOfString;
   PendingPerUserMigrationSourcePath: string;
   PendingPerUserMigrationAutoStart: Boolean;
+  PendingPerUserMigrationOptOut: Boolean;
 
 function K32EnumProcesses(var lpidProcess: TDeskBoxPidBuffer; cb: Cardinal; var lpcbNeeded: Cardinal): Cardinal;
   external 'K32EnumProcesses@kernel32.dll stdcall';
@@ -1125,9 +1126,36 @@ begin
     SameInstallPath(ExtractFileDir(ExecutablePath), InstallPath);
 end;
 
+function StartupApprovalDisabled(KeyName, ValueName: string): Boolean;
+var
+  Approval: AnsiString;
+begin
+  Result := False;
+  if not RegValueExists(HKEY_CURRENT_USER, KeyName, ValueName) then Exit;
+  // A present but unreadable approval must not turn into an opt-in.
+  Result := True;
+  if RegQueryBinaryValue(HKEY_CURRENT_USER, KeyName, ValueName, Approval) then
+    Result := (Length(Approval) > 0) and ((Ord(Approval[1]) and 1) <> 0);
+end;
+
+function StartupAccountMatches(UserId: string): Boolean;
+var
+  ProfilePath: string;
+begin
+  Result := (CompareText(UserId, GetUserNameString) = 0) or
+    (CompareText(UserId, GetEnv('USERDOMAIN') + '\' + GetUserNameString) = 0);
+  if (not Result) and IsLoadedUserAccountSid(UserId) then
+    if RegQueryStringValue(HKEY_LOCAL_MACHINE,
+         'Software\Microsoft\Windows NT\CurrentVersion\ProfileList\' + UserId,
+         'ProfileImagePath', ProfilePath) then
+      Result := SameInstallPath(ProfilePath, GetEnv('USERPROFILE'));
+end;
+
 function DetectPerUserAutoStartForPath(InstallPath: string): Boolean;
 var
   CommandValue: string;
+  TaskEnabled: Boolean;
+  Triggers, Trigger: Variant;
   ScheduleService: Variant;
   RootFolder: Variant;
   RegisteredTasks: Variant;
@@ -1142,21 +1170,29 @@ var
   ActionIndex: Integer;
 begin
   Result := False;
+  PendingPerUserMigrationOptOut := False;
   InstallPath := NormalizeDirPath(InstallPath);
-  if InstallPath = '' then
-    Exit;
+  if (InstallPath = '') or IsOtherUserProfileInstallPath(InstallPath) then Exit;
 
   if RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxInstallStartupRunKey, 'DeskBox', CommandValue) and
      StartupCommandTargetsInstallPath(CommandValue, InstallPath) then
   begin
+    PendingPerUserMigrationOptOut := StartupApprovalDisabled(
+      'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'DeskBox');
+    if PendingPerUserMigrationOptOut then Exit;
     Result := True;
-    Exit;
   end;
 
   if ShortcutTargetsInstall(ExpandConstant('{userstartup}\DeskBox.lnk'), InstallPath) then
   begin
+    PendingPerUserMigrationOptOut := StartupApprovalDisabled(
+      'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder', 'DeskBox.lnk');
+    if PendingPerUserMigrationOptOut then
+    begin
+      Result := False;
+      Exit;
+    end;
     Result := True;
-    Exit;
   end;
 
   try
@@ -1169,9 +1205,10 @@ begin
       try
         RegisteredTask := RegisteredTasks.Item(TaskIndex);
         TaskName := RegisteredTask.Name;
-        if IsInstallStartupTaskName(TaskName) and RegisteredTask.Enabled then
+        if IsInstallStartupTaskName(TaskName) then
         begin
           TaskDefinition := RegisteredTask.Definition;
+          if not StartupAccountMatches(TaskDefinition.Principal.UserId) then Continue;
           Actions := TaskDefinition.Actions;
           for ActionIndex := 1 to Actions.Count do
           begin
@@ -1188,8 +1225,21 @@ begin
                (CompareText(ExtractFileName(ExecutablePath), DeskBoxLegacyExeName) = 0) and
                SameInstallPath(ExtractFileDir(ExecutablePath), InstallPath) then
             begin
+              // Disabled tasks and logon triggers veto any other active entry.
+              TaskEnabled := RegisteredTask.Enabled;
+              Triggers := TaskDefinition.Triggers;
+              if TaskEnabled and (Triggers.Count = 1) then
+              begin
+                Trigger := Triggers.Item(1);
+                TaskEnabled := Trigger.Enabled;
+              end;
+              if not TaskEnabled then
+              begin
+                PendingPerUserMigrationOptOut := True;
+                Result := False;
+                Exit;
+              end;
               Result := True;
-              Exit;
             end;
           end;
         end;
@@ -1304,9 +1354,9 @@ end;
 
 procedure RestoreMigratedStartupFromState(TargetDir, StateKey, RunKey: string; AllUsers: Boolean);
 var
-  ExePath, PendingDir: string;
+  ExePath, PendingDir, ExistingRun: string;
 begin
-  if InstalledProxyCheckFailed or not AllUsers then Exit;
+  if InstalledProxyCheckFailed or not AllUsers or PendingPerUserMigrationOptOut then Exit;
   if not PendingPerUserMigrationAutoStart then
     if not RegQueryStringValue(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir', PendingDir)
        or not SameInstallPath(PendingDir, TargetDir) then Exit;
@@ -1318,6 +1368,15 @@ begin
   ExePath := AddBackslash(TargetDir) + DeskBoxLegacyExeName;
   if not FileExists(ExePath) then
     Exit;
+
+  // A repair can be much later. Never overwrite a new owner's startup command.
+  if RegValueExists(HKEY_CURRENT_USER, RunKey, 'DeskBox') then
+    if (not RegQueryStringValue(HKEY_CURRENT_USER, RunKey, 'DeskBox', ExistingRun)) or
+       (not StartupCommandTargetsInstallPath(ExistingRun, TargetDir)) then
+    begin
+      Log('DeskBox preserved a different startup target during migration repair.');
+      Exit;
+    end;
 
   if RegWriteStringValue(
        HKEY_CURRENT_USER,

@@ -122,14 +122,34 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     // arrives so "persisted preference was ON, but the OS registration is gone"
     // surfaces ExternallyRemoved without misfiring when the user turns it OFF.
     private bool? _autoStartPreferenceAtLoad;
-    public string AutoStartStatusText =>
-        ResolveAutoStartStatusKey(
-            _autoStartState,
-            _autoStartUsedFallback,
-            _autoStartOperationFailed,
-            _autoStartPreferenceAtLoad) is { } key
-            ? _localizationService.T(key)
-            : string.Empty;
+    private StartupOperationResult? _startupDetails;
+    internal string? StartupSwitchTarget => _startupDetails is { CanSwitchInstallation: true }
+        ? _startupDetails.ConflictingExecutable : null;
+    public Visibility AutoStartSwitchVisibility => StartupSwitchTarget is not null
+        ? Visibility.Visible : Visibility.Collapsed;
+
+    public string AutoStartStatusText
+    {
+        get
+        {
+            string? key = ResolveAutoStartStatusKey(_autoStartState, _autoStartUsedFallback,
+                _autoStartOperationFailed, _autoStartPreferenceAtLoad);
+            if (_startupDetails?.ConflictingExecutable is { Length: > 0 } target)
+            {
+                string failure = _autoStartOperationFailed
+                    ? _localizationService.T("Settings.AutoStart.ChangeFailed") + "\n" : "";
+                return failure + _localizationService.T("Settings.AutoStart.Conflict") + "\n" + target;
+            }
+            string status = key is null ? "" : _localizationService.T(key);
+            if (_autoStartState != StartupRegistrationState.Enabled) return status;
+
+            string? hidden = _interactionSettings.LayerMode == WidgetLayerModes.QuickReveal
+                ? "Settings.WidgetLayerMode.QuickReveal" : SilentStartup ? "Settings.SilentStartup.Title" : null;
+            if (hidden is null) return status;
+            return (status.Length > 0 ? status + "\n" : "") + _localizationService.T(hidden) + " · " +
+                _localizationService.T("Settings.SilentStartup.Description");
+        }
+    }
 
     internal static string? ResolveAutoStartStatusKey(
         StartupRegistrationState state,
@@ -143,7 +163,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
             StartupRegistrationState.Pending => "Settings.AutoStart.Pending",
             StartupRegistrationState.Enabled when usedFallback => "Settings.AutoStart.Fallback",
             _ when operationFailed => "Settings.AutoStart.ChangeFailed",
-            StartupRegistrationState.PathMismatch or
+            StartupRegistrationState.PathMismatch => "Settings.AutoStart.Conflict",
             StartupRegistrationState.BlockedOrFailed => "Settings.AutoStart.Failed",
             StartupRegistrationState.NotRegistered when preferenceAtLoad == true =>
                 "Settings.AutoStart.ExternallyRemoved",

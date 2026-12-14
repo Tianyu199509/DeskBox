@@ -473,7 +473,7 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
     [Fact]
     public async Task WidgetHostDiagnostics_CarryNativeLayerFactsInSchema13()
     {
-        Assert.Equal(15, DeskBoxDiagnosticsBundleService.CurrentSchemaVersion);
+        Assert.Equal(16, DeskBoxDiagnosticsBundleService.CurrentSchemaVersion);
 
         Directory.CreateDirectory(_temporaryRoot);
         string logPath = Path.Combine(_temporaryRoot, "DeskBox.log");

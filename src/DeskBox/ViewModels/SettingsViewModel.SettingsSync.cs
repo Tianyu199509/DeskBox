@@ -181,6 +181,7 @@ private void OnLanguageChanged()
             }
         }
         OnPropertyChanged(nameof(AutoStartStatusText));
+        RefreshStartupDetails();
         // The global-hotkey card text lives on the interaction editor now;
         // the shell refreshes it through the editor push instead of shell
         // property notifications.

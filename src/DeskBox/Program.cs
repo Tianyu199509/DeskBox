@@ -42,11 +42,25 @@ internal static class DeskBoxMainProgram
             startupSource = sourceArgument?["--startup-source=".Length..] ?? "unspecified";
         }
 
+        // Resolve an offline custom root before App snapshots the log and
+        // activation paths, and before a waiting launch can own the mutex.
+        if (startupSource is not null && DeskBoxDataPathService.Current.IsConfiguredCustomRootUnavailable)
+        {
+            bool ready = StartupRecovery.WaitForDataVolume(
+                () => DeskBoxDataPathService.Current.IsConfiguredCustomRootUnavailable,
+                Thread.Sleep, DeskBoxDataPathService.ResetCurrentInstance);
+            App.Log($"[Startup] pid={Environment.ProcessId} dataVolumeRecovered={ready}");
+        }
+
         void LogStartupPhase(string phase)
         {
             if (startupSource is null)
                 return;
-            App.Log($"[Startup] pid={Environment.ProcessId} source={startupSource} phase={phase}");
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            long age = Kernel32NativeMethods.TryGetProcessAgeMilliseconds(Environment.ProcessId, now, out long ms)
+                ? ms : -1;
+            App.Log($"[Startup] pid={Environment.ProcessId} source={startupSource} phase={phase} " +
+                $"processAgeMs={age} sessionAgeEstimateMs={App.GetEffectiveCurrentSessionUptimeMilliseconds(now)}");
             App.DrainLogQueue();
         }
 
@@ -61,9 +75,24 @@ internal static class DeskBoxMainProgram
             return secondaryExitCode;
         }
 
+        if (startupSource is not null)
+        {
+            StartupHealth.Begin(startupSource switch
+            {
+                "scheduled-task" => StartupSource.ScheduledTask,
+                "run" => StartupSource.Run,
+                "restart" => StartupSource.Restart,
+                _ => StartupSource.Unspecified
+            });
+            int waitMs = StartupRecovery.WaitForShell(StartupHealth.Recovering,
+                () => Win32Helper.GetShellWindow() != IntPtr.Zero, Thread.Sleep);
+            if (StartupHealth.Recovering)
+                App.Log($"[Startup] Recovery launch shellWaitMs={waitMs}");
+        }
         ComWrappersSupport.InitializeComWrappers();
         Application.Start(_params =>
         {
+            if (startupSource is not null) StartupHealth.Advance(StartupStage.Xaml);
             LogStartupPhase("xaml-dispatcher");
             var context = new DispatcherQueueSynchronizationContext(
                 DispatcherQueue.GetForCurrentThread());

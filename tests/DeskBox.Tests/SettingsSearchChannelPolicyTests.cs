@@ -15,9 +15,11 @@ public sealed class SettingsSearchChannelPolicyTests
     [Fact]
     public void DirectOnlyHeaderKeys_AreFrozenAtTheChannelGatedCards()
     {
-        Assert.Equal(5, SettingsSearchChannelPolicy.DirectOnlyHeaderKeys.Count);
+        Assert.Equal(6, SettingsSearchChannelPolicy.DirectOnlyHeaderKeys.Count);
         Assert.Contains("Settings.Update.AutoSwitchRoute", SettingsSearchChannelPolicy.DirectOnlyHeaderKeys);
-        Assert.DoesNotContain("Settings.AutoStart.Mode.Title", SettingsSearchChannelPolicy.DirectOnlyHeaderKeys);
+        Assert.Contains("Settings.AutoStart.Mode.Title", SettingsSearchChannelPolicy.DirectOnlyHeaderKeys);
+        Assert.True(SettingsSearchChannelPolicy.IsHiddenInStore("Settings.AutoStart.Mode.Title"));
+        Assert.False(SettingsSearchChannelPolicy.IsHiddenInStore("Settings.AutoStart.Health"));
         Assert.Contains("Settings.Update.AutoCheck", SettingsSearchChannelPolicy.DirectOnlyHeaderKeys);
         Assert.Contains("Settings.Update.AutoDownload", SettingsSearchChannelPolicy.DirectOnlyHeaderKeys);
         Assert.Contains("Settings.Update.ShowUpdateToast", SettingsSearchChannelPolicy.DirectOnlyHeaderKeys);

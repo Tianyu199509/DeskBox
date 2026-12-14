@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../src/DeskBox/Platform/Ole32NativeMethods.cs" Link="Ole32NativeMethods.cs" />
     <Compile Include="../../src/DeskBox/Services/AppExecutablePath.cs" Link="AppExecutablePath.cs" />
+    <Compile Include="../../src/DeskBox/Services/Startup/StartupTarget.cs" Link="StartupTarget.cs" />
     <Compile Include="../../src/DeskBox/Services/DirectStartupTaskBackend.cs" Link="DirectStartupTaskBackend.cs" />
     <Compile Include="../../src/DeskBox/Services/DirectStartupTaskXmlReader.cs" Link="DirectStartupTaskXmlReader.cs" />
   </ItemGroup>

@@ -347,6 +347,7 @@ public sealed partial class WidgetManager
 
         if (stateChanged)
         {
+            if (hasNativeVisibleWidgets) App.Current.RecordFirstVisibleStartupWidget();
             NativeWidgetVisibilityChanged?.Invoke(hasNativeVisibleWidgets);
         }
 
@@ -994,7 +995,7 @@ public sealed partial class WidgetManager
         _startupHiddenSessionActive = hideWidgetsAtStartup;
 
         await StartupWidgetRestoreRunner.RestoreAsync(
-            configs,
+            StartupWidgetRestoreRunner.Prioritize(configs, hideWidgetsAtStartup),
             async config =>
             {
                 // A folder widget with thousands of items can take a while to
@@ -1003,9 +1004,7 @@ public sealed partial class WidgetManager
                 using var widgetPerfScope = PerformanceLogger.Measure(
                     "WidgetManager.RestoreWidget",
                     $"id={config.Id} name={config.Name}");
-                await CreateRegisteredWidgetFromConfigAsync(
-                    config,
-                    keepPreparedForAnimation: hideWidgetsAtStartup);
+                await RestoreOneStartupWidgetAsync(config, keepPreparedForAnimation: hideWidgetsAtStartup);
             },
             (config, ex) =>
             {
@@ -1057,7 +1056,7 @@ public sealed partial class WidgetManager
             // must find visibility untouched so the next launch restores
             // normally, and the deferred reconciliation honors the session
             // flag instead of relying on zeroed persisted flags.
-            App.LogVerbose(
+            App.Log(
                 "[WidgetManager] Startup widgets hidden reason=" +
                 WidgetStartupRestorePolicy.GetStartupHideReason(
                     WidgetLayerService.UsesQuickRevealMode(),
@@ -3272,8 +3271,14 @@ public sealed partial class WidgetManager
                 return window;
             }
 
-            await window.ContentReadyTask.WaitAsync(cancellationToken);
+            bool presentedDuringLoad = !keepPreparedForAnimation && !revealAfterCreate &&
+                !prepareSurfacePromotionCandidate && _pendingStartupShells.Contains(config) &&
+                await window.TryPresentPendingStartupShellAsync(cancellationToken);
+            if (!presentedDuringLoad)
+                await window.ContentReadyTask.WaitAsync(cancellationToken);
+            if (window.IsClosing || App.IsShuttingDown) return window;
             RestoreWidgetGroupTransientState(config.Id);
+            if (presentedDuringLoad) return window;
             if (revealAfterCreate)
             {
                 // A newly-created window has exactly one first-presentation

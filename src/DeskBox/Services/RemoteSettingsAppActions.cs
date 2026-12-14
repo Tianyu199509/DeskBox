@@ -341,11 +341,18 @@ public sealed class RemoteSettingsAppActions : ISettingsAppActions
                     error ?? "autostart status request failed");
     }
 
-    public async Task<StartupOperationResult> SetAutoStartEnabledAsync(bool enabled)
+    public Task<StartupOperationResult> SetAutoStartEnabledAsync(bool enabled) =>
+        UpdateAutoStartAsync(SettingsIpcMethods.AppSetAutoStartEnabled, SettingsIpcPayload.EncodeBoolean(enabled));
+
+    public Task<StartupOperationResult> SetStartupPreferenceAsync(StartupPreference preference) =>
+        UpdateAutoStartAsync(SettingsIpcMethods.AppSetStartupPreference, preference.ToString());
+
+    public Task<StartupOperationResult> SwitchAutoStartInstallationAsync(string confirmedPath) =>
+        UpdateAutoStartAsync(SettingsIpcMethods.AppSwitchAutoStartInstallation, confirmedPath);
+
+    private async Task<StartupOperationResult> UpdateAutoStartAsync(string method, string value)
     {
-        (bool ok, string? payload, string? error) = await _client.RequestAsync(
-            SettingsIpcMethods.AppSetAutoStartEnabled,
-            SettingsIpcPayload.EncodeBoolean(enabled));
+        (bool ok, string? payload, string? error) = await _client.RequestAsync(method, value);
         return ok && SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.StartupOperationResult)
             is { } result
                 ? result

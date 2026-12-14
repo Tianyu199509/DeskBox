@@ -49,6 +49,7 @@ public partial class App
                 $"[ChannelHandoff] Unattended launch ({DistributionService.ChannelName}) deferred to running " +
                 $"{owner.Channel} instance (pid={owner.ProcessId}).");
             _nativeNotificationService?.Dispose();
+            StartupHealth.Cancel();
             DrainLogQueue();
             Environment.Exit(0);
         }
@@ -70,6 +71,7 @@ public partial class App
         {
             Log($"[ChannelHandoff] User kept running {owner.Channel} instance (pid={owner.ProcessId}); exiting {DistributionService.ChannelName}.");
             _nativeNotificationService?.Dispose();
+            StartupHealth.Cancel();
             DrainLogQueue();
             Environment.Exit(0);
         }
@@ -117,6 +119,7 @@ public partial class App
                 $"[ChannelHandoff] Unattended launch ({DistributionService.ChannelName}) deferred to running legacy " +
                 $"{legacy.Channel} instance (pid={legacy.ProcessId}).");
             _nativeNotificationService?.Dispose();
+            StartupHealth.Cancel();
             DrainLogQueue();
             Environment.Exit(0);
         }
@@ -235,9 +238,12 @@ public partial class App
             {
                 // Silent background logon launch while an encrypted/external volume is still locked:
                 // exit cleanly without overwriting data-root.json or creating blank settings.
-                Log($"[DataRootBootstrap] Configured custom data root '{missingPath}' is unavailable during silent launch; exiting cleanly.");
+                Log($"[DataRootBootstrap] Configured data volume unavailable during silent launch. " +
+                    $"startup={_processStartupLaunchDetected}");
                 DrainLogQueue();
-                Environment.Exit(0);
+                // Report a transient failure to the scheduled task. Never create
+                // a new blank profile while the selected volume is unavailable.
+                Environment.Exit(_processStartupLaunchDetected ? 1 : 0);
                 return;
             }
 

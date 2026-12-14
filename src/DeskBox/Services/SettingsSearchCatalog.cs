@@ -11,6 +11,8 @@ internal static class SettingsSearchCatalog
     [
         new("General", "Settings.Language.Title", "Settings.Language.Description"),
         new("General", "Settings.AutoStart.Title", "Settings.AutoStart.Description"),
+        new("General", "Settings.AutoStart.Health", null),
+        new("General", "Settings.AutoStart.Mode.Title", "Settings.AutoStart.MethodHelp"),
         new("General", "Settings.SilentStartup.Title", "Settings.SilentStartup.Description"),
         new("General", "Settings.Performance.Title", "Settings.Performance.Description"),
         new("General", "Settings.Performance.KeepWarmCache.Title", "Settings.Performance.KeepWarmCache.Description"),
@@ -199,6 +201,7 @@ internal static class SettingsSearchCatalog
         new("MusicSettings", "Settings.Music.ResetWidget.Title", "Settings.Music.ResetWidget.Description"),
         new("WeatherSettings", "Settings.Weather.Enable.Title", "Settings.Weather.Enable.Description"),
         new("WeatherSettings", "Settings.Weather.LocationMode.Title", null),
+        new("WeatherSettings", "Weather.Places.Title", "Weather.Places.Description"),
         new("WeatherSettings", "Settings.Weather.CityName.Title", "Settings.Weather.CityName.Description"),
         new("WeatherSettings", "Settings.Weather.Group.Display.Title", null),
         new("WeatherSettings", "Settings.Weather.Skin.Title", null),
