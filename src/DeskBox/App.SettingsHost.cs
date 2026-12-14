@@ -404,6 +404,7 @@ public partial class App
         SettingsHostSettingsService = settings;
         SettingsHostLocalizationService = localization;
         LocalizationService = localization;
+        WidgetPreviewRunner.ConfigureHost(localization, settings);
         ThemeService = theme;
         ProcessEnvironmentSyncService.WarmUp();
 

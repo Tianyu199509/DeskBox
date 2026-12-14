@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using DeskBox.Controls.Studio;
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.ViewModels;
@@ -15,6 +16,12 @@ internal sealed record WidgetPreviewBundle(string Manifest, string? Logic, Custo
 internal static partial class WidgetPreviewRunner
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
+    private sealed record PreviewHost(LocalizationService Localization, SettingsService Settings);
+    private static PreviewHost? _host;
+
+    // The desktop, Studio and settings processes each own their UI services.
+    internal static void ConfigureHost(LocalizationService localization, SettingsService settings) =>
+        _host = new PreviewHost(localization, settings);
 
     internal static async Task<JsonObject> RunAsync(WidgetPreviewBundle bundle, WidgetPreviewPlan plan, CancellationToken token)
     {
@@ -79,13 +86,14 @@ internal static partial class WidgetPreviewRunner
     private static async Task<JsonObject> RunOnUiAsync(WidgetPreviewBundle bundle, WidgetPreviewPlan plan, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var app = App.Current;
-        if (app?.LocalizationService is null) return Unmeasured("no_localization");
+        if (_host is not { } host) return Unmeasured("no_localization");
         var manifest = CustomWidgetManifestParser.Parse(bundle.Manifest).Manifest;
         if (manifest is null) return Unmeasured("invalid_manifest");
         int width = plan.Width != 0 ? plan.Width : Math.Clamp(manifest.DefaultSize.Width, 200, 1200);
         int height = plan.Height != 0 ? plan.Height : Math.Clamp(manifest.DefaultSize.Height, 80, 1200);
-        double textSize = app.SettingsService?.Settings.WidgetShell.TextSize ?? 14;
+        var settings = host.Settings.Settings;
+        double textSize = settings.WidgetShell.TextSize;
+        var appearance = CustomWidgetHostAppearanceProfile.FromSettings(settings);
         DateTimeOffset now = DateTimeOffset.Now;
 
         async Task<(WidgetPreviewTrial Trial, WidgetPreviewRuntime Runtime)> Run(WidgetPreviewBundle candidate, WidgetPreviewPlan options)
@@ -98,7 +106,7 @@ internal static partial class WidgetPreviewRunner
                 Id = "__agent_trial_" + Guid.NewGuid().ToString("N"), WidgetKind = WidgetKind.Custom,
                 Name = manifest.Name, Width = options.Width > 0 ? options.Width : width, Height = options.Height > 0 ? options.Height : height
             };
-            using var vm = new CustomWidgetViewModel(config, app.LocalizationService, isPreviewOnly: true,
+            using var vm = new CustomWidgetViewModel(config, host.Localization, isPreviewOnly: true,
                 dispatcherQueue: Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread())
             {
                 IsUntrustedStagePreview = true, AllowPreviewHostStandIns = false, PreviewRuntime = runtime
@@ -108,7 +116,7 @@ internal static partial class WidgetPreviewRunner
                 throw new ArgumentException("No sample data could be applied.");
             var trial = new WidgetPreviewTrial(options, candidate.Manifest);
             var capture = await WidgetManager.RenderIsolatedWidgetFrameAsync(config, vm, false, options.Theme == "dark",
-                textSize, trial, ct);
+                textSize, appearance, trial, ct);
             ct.ThrowIfCancellationRequested();
             if (capture.Error is not null) throw new InvalidOperationException(capture.Error);
             trial.Performance = vm.DescribePerformance();

@@ -186,6 +186,7 @@ public partial class App
 
         SettingsService = settings;
         LocalizationService = localization;
+        WidgetPreviewRunner.ConfigureHost(localization, settings);
         ThemeService = theme;
         _studioHostSettingsService = settings;
         _studioHostLocalizationService = localization;

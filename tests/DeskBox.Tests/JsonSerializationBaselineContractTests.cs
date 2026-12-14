@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFortySevenFilesAndOneHundredFiftyTwoCalls()
+    public void ProductionInventory_IsFrozenAtFortyEightFilesAndOneHundredFiftyThreeCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -25,7 +25,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/ClipboardStore.cs"] = 2,
             ["src/DeskBox/Services/CustomWidgets/CustomWidgetDataStore.cs"] = 3,
             ["src/DeskBox/Services/CustomWidgets/CustomWidgetNetworkSourceEngine.cs"] = 2,
-            ["src/DeskBox/Services/CustomWidgets/CustomWidgetRemoteCatalogService.cs"] = 5,
+            ["src/DeskBox/Services/CustomWidgets/CustomWidgetRemoteCatalogService.cs"] = 4,
             ["src/DeskBox/Services/Ai/CustomWidgetRemotePromptService.cs"] = 4,
             ["src/DeskBox/Services/DeskBoxAttachmentHealthService.cs"] = 1,
             ["src/DeskBox/Services/DeskBoxDataBackupService.cs"] = 20,
@@ -64,6 +64,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/SettingsService.cs"] = 10,
             ["src/DeskBox/Services/ShellIntegration/ShellContextMenuCommandServer.cs"] = 1,
             ["src/DeskBox/Services/ShellIntegration/ShellContextMenuStateWriter.cs"] = 1,
+            // The login attempt journal has one source-generated read/write pair.
+            ["src/DeskBox/Services/Startup/StartupAttemptLog.cs"] = 2,
             // Startup session ledger: read-previous + write-current breadcrumb.
             ["src/DeskBox/Services/StartupSessionLedger.cs"] = 2,
             // Bootstrap pointer store for custom AppData data-root relocation.
@@ -99,8 +101,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(47, actual.Count);
-        Assert.Equal(152, actual.Values.Sum());
+        Assert.Equal(48, actual.Count);
+        Assert.Equal(153, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -131,6 +133,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/SettingsIpcProtocol.cs",
             "src/DeskBox/Services/SettingsService.cs",
             "src/DeskBox/Services/ShellIntegration/ShellContextMenuJsonContext.cs",
+            "src/DeskBox/Services/Startup/StartupAttemptLog.cs",
             "src/DeskBox/Services/StartupSessionLedger.cs",
             "src/DeskBox/Services/Storage/AppDataRootBootstrapStore.cs",
             "src/DeskBox/Services/SyncRevisionsStore.cs",
@@ -151,7 +154,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(38, actualContextOwners.Length);
+        Assert.Equal(39, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
 
         // External AOT smoke sources must also stay reflection-free and source-generated.

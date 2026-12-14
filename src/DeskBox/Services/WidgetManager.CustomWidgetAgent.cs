@@ -1263,11 +1263,11 @@ public sealed partial class WidgetManager
         bool renderCapsule,
         bool isDarkTheme) =>
         await RenderIsolatedWidgetFrameAsync(config, vm, renderCapsule, isDarkTheme,
-            _settingsService.Settings.WidgetShell.TextSize);
+            _settingsService.Settings.WidgetShell.TextSize, CustomWidgetHostAppearanceProfile.FromSettings(_settingsService.Settings));
 
     internal static async Task<CustomWidgetPreviewCaptureResult> RenderIsolatedWidgetFrameAsync(
         WidgetConfig config, CustomWidgetViewModel vm, bool renderCapsule, bool isDarkTheme, double textSize,
-        WidgetPreviewTrial? trial = null, CancellationToken cancellation = default)
+        CustomWidgetHostAppearanceProfile appearance, WidgetPreviewTrial? trial = null, CancellationToken cancellation = default)
     {
         var hostWindow = new Window();
         CustomWidgetNativeRenderer? tempRenderer = null;
@@ -1313,7 +1313,7 @@ public sealed partial class WidgetManager
                     vm,
                     bodyPlaceholder,
                     () => textSize,
-                    appearanceProvider: static () => CustomWidgetHostAppearanceProfile.FromSettings(App.Current?.SettingsService?.Settings));
+                    appearanceProvider: () => appearance);
                 bodyElement = tempRenderer.BuildRootElement();
                 if (trial is not null)
                 {

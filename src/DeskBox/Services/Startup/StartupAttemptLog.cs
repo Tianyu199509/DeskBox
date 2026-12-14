@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -134,11 +135,7 @@ internal sealed class StartupAttemptLog(string file)
         {
             if (_lease is null) return;
             if (_before is not null) Save(_before);
-            else
-            {
-                try { File.Delete(file); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            }
+            else LocalStateFileOps.TryDelete(file);
             _active = null;
             Close();
         }
@@ -155,9 +152,7 @@ internal sealed class StartupAttemptLog(string file)
         try
         {
             byte[] data = JsonSerializer.SerializeToUtf8Bytes(attempt, StartupAttemptJsonContext.Default.StartupAttempt);
-            string temp = file + ".tmp";
-            File.WriteAllBytes(temp, data);
-            File.Move(temp, file, overwrite: true);
+            LocalStateFileOps.WriteBytesAtomically(file, data);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

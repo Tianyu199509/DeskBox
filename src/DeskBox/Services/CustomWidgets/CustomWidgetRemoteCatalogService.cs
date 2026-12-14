@@ -687,6 +687,9 @@ public sealed partial class CustomWidgetRemoteCatalogService
         return merged;
     }
 
+    private static CustomWidgetRemoteCatalogDocument? DeserializeCatalog(string json) =>
+        JsonSerializer.Deserialize(json, CustomWidgetRemoteCatalogJsonContext.Default.CustomWidgetRemoteCatalogDocument);
+
     internal bool IsDeprecated(string? templateId) =>
         CustomWidgetTemplates.IsRetiredTemplate(templateId) ||
         CurrentMarket().Retired.Contains(NormalizeTemplateId(templateId)) || IsLegacyRetired(templateId);
@@ -1044,9 +1047,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
         CustomWidgetRemoteCatalogDocument? doc;
         try
         {
-            doc = JsonSerializer.Deserialize(
-                catalogJson,
-                CustomWidgetRemoteCatalogJsonContext.Default.CustomWidgetRemoteCatalogDocument);
+            doc = DeserializeCatalog(catalogJson);
         }
         catch
         {
@@ -1457,9 +1458,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
             if (diskStamp.Length > 0 && File.Exists(_catalogCachePath))
             {
                 string json = File.ReadAllText(_catalogCachePath, Encoding.UTF8);
-                CustomWidgetRemoteCatalogDocument? doc = JsonSerializer.Deserialize(
-                    json,
-                    CustomWidgetRemoteCatalogJsonContext.Default.CustomWidgetRemoteCatalogDocument);
+                CustomWidgetRemoteCatalogDocument? doc = DeserializeCatalog(json);
                 if (doc?.Widgets is not null &&
                     doc.SchemaVersion > 0 &&
                     doc.SchemaVersion <= SupportedCatalogSchemaVersion)

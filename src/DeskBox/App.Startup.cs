@@ -391,7 +391,7 @@ public partial class App
     }
 
     private bool _startupFirstWidgetReady;
-    internal void RecordFirstReadyStartupWidget()
+    private void RecordFirstReadyStartupWidget()
     {
         if (_startupFirstWidgetReady) return;
         _startupFirstWidgetReady = true;
@@ -399,9 +399,9 @@ public partial class App
     }
 
     private bool _startupFirstWidgetShown;
-    internal void RecordFirstVisibleStartupWidget()
+    private void RecordFirstVisibleStartupWidget(bool visible)
     {
-        if (_startupFirstWidgetShown) return;
+        if (!visible || _startupFirstWidgetShown) return;
         _startupFirstWidgetShown = true;
         LogStartupCheckpoint("first-widget-visible");
     }

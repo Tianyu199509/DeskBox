@@ -12,7 +12,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
         if (Encoding.UTF8.GetByteCount(raw) > MaxRemoteManifestBytes)
             throw new InvalidDataException("Catalog exceeds the 512 KiB client download limit.");
         using var document = JsonDocument.Parse(raw);
-        var doc = JsonSerializer.Deserialize(raw,CustomWidgetRemoteCatalogJsonContext.Default.CustomWidgetRemoteCatalogDocument);
+        var doc = DeserializeCatalog(raw);
         if (doc is null || doc.SchemaVersion != SupportedCatalogSchemaVersion ||
             !document.RootElement.TryGetProperty("schemaVersion",out _) ||
             !document.RootElement.TryGetProperty("widgets",out var widgets) || widgets.ValueKind!=JsonValueKind.Array)

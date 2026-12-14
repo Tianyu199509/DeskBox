@@ -4,6 +4,8 @@ namespace DeskBox.Services;
 
 public sealed partial class WidgetManager
 {
+    internal event Action? StartupWidgetReady;
+
     private readonly HashSet<WidgetConfig> _pendingStartupShells = new(ReferenceEqualityComparer.Instance);
 
     private async Task RestoreOneStartupWidgetAsync(WidgetConfig config, bool keepPreparedForAnimation)
@@ -17,7 +19,7 @@ public sealed partial class WidgetManager
                 config, keepPreparedForAnimation: keepPreparedForAnimation);
             if (!keepPreparedForAnimation && !App.IsShuttingDown && !IsDeleted(config.Id) &&
                 window is not DeskBox.Views.ContentWidgetWindow { IsClosing: true })
-                App.Current.RecordFirstReadyStartupWidget();
+                StartupWidgetReady?.Invoke();
         }
         finally
         {

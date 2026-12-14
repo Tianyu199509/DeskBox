@@ -347,7 +347,6 @@ public sealed partial class WidgetManager
 
         if (stateChanged)
         {
-            if (hasNativeVisibleWidgets) App.Current.RecordFirstVisibleStartupWidget();
             NativeWidgetVisibilityChanged?.Invoke(hasNativeVisibleWidgets);
         }
 

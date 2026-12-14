@@ -179,14 +179,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
             var package=await ValidatePackageAsync(release,bytes).ConfigureAwait(false);
             if (!local)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                string temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-                try
-                {
-                    await File.WriteAllBytesAsync(temp,bytes,ct).ConfigureAwait(false);
-                    File.Move(temp,file,overwrite:true);
-                }
-                finally { File.Delete(temp); }
+                await LocalStateFileOps.WriteBytesAtomicallyAsync(file, bytes, ct).ConfigureAwait(false);
             }
             lock (_snapshotLock)
             {

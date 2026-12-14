@@ -1617,6 +1617,7 @@ public partial class App : Application
 #endif
                 ThemeService = Services.ThemeService;
                 LocalizationService = Services.LocalizationService;
+                WidgetPreviewRunner.ConfigureHost(LocalizationService, SettingsService);
                 LocalizationService.LanguageChanged += OnLanguageChanged;
             });
 
@@ -1718,6 +1719,8 @@ public partial class App : Application
                     themeService, quickCaptureService, localizationService, _todoSettings,
                     _quickCaptureSettings);
                 WidgetManager.TrayLayerStateChanged += UpdateTrayLayerStateText;
+                WidgetManager.NativeWidgetVisibilityChanged += RecordFirstVisibleStartupWidget;
+                WidgetManager.StartupWidgetReady += RecordFirstReadyStartupWidget;
                 // Lets a quick-reveal raise promote already-open DeskBox surfaces
                 // (search popup, settings, desktop organization) above the raised
                 // widget group; the reverse order is handled per-window at show.
