@@ -5,6 +5,7 @@ using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.Services;
+using DeskBox.Services.Storage;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -26,13 +27,18 @@ public partial class WidgetViewModel
         }
 
         Config.FollowsDefaultStoragePath = true;
-        Config.ManagedFolderName = string.IsNullOrWhiteSpace(Config.ManagedFolderName)
-            ? CreateAvailableManagedFolderName(Config.Name, Config.Id)
-            : Config.ManagedFolderName;
-        Config.MappedFolderPath = Path.Combine(
-            SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.DefaultManagedStorageRootPath),
-            Config.ManagedFolderName);
-        Directory.CreateDirectory(Config.MappedFolderPath);
+        string root = SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
+        if (string.IsNullOrWhiteSpace(Config.ManagedFolderName))
+        {
+            DirectoryInfo folder = ManagedWidgetFolder.Create(root, _settingsService.Settings.WidgetLayout);
+            Config.ManagedFolderName = folder.Name;
+            Config.MappedFolderPath = folder.FullName;
+        }
+        else
+        {
+            Config.MappedFolderPath = Path.Combine(root, Config.ManagedFolderName);
+            Directory.CreateDirectory(Config.MappedFolderPath);
+        }
         _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(Config);
         Config.Items.Clear();
         ResetAddedAtTracking();
@@ -50,33 +56,6 @@ public partial class WidgetViewModel
         }
 
         return CurrentFolderPath ?? Config.MappedFolderPath ?? string.Empty;
-    }
-
-    private string CreateAvailableManagedFolderName(string displayName, string widgetId)
-    {
-        string baseFolderName = FileService.SanitizeFileSystemName(displayName);
-        if (string.IsNullOrWhiteSpace(baseFolderName))
-        {
-            baseFolderName = _localizationService.T("Widget.ManagedFolderBaseName");
-        }
-
-        string rootPath = SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.DefaultManagedStorageRootPath);
-        var usedNames = _settingsService.Settings.Widgets
-            .Where(widget => widget.WidgetKind == WidgetKind.File &&
-                             widget.FollowsDefaultStoragePath &&
-                             !string.IsNullOrWhiteSpace(widget.ManagedFolderName) &&
-                             !string.Equals(widget.Id, widgetId, StringComparison.Ordinal))
-            .Select(widget => widget.ManagedFolderName!)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        string candidate = baseFolderName;
-        int suffix = 2;
-        while (usedNames.Contains(candidate) || Directory.Exists(Path.Combine(rootPath, candidate)))
-        {
-            candidate = $"{baseFolderName} ({suffix++})";
-        }
-
-        return candidate;
     }
 
     private async Task<bool> LoadFolderContentsAsync(

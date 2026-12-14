@@ -11,8 +11,8 @@ internal static class SettingsSearchCatalog
     [
         new("General", "Settings.Language.Title", "Settings.Language.Description"),
         new("General", "Settings.AutoStart.Title", "Settings.AutoStart.Description"),
-        new("General", "Settings.AutoStart.Health", null),
         new("General", "Settings.AutoStart.Mode.Title", "Settings.AutoStart.MethodHelp"),
+        new("General", "Settings.AutoStart.Health", null),
         new("General", "Settings.SilentStartup.Title", "Settings.SilentStartup.Description"),
         new("General", "Settings.Performance.Title", "Settings.Performance.Description"),
         new("General", "Settings.Performance.KeepWarmCache.Title", "Settings.Performance.KeepWarmCache.Description"),

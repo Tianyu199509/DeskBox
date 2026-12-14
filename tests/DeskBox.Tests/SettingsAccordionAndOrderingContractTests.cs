@@ -15,23 +15,37 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // ---------------------------------------------------------------- A. 常规页
 
-    // The on/off switch stays flat. The direct-only picker lives in diagnostics.
     [Fact]
-    public void General_AutoStart_IsFlatWithSeparateDiagnostics()
+    public void General_AutoStart_KeepsSwitchInHeaderAndGroupsAllStartupOptions()
     {
         string general = GeneralSectionSlice();
+        Match? expander = FindOpeningTag(
+            general, "toolkit:SettingsExpander", "HeaderKey=\"Settings.AutoStart.Title\"");
+        Assert.NotNull(expander);
+        Assert.Contains("IsExpanded=\"False\"", expander.Value, StringComparison.Ordinal);
+        Assert.Contains("HorizontalContentAlignment=\"Stretch\"", expander.Value, StringComparison.Ordinal);
 
-        Match? card = FindOpeningTag(
-            general, "toolkit:SettingsCard", "HeaderKey=\"Settings.AutoStart.Title\"");
-        Assert.NotNull(card);
-        Assert.Null(FindOpeningTag(
-            general, "toolkit:SettingsExpander", "HeaderKey=\"Settings.AutoStart.Title\""));
-        AssertAscending(general, "Startup controls",
+        string startup = Slice(general, "HeaderKey=\"Settings.AutoStart.Title\"", "</toolkit:SettingsExpander>");
+        AssertAscending(startup, "Startup controls",
             "HeaderKey=\"Settings.AutoStart.Title\"",
-            "HeaderKey=\"Settings.AutoStart.Health\"",
+            "IsOn=\"{Binding AutoStart, Mode=TwoWay}\"",
+            "<toolkit:SettingsExpander.Items>",
+            "Click=\"OpenStartupAppsSettingsButton_Click\"",
+            "Click=\"SwitchStartupInstallation_Click\"",
             "HeaderKey=\"Settings.AutoStart.Mode.Title\"",
-            "HeaderKey=\"Settings.SilentStartup.Title\"");
-        Assert.Contains("Visibility=\"{Binding StartupPreferenceVisibility}\"", general, StringComparison.Ordinal);
+            "HeaderKey=\"Settings.AutoStart.Health\"",
+            "<toolkit:SettingsCard.Description>",
+            "Text=\"{Binding StartupHealthSummary}\"",
+            "Text=\"{Binding StartupHealthDetails}\"",
+            "</toolkit:SettingsCard.Description>",
+            "Click=\"RefreshStartupStatus_Click\"",
+            "Click=\"RepairStartup_Click\"",
+            "HeaderKey=\"Settings.SilentStartup.Title\"",
+            "IsOn=\"{Binding SilentStartup, Mode=TwoWay}\"",
+            "</toolkit:SettingsExpander.Items>");
+        Assert.Contains("Visibility=\"{Binding StartupPreferenceVisibility}\"", startup, StringComparison.Ordinal);
+        Assert.Contains("Visibility=\"{Binding StartupRepairVisibility}\"", startup, StringComparison.Ordinal);
+        Assert.Equal(0, CountOpeningTags(startup, "toolkit:SettingsExpander"));
     }
 
     // Spec A2: pinned GeneralSection order

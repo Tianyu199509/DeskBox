@@ -5096,8 +5096,7 @@ public partial class App : Application
         settings.HasResolvedInitialFileWidgetSetup = true;
         try
         {
-            await WidgetManager.CreateInitialManagedWidgetAsync(
-                LocalizationService.T("Widget.DefaultDesktopName"));
+            await WidgetManager.CreateInitialManagedWidgetAsync();
         }
         catch
         {

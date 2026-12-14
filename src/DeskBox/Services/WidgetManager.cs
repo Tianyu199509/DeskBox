@@ -3,6 +3,7 @@ using DeskBox.Helpers;
 using DeskBox.Contracts;
 using DeskBox.Controls.WidgetContents;
 using DeskBox.Platform;
+using DeskBox.Services.Storage;
 using DeskBox.ViewModels;
 using DeskBox.Views;
 using Microsoft.UI.Windowing;
@@ -1070,45 +1071,37 @@ public sealed partial class WidgetManager
 
     }
 
-    /// <summary>
-    /// Create a new widget backed by the default managed storage root.
-    /// </summary>
-    public Task CreateManagedWidgetAsync(string? name = null)
-    {
-        return CreateManagedWidgetCoreAsync(name, placeForFirstRun: false);
-    }
-
-    internal Task CreateInitialManagedWidgetAsync(string? name = null)
-    {
-        return CreateInitialManagedWidgetWithFallbackAsync(name);
-    }
-
-    private async Task CreateManagedWidgetCoreAsync(string? name, bool placeForFirstRun)
+    internal WidgetConfig CreateManagedWidgetConfig(string? name = null)
     {
         if (_isStorageMigrationRunning)
         {
             throw new InvalidOperationException(LocalizeOrKey("Widget.Error.StorageMigrationInProgress"));
         }
 
-        name = string.IsNullOrWhiteSpace(name)
-            ? _localizationService.T("Widget.DefaultName")
-            : name;
-        string managedFolderName = CreateManagedFolderName(name);
-        string folderPath = BuildManagedFolderPath(managedFolderName);
-        Directory.CreateDirectory(folderPath);
-
+        AppSettings settings = _settingsService.Settings;
+        DirectoryInfo folder = ManagedWidgetFolder.Create(GetManagedStorageRootPath(), settings.WidgetLayout);
         var config = new WidgetConfig
         {
-            Name = name,
+            Name = string.IsNullOrWhiteSpace(name) ? folder.Name : name,
+            IsDefaultTitle = false,
             WidgetKind = WidgetKind.File,
-            MappedFolderPath = folderPath,
+            MappedFolderPath = folder.FullName,
             FollowsDefaultStoragePath = true,
-            ManagedFolderName = managedFolderName,
+            ManagedFolderName = folder.Name,
             BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
-            Width = _settingsService.Settings.DefaultWidgetWidth,
-            Height = _settingsService.Settings.DefaultWidgetHeight
+            Width = settings.WidgetShell.DefaultWidgetWidth,
+            Height = settings.WidgetShell.DefaultWidgetHeight
         };
-        _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
+        _ = WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
+        return config;
+    }
+
+    /// <summary>
+    /// Create a new widget backed by the default managed storage root.
+    /// </summary>
+    public async Task CreateManagedWidgetAsync(string? name = null)
+    {
+        WidgetConfig config = CreateManagedWidgetConfig(name);
 
         // Unified new-widget funnel (spec 5.8): resolves the target display
         // from the "新格子出现在" setting (cursor display by default), places
@@ -1137,7 +1130,7 @@ public sealed partial class WidgetManager
         switch (widgetKind)
         {
             case WidgetKind.File:
-                await CreateManagedWidgetAsync(_localizationService.T("Widget.DefaultNameShort"));
+                await CreateManagedWidgetAsync();
                 break;
             case WidgetKind.Todo:
                 await CreateTodoWidgetAsync();

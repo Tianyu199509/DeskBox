@@ -3,6 +3,7 @@ using DeskBox.Helpers;
 using DeskBox.Platform;
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.Storage;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -41,7 +42,8 @@ public sealed partial class OnboardingWindow
         // Slice reads (never the AppSettings facade passthroughs — the
         // facade-access contract test pins this file's budget).
         string root = CurrentManagedStorageRoot();
-        string subfolder = _localizationService.T("Widget.ManagedFolderBaseName");
+        string subfolder = ManagedWidgetFolder.GetPreviewName(root, _settingsService.Settings.WidgetLayout);
+        SceneDropBoxTitle.Text = subfolder;
         string fullPath = System.IO.Path.Combine(root, subfolder);
         Step2PathValue.Text = fullPath;
         ToolTipService.SetToolTip(Step2PathValue, fullPath);
@@ -492,6 +494,8 @@ public sealed partial class OnboardingWindow
 
     private void SetupSummonStep()
     {
+        SceneMiniWidgetTitle.Text = ManagedWidgetFolder.GetPreviewName(
+            CurrentManagedStorageRoot(), _settingsService.Settings.WidgetLayout);
         string hotkeyText = GlobalHotkeyService.FormatActivation(
             GlobalHotkeyService.NormalizeActivation(
                 _settingsService.Settings.Core.GlobalHotkeyActivationKind,

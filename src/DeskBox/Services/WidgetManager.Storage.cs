@@ -1065,18 +1065,6 @@ public sealed partial class WidgetManager
         }
     }
 
-    private string BuildManagedFolderPath(string managedFolderName)
-    {
-        string rootPath = GetManagedStorageRootPath();
-        ManagedStorageOwnershipFileOps.RegisterManagedFolders(
-            rootPath,
-            [managedFolderName],
-            ManagedStorageMigrationService.TemporaryFolderName);
-        return Path.Combine(
-            rootPath,
-            managedFolderName);
-    }
-
     private static bool IsOwnedOrphanFolderCandidate(
         string directoryPath,
         bool rootIsValid,
@@ -1103,11 +1091,11 @@ public sealed partial class WidgetManager
         return true;
     }
 
-    private async Task CreateInitialManagedWidgetWithFallbackAsync(string? name)
+    internal async Task CreateInitialManagedWidgetAsync()
     {
         try
         {
-            await CreateManagedWidgetCoreAsync(name, placeForFirstRun: true);
+            await CreateManagedWidgetAsync();
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException &&
                                    !InitialFileWidgetSetupPolicy.HasConfiguredFileWidget(_settingsService.Settings))
@@ -1123,47 +1111,13 @@ public sealed partial class WidgetManager
                 $"[WidgetManager] Initial storage root '{currentRoot}' rejected folder creation ({ex.Message}); " +
                 $"falling back to '{fallbackRoot}'.");
             _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath = fallbackRoot;
-            await CreateManagedWidgetCoreAsync(name, placeForFirstRun: true);
+            await CreateManagedWidgetAsync();
         }
     }
 
     private string GetManagedStorageRootPath()
     {
         return SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.DefaultManagedStorageRootPath);
-    }
-
-    private string CreateManagedFolderName(
-        string displayName,
-        string? widgetId = null,
-        string? reusableFolderPath = null)
-    {
-        string baseFolderName = FileService.SanitizeFileSystemName(displayName);
-        if (string.IsNullOrWhiteSpace(baseFolderName))
-        {
-            baseFolderName = _localizationService.T("Widget.ManagedFolderBaseName");
-        }
-
-        string rootPath = GetManagedStorageRootPath();
-        var usedNames = _settingsService.Settings.Widgets
-            .Where(widget => widget.WidgetKind == WidgetKind.File &&
-                             widget.FollowsDefaultStoragePath &&
-                             !string.IsNullOrWhiteSpace(widget.ManagedFolderName) &&
-                             !string.Equals(widget.Id, widgetId, StringComparison.Ordinal))
-            .Select(widget => widget.ManagedFolderName!)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        string? reusablePath = string.IsNullOrWhiteSpace(reusableFolderPath)
-            ? null
-            : Path.GetFullPath(reusableFolderPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        string candidate = baseFolderName;
-        int suffix = 2;
-        while (usedNames.Contains(candidate) ||
-               IsUnavailableManagedFolderPath(Path.Combine(rootPath, candidate), reusablePath))
-        {
-            candidate = $"{baseFolderName} ({suffix++})";
-        }
-
-        return candidate;
     }
 
     private bool IsManagedWidgetNameInUse(string displayName, string managedFolderName, string widgetId)
@@ -1175,18 +1129,6 @@ public sealed partial class WidgetManager
             !string.Equals(widget.Id, widgetId, StringComparison.Ordinal) &&
             (string.Equals(widget.Name.Trim(), displayName.Trim(), StringComparison.OrdinalIgnoreCase) ||
              string.Equals(widget.ManagedFolderName, managedFolderName, StringComparison.OrdinalIgnoreCase)));
-    }
-
-    private static bool IsUnavailableManagedFolderPath(string folderPath, string? reusableFolderPath)
-    {
-        string normalizedPath = Path.GetFullPath(folderPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (reusableFolderPath is not null &&
-            string.Equals(normalizedPath, reusableFolderPath, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return Directory.Exists(normalizedPath) || File.Exists(normalizedPath);
     }
 
     private bool ShouldMoveManagedItems()

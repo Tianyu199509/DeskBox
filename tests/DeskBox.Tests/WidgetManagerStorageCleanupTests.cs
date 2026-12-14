@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DeskBox.Contracts;
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.Storage;
 
 namespace DeskBox.Tests;
 
@@ -34,6 +35,64 @@ public sealed class WidgetManagerStorageCleanupTests : IDisposable
             localizationService: null,
             desktopPathProvider: () => _desktopRoot,
             recycleManagedFolderDeletes: false);
+    }
+
+    [Fact]
+    public void DefaultManagedWidgets_UseActualNumberedFolderNamesAndPreviewFirstFolder()
+    {
+        var layout = _settingsService.Settings.WidgetLayout;
+        _settingsService.Settings.Core.Language = "zh-CN";
+        Assert.Equal("deskbox", ManagedWidgetFolder.GetPreviewName(_storageRoot, layout));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_storageRoot));
+
+        foreach (string expected in new[] { "deskbox", "deskbox2", "deskbox3" })
+        {
+            WidgetConfig config = _widgetManager.CreateManagedWidgetConfig();
+            layout.Widgets.Add(config);
+            Assert.True(config.FollowsDefaultStoragePath);
+            Assert.False(config.IsDefaultTitle);
+            Assert.Equal(expected, config.Name);
+            Assert.Equal(expected, config.ManagedFolderName);
+            Assert.Equal(Path.Combine(_storageRoot, expected), config.MappedFolderPath);
+            Assert.True(Directory.Exists(config.MappedFolderPath));
+            Assert.Contains(expected, ManagedStorageOwnershipFileOps.ReadSnapshot(_storageRoot).ManagedFolders);
+            Assert.Equal("deskbox", ManagedWidgetFolder.GetPreviewName(_storageRoot, layout));
+        }
+    }
+
+    [Fact]
+    public void DefaultManagedWidgets_SkipFilesExistingDirectoriesAndUnavailableWidgetPaths()
+    {
+        var layout = _settingsService.Settings.WidgetLayout;
+        string other = Directory.CreateDirectory(Path.Combine(_storageRoot, "DESKBOX")).FullName;
+        File.WriteAllText(Path.Combine(other, "keep.txt"), "keep");
+        File.WriteAllText(Path.Combine(_storageRoot, "deskbox2"), "file");
+        layout.Widgets.Add(CreateManagedWidget("自定义标题", Path.Combine(_storageRoot, "DeskBox3")));
+        layout.Widgets.Add(new WidgetConfig
+        {
+            WidgetKind = WidgetKind.File,
+            MappedFolderPath = Path.Combine(_storageRoot, "DeskBox4"),
+            FollowsDefaultStoragePath = false
+        });
+
+        WidgetConfig config = _widgetManager.CreateManagedWidgetConfig();
+
+        Assert.Equal("deskbox5", config.Name);
+        Assert.Equal(config.Name, config.ManagedFolderName);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(other, "keep.txt")));
+        Assert.Equal("file", File.ReadAllText(Path.Combine(_storageRoot, "deskbox2")));
+        Assert.Contains("DESKBOX", ManagedStorageOwnershipFileOps.ReadSnapshot(_storageRoot).ForeignFolders);
+        Assert.Equal("自定义标题", layout.Widgets[0].Name);
+    }
+
+    [Fact]
+    public void ManagedWidgetFolder_CustomTitleDoesNotBecomePartOfThePath()
+    {
+        WidgetConfig config = _widgetManager.CreateManagedWidgetConfig("我的桌面");
+        Assert.Equal("我的桌面", config.Name);
+        Assert.Equal("deskbox", config.ManagedFolderName);
+        Assert.Equal(Path.Combine(_storageRoot, "deskbox"), config.MappedFolderPath);
+        Assert.False(Directory.Exists(Path.Combine(_storageRoot, "我的桌面")));
     }
 
     [Fact]

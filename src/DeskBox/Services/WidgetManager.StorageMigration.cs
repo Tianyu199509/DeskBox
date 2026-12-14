@@ -1,5 +1,6 @@
 using DeskBox.Models;
 using DeskBox.Platform;
+using DeskBox.Services.Storage;
 
 namespace DeskBox.Services;
 
@@ -758,8 +759,14 @@ public sealed partial class WidgetManager
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var widget in widgets)
         {
-            string name = string.IsNullOrWhiteSpace(widget.ManagedFolderName)
-                ? CreateManagedFolderName(widget.Name, widget.Id) : widget.ManagedFolderName;
+            string? name = widget.ManagedFolderName;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = !string.IsNullOrWhiteSpace(widget.MappedFolderPath)
+                    ? Path.GetFileName(Path.TrimEndingDirectorySeparator(widget.MappedFolderPath))
+                    : ManagedWidgetFolder.AvailableNames(oldRoot, _settingsService.Settings.WidgetLayout)
+                        .First(candidate => !names.Contains(candidate));
+            }
             if (name is "." or ".." || Path.GetFileName(name) != name ||
                 name.Equals(ManagedStorageMigrationService.TemporaryFolderName, StringComparison.OrdinalIgnoreCase) ||
                 !names.Add(name))
