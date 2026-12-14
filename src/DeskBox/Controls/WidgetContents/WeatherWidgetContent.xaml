@@ -16,6 +16,14 @@
         <SolidColorBrush x:Key="WeatherAccentBrush" Color="#FF1F6FAD" />
         <SolidColorBrush x:Key="WeatherDaylightBrush" Color="#FFA85F00" />
 
+        <Style x:Key="CurrentHourBackdropStyle" TargetType="Border">
+            <Setter Property="Margin" Value="3,0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Background" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            <Setter Property="Opacity" Value="0.045" />
+        </Style>
+
         <Style
             x:Key="WeatherIconButtonStyle"
             BasedOn="{StaticResource SubtleButtonStyle}"
@@ -288,6 +296,7 @@
 
             <StackPanel Grid.Row="2" Spacing="4">
                 <TextBlock Text="{x:Bind ViewModel.OutlookText, Mode=OneWay}"
+                    HorizontalAlignment="Stretch" TextAlignment="Center"
                     FontSize="{x:Bind ViewModel.BodyTextSize, Mode=OneWay}"
                     TextWrapping="Wrap" MaxLines="1" TextTrimming="CharacterEllipsis"
                     ToolTipService.ToolTip="{x:Bind ViewModel.OutlookText, Mode=OneWay}"
@@ -377,8 +386,7 @@
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Grid MinWidth="53">
-                                <Border Margin="3,0" CornerRadius="9" IsHitTestVisible="False"
-                                    Background="{ThemeResource TextFillColorPrimaryBrush}" Opacity="0.11"
+                                <Border Style="{StaticResource CurrentHourBackdropStyle}"
                                     Visibility="{Binding IsCurrentHour, Converter={StaticResource TrueVisibilityConverter}}" />
                                 <StackPanel Spacing="1" Margin="0,2">
                                     <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding HourLabel}"
@@ -535,8 +543,7 @@
                                 <Grid
                                     Width="{Binding DataContext.HourlyCardWidth, ElementName=ExpandedLayout}"
                                     Height="{Binding DataContext.ExpandedHourlyCardHeight, ElementName=ExpandedLayout}">
-                                    <Border Margin="3,0" CornerRadius="9" IsHitTestVisible="False"
-                                        Background="{ThemeResource TextFillColorPrimaryBrush}" Opacity="0.11"
+                                    <Border Style="{StaticResource CurrentHourBackdropStyle}"
                                         Visibility="{Binding IsCurrentHour, Converter={StaticResource TrueVisibilityConverter}}" />
                                     <Grid Margin="1,4" RowSpacing="1">
                                         <Grid.RowDefinitions>
