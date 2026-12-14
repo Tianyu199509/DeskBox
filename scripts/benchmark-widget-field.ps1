@@ -23,6 +23,7 @@ if($FailedFrom){
     $parent=(Resolve-Path -LiteralPath $FailedFrom).Path
     if((Get-FileHash -LiteralPath (Join-Path $parent 'cases.json')).Hash -ne $hash){throw 'The corpus changed since the baseline'}
     $baseline=Get-Content -LiteralPath (Join-Path $parent 'field.json') -Raw|ConvertFrom-Json
+    if ($baseline.checkerVersion -ne 2) {throw 'Different acceptance version. Run a new full baseline or use the original checker.'}
     if ($baseline.jobs.Count -ne $baseline.jobCount -or @($baseline.jobs|Where-Object {!$_.done}).Count) {throw 'Incomplete baseline'}
     $Only=@($baseline.jobs|Where-Object {!$_.passed}|ForEach-Object {$_.key})
     if(!$Only.Count){Write-Output 'No failed jobs.';return}

@@ -83,6 +83,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             if (Failure is not null) break;
             long start = Stopwatch.GetTimestamp();
             bool reRender = false;
+            bool revealed = false;
             var before = Last!;
             int prevActions = runtime.ActionCount;
             if (step.Op == "assert") Assertions++;
@@ -109,6 +110,19 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                     string key = step.Id!;
                     var spec = vm.Manifest.EnumerateAllNodes().FirstOrDefault(n => n.Id == key);
                     before.Nodes.TryGetValue(key, out var node);
+                    // Reveal an off-screen action target as a user would. Never change the viewport
+                    // for an assertion or allow a hidden/covered element to bypass the normal checks.
+                    if (node is {Visible:false,InScroll:true,Enabled:true,HitTest:true} &&
+                        step.Op is "click" or "input" or "toggle" or "select" or "submit" or "table_add" or "table_edit" &&
+                        renderer.TryResolveElementById(key) is FrameworkElement target && TryReveal(target))
+                    {
+                        frame.UpdateLayout();
+                        await Task.Delay(36,ct);
+                        frame.UpdateLayout();
+                        Measure();
+                        Last!.Nodes.TryGetValue(key,out node);
+                        revealed=node?.Visible==true;
+                    }
                     if (spec is null) Failure = "unknown_id";
                     else if (step.Op=="assert" && step.Args.TryGetProperty("tableTotal",out var expectedTotal))
                     {
@@ -168,6 +182,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 ["durationMs"] = Math.Round(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 1),
                 ["actions"] = runtime.ActionCount - prevActions
             };
+            if (revealed) result["scrolledIntoView"]=true;
             if (Failure is not null) result["reason"] = Failure;
             if (vm.LastScriptError is { } error)
             {
@@ -179,6 +194,22 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             Results.Add((JsonNode)result);
         }
         if (plan.Focus is not null && !vm.Manifest.EnumerateAllNodes().Any(n => n.Id == plan.Focus)) Failure ??= "unknown_focus_id";
+    }
+
+    private static bool TryReveal(FrameworkElement target)
+    {
+        if(target.ActualWidth<=0 || target.ActualHeight<=0)return false;
+        for(DependencyObject? cur=target;cur is UIElement ui;cur=Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(cur))
+        {
+            if(ui.Visibility!=Visibility.Visible || ui.Opacity<=0.01)return false;
+            if(cur is not ScrollViewer viewer || viewer.ScrollableHeight<=0 || viewer.ViewportHeight<=0)continue;
+            var point=target.TransformToVisual(viewer).TransformPoint(new global::Windows.Foundation.Point(0,0));
+            double next=Math.Clamp(viewer.VerticalOffset+point.Y-Math.Max(0,(viewer.ViewportHeight-target.ActualHeight)/2),
+                0,viewer.ScrollableHeight);
+            if(double.IsFinite(next) && Math.Abs(viewer.VerticalOffset-next)>0.5 && viewer.ChangeView(null,next,null,true))
+                return true;
+        }
+        return false;
     }
 
     // Read a single numeric value, never a substring of a different value or an unrelated metric.

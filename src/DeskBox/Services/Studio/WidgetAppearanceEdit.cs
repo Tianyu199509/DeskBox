@@ -32,7 +32,7 @@ internal static class WidgetAppearanceEdit
         "fontWeight" or "fontSize" or "textAlignment" or "wrapText" or "horizontalAlignment" or "verticalAlignment" or
         "spacing" or "gap" or "padding" or "margin" or "rowSpacing" or "columnSpacing" or "cornerRadius" or "borderThickness";
 
-    internal static string Apply(string baseline,string suggestion)
+    internal static string Apply(string baseline,string suggestion,string? accent=null)
     {
         if (JsonNode.Parse(baseline) is not JsonObject original || original["elements"] is not JsonObject elements ||
             JsonNode.Parse(suggestion) is not JsonObject proposed || proposed["elements"] is not JsonObject updates)
@@ -53,6 +53,11 @@ internal static class WidgetAppearanceEdit
                 if(key is "density" or "accent" or "surface" or "corners" or "motion" or "typography" or "icons" or "material")
                     Put(target,key,value);
             if (target.Parent is null && target.Count>0) original["design"]=target;
+        }
+        if (accent is not null && original["design"] is null or JsonObject)
+        {
+            original["design"]??=new JsonObject();
+            Put(original["design"]!.AsObject(),"accent",JsonValue.Create(accent));
         }
         foreach(var (id,update) in updates)
         {

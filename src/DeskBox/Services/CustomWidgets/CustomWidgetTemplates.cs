@@ -2310,7 +2310,7 @@ public static class CustomWidgetTemplates
                 compactRecording: compactRecording);
 
         var promptBuilder = new StringBuilder(4096);
-        if (WidgetCompositionGuide.Relevant(userMessage))
+        if (WidgetCompositionGuide.Relevant(userMessage) && !directLocal)
             promptBuilder.AppendLine(WidgetCompositionGuide.Guide);
         if (!hasExistingManifest || referenceImageCount > 0 || CustomWidgetDesign.IsDesignRequest(userMessage))
             promptBuilder.AppendLine(WidgetCompositionGuide.PlanPrompt(userMessage,clampedWidth,clampedHeight,hasExistingManifest));
@@ -2394,7 +2394,7 @@ public static class CustomWidgetTemplates
         if (directLocal)
         {
             promptBuilder.AppendLine(goal.PrimitiveHint());
-            if (goal.Records && !goal.Total && WidgetAuthoringRecipes.Choose(normalizedMessage) is { } recipe)
+            if (normalizedMessage.Length<=12 && goal.Records && !goal.Total && WidgetAuthoringRecipes.Choose(normalizedMessage) is { } recipe)
                 promptBuilder.AppendLine(WidgetAuthoringRecipes.Guide(recipe));
         }
         else if (!string.IsNullOrWhiteSpace(blueprintBlock))

@@ -126,7 +126,13 @@ internal sealed class WidgetPreviewRuntime
                 string key = CustomWidgetViewModel.NormalizeStateKey(binding);
                 string value = step.Args.TryGetProperty("value", out _) ? step.Value :
                     CustomWidgetExpressionEvaluator.IsTruthy(vm.State.GetValueOrDefault(key)) ? "false" : "true";
-                if (step.Op == "select" && (node.Options.Count > 0
+                if (step.Op=="select" && type=="tabs")
+                {
+                    int page=WidgetTabKeys.Find(node,value);
+                    if(page<0)return "unknown_option";
+                    value=WidgetTabKeys.Key(node,page);
+                }
+                else if (step.Op == "select" && (node.Options.Count > 0
                         ? !node.Options.Any(o => o.Value == value)
                         : !node.Children.Any(c => c.Value == value)))
                     return "unknown_option";

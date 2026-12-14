@@ -97,6 +97,8 @@ dotnet build tests/DeskBox.Tests/DeskBox.Tests.csproj -p:Platform=x64
 
 ## 用日常说法评估创作成功率
 
+较完整的 50 场景版本见[自然语言创作基准](widget-field-benchmark.md)，包括五轮连续修改、独立回放与按失败路径复测。下文的五题套件适合快速检查。
+
 ```powershell
 ./scripts/benchmark-widget-agent.ps1 -Live -Natural -Provider deepseek -RequestLimit 12
 ```

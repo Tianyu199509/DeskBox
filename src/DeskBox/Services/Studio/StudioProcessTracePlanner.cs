@@ -304,6 +304,8 @@ public static class StudioProcessTracePlanner
             return StudioTurnIntent.Edit;
         }
 
+        if (WidgetNativeAuthoring.ExplicitQuestion(trimmed)) return StudioTurnIntent.Confirm;
+
         if (followingProposal && !isProposalStarter &&
             (trimmed.Contains("有什么区别", StringComparison.Ordinal) || ContainsMarker(trimmed, "how do they differ")))
         {

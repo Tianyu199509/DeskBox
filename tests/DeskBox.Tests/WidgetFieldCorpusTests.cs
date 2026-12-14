@@ -29,7 +29,7 @@ public sealed class WidgetFieldCorpusTests
         var args=new JsonObject {["steps"]=verify.Steps};
         using var doc=JsonDocument.Parse(args.ToJsonString());
         var parsed=WidgetPreviewPlan.Parse(doc.RootElement);
-        Assert.Contains(parsed.Steps,s=>s.Args.TryGetProperty("visibleNumber",out var num)&&num.GetInt32()==5);
+        Assert.Contains(parsed.Steps,s=>s.Args.TryGetProperty("text",out var readout)&&readout.GetString()=="5");
         Assert.True(WidgetFieldChecks.IsLocal(m,raw));
         Assert.False(WidgetFieldChecks.IsLocal(m,raw.Replace("state.increment","external.open")));
     }

@@ -1463,7 +1463,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 return BuildErrorJson("For appearance-only edits provide baseStageId or widgetId to preserve the current draft.");
             try
             {
-                manifestJson=WidgetAppearanceEdit.Apply(prior,manifestJson);
+                manifestJson=WidgetAppearanceEdit.Apply(prior,manifestJson,WidgetNativeAuthoring.From(request!).Accent);
                 if (manifestJson==prior)
                     return BuildErrorJson("No matching visual changes. Reuse current element IDs, types and visual fields.");
             }

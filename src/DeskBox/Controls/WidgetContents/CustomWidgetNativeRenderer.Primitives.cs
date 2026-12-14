@@ -2774,27 +2774,8 @@ public sealed partial class CustomWidgetNativeRenderer
             ? CustomWidgetExpressionEvaluator.EvaluateExpression(bindKey, ctx).Trim()
             : CustomWidgetExpressionEvaluator.Interpolate(spec.Value, ctx).Trim();
 
-        int activeIndex = 0;
-        var tabKeys = new List<string>(spec.Children.Count);
-        for (int i = 0; i < spec.Children.Count; i++)
-        {
-            CustomWidgetNodeSpec child = spec.Children[i];
-            string key = !string.IsNullOrWhiteSpace(child.Id)
-                ? child.Id!
-                : !string.IsNullOrWhiteSpace(child.Value)
-                    ? child.Value!
-                    : i < spec.Options.Count && !string.IsNullOrWhiteSpace(spec.Options[i].Value)
-                        ? spec.Options[i].Value
-                        : i.ToString(CultureInfo.InvariantCulture);
-            tabKeys.Add(key);
-
-            if (!string.IsNullOrWhiteSpace(initialBound) &&
-                (string.Equals(initialBound, key, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(initialBound, i.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)))
-            {
-                activeIndex = i;
-            }
-        }
+        int activeIndex = Math.Max(0,WidgetTabKeys.Find(spec,initialBound));
+        var tabKeys = Enumerable.Range(0,spec.Children.Count).Select(i=>WidgetTabKeys.Key(spec,i)).ToList();
 
         void TrackPreviewTab()
         {
@@ -2953,16 +2934,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 return;
             }
 
-            int nextIdx = -1;
-            for (int k = 0; k < tabKeys.Count; k++)
-            {
-                if (string.Equals(liveBound, tabKeys[k], StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(liveBound, k.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
-                {
-                    nextIdx = k;
-                    break;
-                }
-            }
+            int nextIdx = WidgetTabKeys.Find(spec,liveBound);
 
             if (nextIdx >= 0 && nextIdx != activeIndex)
             {

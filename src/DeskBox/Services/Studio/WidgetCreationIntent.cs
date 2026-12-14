@@ -12,6 +12,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     bool Total, bool KeepData, bool Styling, bool Timer)
 {
     internal bool AppearanceOnly { get; init; }
+    internal WidgetNativeAuthoring Native { get; init; } = new();
 
     private static bool Has(string text,params string[] words) =>
         words.Any(s=>text.Contains(s,StringComparison.OrdinalIgnoreCase));
@@ -19,6 +20,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     internal static bool NeedsDecision(string request,bool editing)
     {
         var value=request.Trim();
+        if (WidgetNativeAuthoring.ExplicitQuestion(value)) return true;
         if (Has(value,"清空已有","清空所有记录","删除所有","删除原来","覆盖原","丢弃数据","抹掉数据","删掉所有","清空历史",
             "erase all","delete all","overwrite my","wipe all","discard existing","remove all records")) return true;
         if (Has(value,"读取我的文件","读取本地文件","访问我的","读取我的邮件","登录我的","连接我的账户","同步现有","同步已有",
@@ -47,54 +49,44 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
             if (n>0 && !Has(q,"每次不同","每次输入","不要加","不要增加","增加一个按钮","增加一个","add a button")) amount=n;
         }
         bool visualOnly=WidgetAppearanceEdit.Requested(q);
+        var native=WidgetNativeAuthoring.From(q);
         return new(amount,
             Has(q,"清零","归零","reset to zero","reset button","clear the count") && !Has(q,"不要清零","不用清零","自动清零","每天清零"),
-            Has(q,"切换","开关","toggle","switch between","暂停和继续"),
-            Has(q,"记录每","记账","记下","每笔","每一笔","支出","历史记录","记一笔","账单","清单","log my","expense","track my"),
+            native.Switch || native.Checklist || Has(q,"暂停和继续"),
+            native.Sheet || !native.Checklist && !native.Entry && Has(q,"记录每","记账","每笔","每一笔","支出","历史记录","记一笔","账单","log my","expense"),
             Has(q,"合计","总计","总额","汇总","总共","总支出","total","sum up"),
             Has(q,"保留","不要动","不要改","不丢","不变","原来","keep","preserve","without losing"),
             visualOnly || CustomWidgetDesign.IsDesignRequest(q) || Has(q,"丑","好看","漂亮","清爽","更简洁","更高级","换个风格","beautif","prettier","cleaner"),
-            Has(q,"计时","番茄钟","timer","pomodoro","countdown")) { AppearanceOnly=visualOnly };
+            Has(q,"计时","番茄钟","timer","pomodoro","countdown")) { AppearanceOnly=visualOnly, Native=native };
     }
 
     // Limit examples, never the user's actual task or explicit capability pins.
     internal bool PreferLocalPrimitives(string text) =>
-        !Timer && (Delta.HasValue || Toggle || (Records && Total && WidgetAuthoringRecipes.Choose(text) is not null)) &&
+        !Timer && (Native.HasPattern || Delta.HasValue || Toggle || Records && Total) &&
         !NeedsDecision(text,false) && !Has(text,
-            "://","接口","网络","读取","提醒","通知","时钟","同步","导出","附件","脚本","表单","联动","公式","动画",
-            "折线","图表","趋势","历史","每周","每天","每日","今天","自动","统计","日期","日历","多页","热力图",
-            "script","formula","chart","sync","export","import","alarm","daily","history","file","http","clock","notify");
+            "://","接口","网络","读取","提醒","通知","时钟","同步","导出","附件","脚本","表单","联动","动画",
+            "趋势图","历史","日历","热力图","实时","天气","待办同步","倒计时","自动清零","每日重置","每天重置","自动重置",
+            "script","sync","export","import","alarm","history","file","http","clock","notify");
 
-    internal string PrimitiveHint()
-    {
-        var hint=new List<string>
-        {
-            "Start with the smallest local native interaction requested. Do not invent features. Unless asked, omit sources, timers, script, computed formulas, imports, extra settings and statistics."
-        };
-        if (Delta.HasValue) hint.Add("Declare numeric state with initial value 0 unless specified. One hero readout with units. Use the exact requested step. Use a full-width accent Button and a separate standard reset only when requested. Avoid duplicate readouts or unrequested charts.");
-        if (Toggle) hint.Add("""A binary mode is one boolean. Declare "state":{"flag":false}. Use a Text {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"} and one {"type":"Toggle","title":"Active","bind":"state.flag"}. Adapt both labels. The native control writes the value. No handlers, second switch, time source, pomodoro or onLabel/offLabel.""");
-        if (Records && Total) hint.Add("""Use Table with allowAdd, a text column and a numeric column, both editable. Put "aggregate":"sum" on the numeric column. The native footer recomputes after edits. No duplicate total, sample rows or JavaScript expressions.""");
-        if (Records && Total) hint.Add("""Declare "collections":{"rows":{"maxItems":500}} and bind a single node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"label","header":"Item","type":"text","editable":true,"width":"*"},{"key":"amount","header":"Value","type":"number","editable":true,"width":"*","aggregate":"sum"}]}. Adapt labels, fields and units. No separate computed expression. Omit import unless explicitly requested.""");
-        hint.Add("""Use the user's language throughout, including name, button text and reset. Use "text" and "horizontalAlignment":"stretch" for stacked actions. Never use a tool name as a widget ID.""");
-        return string.Join(" ",hint);
-    }
+    internal string PrimitiveHint() => Native.Describe(this);
 
     internal string Guidance(bool editing)
     {
         var lines=new List<string> {
-            editing ? "Make the smallest requested edit. Keep the rest, including bindings, stored values, action behavior and user styling." :
+            editing ? "Change only the requested part of the current draft now. No need to ask for implementation details. Keep every unrelated key, control, action, binding, translation and design token. Do not add scripts for native interactions." :
                 "Build one native preview. Choose controls and reversible defaults."
         };
         if (editing && AppearanceOnly)
         {
             lines.Add("Appearance-only. Reuse exact root and element IDs, same types and tree. Change scalar visual fields only. Preserve all labels, state defaults, collections, bindings, actions, logic, locales and dimensions. Do not replace a working node with an example.");
-            lines.Add(WidgetVisualPlanner.SurfaceHint);
+            lines.Add(WidgetVisualPlanner.SurfaceHint+Native.DesignInstruction);
             return string.Join(" ",lines);
         }
         if (Delta is int delta) lines.Add($"A single activation must add exactly {delta} to the displayed value. Use a Button with onClick {{\"type\":\"state.increment\",\"key\":\"n\",\"value\":{delta}}} and a Text bound via ${{state.n}} (adapt key to match declared numeric state). Check the visible result.");
         if (Reset) lines.Add("Use state.set with the same key and value 0 on a visible reset button. Check after an increment that the same value returns to zero.");
-        if (Toggle) lines.Add("For a binary switch, prefer a native Toggle with title and bind=state.flag referencing a declared boolean. Show both states clearly and check the round trip.");
-        if (Records) lines.Add("For local records use a persisted collection with a usable entry path, empty state and a way to correct an item. No invented records.");
+        if (Native.Accent is not null) lines.Add(Native.DesignInstruction);
+        if (Toggle && !Native.Checklist) lines.Add("For a binary switch, prefer a native Toggle with title and bind=state.flag referencing a declared boolean. Show both states clearly and check the round trip.");
+        if (Records && !Native.Sheet) lines.Add("For local records use a persisted collection with a usable entry path, empty state and a way to correct an item. No invented records.");
         if (Total) lines.Add("Derive totals from real records or state. For a Table, set aggregate=sum directly on the numeric column. Do not use JavaScript in computed.");
         if (Timer) lines.Add("For timed behavior use elapsed time, include start, pause and restart. Verify progress, do not fake a static clock.");
         if (Styling) lines.Add("Design for the use case. Keep important content legible at compact widths. Compare layouts privately, present one result unless asked.");

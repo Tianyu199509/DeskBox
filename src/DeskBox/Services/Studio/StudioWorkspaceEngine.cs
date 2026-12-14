@@ -2218,6 +2218,8 @@ public sealed partial class StudioWorkspaceEngine
             }
 
             changed |= AlignTabsInitialStateInPlace(_manifestRoot, flatElementsObj);
+            if (_lockedCanonicalPath is null && string.IsNullOrWhiteSpace(_logicJs))
+                changed |= NormalizeLocalBindings(_manifestRoot,flatElementsObj);
         }
 
         if ((!_manifestRoot.ContainsKey("capsule") || _manifestRoot["capsule"] is null) &&

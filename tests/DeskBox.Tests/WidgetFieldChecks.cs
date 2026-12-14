@@ -55,7 +55,7 @@ internal sealed class WidgetFieldChecks
             _missing.Count>0?"requirements":"layout";
     }
 
-    internal static WidgetFieldChecks Build(CustomWidgetManifest m,string raw,string[] checks,string? previous)
+    internal static WidgetFieldChecks Build(CustomWidgetManifest m,string raw,string[] checks,string? previous,string? normalized=null)
     {
         var test=new WidgetFieldChecks();
         var nodes=m.EnumerateAllNodes().Where(n=>!string.IsNullOrWhiteSpace(n.Id)).DistinctBy(n=>n.Id).ToList();
@@ -80,6 +80,17 @@ internal sealed class WidgetFieldChecks
         void Click(CustomWidgetNodeSpec n)=>Step(new{op="click",id=n.Id});
         void State(string state,object value)=>Step(new{op="assert",state,value});
         void Number(CustomWidgetNodeSpec n,int visibleNumber)=>Step(new{op="assert",id=n.Id,visibleNumber});
+        void Readout(CustomWidgetNodeSpec n,string key,int expected)
+        {
+            // In a label like "5 / 100 pages", assert the entire rendered label with only the bound
+            // count substituted. Do not treat an unrelated static number as the expected result.
+            string value=expected.ToString(CultureInfo.InvariantCulture);
+            string rendered=(n.Text??"").Replace("${state."+key+"}",value,StringComparison.Ordinal)
+                .Replace("${$state."+key+"}",value,StringComparison.Ordinal);
+            if(rendered!=n.Text && !rendered.Contains("${",StringComparison.Ordinal))
+                Step(new{op="assert",id=n.Id,text=rendered});
+            else Number(n,expected);
+        }
         void Text(CustomWidgetNodeSpec n,string containsText)=>Step(new{op="assert",id=n.Id,containsText});
         void Reload()=>Step(new{op="reload"});
         if(previous is not null)
@@ -105,7 +116,9 @@ internal sealed class WidgetFieldChecks
         {
             int delta=int.Parse(step);
             var plus=buttons.FirstOrDefault(n=>n.OnClick[0].Type=="state.increment" &&
-                !(n.OnClick[0].Value??"1").StartsWith('-'));
+                !(n.OnClick[0].Value??"1").StartsWith('-')) ??
+                buttons.FirstOrDefault(n=>n.OnClick[0] is { Type:"state.set",Key:not null,Value:not null } action &&
+                    action.Value.Contains('+') && action.Value.Contains("state."+Key(action.Key),StringComparison.Ordinal));
             if(plus is null)test._missing.Add("increment");
             else
             {
@@ -114,7 +127,7 @@ internal sealed class WidgetFieldChecks
                 Require(value!=null,"counter_readout");
                 State(state,0);
                 Click(plus); State(state,delta);
-                if(value!=null)Number(value,delta);
+                if(value!=null)Readout(value,state,delta);
                 Reload();State(state,delta);
                 if(Prop("scale") is {} by)
                 {
@@ -135,13 +148,13 @@ internal sealed class WidgetFieldChecks
                     var minus=buttons.FirstOrDefault(n=>n!=plus && n.OnClick.Any(a=>Key(a.Key)==state &&
                         (a.Type=="state.increment" || a.Type=="state.set" && a.Value?.Contains('-')==true)));
                     if(minus is null)test._missing.Add("decrement");
-                    else {Click(plus);Click(minus);State(state,2*delta-less);if(value!=null)Number(value,2*delta-less);}
+                    else {Click(plus);Click(minus);State(state,2*delta-less);if(value!=null)Readout(value,state,2*delta-less);}
                 }
                 if(Has("reset"))
                 {
                     var reset=buttons.FirstOrDefault(n=>n.OnClick.Any(a=>a.Type=="state.set" && Key(a.Key)==state && a.Value=="0"));
                     if(reset is null)test._missing.Add("reset");
-                    else {Click(plus);Click(reset);State(state,0);if(value!=null)Number(value,0);}
+                    else {Click(plus);Click(reset);State(state,0);if(value!=null)Readout(value,state,0);}
                 }
             }
         }
@@ -253,7 +266,8 @@ internal sealed class WidgetFieldChecks
             var selector=nodes.FirstOrDefault(n=>n.Type is "Tabs" or "Segmented" or "SelectorBar" && n.Bind!=null);
             Require(pages.Split('/').All(p=>raw.Contains(p)),"page_labels");
             var options=selector?.Options.Select(o=>o.Value).ToArray();
-            if(selector!=null && options?.Length==0)options=selector.Children.Select(n=>n.Value??"").ToArray();
+            if(selector?.Type=="Tabs")options=Enumerable.Range(0,selector.Children.Count).Select(i=>WidgetTabKeys.Key(selector,i)).ToArray();
+            else if(selector!=null && options?.Length==0)options=selector.Children.Select(n=>n.Value??"").ToArray();
             if(selector==null || inputs.Count<2 || options is not {Length:>=2})test._missing.Add("two_pages");
             else
             {
@@ -275,7 +289,7 @@ internal sealed class WidgetFieldChecks
                 var series=chart.Series.FirstOrDefault();
                 string[] values=series?.Values?.Select(v=>v.ToString(CultureInfo.InvariantCulture)).ToArray()??[];
                 if(values.Length==0 && chart.Collection is {} key && series!=null &&
-                    data["collections"]?[key]?["seedItems"] is JsonArray initial)
+                    (normalized==null ? data : JsonNode.Parse(normalized))?["collections"]?[key]?["seedItems"] is JsonArray initial)
                     values=initial.Select(item=>item?[series.ValueField]?.ToString()??"").ToArray();
                 Require(values.SequenceEqual(points.Split('/')),"chart_values");
             }

@@ -115,7 +115,7 @@ internal static class WidgetVisualPlanner
         bool Has(params string[] terms) => terms.Any(t => text.Contains(t,StringComparison.OrdinalIgnoreCase));
         bool compact = width <= 320 || height <= 200;
         var goal=WidgetCreationIntent.Read(text);
-        bool simple=!editing && goal.PreferLocalPrimitives(text);
+        bool simple=goal.PreferLocalPrimitives(text);
         bool interactive = goal.Delta.HasValue || goal.Toggle || goal.Records || Has("点击","操作","按钮","输入","切换","添加","记录","打卡","start","button","input","toggle","click");
         bool compare = Has("对比","并排","双列","多列","多组","compare","side by side","two columns");
         bool repeated = compare || Has("重复","复用","多个","一组","每个","多张","reusable","repeat","each");
@@ -127,13 +127,15 @@ internal static class WidgetVisualPlanner
             ["goal"]=goal.Describe(editing),
             ["copy"]="Use the language of the original request for the widget name and every visible label and action unless the user asks for another. Keep existing translations. Use a stable custom.* widget ID unrelated to MCP tool names.",
             ["needsDecision"]=WidgetCreationIntent.NeedsDecision(text,editing),
-            ["mode"] = editing ? "preserve existing IDs, actions, state and window size" : "create",
+            ["mode"] = WidgetCreationIntent.NeedsDecision(text,editing) ? "ask only the missing user decision first" : editing ? "edit the supplied graph in place. Preserve every unrelated control, state key, label, design token and action" : "create a working preview now. Missing visual preferences never require a question",
             ["focus"] = compare ? "equal-weight values with short labels" : "one dominant value or headline",
             ["flow"] = compare ? "Grid with explicit tracks; narrow reading order via collapseBelow" :
                 compact ? "single Stack, caption then key content" : "group related controls; keep edges aligned",
             ["action"] = interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
-            ["reuse"] = repeated ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
-            ["data"] = editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" : simple ? goal.PrimitiveHint() : "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
+            ["reuse"] = repeated && !simple ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
+            ["data"] = editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" :
+                simple ? goal.PrimitiveHint() : editing ? "The current draft is the source of truth. Apply the requested incremental change using the same native controls." :
+                "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
             ["verify"] = "test_widget(request=<original words>, refine=true) with assertions. Replay pre-edit actions at 280/480 DIP in light and dark."
         };
     }

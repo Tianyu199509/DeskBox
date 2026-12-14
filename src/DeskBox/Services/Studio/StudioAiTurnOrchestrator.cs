@@ -590,7 +590,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
             : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools)
                 + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
-                + (readOnly ? "" : directLocal ? "\nCreate one minimal declarative draft with write_bundle now. Native checks run automatically. Inspect capabilities only for additional requirements." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
+                + (readOnly ? "" : directLocal ? "\nThe user goal is supported by native controls. Produce one small working manifest now via write_bundle. Use the selected native patterns. No sources, script.run, logic.js, popovers or extra features unless requested. Native checks run automatically." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -691,6 +691,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
             if (!readOnly && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
                 basePrompt+="\n"+goal.Guidance(!string.IsNullOrWhiteSpace(currentManifestJson));
+            if (!readOnly && !string.IsNullOrWhiteSpace(currentManifestJson) && goal.PreferLocalPrimitives(userMessage) && !goal.AppearanceOnly)
+                basePrompt+="\nFor the changed part only, keep the current state keys and node IDs. "+goal.PrimitiveHint();
             if (!requirePlanConfirmation)
             {
                 return turnIntent == StudioTurnIntent.Edit

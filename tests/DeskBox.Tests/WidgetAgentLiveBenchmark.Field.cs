@@ -51,7 +51,7 @@ public sealed partial class WidgetAgentLiveBenchmark
             {
                 finished[job.Key]=result.DeepClone().AsObject();
                 var rows=new JsonArray(finished.OrderBy(p=>p.Key).Select(p=>(JsonNode)p.Value.DeepClone()).ToArray());
-                var report=new JsonObject { ["model"]=model,["jobCount"]=jobs.Length,["limit"]=cost,["elapsedMs"]=wall.ElapsedMilliseconds,
+                var report=new JsonObject { ["checkerVersion"]=2,["model"]=model,["jobCount"]=jobs.Length,["limit"]=cost,["elapsedMs"]=wall.ElapsedMilliseconds,
                     ["requests"]=finished.Values.Sum(x=>x["requests"]!.GetValue<int>()),["jobs"]=rows };
                 string file=Path.Combine(root,"field.json");
                 await File.WriteAllTextAsync(file+".tmp",report.ToJsonString());
@@ -112,7 +112,7 @@ public sealed partial class WidgetAgentLiveBenchmark
                         continue;
                     }
                     if(!WidgetFieldChecks.IsLocal(spec,next.Manifest)) {row["failure"]="outside_local_scope";continue;}
-                    var verify=WidgetFieldChecks.Build(spec,next.Manifest,input.Checks,prior?.Manifest);
+                    var verify=WidgetFieldChecks.Build(spec,next.Manifest,input.Checks,prior?.Manifest,report.NormalizedManifestJson);
                     await desktop.WaitAsync();
                     try
                     {

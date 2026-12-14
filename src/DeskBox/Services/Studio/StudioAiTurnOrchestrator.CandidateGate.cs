@@ -126,7 +126,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             providerId: providerId,
             effectiveModel: effectiveModel,
             runCompilerPipeline: true,
-            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true);
+            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true, requestedAccent: goal?.Native.Accent);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -322,7 +322,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool runCompilerPipeline = true,
         bool forbidSizeGrowth = false,
         IReadOnlyList<string>? requiredIds = null,
-        bool appearanceOnly = false)
+        bool appearanceOnly = false, string? requestedAccent=null)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
@@ -338,7 +338,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         {
             try
             {
-                string projected=WidgetAppearanceEdit.Apply(originalManifestJson!,manifestJson);
+                string projected=WidgetAppearanceEdit.Apply(originalManifestJson!,manifestJson,requestedAccent);
                 wasAutoRepaired |= !JsonNode.DeepEquals(JsonNode.Parse(projected),JsonNode.Parse(manifestJson)) ||
                     effectiveLogicJs!=originalLogicJs;
                 manifestJson=projected;

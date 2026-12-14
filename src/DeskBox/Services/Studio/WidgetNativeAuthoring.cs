@@ -1,0 +1,82 @@
+using System.Text;
+
+namespace DeskBox.Services;
+
+/// <summary>Choose native interaction primitives by the user's intended effect. These are composable
+/// instructions, never a replacement widget. The agent still owns the manifest and layout.</summary>
+internal sealed record WidgetNativeAuthoring
+{
+    internal bool Counter, Switch, Checklist, Entry, Sheet, Formula, Chart, Pages, Cycle, Progress;
+    internal string? Accent;
+    internal bool HasPattern => Counter || Switch || Checklist || Entry || Sheet || Formula || Chart || Pages || Cycle;
+
+    internal static WidgetNativeAuthoring From(string text)
+    {
+        bool Has(params string[] tokens)=>tokens.Any(t=>text.Contains(t,StringComparison.OrdinalIgnoreCase));
+        var intent=new WidgetNativeAuthoring();
+        intent.Accent=Has("紫色","紫罗兰","violet","purple")?"violet":
+            Has("琥珀","amber")?"amber":Has("青绿","蓝绿","teal")?"teal":
+            Has("绿色","翠绿","green","emerald")?"emerald":Has("靛蓝","indigo")?"indigo":
+            Has("珊瑚","coral")?"coral":Has("玫红","rose")?"rose":Has("青色","cyan")?"cyan":null;
+        if(Has("不要","不喜欢","去掉","避免","不用","别用","not ","avoid ","instead of","except "))
+            intent.Accent=null;
+        intent.Chart=Has("柱状图","折线图","bar chart","line chart");
+        intent.Pages=Has("标签页","选项卡","分页切换","分两个页面","two tabs","tabbed");
+        intent.Cycle=Has("下一张","上一个","轮换","翻卡","循环显示","flashcard","cycle through");
+        intent.Progress=Has("进度条","完成比例","progress bar");
+        intent.Sheet=Has("表格","列表里改","项目表","排班表","课表","周一到周五","横向是","排班","每笔","每一笔","流水","记账","账本","盘点","搜索框",
+            "关键词搜索","搜用途","一列","列出","能新增","能搜索","借给谁","按列排序","经手人","班费","spreadsheet","editable table","ledger","expenses","inventory") &&
+            !Has("不要表格","不用表格","without a table");
+        intent.Checklist=!intent.Sheet && Has("勾一下","勾选","打勾","勾掉","就勾","勾上","分开勾","独立勾","复选框","checkbox","checklist","tick off");
+        intent.Switch=!intent.Pages && !intent.Checklist && Has("开关","切换","切回","状态牌","两种状态","toggle","switch between");
+        intent.Formula=!intent.Sheet && Has("单价","总价","总费用","人均","算一下","计算器","自动显示","加法","乘法","除法","减法","相减","相加",
+            "第一个数","前一个减","两个数","还能花","自动算","算进","算出","转换成","换算","product of","calculator","calculate","divide","multiply");
+        intent.Entry=!intent.Sheet && Has("便签","笔记","随手写","写字","直接写","写上去","写下","留几行","输入框","签名栏","输入备注",
+            "文本框","随手记下","随记","记事","多行文字","记个事","note","text box","type in");
+        intent.Counter=!intent.Sheet && !intent.Cycle && Has("点一下","按一下","点击一次","每按","每点","每次点","每次加","每次存","存一次","加一次","每存","点一次","点错","一分","积分",
+            "计数","次数","几回","几次","几个","走动了","一组","做完","赚","退一","减去","减一次","记一次","一记","清零","归零",
+            "counter","per click","each tap","increment","decrement");
+        return intent;
+    }
+
+    internal static bool ExplicitQuestion(string text) =>
+        new[]{"先问我","先问清楚","先问一下","先确认一下","先和我确认","先跟我确认","先不要做","ask me first","ask before"}
+            .Any(w=>text.Contains(w,StringComparison.OrdinalIgnoreCase)) &&
+        !text.Contains("不用先问",StringComparison.Ordinal) && !text.Contains("不要先问",StringComparison.Ordinal);
+
+    internal string DesignInstruction => Accent is null ? "" :
+        " Set the top-level design.accent token to \""+Accent+"\". Keep all other design keys. Do not use a hardcoded color on each control.";
+
+    internal string Describe(WidgetCreationIntent goal)
+    {
+        var b=new StringBuilder();
+        b.AppendLine("""Start with the smallest local native interaction requested. The task is actionable. Use sensible defaults, not a question. Unless the user requests otherwise, use only schemaVersion 1, string root, flat elements, scalar state, local collections and computed properties. Omit logic.js, scripts, sources, permissions, analytics, popovers, settings and extras. Persisted state is a flat map of primitive defaults, e.g. "state":{"n":0,"flag":false,"note":""}. Never put schema descriptors, arrays or nested objects in state.""");
+
+        if(Counter || goal.Delta.HasValue)
+            b.AppendLine("""Use one numeric state key per independent quantity. Start at 0 unless told otherwise. Use a Text with "text":"${state.n}" and a unit, and a Button with "onClick":{"type":"state.increment","key":"n","value":1}. Adapt the numeric step to the amount per activation in the requested unit. For undo or spending use a negative increment. A unit count is not a volume or distance: when the user wants the accumulated measurement, increment the measurement by the stated dose and display it. For reset use state.set to numeric 0. Do not add unrequested actions. Keep all independent counters and their readouts separate. Show goals as a separate caption. For conversions keep a primary count plus a second Text bound to computed values.""");
+        if(Progress)
+            b.AppendLine("""ProgressBar accepts "progress":"${state.n}" and "max":100. Adapt max to the actual goal.""");
+        if(Checklist)
+            b.AppendLine("""Avoid redundant change handlers and derived status summaries. Each checkable task is its own {"type":"CheckBox","title":"Task","bind":"state.done"} with a different boolean state key initialized to false. The binding is already persistent. No extra action or list is needed for fixed tasks.""");
+        if(Switch)
+            b.AppendLine("""Use one native Toggle {"type":"Toggle","title":"Active","bind":"state.flag"} and a visible {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"}. Adapt both labels to the user's words. No timer or redundant event handler.""");
+        if(Entry || Pages)
+            b.AppendLine("""Editable free text uses {"type":"TextArea","bind":"state.note","placeholder":"…"} for multiple lines or Input for one line. Each field has a distinct top-level state key initialized to "". It writes directly. No save button, collection or script is necessary.""");
+        if(Formula)
+            b.AppendLine("""For live calculations declare "state":{"a":0,"b":0} and "computed":{"result":"state.a + state.b"}. Use two NumberBox controls with "bind":"state.a" and "bind":"state.b" in user order. Render {"type":"Text","style":"hero","text":"${computed.result}"}. Replace + with the requested operator. For division use "state.b == 0 ? 0 : state.a / state.b". Formulas are strings, not objects or JS handlers. Never use a value property in place of a writable bind.""");
+        if(Sheet)
+        {
+            b.AppendLine("""Use a native Table bound to an empty writable local collection. Declare "collections":{"rows":{"maxItems":500}}. Example node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"item","header":"Name","type":"text","editable":true,"width":"*"},{"key":"value","header":"Value","type":"number","editable":true,"width":"*"}]}. Adapt the columns to the user's fields. Make each requested column editable. Always include an editable text column. On Table use searchable:true for search, sortable:true for sorting. Use type checkbox for boolean columns. Give wide tables adaptive priorities. No fake rows. Do not replace native tools with handmade controls.""");
+            if(goal.Total)b.AppendLine("""Set "aggregate":"sum" on the editable number/currency column. The native footer recalculates on add and edit. No duplicate total or extra formula.""");
+        }
+        if(Pages)
+            b.AppendLine("""Use one Tabs with "bind":"state.page" and children referencing the page Stack IDs. Use each page ID as both the child value and tab key. Set the initial page to the first child ID. Use the requested page titles. Keep each page's input bound to a distinct persistent key.""");
+        if(Cycle)
+            b.AppendLine("""For two cards, bind a Text to "${state.flag ? 'Second' : 'First'}" and a Button to "onClick":{"type":"state.toggle","key":"flag"}. Substitute the user's own values. No arrays in state.""");
+        if(Chart)
+            b.AppendLine("""For explicit user-provided values put seedItems in the top-level collection declaration, never on a Chart node. Example: "collections":{"points":{"seedItems":[{"label":"A","value":3}]}}. Use one object per user-supplied point. Use Chart with chartKind bar or line, collection, xField and series:[{"field":"value","label":"…"}]. Use the same numeric value field in every seed item. No invented values.""");
+
+        b.Append("Use the user's language for name and controls. Buttons use text. IDs are unique. Keep prior working fields and actions when editing.").Append(DesignInstruction);
+        return b.ToString();
+    }
+}

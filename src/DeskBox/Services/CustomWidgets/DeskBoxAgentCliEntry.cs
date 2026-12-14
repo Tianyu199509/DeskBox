@@ -1766,7 +1766,8 @@ public static partial class DeskBoxAgentCliEntry
         {
             var goal=WidgetCreationIntent.Read(query);
             if (goal.AppearanceOnly) return goal.Guidance(editing:true);
-            if (goal.PreferLocalPrimitives(query) && (!goal.Records || goal.Total))
+            if (goal.PreferLocalPrimitives(query) && WidgetAuthoringRecipes.NodeName(query) is null &&
+                (query.Length>12 || WidgetAuthoringRecipes.Choose(query) is null) && !goal.AppearanceOnly)
                 return goal.PrimitiveHint()+"\n"+goal.Guidance(editing:false);
             string? recipe = WidgetAuthoringRecipes.Choose(query);
             string? node = WidgetAuthoringRecipes.NodeName(query);
