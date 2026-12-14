@@ -53,28 +53,12 @@ internal sealed class SettingsWindowPreferencesStore(string? path = null)
     }
 
     private static bool IsUsable(VisualTheme t) =>
-        t.Mode is "System" or "Light" or "Dark" &&
-        t.AccentMode is "System" or "Custom" &&
-        AccentColorHelper.TryParseHex(t.Accent, out _) && AccentColorHelper.TryParseHex(t.ForegroundColor, out _) &&
         t.Material is WidgetMaterialKinds.Acrylic or WidgetMaterialKinds.AcrylicBase or WidgetMaterialKinds.Mica
             or WidgetMaterialKinds.MicaAlt or WidgetMaterialKinds.Solid &&
         t.Opacity is >= 0 and <= 1 && t.Intensity is >= 0 and <= 1 &&
-        t.Background == WidgetBackgroundModeKinds.Normalize(t.Background) &&
-        (t.Image is null || WidgetBackgroundCustomization.IsValidImageFileName(t.Image)) &&
-        (t.ImageFit is null || t.ImageFit == WidgetBackgroundKinds.NormalizeFit(t.ImageFit)) &&
-        (t.ImageDim is null or >= 0 and <= 100) &&
         t.Corner == WidgetCornerKinds.Normalize(t.Corner) &&
         t.Border == WidgetBorderKinds.NormalizeColorMode(t.Border) &&
         t.Weight == WidgetBorderKinds.NormalizeStyle(t.Weight) &&
         t.Foreground == WidgetForegroundKinds.NormalizeMode(t.Foreground) &&
-        t.TitleIcon is WidgetTitleIconKinds.Color or WidgetTitleIconKinds.Hidden or WidgetTitleIconKinds.FilledMono
-            or WidgetTitleIconKinds.LineMono or WidgetTitleIconKinds.TextLabel &&
-        t.Spacing.IconSize is >= SettingsService.MinIconSize and <= SettingsService.MaxIconSize &&
-        t.Spacing.TextSize is >= SettingsService.MinTextSize and <= SettingsService.MaxTextSize &&
-        t.Spacing.DensityScale is >= 0 and <= 1 && t.Spacing.HorizontalSpacingScale is >= 0 and <= 1 &&
-        t.Spacing.VerticalSpacingScale is >= 0 and <= 1 && t.Spacing.FileNameWidthScale is >= 0 and <= 1 &&
-        t.Effect == WidgetAnimationKinds.NormalizeEffect(t.Effect) &&
-        t.Speed == WidgetAnimationKinds.NormalizeSpeed(t.Speed) &&
-        t.Direction == WidgetAnimationKinds.NormalizeSlideDirection(t.Direction) &&
-        t.Easing == WidgetAnimationKinds.NormalizeEasingIntensity(t.Easing);
+        AccentColorHelper.TryParseHex(t.ForegroundColor, out _);
 }

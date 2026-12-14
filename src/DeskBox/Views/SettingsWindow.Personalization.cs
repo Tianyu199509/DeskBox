@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using DeskBox.Contracts;
 using DeskBox.Services;
 using DeskBox.Views.SettingsSections;
 using Microsoft.UI.Xaml;
@@ -28,6 +29,7 @@ public sealed partial class SettingsWindow
 
     private void ReleaseSettingsPersonalization()
     {
+        ReleaseWallpaper();
         AdvancedSettingsToggle.Toggled -= AdvancedSettingsToggle_Toggled;
         _appearanceSettingsViewModel.PropertyChanged -= AppearanceEditorChanged;
         _settingsService.SettingsChanged -= QueueThemeRefresh;
@@ -38,7 +40,6 @@ public sealed partial class SettingsWindow
             picker.UndoRequested -= UndoVisualTheme;
             picker.SaveRequested -= SavePersonalTheme;
             picker.SavedThemeRequested -= ApplyPersonalTheme;
-            picker.PreviewRequested -= PreviewVisualTheme;
         }
         ReleaseSearchGroups(collapse: false);
         _detailOwners.Clear();
@@ -58,7 +59,6 @@ public sealed partial class SettingsWindow
         _themePicker.UndoRequested += UndoVisualTheme;
         _themePicker.SaveRequested += SavePersonalTheme;
         _themePicker.SavedThemeRequested += ApplyPersonalTheme;
-        _themePicker.PreviewRequested += PreviewVisualTheme;
         section.AttachThemePicker(_themePicker.Root);
         RefreshThemePicker();
     }
@@ -85,10 +85,10 @@ public sealed partial class SettingsWindow
     {
         if (_themePicker is null) return;
         var value = VisualTheme.Capture(_settingsService.Settings);
-        var builtIn = VisualTheme.BuiltIn.FirstOrDefault(item => item.Style == value);
-        string name = value == _preferences.SavedTheme && _preferences.ThemeName is { } saved
-            ? saved : _localizationService.T(builtIn?.NameKey ?? "Settings.Density.Custom");
-        _themePicker.Display(value, name, _preferences, _undoTheme is not null, _themeService.GetEffectiveAccentColor());
+        bool usingImage = WidgetBackgroundModeKinds.Normalize(
+            _settingsService.Settings.WidgetShell.WidgetBackgroundMode) != WidgetBackgroundModeKinds.Material;
+        _themePicker.Display(value, _preferences, _undoTheme is not null,
+            _themeService.GetEffectiveAccentColor(), _themeService.EffectiveTheme, usingImage);
     }
 
     private void SelectVisualTheme(VisualThemeOption theme) => ApplyVisualTheme(theme.Style);
@@ -108,10 +108,9 @@ public sealed partial class SettingsWindow
         CommitAppearanceSliderDrag();
         var settings = _settingsService.Settings;
         var current = VisualTheme.Capture(settings);
-        if (!undo && current == target) return;
+        if (!undo && current.Matches(target)) return;
         _undoTheme = undo ? null : current;
         target.Apply(settings);
-        _themeService.RefreshAppearance();
         _settingsService.NotifyAppearancePreviewNow();
         _settingsService.SaveDebounced(changeKind: SettingsChangeKind.Appearance);
         RefreshThemePicker();
@@ -156,17 +155,5 @@ public sealed partial class SettingsWindow
         if (SavePreferences(_preferences with
             { ThemeName = name.Text.Trim(), SavedTheme = VisualTheme.Capture(_settingsService.Settings) }))
             RefreshThemePicker();
-    }
-
-    private async void PreviewVisualTheme()
-    {
-        if (_themePicker is null) return;
-        await ShowDialogWhenFreeAsync(() => new ContentDialog
-        {
-            XamlRoot = SettingsRoot.XamlRoot,
-            Title = _themePicker.CurrentName,
-            Content = _themePicker.CreatePreview(),
-            CloseButtonText = _localizationService.T("Common.Close")
-        });
     }
 }

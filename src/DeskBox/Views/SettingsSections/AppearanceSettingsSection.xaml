@@ -25,7 +25,6 @@
 
     <StackPanel Style="{StaticResource SectionPanelStyle}">
         <TextBlock x:Name="AppearanceTitleText" Style="{StaticResource SectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" svc:Localized.Key="Settings.Section.Appearance" />
-        <StackPanel x:Name="VisualThemeHost" Margin="0,4,0,8" />
         <StackPanel x:Name="AppearanceOverviewPanel" Margin="0,8,0,0" Spacing="4">
             <InfoBar
                 IsClosable="False"
@@ -130,6 +129,10 @@
                     </toolkit:SettingsCard>
                 </toolkit:SettingsExpander.Items>
             </toolkit:SettingsExpander>
+
+            <Border Style="{StaticResource SettingsGroupStyle}" Padding="16,10,16,14">
+                <StackPanel x:Name="VisualThemeHost" />
+            </Border>
 
             <toolkit:SettingsExpander
                 x:Name="MaterialExpander"

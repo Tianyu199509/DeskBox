@@ -2,305 +2,188 @@ using DeskBox.Contracts;
 using DeskBox.Controls;
 using DeskBox.Helpers;
 using DeskBox.Services;
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.UI;
 
 namespace DeskBox.Views.SettingsSections;
 
-/// <summary>WinUI theme chooser. Windows wallpaper samples stay local to the preview.</summary>
+/// <summary>All four material samples use the same artwork, scale and lighting.</summary>
 internal sealed class VisualThemePicker
 {
-    private const double PreviewWidth = 250;
-    private const double TileWidth = 112;
-    private const double TileHeight = 90;
-    private const double RingWidth = 2;
-    private const double Gap = 4;
-    private const double GalleryWidth = 3 * (TileWidth + 2 * RingWidth) + 2 * Gap;
-    private const double LayoutGap = 46;
-    private const double MaxWidth = PreviewWidth + LayoutGap + GalleryWidth;
-
+    private sealed record Tile(VisualThemeOption Option, Button Button, Border Ring, Grid Background, Border Swatch, TextBlock Label);
     private readonly LocalizationService _strings;
-    private readonly Grid _gallery = new() { ColumnSpacing = Gap, RowSpacing = Gap };
+    private readonly Grid _gallery = new() { ColumnSpacing = 10 };
     private readonly TextBlock _heading = new()
     {
-        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
-        TextWrapping = TextWrapping.Wrap
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+        VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly TextBlock _current = new()
-    {
-        TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
-    };
-    private readonly Button _monitor = PreviewButton();
-    private readonly StackPanel _previewPanel = new() { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-    private readonly StackPanel _options = new() { Spacing = 4, MaxWidth = GalleryWidth };
-    private readonly Grid _layout = new() { ColumnSpacing = LayoutGap, HorizontalAlignment = HorizontalAlignment.Left };
-    private readonly HyperlinkButton _undo = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly HyperlinkButton _save = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly HyperlinkButton _mine = new() { MaxWidth = 138, Padding = new Thickness(4, 3, 4, 3) };
-    private readonly List<(VisualThemeOption Theme, Button Button, Border Ring)> _tiles = [];
-    private readonly Dictionary<string, BitmapImage> _images = new();
-    private VisualThemeOption? _sample;
-    private VisualTheme? _last;
-    private Color _accent;
-    private bool _stacked;
+    private readonly HyperlinkButton _undo = Link();
+    private readonly HyperlinkButton _save = Link();
+    private readonly HyperlinkButton _mine = Link();
+    private readonly TextBlock _imageHint = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    private readonly List<Tile> _tiles = [];
+    private bool? _compact;
+    private (bool Dark, Color Accent)? _palette;
 
-    public Grid Root { get; } = new();
-    public string CurrentName => _current.Text;
+    public StackPanel Root { get; } = new() { Spacing = 9 };
     public event Action<VisualThemeOption>? Selected;
     public event Action? UndoRequested;
     public event Action? SaveRequested;
     public event Action? SavedThemeRequested;
-    public event Action? PreviewRequested;
+
+    private static HyperlinkButton Link() => new() { Padding = new Thickness(5, 3, 5, 3) };
 
     public VisualThemePicker(LocalizationService strings)
     {
         _strings = strings;
-        Root.Children.Add(_layout);
-        _layout.ColumnDefinitions.Add(new() { Width = new GridLength(PreviewWidth, GridUnitType.Star) });
-        _layout.ColumnDefinitions.Add(new() { Width = new GridLength(GalleryWidth, GridUnitType.Star) });
-        _layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        _layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        _previewPanel.Children.Add(_monitor);
-        _previewPanel.Margin = new Thickness(0, 32, 0, 0);
-        _previewPanel.MaxWidth = PreviewWidth;
-        var actions = new Grid { ColumnSpacing = 6 };
-        actions.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        actions.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        actions.Children.Add(_current);
-        var links = new WrapFlowPanel { HorizontalSpacing = 4, MaxWidth = 170 };
-        links.Children.Add(_undo);
-        links.Children.Add(_save);
-        Grid.SetColumn(links, 1);
-        actions.Children.Add(links);
-        _previewPanel.Children.Add(actions);
-
-        // Reserve the link's height so selecting the saved theme never moves the tiles.
-        var header = new Grid { ColumnSpacing = 8, MinHeight = 28 };
+        var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var actions = new WrapFlowPanel { HorizontalSpacing = 6, MaxWidth = 270 };
+        _mine.MaxWidth = 130;
+        actions.Children.Add(_mine);
+        actions.Children.Add(_undo);
+        actions.Children.Add(_save);
+        Grid.SetColumn(actions, 1);
         header.Children.Add(_heading);
-        Grid.SetColumn(_mine, 1);
-        header.Children.Add(_mine);
-        _options.Children.Add(header);
-        _options.Children.Add(_gallery);
-        Grid.SetColumn(_options, 1);
-        _layout.Children.Add(_previewPanel);
-        _layout.Children.Add(_options);
-
-        for (int i = 0; i < 3; i++) _gallery.ColumnDefinitions.Add(new());
+        header.Children.Add(actions);
+        Root.Children.Add(header);
+        Root.Children.Add(_gallery);
+        Root.Children.Add(_imageHint);
+        for (int i = 0; i < 4; i++) _gallery.ColumnDefinitions.Add(new());
         for (int i = 0; i < 2; i++) _gallery.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        foreach (var theme in VisualTheme.BuiltIn) AddTile(theme);
-        _monitor.Click += (_, _) => PreviewRequested?.Invoke();
+        foreach (var option in VisualTheme.BuiltIn) AddTile(option);
+        _gallery.SizeChanged += (_, args) => Arrange(args.NewSize.Width < 456);
+        Arrange(false);
         _undo.Click += (_, _) => UndoRequested?.Invoke();
         _save.Click += (_, _) => SaveRequested?.Invoke();
         _mine.Click += (_, _) => SavedThemeRequested?.Invoke();
-        _layout.MaxWidth = MaxWidth;
-        Root.SizeChanged += (_, args) => ArrangeGallery(Math.Min(args.NewSize.Width, MaxWidth));
-        Root.ActualThemeChanged += (_, _) => RefreshPreview();
         RefreshLanguage();
     }
 
-    private void ArrangeGallery(double available)
+    private void Arrange(bool compact)
     {
-        if (available < 1) return;
-        _layout.Width = available;
-        bool stack = available < 505;
-        if (_stacked != stack)
+        if (_compact == compact) return;
+        _compact = compact;
+        _gallery.RowSpacing = compact ? 8 : 0;
+        int columns = compact ? 2 : 4;
+        for (int i = 0; i < _tiles.Count; i++)
         {
-            _stacked = stack;
-            _layout.RowSpacing = stack ? 12 : 0;
-            Grid.SetColumnSpan(_previewPanel, stack ? 2 : 1);
-            Grid.SetColumn(_options, stack ? 0 : 1);
-            Grid.SetRow(_options, stack ? 1 : 0);
-            Grid.SetColumnSpan(_options, stack ? 2 : 1);
-            _previewPanel.Margin = new Thickness(0, stack ? 0 : 32, 0, 0);
+            Button button = _tiles[i].Button;
+            int span = 4 / columns;
+            Grid.SetColumn(button, (i % columns) * span);
+            Grid.SetColumnSpan(button, span);
+            Grid.SetRow(button, i / columns);
         }
-
-        double galleryWidth = stack ? Math.Min(available, GalleryWidth)
-            : (available - LayoutGap) * GalleryWidth / (PreviewWidth + GalleryWidth);
-        double tileWidth = (galleryWidth - 2 * Gap) / 3 - 2 * RingWidth;
-        foreach (var tile in _tiles)
-            tile.Button.Height = Math.Max(44, Math.Round(tileWidth * TileHeight / TileWidth));
     }
 
-    private static Button PreviewButton() => new()
+    private void AddTile(VisualThemeOption option)
     {
-        Padding = new Thickness(0), BorderThickness = new Thickness(0), MinWidth = 0,
-        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        VerticalContentAlignment = VerticalAlignment.Stretch, Background = new SolidColorBrush(Colors.Transparent)
-    };
-
-    private void AddTile(VisualThemeOption theme)
-    {
-        var source = new BitmapImage { DecodePixelWidth = 640 };
-        _images.Add(theme.Id, source);
-        _ = LoadWallpaperAsync(source, theme.Wallpaper);
-        var button = PreviewButton();
-        button.Height = TileHeight;
-        button.Content = CreateSurface(theme, theme.Style, AccentColorHelper.FromHex(theme.Style.Accent), thumbnail: true);
-        button.Click += (_, _) => Selected?.Invoke(theme);
-        var ring = new Border { Child = button, BorderThickness = new Thickness(RingWidth), CornerRadius = new CornerRadius(6) };
-        Localized.SetHeaderKey(ring, theme.NameKey);
-        Grid.SetRow(ring, _tiles.Count / 3);
-        Grid.SetColumn(ring, _tiles.Count % 3);
-        _gallery.Children.Add(ring);
-        _tiles.Add((theme, button, ring));
+        var swatch = new Border
+        {
+            Width = 104, Height = 68,
+            CornerRadius = new CornerRadius(option.Style.Corner == WidgetCornerKinds.Square ? 0 : 8),
+            BorderBrush = Fill("#3FFFFFFF"),
+            BorderThickness = new Thickness(option.Style.Border == WidgetBorderKinds.ColorNone ? 0 : 1)
+        };
+        var background = new Grid
+        {
+            FlowDirection = FlowDirection.LeftToRight, Width = 148, Height = 96,
+            CornerRadius = new CornerRadius(5), Background = SampleFallback(),
+            Children = { swatch }
+        };
+        var ring = new Border
+        {
+            BorderThickness = new Thickness(2), Padding = new Thickness(2), CornerRadius = new CornerRadius(9),
+            Child = new Viewbox { Stretch = Stretch.Uniform, Child = background }
+        };
+        var label = new TextBlock
+        {
+            TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, FontSize = 13
+        };
+        var button = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top, BorderThickness = new Thickness(0),
+            Background = Fill("#00000000"), MinWidth = 0, Padding = new Thickness(0, 0, 0, 2),
+            Content = new StackPanel { Spacing = 4, Children = { ring, label } }
+        };
+        Localized.SetHeaderKey(ring, option.NameKey);
+        button.Click += (_, _) => Selected?.Invoke(option);
+        _gallery.Children.Add(button);
+        _tiles.Add(new(option, button, ring, background, swatch, label));
     }
 
-    private static async Task LoadWallpaperAsync(BitmapImage image, string relativePath)
+    private static SolidColorBrush Fill(string hex) => new(AccentColorHelper.FromHex(hex));
+
+    private Brush SampleFallback() =>
+        NeutralInteractionBrush.ResolveThemedResource("ControlFillColorSecondaryBrush", Root) ?? Fill("#667680");
+
+    internal void SetWallpaper(ImageSource? source, Color? desktopColor)
     {
-        try
-        {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                "Web", "Wallpaper", relativePath);
-            if (!File.Exists(path)) return;
-            using var file = File.OpenRead(path);
-            using var stream = file.AsRandomAccessStream();
-            await image.SetSourceAsync(stream);
-        }
-        catch (Exception ex)
-        {
-            // The preview also works with the gradient on systems missing wallpaper packs.
-            App.LogVerbose($"[Settings] Theme sample unavailable: {ex.Message}");
-        }
+        Brush background = source is not null
+            ? new ImageBrush
+            {
+                ImageSource = source, Stretch = Stretch.UniformToFill,
+                AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Center
+            }
+            : desktopColor is { } color ? new SolidColorBrush(color) : SampleFallback();
+        foreach (var tile in _tiles) tile.Background.Background = background;
     }
 
     public void RefreshLanguage()
     {
-        _heading.Text = _strings.T("Settings.Personalize.Choose");
         _undo.Content = _strings.T("Common.Undo");
         _save.Content = _strings.T("Settings.Personalize.Save");
-        ToolTipService.SetToolTip(_monitor, _strings.T("Settings.Personalize.Preview"));
+        _imageHint.Text = _strings.T("Settings.Personalize.ImageHint");
         foreach (var tile in _tiles)
         {
-            string title = _strings.T(tile.Theme.NameKey);
-            string description = Describe(tile.Theme.Style);
-            ToolTipService.SetToolTip(tile.Button, title + " · " + description);
-            AutomationProperties.SetName(tile.Button, title);
+            VisualTheme style = tile.Option.Style;
+            string material = WindowsCompatibilityService.ResolveWidgetMaterialType(style.Material);
+            bool opacity = WidgetMaterialKinds.SupportsOpacity(material);
+            string parameter = _strings.T(opacity ? "Settings.Opacity.Title" : "Settings.MaterialIntensity.Title");
+            double percent = opacity ? 1 - style.Opacity : style.Intensity;
+            string description = $"{_strings.T("Settings.Material." + material)} · {parameter} {Math.Round(percent * 100)}%";
+            tile.Label.Text = _strings.T(tile.Option.NameKey);
+            AutomationProperties.SetName(tile.Button, tile.Label.Text);
             AutomationProperties.SetHelpText(tile.Button, description);
+            ToolTipService.SetToolTip(tile.Button, description);
         }
     }
 
-    private string Describe(VisualTheme style)
+    public void Display(VisualTheme value, SettingsWindowPreferences prefs, bool canUndo,
+        Color accent, ElementTheme mode, bool usingImage)
     {
-        string material = WindowsCompatibilityService.ResolveWidgetMaterialType(style.Material);
-        bool opacity = WidgetMaterialKinds.SupportsOpacity(material);
-        string label = _strings.T(opacity ? "Settings.Opacity.Title" : "Settings.MaterialIntensity.Title");
-        double percent = opacity ? 1 - style.Opacity : style.Intensity;
-        return $"{_strings.T("Settings.Material." + material)} · {label} {Math.Round(percent * 100)}%";
-    }
-
-    public void Display(VisualTheme value, string name, SettingsWindowPreferences prefs, bool canUndo, Color accent)
-    {
-        _current.Text = name;
-        ToolTipService.SetToolTip(_current, name + " · " + Describe(value));
         _undo.Visibility = canUndo ? Visibility.Visible : Visibility.Collapsed;
-        _mine.Visibility = prefs.SavedTheme is null || prefs.SavedTheme == value ? Visibility.Collapsed : Visibility.Visible;
+        bool mine = prefs.SavedTheme?.Matches(value) == true;
+        _mine.Visibility = prefs.SavedTheme is null || mine ? Visibility.Collapsed : Visibility.Visible;
         _mine.Content = prefs.ThemeName ?? "";
-        AutomationProperties.SetName(_monitor, _strings.T("Settings.Personalize.Preview") + " · " + name);
-        AutomationProperties.SetHelpText(_monitor, Describe(value));
-        if (value == _last && _accent.Equals(accent)) return;
-        _last = value;
-        _accent = accent;
-        RefreshPreview();
-    }
+        ToolTipService.SetToolTip(_mine, prefs.ThemeName);
+        _imageHint.Visibility = usingImage ? Visibility.Visible : Visibility.Collapsed;
 
-    private void RefreshPreview()
-    {
-        if (_last is not { } value) return;
-        // Use the system selection indicator, independent of the color being previewed.
-        var selection = NeutralInteractionBrush.ResolveThemedResource("AccentFillColorDefaultBrush", Root.ActualTheme)
-            ?? new SolidColorBrush(_accent);
+        bool dark = mode == ElementTheme.Dark;
+        var selection = NeutralInteractionBrush.ResolveThemedResource("AccentFillColorDefaultBrush", mode)
+            ?? new SolidColorBrush(accent);
+        bool matched = false;
         foreach (var tile in _tiles)
         {
-            bool selected = tile.Theme.Style == value;
+            var style = tile.Option.Style;
+            if (_palette is not { } already || already.Dark != dark || !already.Accent.Equals(accent))
+                tile.Swatch.Background = WidgetMaterialPreviewBrush.Create(
+                    style.Material, dark, accent, style.Opacity, style.Intensity);
+            bool selected = style.Matches(value);
+            matched |= selected;
             tile.Ring.BorderBrush = selected ? selection : null;
-            AutomationProperties.SetItemStatus(tile.Button, selected ? _current.Text : "");
-            if (selected) _sample = tile.Theme;
+            AutomationProperties.SetItemStatus(tile.Button, selected ? tile.Label.Text : "");
         }
-        _monitor.Content = CreatePreview();
-    }
-
-    public Viewbox CreatePreview()
-    {
-        var value = _last ?? VisualTheme.BuiltIn[0].Style;
-        var sample = _sample ?? VisualTheme.BuiltIn.First(option => option.Id ==
-            (value.Mode == "Light" || value.Mode == "System" && Root.ActualTheme == ElementTheme.Light
-                ? "Light" : "Dark"));
-        return CreateSurface(sample, value, _accent, thumbnail: false);
-    }
-
-    private Viewbox CreateSurface(VisualThemeOption sample, VisualTheme style, Color accent, bool thumbnail)
-    {
-        bool dark = style.Mode == "Dark" || (style.Mode == "System" && Root.ActualTheme == ElementTheme.Dark);
-        var wallpaper = new Grid
-        {
-            CornerRadius = new CornerRadius(4),
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new(0, 0), EndPoint = new(1, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = accent },
-                    new GradientStop { Offset = 1, Color = dark ? Colors.Black : Colors.White }
-                }
-            },
-            Children = { new Image { Source = _images[sample.Id], Stretch = Stretch.UniformToFill } }
-        };
-        wallpaper.Children.Add(CreateSwatch(style, dark, accent, thumbnail));
-        var frame = new Border
-        {
-            FlowDirection = FlowDirection.LeftToRight,
-            Width = thumbnail ? TileWidth : PreviewWidth, Height = thumbnail ? TileHeight : 141,
-            Background = thumbnail ? null : new SolidColorBrush(Colors.Black),
-            Padding = new Thickness(thumbnail ? 0 : 8),
-            CornerRadius = new CornerRadius(thumbnail ? 4 : 12),
-            Child = wallpaper
-        };
-        return new Viewbox { Stretch = thumbnail ? Stretch.Fill : Stretch.Uniform, Child = frame };
-    }
-
-    private static Border CreateSwatch(VisualTheme style, bool dark, Color accent, bool thumbnail)
-    {
-        // The chip is a color reference, separate from the background. With
-        // zero opacity the wallpaper is fully visible behind it, without a rim.
-        var chip = new Border
-        {
-            Width = thumbnail ? 22 : 24, Height = 8, CornerRadius = new CornerRadius(2),
-            HorizontalAlignment = thumbnail ? HorizontalAlignment.Center : HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = thumbnail ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 12, 14),
-            Background = new SolidColorBrush(accent)
-        };
-        var surface = new Border
-        {
-            Width = thumbnail ? 42 : 96, Height = thumbnail ? 42 : 95,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = thumbnail ? VerticalAlignment.Bottom : VerticalAlignment.Top,
-            Margin = new Thickness(thumbnail ? 4 : 8),
-            CornerRadius = new CornerRadius(style.Corner switch
-            {
-                WidgetCornerKinds.Square => 0, WidgetCornerKinds.Small => 2,
-                WidgetCornerKinds.Large => 8, _ => 4
-            }),
-            Background = WidgetMaterialPreviewBrush.Create(style.Material, dark, accent, style.Opacity, style.Intensity),
-            Child = chip
-        };
-        if (!thumbnail && style.Border != WidgetBorderKinds.ColorNone &&
-            !(style.Material == WidgetMaterialKinds.Solid && style.Opacity == 0))
-        {
-            surface.BorderBrush = new SolidColorBrush(style.Border == WidgetBorderKinds.ColorAccent
-                ? accent : Color.FromArgb(38, 128, 128, 128));
-            surface.BorderThickness = new Thickness(style.Weight switch
-            {
-                WidgetBorderKinds.StyleThick => 3, WidgetBorderKinds.StyleMedium => 2, _ => 1
-            });
-        }
-        return surface;
+        _palette = (dark, accent);
+        _heading.Text = _strings.T("Settings.Personalize.Choose");
+        if (mine || !matched)
+            _heading.Text += " · " + (mine ? prefs.ThemeName : _strings.T("Settings.Density.Custom"));
     }
 }

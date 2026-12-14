@@ -1115,6 +1115,10 @@ public sealed partial class SettingsWindow
         }
 
         SyncFeatureWidgetsHubState(sectionTag);
+        if (sectionTag == "Appearance")
+            QueueWallpaperRefresh();
+        else if (previousSectionTag == "Appearance")
+            ReleaseWallpaper();
 
         // Reset scrolling before the enter transition starts: a page sliding
         // in at a stale scroll offset would visibly jump to the top mid-slide.

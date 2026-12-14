@@ -486,6 +486,7 @@ public sealed partial class SettingsWindow : Window
         if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
         {
             CaptureLiveWindowPlacement();
+            QueueWallpaperRefresh(moved: true);
         }
     }
 
@@ -522,6 +523,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         RefreshDisplaysEntrySummary();
+        QueueWallpaperRefresh(invalidate: true);
 
         try
         {
@@ -629,6 +631,7 @@ public sealed partial class SettingsWindow : Window
 
         args.Cancel = true;
         ClearTemporaryDetail();
+        ReleaseWallpaper();
         _appWindow.Hide();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -1254,6 +1257,12 @@ public sealed partial class SettingsWindow : Window
     {
         if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
             DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
+
+        if (message is WmThemeChanged or WmSysColorChange ||
+            (message == WmSettingChange && wParam.ToUInt64() is 0 or SpiSetDesktopWallpaper))
+        {
+            QueueWallpaperRefresh(invalidate: true);
+        }
 
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {

@@ -21,6 +21,7 @@ public sealed partial class SettingsWindow
 
         ViewModel.RefreshAutoStartState();
         RefreshSystemAppearanceStates();
+        QueueWallpaperRefresh();
         CustomWidgetAiCredentialStore.Shared.CheckForExternalChangesAndNotify();
         RefreshAiSettingsEntrySummary();
     }

@@ -15,7 +15,7 @@ public sealed class SettingsPersonalizationTests : IDisposable
     }
 
     [Fact]
-    public void TransparentTheme_RemovesOnlyTheGlobalBackdrop()
+    public void TransparentStyle_KeepsUserBackgroundAndBehavior()
     {
         var data = new AppSettings();
         var shell = data.WidgetShell;
@@ -28,14 +28,16 @@ public sealed class SettingsPersonalizationTests : IDisposable
         data.Core.GlobalHotkeyKey = 119;
         data.Core.DesktopDoubleClickEnabled = true;
         var before = VisualTheme.Capture(data);
-        var clear = VisualTheme.BuiltIn.Single(t => t.Id == "Clear").Style;
+        var clear = VisualTheme.BuiltIn.Single(t => t.NameKey == "Settings.Personalize.Clear").Style;
         clear.Apply(data);
         Assert.Equal(WidgetMaterialKinds.Solid, shell.WidgetMaterialType);
         Assert.Equal(0, shell.WidgetOpacity);
         Assert.Equal(WidgetBorderKinds.ColorNone, shell.WidgetBorderColorMode);
         Assert.True(shell.WidgetTextShadowEnabled);
-        Assert.Equal(WidgetBackgroundModeKinds.Material, WidgetBackgroundModeKinds.Normalize(shell.WidgetBackgroundMode));
+        Assert.Equal(WidgetBackgroundModeKinds.UnifiedImage, shell.WidgetBackgroundMode);
         Assert.Equal("background.png", shell.WidgetBackgroundUnifiedImage);
+        Assert.Equal(WidgetBackgroundKinds.FitContain, shell.WidgetBackgroundUnifiedFit);
+        Assert.Equal(24, shell.WidgetBackgroundDim);
         Assert.Equal("QuickReveal", shell.WidgetLayerMode);
         Assert.Equal("Click", shell.WidgetCollapseBehavior);
         Assert.Equal(119, data.Core.GlobalHotkeyKey);
@@ -47,15 +49,95 @@ public sealed class SettingsPersonalizationTests : IDisposable
         before.Apply(data);
         Assert.Equal(before, VisualTheme.Capture(data));
         Assert.Equal(120, data.Core.GlobalHotkeyKey);
+        Assert.Null(shell.WidgetBackgroundUnifiedFit);
+        Assert.Equal(11, shell.WidgetBackgroundDim);
+    }
+
+    [Fact]
+    public void SwitchingMatchingAndUndo_PreserveIndependentPreferences()
+    {
+        var data = new AppSettings();
+        var w = data.WidgetShell;
+        data.Core.Theme = "System";
+        data.Core.AccentColorMode = "Custom";
+        data.Core.CustomAccentColor = "#32B090";
+        w.WidgetTitleIconMode = WidgetTitleIconKinds.Hidden;
+        w.LayoutDensity = LayoutDensityKinds.Custom;
+        w.IconSize = 46;
+        w.TextSize = 14.5;
+        w.LayoutDensityScale = .76;
+        w.VerticalSpacingScale = .92;
+        w.HorizontalSpacingScale = .58;
+        data.FileWidget.FileNameWidthScale = .72;
+        w.WidgetAnimationEffect = WidgetAnimationKinds.EffectSlideFade;
+        w.WidgetAnimationSpeed = WidgetAnimationKinds.SpeedFast;
+        w.WidgetAnimationSlideDirection = WidgetAnimationKinds.DirectionLeft;
+        w.WidgetAnimationStaggerEnabled = true;
+        object IndependentPreferences() => new
+        {
+            data.Core.Theme, data.Core.AccentColorMode, data.Core.CustomAccentColor,
+            w.WidgetTitleIconMode, w.LayoutDensity, w.IconSize, w.TextSize, w.LayoutDensityScale,
+            w.VerticalSpacingScale, w.HorizontalSpacingScale, data.FileWidget.FileNameWidthScale,
+            w.WidgetAnimationEffect, w.WidgetAnimationSpeed, w.WidgetAnimationSlideDirection,
+            w.WidgetAnimationStaggerEnabled, w.WidgetAnimationEasingIntensity
+        };
+        foreach (var item in VisualTheme.BuiltIn)
+        {
+            var before = VisualTheme.Capture(data);
+            var expected = IndependentPreferences();
+            item.Style.Apply(data);
+            Assert.Equal(expected, IndependentPreferences());
+            w.IconSize -= 2;
+            w.WidgetAnimationStaggerEnabled = !w.WidgetAnimationStaggerEnabled;
+            Assert.True(item.Style.Matches(VisualTheme.Capture(data)));
+            var after = IndependentPreferences();
+            before.Apply(data);
+            Assert.Equal(after, IndependentPreferences());
+        }
+    }
+
+    [Fact]
+    public void LegacyPersonalTheme_UsesOnlyMaterialProperties()
+    {
+        Directory.CreateDirectory(_root);
+        string path = Path.Combine(_root, "prefs.json");
+        File.WriteAllText(path, """
+            {"Advanced":true,"ThemeName":"Old","SavedTheme":{"Mode":"Dark","Accent":"#123456",
+             "Spacing":{"IconSize":40},"Effect":"Fade","Material":"Solid","Opacity":0,"Shadow":true}}
+            """);
+        var prefs = new SettingsWindowPreferencesStore(path).Read();
+        var data = new AppSettings();
+        data.Core.Theme = "Light";
+        data.WidgetShell.IconSize = 32;
+        Assert.True(prefs.Advanced);
+        Assert.NotNull(prefs.SavedTheme);
+        prefs.SavedTheme.Apply(data);
+        Assert.Equal("Light", data.Core.Theme);
+        Assert.Equal(32, data.WidgetShell.IconSize);
+        Assert.Equal(WidgetAnimationKinds.EffectScreenEdgeSlide, data.WidgetShell.WidgetAnimationEffect);
+        Assert.Equal(0, data.WidgetShell.WidgetOpacity);
+        Assert.True(data.WidgetShell.WidgetTextShadowEnabled);
+    }
+
+    [Fact]
+    public void MatchingIgnoresInactiveFieldsButNotChangesToVisibleMaterial()
+    {
+        var clear = VisualTheme.BuiltIn.Single(t => t.NameKey == "Settings.Personalize.Clear").Style;
+        Assert.True(clear.Matches(clear with { Intensity = .02, Weight = WidgetBorderKinds.StyleMedium }));
+        Assert.False(clear.Matches(clear with { Opacity = .20 }));
+        Assert.False(clear.Matches(clear with { Shadow = false }));
+        var mica = VisualTheme.BuiltIn.Single(t => t.Style.Material == WidgetMaterialKinds.Mica).Style;
+        Assert.True(mica.Matches(mica with { Opacity = .14, ForegroundColor = "#125725" }));
+        Assert.False(mica.Matches(mica with { Intensity = .14 }));
     }
 
     [Fact]
     public async Task EveryTheme_SurvivesPersistenceAndNormalization()
     {
-        Assert.Equal(6, VisualTheme.BuiltIn.Select(o => o.Style).Distinct().Count());
+        Assert.Equal(4, VisualTheme.BuiltIn.Select(o => o.Style).Distinct().Count());
         foreach (var item in VisualTheme.BuiltIn)
         {
-            var folder = Path.Combine(_root, item.Id);
+            var folder = Path.Combine(_root, item.NameKey);
             var service = new SettingsService(folder);
             await service.LoadAsync();
             item.Style.Apply(service.Settings);
