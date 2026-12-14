@@ -64,7 +64,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         return new(amount,
             Has(q,"清零","归零","reset to zero","reset button","clear the count") && !Has(q,"不要清零","不用清零","自动清零","每天清零"),
             native.Switch || native.Checklist || Has(q,"暂停和继续"),
-            native.Sheet || !native.Checklist && !native.Entry && Has(q,"记录每","记账","每笔","每一笔","支出","历史记录","记一笔","账单","log my","expense"),
+            native.SaveHistory || native.Sheet || !native.Checklist && !native.Entry && Has(q,"记录每","记账","每笔","每一笔","支出","历史记录","记一笔","账单","log my","expense"),
             Has(q,"合计","总计","总额","汇总","总共","总支出","total","sum up"),
             Has(q,"保留","不要动","不要改","不丢","不变","原来","keep","preserve","without losing"),
             visualOnly || CustomWidgetDesign.IsDesignRequest(q) || Has(q,"丑","好看","漂亮","清爽","更简洁","更高级","换个风格","beautif","prettier","cleaner"),
@@ -86,7 +86,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         !text.Contains('#') && CanSuggestLocal(text);
 
     private bool CanSuggestLocal(string text) =>
-        !Timer && !NeedsDecision(text,false) && !Has(text,
+        !Timer && !Native.NewDay && !NeedsDecision(text,false) && !Has(text,
             "://","接口","网络","读取","提醒","通知","时钟","同步","导出","附件","脚本","表单","联动","动画",
             "趋势图","历史","日历","热力图","实时","天气","待办同步","倒计时","自动清零","每日重置","每天重置","自动重置",
             "script","sync","export","import","alarm","history","file","http","clock","notify");
@@ -109,8 +109,13 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         if (Reset) lines.Add("Use state.set with the same key and value 0 on a visible reset button. Check after an increment that the same value returns to zero.");
         if (Native.Accent is not null) lines.Add(Native.DesignInstruction);
         if (Toggle && !Native.Checklist) lines.Add("For a binary switch, prefer a native Toggle with title and bind=state.flag referencing a declared boolean. Show both states clearly and check the round trip.");
+        if (Native.SaveHistory) lines.Add(WidgetNativeAuthoring.RecordGuide);
         if (Records && !Native.Sheet) lines.Add("For local records use a persisted collection with a usable entry path, empty state and a way to correct an item. No invented records.");
         if (Total) lines.Add("Derive totals from real records or state. For a Table, set aggregate=sum directly on the numeric column. Do not use JavaScript in computed.");
+        if (Native.Timetable && !editing) lines.Add("Allocate enough width for weekdays. Start at 560 DIP for six columns unless requested otherwise. Use an editable native Table. Give the actual period labels when specified, not invented class names. Omit unrelated search and sorting.");
+        if (Native.NonNegative) lines.Add("A decrement at zero must leave state at zero. Check the lower bound and the visible result at the goal.");
+        if (Native.NewDay) lines.Add(WidgetNativeAuthoring.DayRule);
+        if (Native.NumberedRows > 0) lines.Add($"Provide {Native.NumberedRows} blank numbered rows in the collection seedItems. Label only column one. Leave all other cells empty.");
         if (Timer) lines.Add("For timed behavior use elapsed time, include start, pause and restart. Verify progress, do not fake a static clock.");
         if (Styling) lines.Add("Design for the use case. Keep important content legible at compact widths. Compare layouts privately, present one result unless asked.");
         if (Styling || !editing && (Delta.HasValue || Toggle || Records)) lines.Add(WidgetVisualPlanner.SurfaceHint);
@@ -184,6 +189,21 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
                 Step(new JsonObject {["op"]="reload"});
                 State(key,expected);
                 planned.Add("reload");
+                if (Native.NonNegative && start == 0 && !Reset)
+                {
+                    var subtract = actions.Where(a => a.OnClick is [{ Type: "state.increment", Key: not null } change] &&
+                        CustomWidgetViewModel.NormalizeStateKey(change.Key) == key &&
+                        change.Value == (-delta).ToString(CultureInfo.InvariantCulture)).ToArray();
+                    if (subtract.Length == 1)
+                    {
+                        Click(subtract[0].Id!);
+                        State(key, "0");
+                        Click(subtract[0].Id!);
+                        State(key, "0");
+                        planned.Add("non_negative");
+                    }
+                    else unknown.Add("non_negative");
+                }
             }
             else unknown.Add("increment");
         }
@@ -222,12 +242,12 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
             }
             else unknown.Add("toggle_roundtrip");
         }
-        if (Records)
+        if (Records || actions.Any(WidgetRecordAcceptance.IsSave))
         {
             var tables=nodes.Where(n=>n.Type=="Table" && n.TableAllowAdd &&
                 CustomWidgetTableValidation.CanWrite(manifest,CustomWidgetTableValidation.CollectionName(n)) &&
                 empty(CustomWidgetTableValidation.CollectionName(n))).ToArray();
-            var commits=actions.Where(n=>n.OnClick[0].Type is "collection.append" or "collection.prepend").ToArray();
+            var commits = actions.Where(WidgetRecordAcceptance.IsSave).ToArray();
             if(tables.Length==1 && tables[0].TableColumns.FirstOrDefault(c=>c.Editable && c.CellType=="text") is {} column)
             {
                 var table=tables[0];
@@ -251,19 +271,21 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
                     }
                 }
             }
-            else if (commits.Length==1 && commits[0].OnClick[0].Collection is {} name &&
-                     CustomWidgetTableValidation.CanWrite(manifest,name) && empty(name) &&
-                     nodes.Where(n=>n.Type is "Input" or "NumberBox" or "TextArea" && n.Bind?.StartsWith("state.",StringComparison.Ordinal)==true)
-                         .Take(4).ToList() is {Count:>0 and <=3} inputs)
+            else if (commits.Length == 1)
             {
-                foreach (var input in inputs) Step(new JsonObject {["op"]="input",["id"]=input.Id,["value"]="17"});
-                Click(commits[0].Id!);
-                Step(new JsonObject {["op"]="assert",["collection"]=name,["count"]=1});
-                planned.Add("record_add");
+                var replay = WidgetRecordAcceptance.Plan(manifest, nodes, empty);
+                if (steps.Count + replay.Steps.Count <= WidgetPreviewPlan.StepLimit)
+                {
+                    steps.AddRange(replay.Steps);
+                    planned.AddRange(replay.Planned);
+                    unknown.AddRange(replay.Unverified);
+                }
+                else unknown.Add("record_entry");
             }
             else unknown.Add("record_entry");
         }
         if (Total && !planned.Contains("computed_total")) unknown.Add("total");
+        if (Native.NewDay) unknown.Add("day_rollover");
         if (Timer) unknown.Add("real_elapsed_time");
         if (KeepData) unknown.Add("existing_user_data");
         return new(steps,planned,unknown);

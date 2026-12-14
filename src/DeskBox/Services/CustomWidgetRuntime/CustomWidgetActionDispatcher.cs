@@ -269,7 +269,7 @@ internal sealed class CustomWidgetActionDispatcher
                             }
                         }
 
-                        if (hasBlankPrimaryDraftField)
+                        if (hasBlankPrimaryDraftField || (record.Fields.Count == 0 && record.FieldsJson.Count == 0))
                         {
                             skipThen = true;
                             break;

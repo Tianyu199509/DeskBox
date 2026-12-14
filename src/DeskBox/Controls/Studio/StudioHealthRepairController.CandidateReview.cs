@@ -35,7 +35,7 @@ internal sealed partial class StudioHealthRepairController
     {
         _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "CandidateReview", async () =>
         {
-            var review = await MeasureCandidateAsync(revision, compareViewport: false);
+            var review = await MeasureCandidateAsync(revision, compareViewport: false, prompt);
             if (review is null) return;
             // Direct API candidates already ran the behavioral checks in the generation gate.
             if (revision.Source != "ai" && CustomWidgetManifestParser.Parse(revision.ManifestJson).Manifest is { } manifest)
@@ -98,7 +98,8 @@ internal sealed partial class StudioHealthRepairController
                 _session.ReviewedStageId = stage;
                 _session.StageReview = receipt;
             }
-            RecordRepairReceipt(revision.RevisionId, string.Join("\n", lines), persist, scope);
+            RecordRepairReceipt(revision.RevisionId, string.Join("\n", lines), persist, scope,
+                retainModelNote: issueCount == 0 && review.Measured && review.Behavior == "passed");
             _shell.HostBridge.Log($"[Studio] CandidateReview source={revision.Source} revision={revision.RevisionId} measured={review.Measured} behavior={review.Behavior} assertions={review.Assertions} issues={issueCount}");
         });
     }
@@ -121,7 +122,7 @@ internal sealed partial class StudioHealthRepairController
         return [];
     }
 
-    private async Task<CandidateReview?> MeasureCandidateAsync(StudioPersistedRevision revision, bool compareViewport)
+    private async Task<CandidateReview?> MeasureCandidateAsync(StudioPersistedRevision revision, bool compareViewport, string? request = null)
     {
         int epoch = _reviewEpoch;
         bool IsCurrent() => !_shell.IsClosed && epoch == _reviewEpoch && _session.Page == StudioPage.Preview &&
@@ -144,13 +145,13 @@ internal sealed partial class StudioHealthRepairController
             WidgetScriptAcceptance.HasInteractiveControls(model))
         {
             behavior="unverified";
-            if(measured && !_session.IsCapsulePreviewMode && model.Sources.Count==0)
+            if(measured && !_session.IsCapsulePreviewMode && WidgetRecordAcceptance.LocalPreview(model))
             {
                 try
                 {
                     var plan=new WidgetPreviewPlan(0,0,"light",
                         _session.IsSampleDataMutedInPreview?null:_session.PreviewSampleDataJson,[],false,null,null)
-                        {AutoTest=true,Goal=WidgetCreationIntent.Read(revision.ChangeSummary)};
+                        {AutoTest=true,Goal=WidgetCreationIntent.Read(request ?? revision.ChangeSummary)};
                     proof=await WidgetPreviewRunner.RunAsync(new WidgetPreviewBundle(revision.ManifestJson,revision.LogicJs,revision.Locales),
                         plan,CancellationToken.None);
                     assertions=proof["assertions"]?.GetValue<int>()??0;

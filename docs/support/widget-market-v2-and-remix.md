@@ -2,7 +2,7 @@
 
 ## 在工坊里使用
 
-打开官方模板或已有格子后，使用预览工具栏的“方案与二创”。
+打开官方模板或已有格子后，从预览工具栏的“…”选择比较、组合或合并更新。只有找到更高版本的兼容模板时才会显示合并入口。
 
 - **比较设计方案**。使用同一份数据定义和动作生成重点卡片、自适应双栏和分页布局。双栏在可用宽度不足 384 DIP 时折行。可以切换 280 和 480 DIP，在预览中试用按钮、输入和分页。只有符合原始结构、设计锁和原生校验要求的布局才可采用。内容较少、结构复杂或存在设计锁时，候选数量可能少于三个。
 - **组合其他格子**。保留当前草稿，选择另一个桌面格子或官方模板作为附加区域。支持有本地状态、设置、集合、公式及事件的声明式格子。附加区域的全局标识符会加前缀，防止同名控件和状态相互覆盖。已有用户记录不复制。附加格子含脚本、外部源、权限或不支持的主机动作时，不执行自动组合。
@@ -32,14 +32,14 @@
 
 旧版目录继续服务原客户端。新版客户端读取旧目录的可选字段 `marketIndex: true` 后会检查新版索引。未部署新索引时不要开启该字段。旧目录仍保留内置模板和兼容更新。不要在旧目录中重复内联新版独有的 .dbxwidget 包。
 
-在仓库根目录运行以下命令可检查三个本地模板并准备未签名的索引与独立包。输出目录必须是新目录。
+在仓库根目录运行以下命令。第一条检查三个表格模板，第二条根据[完整市场配置](../../catalog/widget-market.source.json)准备 17 个独立包和未签名索引。每次使用新的输出目录。
 
 ```powershell
 ./scripts/Test-WidgetCatalog.ps1 -BuiltIn project,ledger,schedule
-./scripts/New-WidgetMarket.ps1 -Source ./docs/support/widget-market-example.json -OutputDirectory .artifacts/market-candidate
+./scripts/New-WidgetMarket.ps1 -Source ./catalog/widget-market.source.json -OutputDirectory .artifacts/market-candidate
 ```
 
-使用[示例配置](widget-market-example.json)。每条记录默认从内置目录读取文件，也可以指定相对于配置文件的 `folder`。脚本只打包清单、可选脚本和语言文件，不包含真实存储、聊天记录和附件。
+只验证表格时可改用[三个模板的示例配置](widget-market-example.json)。每条记录默认从内置目录读取文件，也可以指定相对于配置文件的 `folder`。脚本只打包清单、可选脚本和语言文件，不包含真实存储、聊天记录和附件。
 
 - `revision` 是单调递增的目录修订号。不可用同一版本号替换已上架的包。需要回退时以更高版本重新签发经过验证的内容。
 - 同一短 ID 可声明多条版本记录。客户端在 `minAppVersion` 和可选的 `maxAppVersion` 范围内选择最高可用版本。下架使用单独的 `deprecated: true` 记录。已安装实例不删除。

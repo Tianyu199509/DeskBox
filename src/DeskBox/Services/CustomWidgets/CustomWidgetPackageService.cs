@@ -483,9 +483,15 @@ public static partial class CustomWidgetPackageService
         return (bundle.Manifest, bundle.RawJson);
     }
 
-    public static async Task<CustomWidgetImportedBundle> ReadPackageBundleAsync(
+    public static Task<CustomWidgetImportedBundle> ReadPackageBundleAsync(
         string filePath,
-        bool markExternalAsCommunity = true)
+        bool markExternalAsCommunity = true) => ReadLocalPackageAsync(filePath, markExternalAsCommunity, null);
+
+    internal static Task<CustomWidgetImportedBundle> ReadWorkshopImportAsync(string filePath, Func<Task<bool>> confirmCopy)
+        => ReadLocalPackageAsync(filePath, true, confirmCopy);
+
+    private static async Task<CustomWidgetImportedBundle> ReadLocalPackageAsync(
+        string filePath, bool markExternalAsCommunity, Func<Task<bool>>? confirmCopy)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         if (!File.Exists(filePath))
@@ -565,6 +571,11 @@ public static partial class CustomWidgetPackageService
         if (!string.IsNullOrWhiteSpace(effectiveLogicJs))
         {
             manifestJson = CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, effectiveLogicJs);
+        }
+        if (confirmCopy is not null && isZip && WidgetFeatureRequirements.PreviewExportCopy(manifestJson) is { } copy)
+        {
+            if (!await confirmCopy()) throw new OperationCanceledException("Preview export recovery declined.");
+            manifestJson = copy;
         }
         (CustomWidgetManifest manifest, string preparedJson) =
             ParseAndPrepareImportedManifest(
@@ -785,6 +796,7 @@ public static partial class CustomWidgetPackageService
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(rawManifestJson, effectiveLogicJs)
             : rawManifestJson;
 
+        if (effectiveLogicJs is null) manifestJson = WidgetFeatureRequirements.NormalizePreviewMinimum(manifestJson);
         if (markExternalAsCommunity) manifestJson = WidgetFeatureRequirements.Stamp(manifestJson);
         if (!enforceBundledLocales && effectiveLocales is not { HasAnyLocale: true })
         {

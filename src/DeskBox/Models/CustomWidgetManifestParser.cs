@@ -165,6 +165,7 @@ public static partial class CustomWidgetManifestParser
             return new(null, diagnostics);
         }
 
+        json = DeskBox.Services.WidgetFeatureRequirements.NormalizePreviewMinimum(json);
         JsonDocument document;
         try
         {
@@ -340,7 +341,7 @@ public static partial class CustomWidgetManifestParser
             bool hasElementsMap = root.TryGetProperty("elements", out JsonElement elementsMapEl) &&
                                   elementsMapEl.ValueKind == JsonValueKind.Object;
             FlatGraphParseContext? flatGraph = hasElementsMap
-                ? BuildFlatGraphContext(elementsMapEl, diagnostics)
+                ? BuildFlatGraphContext(elementsMapEl, diagnostics, collections)
                 : null;
 
             var popovers = ParseRootPopovers(root, diagnostics, settingOptionsByKey, flatGraph);
@@ -2370,6 +2371,7 @@ public static partial class CustomWidgetManifestParser
 
     private sealed class FlatGraphParseContext
     {
+        public required IReadOnlyDictionary<string, CustomWidgetCollectionSchema> Collections { get; init; }
         public Dictionary<string, JsonElement> Elements { get; } = new(StringComparer.Ordinal);
         public HashSet<string> VisitedIds { get; } = new(StringComparer.Ordinal);
         public HashSet<string> ActiveStack { get; } = new(StringComparer.Ordinal);
@@ -2377,9 +2379,10 @@ public static partial class CustomWidgetManifestParser
 
     private static FlatGraphParseContext BuildFlatGraphContext(
         JsonElement elementsObj,
-        List<CustomWidgetValidationDiagnostic> diagnostics)
+        List<CustomWidgetValidationDiagnostic> diagnostics,
+        IReadOnlyDictionary<string, CustomWidgetCollectionSchema> collections)
     {
-        var ctx = new FlatGraphParseContext();
+        var ctx = new FlatGraphParseContext { Collections = collections };
         foreach (JsonProperty prop in elementsObj.EnumerateObject())
         {
             if (string.IsNullOrWhiteSpace(prop.Name))

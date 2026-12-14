@@ -229,31 +229,31 @@ internal sealed class StudioStartGalleryView : IDisposable
             }
         }
 
-        (string Id, string DefaultEmoji, string LabelKey, string DescriptionKey, string PromptKey, TemplateGalleryCategory Category)[] curatedBuiltIns =
+        (string Id, string DefaultEmoji, string LabelKey, string DescriptionKey, string PromptKey)[] curatedBuiltIns =
         [
-            (CustomWidgetTemplates.TodoAgendaTemplateId, "📆", "CustomWidget.Template.TodoAgenda.Name", "CustomWidget.Template.TodoAgenda.Description", string.Empty, TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.SnippetGridTemplateId, "⚡", "CustomWidget.Template.SnippetGrid.Name", "CustomWidget.Template.SnippetGrid.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.CountdownTemplateId, "📅", "CustomWidget.Template.Countdown.Name", "CustomWidget.Template.Countdown.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.HydrationStarterId, "💧", "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "CustomWidget.AiWizard.Chip.Water.Prompt", TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.PomodoroTemplateId, "🍅", "CustomWidget.Template.Pomodoro.Name", "CustomWidget.Template.Pomodoro.Description", "CustomWidget.Workshop.Card.Pomodoro.Prompt", TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.FocusDialTemplateId, "🎧", "CustomWidget.Template.FocusDial.Name", "CustomWidget.Template.FocusDial.Description", string.Empty, TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.AiInboxStarterId, "✨", "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "CustomWidget.Studio.Starter.AiInbox.Prompt", TemplateGalleryCategory.Ai),
-            (CustomWidgetTemplates.WeatherDeskTemplateId, "🌤️", "CustomWidget.Template.WeatherDesk.Name", "CustomWidget.Template.WeatherDesk.Description", string.Empty, TemplateGalleryCategory.Live),
-            (CustomWidgetTemplates.NewsRssStarterId, "📰", "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "CustomWidget.Studio.Starter.NewsRss.Prompt", TemplateGalleryCategory.Live),
-            (CustomWidgetTemplates.WorldClockTemplateId, "🌍", "CustomWidget.Template.WorldClock.Name", "CustomWidget.Template.WorldClock.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.DevToolboxTemplateId, "🛠️", "CustomWidget.Template.DevToolbox.Name", "CustomWidget.Template.DevToolbox.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.SystemPulseTemplateId, "📊", "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "CustomWidget.AiWizard.Chip.Monitor.Prompt", TemplateGalleryCategory.Live),
-            (CustomWidgetTemplates.AiPulseTemplateId, "🧠", "CustomWidget.Template.AiPulse.Name", "CustomWidget.Template.AiPulse.Description", string.Empty, TemplateGalleryCategory.Ai),
-            (CustomWidgetTemplates.ProjectTemplateId, "📋", "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.LedgerTemplateId, "🧾", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.ScheduleTemplateId, "🗓️", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.AgentHudTemplateId, "🤖", "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "CustomWidget.Studio.Starter.AgentHud.Prompt", TemplateGalleryCategory.Ai)
+            (CustomWidgetTemplates.TodoAgendaTemplateId, "📆", "CustomWidget.Template.TodoAgenda.Name", "CustomWidget.Template.TodoAgenda.Description", string.Empty),
+            (CustomWidgetTemplates.SnippetGridTemplateId, "⚡", "CustomWidget.Template.SnippetGrid.Name", "CustomWidget.Template.SnippetGrid.Description", string.Empty),
+            (CustomWidgetTemplates.CountdownTemplateId, "📅", "CustomWidget.Template.Countdown.Name", "CustomWidget.Template.Countdown.Description", string.Empty),
+            (CustomWidgetTemplates.HydrationStarterId, "💧", "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "CustomWidget.AiWizard.Chip.Water.Prompt"),
+            (CustomWidgetTemplates.PomodoroTemplateId, "🍅", "CustomWidget.Template.Pomodoro.Name", "CustomWidget.Template.Pomodoro.Description", "CustomWidget.Workshop.Card.Pomodoro.Prompt"),
+            (CustomWidgetTemplates.FocusDialTemplateId, "🎧", "CustomWidget.Template.FocusDial.Name", "CustomWidget.Template.FocusDial.Description", string.Empty),
+            (CustomWidgetTemplates.AiInboxStarterId, "✨", "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "CustomWidget.Studio.Starter.AiInbox.Prompt"),
+            (CustomWidgetTemplates.WeatherDeskTemplateId, "🌤️", "CustomWidget.Template.WeatherDesk.Name", "CustomWidget.Template.WeatherDesk.Description", string.Empty),
+            (CustomWidgetTemplates.NewsRssStarterId, "📰", "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "CustomWidget.Studio.Starter.NewsRss.Prompt"),
+            (CustomWidgetTemplates.WorldClockTemplateId, "🌍", "CustomWidget.Template.WorldClock.Name", "CustomWidget.Template.WorldClock.Description", string.Empty),
+            (CustomWidgetTemplates.DevToolboxTemplateId, "🛠️", "CustomWidget.Template.DevToolbox.Name", "CustomWidget.Template.DevToolbox.Description", string.Empty),
+            (CustomWidgetTemplates.SystemPulseTemplateId, "📊", "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "CustomWidget.AiWizard.Chip.Monitor.Prompt"),
+            (CustomWidgetTemplates.AiPulseTemplateId, "🧠", "CustomWidget.Template.AiPulse.Name", "CustomWidget.Template.AiPulse.Description", string.Empty),
+            (CustomWidgetTemplates.ProjectTemplateId, "📋", "CustomWidget.Table.Project", "CustomWidget.Table.ProjectDescription", string.Empty),
+            (CustomWidgetTemplates.LedgerTemplateId, "🧾", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Table.LedgerDescription", string.Empty),
+            (CustomWidgetTemplates.ScheduleTemplateId, "🗓️", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Table.ScheduleDescription", string.Empty),
+            (CustomWidgetTemplates.AgentHudTemplateId, "🤖", "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "CustomWidget.Studio.Starter.AgentHud.Prompt")
         ];
 
         var specs = new List<WorkshopCardSpec>(mergedOfficial.Count);
         var consumedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach ((string id, string defaultEmoji, string labelKey, string descriptionKey, string promptKey, TemplateGalleryCategory category) in curatedBuiltIns)
+        foreach ((string id, string defaultEmoji, string labelKey, string descriptionKey, string promptKey) in curatedBuiltIns)
         {
             if (!mergedByNormId.TryGetValue(id, out CustomWidgetCatalogEntry? mergedEntry))
             {
@@ -312,7 +312,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 descriptionKey,
                 promptKey,
                 cleanJson,
-                category,
+                mergedEntry.GalleryCategory,
                 DirectLabel: directLabel,
                 DirectDescription: directDesc,
                 RequiresClientUpgrade: mergedEntry.RequiresClientUpgrade,
@@ -346,7 +346,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 string.Empty,
                 string.Empty,
                 cleanRemoteJson,
-                StudioManifestInspector.InferRemoteTemplateCategory(remote.Id, resolvedName),
+                remote.GalleryCategory,
                 DirectLabel: resolvedName,
                 DirectDescription: remote.ResolveDescription(loc),
                 RequiresClientUpgrade: remote.RequiresClientUpgrade,
@@ -358,8 +358,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 IsRemoteUpgraded: false, Market:remote.Market, PackageRequired:remote.PackageRequired));
         }
 
-        return specs.Select(s=>s.Market is { } meta && Enum.TryParse<TemplateGalleryCategory>(meta.Category,true,out var category)
-                ? s with { Category=category } : s)
+        return specs
             .OrderByDescending(s=>s.Market?.Featured==true).ThenBy(s=>s.Market?.Order ?? 1000).ToList();
     }
 
@@ -571,7 +570,8 @@ internal sealed class StudioStartGalleryView : IDisposable
             ("📖","CustomWidget.Workshop.Simple.Read","CustomWidget.Workshop.Simple.ReadIdea"),
             ("💧","CustomWidget.Workshop.Simple.Drink","CustomWidget.Workshop.Simple.DrinkIdea"),
             ("🗓️","CustomWidget.Studio.Starter.Schedule.Label","CustomWidget.Workshop.Simple.WeekIdea"),
-            ("🧾","CustomWidget.Studio.Starter.Expense.Label","CustomWidget.Workshop.Simple.ExpenseIdea")
+            ("🧾","CustomWidget.Studio.Starter.Expense.Label","CustomWidget.Workshop.Simple.ExpenseIdea"),
+            ("📝","CustomWidget.Workshop.Simple.Note","CustomWidget.Workshop.Simple.NoteIdea")
         ];
 
         var chips = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
@@ -581,20 +581,18 @@ internal sealed class StudioStartGalleryView : IDisposable
             string capturedEmoji = emoji;
             string chipLabel = _loc.T(labelKey);
             Button chip = StudioUiPrimitives.CreateChipButton(chipLabel);
+            ToolTipService.SetToolTip(chip, new TextBlock
+            {
+                Text = prompt, TextWrapping = TextWrapping.Wrap, MaxWidth = 360
+            });
             chip.Click += (_, _) =>
             {
                 _session.SelectedEmoji = capturedEmoji;
                 _session.SelectedStarterPromptText = prompt.Trim();
                 string existing = (ideaBox.Text ?? string.Empty).Trim();
-                if (string.IsNullOrEmpty(existing) || starterChips.Any(sc => string.Equals(existing, _loc.T(sc.PromptKey).Trim(), StringComparison.Ordinal)))
-                {
-                    ideaBox.Text = prompt;
-                }
-                else if (!existing.Contains(prompt, StringComparison.Ordinal))
-                {
-                    ideaBox.Text = $"{existing}\n{prompt}";
-                }
-                ideaBox.SelectionStart = (ideaBox.Text ?? string.Empty).Length;
+                string next = StudioWorkspaceLayout.PickExample(existing, prompt, starterChips.Select(sc => _loc.T(sc.PromptKey)));
+                ideaBox.Text = next;
+                ideaBox.SelectionStart = Math.Max(0, next.LastIndexOf(prompt, StringComparison.Ordinal));
                 ideaBox.Focus(FocusState.Programmatic);
             };
             chips.Children.Add(chip);

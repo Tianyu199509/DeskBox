@@ -47,6 +47,66 @@ internal static class WidgetFeatureRequirements
         return names.ToArray();
     }
 
+    // Only the three original table manifests shipped in the misnumbered internal build.
+    // Ignore installation timestamps, never an edited graph or an arbitrary future minimum.
+    private const string PreviewMinimum = "1.6.4";
+
+    internal static bool IsOriginalPreviewTemplate(JsonObject doc)
+    {
+        if (doc["minAppVersion"]?.ToString() != PreviewMinimum ||
+            doc["id"]?.ToString() is not ("deskbox.ledger" or "deskbox.project" or "deskbox.schedule") ||
+            doc["version"]?.ToString() != "1.0.0" || doc["origin"]?.ToString() != "official" ||
+            doc["isCustomized"] is { } marker && marker.GetValueKind() != JsonValueKind.False) return false;
+        var baseline = CustomWidgetTemplates.GetTemplateBundle(doc["id"]!.ToString());
+        if (JsonNode.Parse(baseline.ManifestJson) is not JsonObject official ||
+            official["minAppVersion"]?.ToString() != NewRuntime) return false;
+        var comparable = doc.DeepClone().AsObject();
+        comparable["minAppVersion"] = NewRuntime;
+        foreach (string key in new[] { "createdAtUtc", "updatedAtUtc", "isCustomized" })
+        {
+            comparable.Remove(key);
+            official.Remove(key);
+        }
+        return JsonNode.DeepEquals(comparable, official);
+    }
+
+    internal static string NormalizePreviewMinimum(string raw)
+    {
+        if (!raw.Contains(PreviewMinimum, StringComparison.Ordinal)) return raw;
+        try
+        {
+            if (JsonNode.Parse(raw) is not JsonObject doc || !IsOriginalPreviewTemplate(doc)) return raw;
+            doc["minAppVersion"] = NewRuntime;
+            return doc.ToJsonString();
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return raw;
+        }
+    }
+
+    // Private test builds stamped this feature set with a future version. Only a user-selected
+    // workshop import may offer a copy. No change to the market, CLI or background version gate.
+    internal static string? PreviewExportCopy(string raw)
+    {
+        if (CustomWidgetManifestParser.CurrentAppVersion.ToString(3) != NewRuntime ||
+            !raw.Contains(PreviewMinimum, StringComparison.Ordinal)) return null;
+        try
+        {
+            if (JsonNode.Parse(raw) is not JsonObject doc || doc["minAppVersion"]?.ToString() != PreviewMinimum ||
+                doc["schemaVersion"]?.ToString() != "1" || doc["requiredFeatures"] is not JsonArray { Count: > 0 } declared ||
+                doc["origin"]?.ToString() is not ("local" or "ai") ||
+                doc["id"]?.ToString() is not { Length: > 0 } id ||
+                !(id.StartsWith("user.", StringComparison.Ordinal) || id.StartsWith("custom.", StringComparison.Ordinal)))
+                return null;
+            string[] actual = Detect(doc);
+            if (!declared.Select(f => f?.ToString()).SequenceEqual(actual, StringComparer.Ordinal)) return null;
+            doc["minAppVersion"] = NewRuntime;
+            return doc.ToJsonString();
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException) { return null; }
+    }
+
     internal static string Stamp(string raw)
     {
         try
@@ -56,7 +116,7 @@ internal static class WidgetFeatureRequirements
             string[] features = Detect(root);
             if (features.Length == 0) return raw;
             bool changed = false;
-            if (root["minAppVersion"] is null ||
+            if (root["minAppVersion"] is null || IsOriginalPreviewTemplate(root) ||
                 (CustomWidgetManifestParser.TryParseLooseVersion(root["minAppVersion"]?.ToString(),out var version) &&
                  version < Floor))
             {

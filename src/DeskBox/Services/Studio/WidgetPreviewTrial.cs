@@ -68,7 +68,9 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 node.CoveredBy is null && !runtime.SkippedVisuals.Contains(id);
             bool Empty(string name)=>vm.Collections.GetValueOrDefault(name) is null or {Count:0};
             string? Rendered(string id)=>first.Nodes.GetValueOrDefault(id)?.Text;
-            Expectations=plan.Goal?.Infer(vm.Manifest,vm.State,Usable,Empty,Rendered) ??
+            var goal = plan.Goal ?? (vm.Manifest.EnumerateAllNodes().Any(WidgetRecordAcceptance.IsSave)
+                ? WidgetCreationIntent.Read("") : null);
+            Expectations=goal?.Infer(vm.Manifest,vm.State,Usable,Empty,Rendered) ??
                 WidgetScriptAcceptance.Infer(vm.Manifest.EnumerateAllNodes().Where(n=>n.Id is {} id && (n.Type=="Text" || Usable(id))).ToArray(),null,Rendered);
             Inferred=Expectations is {Steps.Count:>0} checks ? checks.Steps :
                 WidgetPreviewAcceptance.Infer(vm.Manifest,vm.State,Usable,Empty);

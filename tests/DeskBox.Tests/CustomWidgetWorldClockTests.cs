@@ -55,7 +55,7 @@ public sealed class CustomWidgetWorldClockTests
         CustomWidgetManifest m = parsed.Manifest!;
         Assert.Equal("deskbox.world-clock", m.Id);
         Assert.Equal("🌍", m.Icon);
-        Assert.Equal("1.0.0", m.Version);
+        Assert.Equal("1.0.1", m.Version);
         Assert.Equal(332, m.DefaultSize.Width);
         Assert.Equal(368, m.DefaultSize.Height);
         Assert.Equal(276, m.MinSize.Width);

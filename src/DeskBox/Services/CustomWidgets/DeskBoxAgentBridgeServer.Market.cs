@@ -20,7 +20,7 @@ public sealed partial class DeskBoxAgentBridgeServer
                          .ThenBy(c=>c.Market?.Order??1000))
             {
                 var name=card.ResolveDisplayName();
-                var section=card.Market?.Category ?? StudioManifestInspector.InferRemoteTemplateCategory(card.Id,name).ToString().ToLowerInvariant();
+                var section=card.CategoryKey;
                 if (!string.IsNullOrWhiteSpace(category) && !string.Equals(section,category,StringComparison.OrdinalIgnoreCase)) continue;
                 string tags=string.Join(" ",card.Market?.Tags??[]);
                 if (!string.IsNullOrWhiteSpace(query) && !(card.Id+" "+name+" "+card.ResolveDescription()+" "+tags)

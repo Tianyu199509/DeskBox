@@ -450,7 +450,16 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
         }
 
         if (_vm.PreviewRuntime is { } trial)
-            foreach (var op in res.UiOps) trial.Check(op.Type, executing: false);
+        {
+            foreach (var op in res.UiOps)
+            {
+                // A suppressed in-widget feedback toast is not an OS notification or evidence
+                // of success. Keep checking the actual state; all host operations remain blocked.
+                if (suppressPreviewSideEffects && string.Equals(op.Type.Trim(), "toast", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                trial.Check(op.Type, executing: false);
+            }
+        }
         if (!suppressPreviewSideEffects)
         {
             foreach (CustomWidgetScriptUiOp op in res.UiOps)

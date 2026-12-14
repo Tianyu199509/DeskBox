@@ -23,7 +23,27 @@ internal static class StudioWorkspaceLayout
         return Math.Clamp(desired, MinStage, ceiling);
     }
 
+    // Each normal field gets at least 240 DIPs plus the 16 DIP gutters.
+    internal static int InspectorColumns(double width) => width >= 752 ? 3 : width >= 496 ? 2 : 1;
+
     internal static int PaletteColumns(double width) => width >= 640 ? 4 : width >= 300 ? 2 : 1;
+
+    internal static string PickExample(string existing, string example, IEnumerable<string> samples)
+    {
+        static string Lines(string text) => text.ReplaceLineEndings("\n").Trim();
+        string draft = Lines(existing);
+        string requested = Lines(example);
+        if (draft.Length == 0) return example;
+        foreach (string candidate in samples)
+        {
+            string prior = Lines(candidate);
+            if (prior.Length == 0) continue;
+            if (draft == prior) return example;
+            if (draft.EndsWith("\n" + prior, StringComparison.Ordinal))
+                return draft[..^prior.Length] + example;
+        }
+        return draft.Contains(requested, StringComparison.Ordinal) ? existing : existing + "\n" + example;
+    }
 
     internal static bool ShouldSubmit(bool sendOnEnter, bool control, bool shift, bool alt) =>
         !shift && !alt && (sendOnEnter || control);

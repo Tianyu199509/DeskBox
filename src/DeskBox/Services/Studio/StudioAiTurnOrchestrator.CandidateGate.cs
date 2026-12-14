@@ -126,7 +126,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             providerId: providerId,
             effectiveModel: effectiveModel,
             runCompilerPipeline: true,
-            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true, requestedAccent: goal?.Native.Accent);
+            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true, requestedAccent: goal?.Native.Accent, requestedDefaults: goal?.Native);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -153,6 +153,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                 candidateTurn.Locales,
                 sampleForSmoke,
                 skipResolvedVerticalOverflow: overflowResolved).ConfigureAwait(false);
+            if (goal?.Native.NewDay == true && string.IsNullOrWhiteSpace(effectiveTurnJs) &&
+                gate.Facts is { } dailyFacts && !WidgetNativeAuthoring.HasDateDependency(candidateTurn.ManifestJson))
+            {
+                const string message = "Missing daily rollover. " + WidgetNativeAuthoring.DayRule;
+                var finding = new StudioAggregatedDiagnostic("behavior.missing_day", 1, [], message, message);
+                gate = new(false, true, false, (gate.PreflightFeedback + "\n" + message).Trim(),
+                    dailyFacts with { BlockingGroups = [.. dailyFacts.BlockingGroups, finding] });
+            }
             if (requiredIds is { Count: > 0 } && compilerResult.Manifest is { } manifest && gate.Facts is { } facts)
             {
                 var missing = WidgetElementRequirements.Check(manifest, requiredIds);
@@ -337,10 +345,13 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool runCompilerPipeline = true,
         bool forbidSizeGrowth = false,
         IReadOnlyList<string>? requiredIds = null,
-        bool appearanceOnly = false, string? requestedAccent=null)
+        bool appearanceOnly = false, string? requestedAccent=null, WidgetNativeAuthoring? requestedDefaults=null)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
+        if (isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) &&
+            string.IsNullOrWhiteSpace(candidateWorkspace.LogicJs) && candidateWorkspace.ManifestRoot is { } fresh &&
+            requestedDefaults?.ApplyConstraints(fresh) == true) wasAutoRepaired = true;
         if (isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) &&
             string.IsNullOrWhiteSpace(candidateWorkspace.LogicJs) && requiredIds is { Count: > 0 } &&
             candidateWorkspace.ManifestRoot is { } draft && WidgetElementRequirements.RestoreNamedKeys(draft,requiredIds))

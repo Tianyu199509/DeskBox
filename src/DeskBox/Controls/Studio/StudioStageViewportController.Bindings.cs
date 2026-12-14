@@ -20,53 +20,54 @@ internal sealed partial class StudioStageViewportController
         if (table || input || output) operations.Add("Bind");
         operations.AddRange(["State","Collection","Formula"]);
         var op=new ComboBox {ItemsSource=operations.Select(T).ToArray(),SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch};
-        var panel=new StackPanel {Spacing=7};
-        fields.Children.Add(op);
-        fields.Children.Add(panel);
-        var inventory=new TextBlock {FontSize=12,TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true};
-        inventory.Text=string.Join("\n",new[]{"state","computed","collections"}.Where(s=>edit.Names(s).Any())
-            .Select(s=>s+" · "+string.Join(", ",edit.Names(s).Take(12))));
-        fields.Children.Add(inventory);
+        var form = new EditorFields();
+        form.Add(_loc.T("Search.Type.Action"), op);
+        fields.Children.Add(form.Panel);
+        var apply = new Button { Content = T("Set"), MinWidth = 104, HorizontalAlignment = HorizontalAlignment.Right };
+        fields.Children.Add(apply);
+        Func<JsonObject>? buildRequest = null;
+        apply.Click += (_, _) =>
+        {
+            if (buildRequest is not { } build) return;
+            change(() =>
+            {
+                var request = build();
+                if (request["op"]!.ToString() is "action" or "bind") request["id"] = id;
+                edit.Execute(request);
+                return id;
+            });
+        };
 
         ComboBox Picker(string key,string[] values,string? initial=null,Func<string,string>? label=null)
         {
-            var box=new ComboBox {Header=T(key),ItemsSource=values.Select(v=>label?.Invoke(v)??v).ToArray(),
+            var box=new ComboBox {ItemsSource=values.Select(v=>label?.Invoke(v)??v).ToArray(),
                 SelectedIndex=values.Length==0?-1:Math.Max(0,Array.IndexOf(values,initial)),
                 PlaceholderText=T("CreateFirst"),HorizontalAlignment=HorizontalAlignment.Stretch};
-            panel.Children.Add(box);
+            form.Add(T(key), box, wide: key == "Expression");
             return box;
         }
         TextBox Input(string key,string initial="",string hint="")
         {
-            var box=new TextBox {Header=T(key),Text=initial,PlaceholderText=hint,MaxLength=512};
-            panel.Children.Add(box);
+            var box=new TextBox {Text=initial,PlaceholderText=hint,MaxLength=512};
+            form.Add(T(key), box, wide: key == "Expression");
             return box;
         }
         void Commit(Func<JsonObject> build,bool enabled=true)
         {
-            var button=new Button {Content=T("Set"),Style=StudioUiPrimitives.AccentButtonStyle(),
-                HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=enabled};
-            button.Click+=(_,_)=>
-            {
-                change(()=>
-                {
-                    var request=build();
-                    if (request["op"]!.ToString() is "action" or "bind") request["id"]=id;
-                    edit.Execute(request);
-                    return id;
-                });
-            };
-            panel.Children.Add(button);
+            buildRequest = build;
+            apply.IsEnabled = enabled;
         }
         static string Pick(ComboBox box,string[] options)=>box.SelectedIndex>=0 && box.SelectedIndex<options.Length?
             options[box.SelectedIndex]:throw new ArgumentException("Choose a key.");
         void ClearAfter(int count)
         {
-            while(panel.Children.Count>count)panel.Children.RemoveAt(panel.Children.Count-1);
+            buildRequest = null;
+            apply.IsEnabled = false;
+            form.Keep(count + 1);
         }
         void Setup()
         {
-            panel.Children.Clear();
+            ClearAfter(0);
             if (op.SelectedIndex<0) return;
             string mode=operations[op.SelectedIndex];
             if(mode is "State" or "Collection" or "Formula")

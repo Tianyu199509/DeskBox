@@ -92,6 +92,57 @@ public sealed partial class WidgetAgentLiveBenchmark
             provider != resolved.Preset.Id || resolved.UsesCustomEndpoint || !new Uri(resolved.Endpoint).IsAbsoluteUri ||
             !resolved.Endpoint.StartsWith("https://",StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Configure a built-in provider in DeskBox before running the live benchmark.");
+        if (config.TryGetProperty("workshopExamples", out var examples) && examples.GetBoolean())
+        {
+            // No desktop host, prior chat, reference images or customer manifests are used here.
+            var guard = new Guard(new Uri(resolved.Endpoint), limit, 5000);
+            using var testClient = new HttpClient(guard) { Timeout = TimeSpan.FromSeconds(90) };
+            var testService = new DeskBoxAiService(credentials, prefs, testClient);
+            var workshop = new CustomWidgetAiGeneratorService(testService);
+            var samples = JsonNode.Parse(File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Strings/zh-CN.json")))!;
+            var results = new JsonArray();
+            string[] names = ["Read", "Drink", "Week", "Expense", "Note"];
+            for (int index = 0; index < names.Length; index++)
+            {
+                int budget = Math.Min(7, limit - guard.Sends - (names.Length - index - 1));
+                if (budget < 1) break;
+                int start = guard.Sends;
+                guard.MaxForCase = start + budget;
+                string name = names[index];
+                string request = samples["CustomWidget.Workshop.Simple." + name + "Idea"]!.GetValue<string>();
+                var item = new JsonObject { ["sample"] = name, ["model"] = resolved.Model };
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                    var intent = DeskBox.Services.Studio.StudioProcessTracePlanner.ResolveTurnIntent(
+                        request, hasExistingManifest:false, isFromInspirationOrTemplate:true);
+                    var turn = await workshop.RunStudioTurnAsync(provider, request, uiLanguage:"zh-CN",
+                        turnIntent:intent, thinkingOverride:AiThinkingMode.Disabled,
+                        requestBudget:new StudioRequestBudget(budget), cancellationToken:timeout.Token);
+                    item["kind"] = turn.Kind;
+                    item["ok"] = turn.Success;
+                    item["repaired"] = turn.WasAutoRepaired;
+                    item["hasScript"] = !string.IsNullOrWhiteSpace(turn.LogicJs);
+                    if (!string.IsNullOrWhiteSpace(turn.ManifestJson))
+                    {
+                        var compiled = CustomWidgetCompilerPipeline.Compile(turn.ManifestJson, turn.LogicJs, turn.Locales, runOnInitDryRun:false);
+                        item["compiled"] = !compiled.HasHardErrors;
+                        await File.WriteAllTextAsync(Path.Combine(root, name + ".json"), turn.ManifestJson);
+                        if (turn.Locales is not null)
+                            await File.WriteAllTextAsync(Path.Combine(root, name + ".locales.json"), turn.Locales.SerializeToCanonicalJson());
+                        if (!string.IsNullOrWhiteSpace(turn.LogicJs))
+                            await File.WriteAllTextAsync(Path.Combine(root, name + ".js"), turn.LogicJs);
+                    }
+                }
+                catch (Exception ex) { item["failure"] = ex.GetType().Name; }
+                item["requests"] = guard.Sends - start;
+                item["http"] = guard.LastStatus;
+                results.Add((JsonNode)item);
+                await File.WriteAllTextAsync(Path.Combine(root, "examples.json"), results.ToJsonString());
+            }
+            Assert.True(guard.Sends <= limit);
+            return;
+        }
         if(config.TryGetProperty("field50",out var field50) && field50.GetBoolean())
         {
             await FieldAsync(root,provider,source,resolved.Endpoint,resolved.Model,config);

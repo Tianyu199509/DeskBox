@@ -17,6 +17,24 @@ public static partial class CustomWidgetManifestParser
         string.Equals(nodeType, "CodeBlock", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(nodeType, "RichText", StringComparison.OrdinalIgnoreCase);
 
+    // A plain collection name wrapped as an interpolation is a common authoring mistake.
+    // Only unwrap a declared collection. State, computed and arbitrary expressions stay dynamic.
+    internal static string? LiteralCollectionReference(string? binding, Func<string, bool> declared)
+    {
+        if (binding is null) return null;
+        string text = binding.Trim();
+        if (!text.StartsWith("${", StringComparison.Ordinal) || !text.EndsWith('}')) return null;
+        string id = text[2..^1].Trim();
+        if (id.StartsWith("collections.", StringComparison.Ordinal)) id = id["collections.".Length..];
+        if (id.Length == 0 || id.Any(c => !char.IsLetterOrDigit(c) && c is not '_' and not '-')) return null;
+        return declared(id) ? id : null;
+    }
+
+    internal static bool IsRecordWrite(string type) =>
+        type.Equals("collection.prepend", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("collection.append", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("collection.update", StringComparison.OrdinalIgnoreCase);
+
     private static CustomWidgetNodeSpec ParseNode(
         JsonElement el,
         string path,
@@ -381,6 +399,11 @@ public static partial class CustomWidgetManifestParser
 
         string? boundCollection = TryGetString(el, "collection") ?? TryGetString(el, "eventsCollection");
         string? boundItems = TryGetString(el, "items") ?? TryGetString(el, "itemsSource");
+        if (flatGraph is not null && type is "List" or "ItemsGrid" or "BarList")
+        {
+            boundItems = LiteralCollectionReference(boundItems, flatGraph.Collections.ContainsKey) ?? boundItems;
+            boundCollection = LiteralCollectionReference(boundCollection, flatGraph.Collections.ContainsKey) ?? boundCollection;
+        }
         if (children.Count > 0 &&
             (!string.IsNullOrWhiteSpace(boundCollection) || !string.IsNullOrWhiteSpace(boundItems)) &&
             (string.Equals(type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) ||
@@ -1202,7 +1225,8 @@ public static partial class CustomWidgetManifestParser
         Dictionary<string, string>? itemFields = null;
         Dictionary<string, JsonElement>? itemFieldsJson = null;
         if ((el.TryGetProperty("item", out JsonElement itemEl) ||
-             el.TryGetProperty("fields", out itemEl)) &&
+             el.TryGetProperty("fields", out itemEl) ||
+             (IsRecordWrite(type) && el.TryGetProperty("value", out itemEl))) &&
             itemEl.ValueKind == JsonValueKind.Object)
         {
             itemFields = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1216,6 +1240,12 @@ public static partial class CustomWidgetManifestParser
                 }
             }
         }
+
+        if ((type.Equals("collection.append", StringComparison.OrdinalIgnoreCase) ||
+             type.Equals("collection.prepend", StringComparison.OrdinalIgnoreCase)) &&
+            itemFields is not { Count: > 0 })
+            diagnostics.Add(new(path + ".item", "Saving a record requires a nonempty item object mapping field names to values.",
+                IsError: true, Code: "collection.missingItem"));
 
         IReadOnlyList<CustomWidgetActionSpec>? thenActions = null;
         if (el.TryGetProperty("then", out JsonElement thenEl))

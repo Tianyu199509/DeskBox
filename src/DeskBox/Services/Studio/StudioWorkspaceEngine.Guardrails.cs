@@ -1468,6 +1468,15 @@ public sealed partial class StudioWorkspaceEngine
                 changed = true;
             }
 
+            if (CustomWidgetManifestParser.IsRecordWrite(canonicalType) &&
+                !actObj.ContainsKey("item") && !actObj.ContainsKey("fields") &&
+                actObj["value"] is JsonObject payload)
+            {
+                actObj.Remove("value");
+                actObj["item"] = payload;
+                changed = true;
+            }
+
             if (string.Equals(canonicalType, "collection.remove", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(canonicalType, "collection.update", StringComparison.OrdinalIgnoreCase))
             {

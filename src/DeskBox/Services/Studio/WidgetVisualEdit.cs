@@ -38,7 +38,8 @@ internal sealed partial class WidgetVisualEdit
     internal WidgetVisualEdit(WidgetPreviewBundle source)
     {
         Source=source;
-        Document=StudioWorkspaceEngine.ParsePermissiveJsonNode(source.Manifest) as JsonObject ??
+        Document=StudioWorkspaceEngine.ParsePermissiveJsonNode(string.IsNullOrWhiteSpace(source.Logic)
+            ? WidgetFeatureRequirements.NormalizePreviewMinimum(source.Manifest) : source.Manifest) as JsonObject ??
             throw new ArgumentException("Invalid widget manifest.");
         if (Document["elements"] is not JsonObject || Document["root"] is null || Node(Root) is null)
             throw new ArgumentException("Expected a flat element graph.");

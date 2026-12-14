@@ -13,6 +13,7 @@ param(
     [Parameter(ParameterSetName='Live')][switch]$IncludeDesign,
     [Parameter(ParameterSetName='Live')][switch]$Complex,
     [Parameter(ParameterSetName='Live')][switch]$Natural,
+    [Parameter(ParameterSetName='Live')][switch]$WorkshopExamples,
     [Parameter(ParameterSetName='Live')][switch]$Interaction,
     [Parameter(ParameterSetName='Live')][switch]$McpOnly,
     [Parameter(ParameterSetName='Live')][string]$ResumeComplex,
@@ -27,6 +28,9 @@ $benchDir = Join-Path $projectRoot ('.artifacts/widget-benchmark-' + [guid]::New
 [void][IO.Directory]::CreateDirectory($benchDir)
 if ($Live) {
     $candidates = $benchDir
+    if ($WorkshopExamples -and ($Single -or $Interaction -or $McpOnly -or $Natural -or $IncludeDesign -or $Complex -or $ResumeComplex -or $CompareRefinement -or $Repeats -ne 1 -or $RequestLimit -lt 5)) {
+        throw 'Run WorkshopExamples separately with at least five requests.'
+    }
     if ($Complex -and ($Single -or $Repeats -ne 1 -or $CompareRefinement)) { throw 'Use one complex run without Single or refinement.' }
     if ($Single -and ($Natural.IsPresent -ne ($Single -cmatch '^(reading|focus|expenses|counter|revise)-(studio|mcp)$'))) {
         throw 'The requested task does not belong to this suite.'
@@ -34,7 +38,7 @@ if ($Live) {
     if ($Natural -and ($Complex -or $ResumeComplex -or $Repeats -ne 1 -or $CompareRefinement -or $IncludeDesign)) { throw 'Run Natural separately.' }
     if ($Interaction -and ($Natural -or $Complex -or $Single -or $ResumeComplex -or $Repeats -ne 1 -or $CompareRefinement -or $IncludeDesign -or (!$McpOnly -and $RequestLimit -lt 3) -or $RequestLimit -gt 8 -or ($McpOnly -and $RequestLimit -gt 3))) {throw 'Use Interaction alone with 3–8 requests or McpOnly with 1–3.'}
     if ($McpOnly -and !$Interaction){throw 'McpOnly is for Interaction.'}
-    @{mcpOnly=$McpOnly.IsPresent;interaction=$Interaction.IsPresent;natural=$Natural.IsPresent; complex=$Complex.IsPresent; provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
+    @{workshopExamples=$WorkshopExamples.IsPresent;mcpOnly=$McpOnly.IsPresent;interaction=$Interaction.IsPresent;natural=$Natural.IsPresent; complex=$Complex.IsPresent; provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $candidates 'run.json') -Encoding utf8
     $previousMode = $env:DESKBOX_RUN_MODEL_BENCHMARK
     $previousOutput = $env:DESKBOX_BENCH_OUTPUT
@@ -67,6 +71,12 @@ if ($Live) {
         }
         dotnet test (Join-Path $projectRoot 'tests/DeskBox.Tests/DeskBox.Tests.csproj') --no-build --no-restore -p:Platform=x64 --filter 'FullyQualifiedName~WidgetAgentLiveBenchmark'
         if ($LASTEXITCODE -ne 0) { throw 'Live generation did not finish.' }
+        if ($WorkshopExamples) {
+            $examples = Get-Content -LiteralPath (Join-Path $benchDir 'examples.json') -Raw -Encoding utf8 | ConvertFrom-Json
+            $examples | Format-Table sample,model,kind,ok,compiled,repaired,requests,failure
+            Write-Output "Generation and compiler results only. Interaction and visual review are separate. Evidence in $benchDir"
+            return
+        }
     } finally {
         $env:DESKBOX_RUN_MODEL_BENCHMARK=$previousMode
         $env:DESKBOX_BENCH_OUTPUT=$previousOutput

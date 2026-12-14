@@ -8,6 +8,8 @@ using System.Text.Json.Serialization;
 using DeskBox.Models;
 using DeskBox.Platform;
 
+using DeskBox.Services.Studio;
+
 namespace DeskBox.Services;
 
 public sealed class CustomWidgetRemoteCatalogDocument
@@ -104,6 +106,20 @@ public sealed record CustomWidgetCatalogEntry
 
     internal WidgetMarketRelease? Market { get; init; }
     internal bool PackageRequired { get; init; }
+    internal TemplateGalleryCategory GalleryCategory
+    {
+        get
+        {
+            if (Market is { } market &&
+                Enum.TryParse<TemplateGalleryCategory>(market.Category, true, out var category) &&
+                category != TemplateGalleryCategory.All)
+                return category;
+            return StudioManifestInspector.TemplateCategory(Id);
+        }
+    }
+
+    internal string CategoryKey => GalleryCategory.ToString().ToLowerInvariant();
+
     public bool RequiresClientUpgrade =>
         CustomWidgetManifestParser.RequiresNewerClient(MinSchemaVersion, MinAppVersion, out _);
 
@@ -497,7 +513,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
 
             CustomWidgetTemplateBundle builtInBundle = CustomWidgetTemplates.GetTemplateBundle(builtIn.Id);
             string builtInJson = builtInBundle.ManifestJson;
-            string builtInVersion = ExtractManifestVersion(builtInJson);
+            var (builtInVersion, minimumVersion) = ReadBuiltInVersions(builtInJson);
 
             if (remoteByNormalizedId.TryGetValue(normId, out CustomWidgetRemoteCatalogItemDto? remoteDto))
             {
@@ -573,6 +589,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
                 IconGlyph = builtIn.IconGlyph,
                 BadgeColorHex = builtIn.BadgeColorHex,
                 Version = builtInVersion,
+                MinAppVersion = minimumVersion,
                 DefaultWidth = builtIn.DefaultWidth,
                 DefaultHeight = builtIn.DefaultHeight,
                 ManifestJson = builtInJson,
@@ -1822,7 +1839,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
         return trimmed;
     }
 
-    private static string ExtractManifestVersion(string rawManifestJson)
+    private static (string Version, string? Minimum) ReadBuiltInVersions(string rawManifestJson)
     {
         try
         {
@@ -1837,7 +1854,9 @@ public sealed partial class CustomWidgetRemoteCatalogService
                 doc.RootElement.TryGetProperty("version", out JsonElement verEl) &&
                 verEl.ValueKind == JsonValueKind.String)
             {
-                return verEl.GetString() ?? "1.0.0";
+                string? min = doc.RootElement.TryGetProperty("minAppVersion", out var minimum) &&
+                              minimum.ValueKind == JsonValueKind.String ? minimum.GetString() : null;
+                return (verEl.GetString() ?? "1.0.0", min);
             }
         }
         catch
@@ -1845,7 +1864,7 @@ public sealed partial class CustomWidgetRemoteCatalogService
             // Fall through
         }
 
-        return "1.0.0";
+        return ("1.0.0", null);
     }
 
     private static bool IsStrictlyNewerVersion(string? candidateVersion, string? baselineVersion)

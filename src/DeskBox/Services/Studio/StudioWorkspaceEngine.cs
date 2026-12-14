@@ -181,6 +181,8 @@ public sealed partial class StudioWorkspaceEngine
         CustomWidgetLocaleCatalog? locales = null,
         string? targetNodePath = null)
     {
+        if (manifestJson is not null && string.IsNullOrWhiteSpace(logicJs))
+            manifestJson = WidgetFeatureRequirements.NormalizePreviewMinimum(manifestJson);
         _manifestRoot = ParseManifestObject(manifestJson);
         _logicJs = string.IsNullOrWhiteSpace(logicJs) ? null : NormalizeNewlines(logicJs);
         _locales = locales;

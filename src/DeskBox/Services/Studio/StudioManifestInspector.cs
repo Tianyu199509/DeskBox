@@ -570,6 +570,20 @@ internal static class StudioManifestInspector
         }
     }
 
+    // Built-in categories are stable across cultures and shared by the gallery and both agents.
+    internal static TemplateGalleryCategory TemplateCategory(string id) =>
+        CustomWidgetTemplates.TryNormalizeKnownTemplateId(id) switch
+        {
+            CustomWidgetTemplates.TodoAgendaTemplateId or CustomWidgetTemplates.HydrationStarterId or
+                CustomWidgetTemplates.PomodoroTemplateId or CustomWidgetTemplates.FocusDialTemplateId => TemplateGalleryCategory.Habits,
+            CustomWidgetTemplates.AiInboxStarterId or CustomWidgetTemplates.AiPulseTemplateId or
+                CustomWidgetTemplates.AgentHudTemplateId => TemplateGalleryCategory.Ai,
+            CustomWidgetTemplates.SystemPulseTemplateId or CustomWidgetTemplates.WeatherDeskTemplateId or
+                CustomWidgetTemplates.NewsRssStarterId => TemplateGalleryCategory.Live,
+            null => InferRemoteTemplateCategory(id, null),
+            _ => TemplateGalleryCategory.Tools
+        };
+
     internal static TemplateGalleryCategory InferRemoteTemplateCategory(string id, string? label)
     {
         string haystack = $"{id} {label}".ToLowerInvariant();

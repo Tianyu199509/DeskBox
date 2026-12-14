@@ -56,8 +56,22 @@ public sealed partial class StudioWorkspaceEngine
 
     private static bool NormalizeLocalBindings(JsonObject root,JsonObject nodes)
     {
-        if(root["script"]!=null || root["sources"] is not (null or JsonArray {Count:0})) return false;
-        bool changed=false;
+        bool changed = false;
+        if (root["collections"] is JsonObject collections)
+        {
+            foreach (var entry in nodes.Select(p => p.Value).OfType<JsonObject>())
+            {
+                if (entry["type"]?.ToString() is not ("List" or "ItemsGrid" or "BarList")) continue;
+                foreach (var key in new[] { "items", "itemsSource", "collection" })
+                {
+                    if (DeskBox.Models.CustomWidgetManifestParser.LiteralCollectionReference(
+                            entry[key]?.ToString(), collections.ContainsKey) is not { } id) continue;
+                    entry[key] = id;
+                    changed = true;
+                }
+            }
+        }
+        if (root["script"] != null || root["sources"] is not (null or JsonArray {Count:0})) return changed;
         foreach(var (_,value) in nodes)
         {
             if(value is not JsonObject node) continue;

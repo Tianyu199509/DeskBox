@@ -434,7 +434,7 @@ public sealed class StudioRepairGateTests
     }
 
     [Fact]
-    public async Task Orchestrator_DeliveredEditWorseThanBaseline_FlagsWorseThanBaselineAndResidualBlocking()
+    public async Task Orchestrator_WorseEditWithBlockingIssues_KeepsCandidateForRepairInsteadOfApplyingIt()
     {
         using var temp = new TempDirectoryScope();
         const string cleanBaseline = """
@@ -482,7 +482,10 @@ public sealed class StudioRepairGateTests
             currentManifestJson: cleanBaseline,
             uiLanguage: "en-US");
 
-        Assert.True(result.Success);
+        Assert.False(result.Success);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+        Assert.Contains("Body v2", result.ManifestJson, StringComparison.Ordinal);
+        Assert.Empty(result.Reply);
         StudioTurnGateOutcome? outcome = result.GetGateOutcome();
         Assert.NotNull(outcome);
         Assert.True(outcome!.WorseThanBaseline);

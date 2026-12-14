@@ -582,6 +582,9 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool useNativeTools = !_aiService.IsToolsUnsupportedRoute(resolved) && !supportsOverrideEnvelope;
 
         var goal=WidgetCreationIntent.Read(userMessage);
+        if (!readOnly && string.IsNullOrWhiteSpace(currentManifestJson))
+            (resolvedDefaultWidth, resolvedDefaultHeight) = goal.Native.InitialSize(
+                userMessage, resolvedDefaultWidth, resolvedDefaultHeight);
         bool directLocal=!readOnly && string.IsNullOrWhiteSpace(currentManifestJson) &&
             referenceImages is not {Count:>0} && string.IsNullOrWhiteSpace(briefMarkdown) &&
             recentMessages is not {Count:>0} && pinnedCapabilityIds is not {Count:>0} && (goal.PreferLocalPrimitives(userMessage) || goal.SuggestByShape(userMessage));
@@ -691,6 +694,11 @@ internal sealed partial class StudioAiTurnOrchestrator
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
             if (!readOnly && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
                 basePrompt+="\n"+goal.Guidance(!string.IsNullOrWhiteSpace(currentManifestJson));
+            if (!readOnly && !goal.Native.SaveHistory && !goal.AppearanceOnly &&
+                currentManifestJson is { Length: > 0 } draft &&
+                (draft.Contains("collection.append", StringComparison.Ordinal) || draft.Contains("collection.prepend", StringComparison.Ordinal)))
+                basePrompt += "\n" + WidgetNativeAuthoring.RecordGuide +
+                    " Existing blank records have no recoverable content. Do not invent data or claim that changing a placeholder recovers it.";
             if (!readOnly && (goal.Native.Keypad || !string.IsNullOrWhiteSpace(currentLogicJs)))
                 basePrompt+="\n"+CustomWidgetScriptEngine.ActionContract+" "+WidgetKeypadLayout.GuideFor(goal,currentManifestJson);
             if (!readOnly && goal.PreserveInteractions && !string.IsNullOrWhiteSpace(currentManifestJson) &&
@@ -935,6 +943,12 @@ internal sealed partial class StudioAiTurnOrchestrator
                 string.Equals(turn.Kind, "edit", StringComparison.OrdinalIgnoreCase)
                     ? candidateTracker.BuildOutcome(turn, knownEval)
                     : null;
+            if (turn.Success && !isInitialTurn && gateOutcome is { WorseThanBaseline: true, ResidualBlocking: > 0 })
+            {
+                // Keep the candidate on the editable failure path, never replace a better working preview.
+                turn = turn with { Success = false, ErrorMessage = TranslateStep("CustomWidget.Workshop.Review.KeptOriginal"),
+                    Reply = string.Empty };
+            }
             string interruptedReason = TranslateStep("CustomWidget.Workshop.Stream.ReasonTruncatedRetry");
             for (int s = 0; s < stepTrace.Count; s++)
             {

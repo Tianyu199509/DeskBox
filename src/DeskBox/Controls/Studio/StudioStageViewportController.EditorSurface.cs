@@ -250,10 +250,10 @@ internal sealed partial class StudioStageViewportController
         internal Grid Panel { get; } = new() { ColumnSpacing = 16 };
         private readonly List<(FrameworkElement Control, bool Wide)> _cells = [];
 
+        // Six tracks allow equal halves or thirds without reparenting focused inputs.
         internal EditorFields()
         {
-            Panel.ColumnDefinitions.Add(new ColumnDefinition());
-            Panel.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < 6; i++) Panel.ColumnDefinitions.Add(new ColumnDefinition());
             Panel.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
         }
 
@@ -261,27 +261,45 @@ internal sealed partial class StudioStageViewportController
         {
             AutomationProperties.SetName(control, label);
             control.HorizontalAlignment = HorizontalAlignment.Stretch;
-            var cell = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 12) };
+            control.MinWidth = 0;
+            var cell = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 10), VerticalAlignment = VerticalAlignment.Bottom };
             cell.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
             cell.Children.Add(control);
             _cells.Add((cell, wide));
             Panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             Panel.Children.Add(cell);
-            Grid.SetRow(cell, _cells.Count - 1);
-            Grid.SetColumnSpan(cell, 2);
+            Arrange(Panel.ActualWidth);
+        }
+
+        internal void Keep(int count)
+        {
+            while (_cells.Count > count)
+            {
+                int tail = _cells.Count - 1;
+                Panel.Children.RemoveAt(tail);
+                Panel.RowDefinitions.RemoveAt(tail);
+                _cells.RemoveAt(tail);
+            }
+            Arrange(Panel.ActualWidth);
         }
 
         private void Arrange(double width)
         {
-            int slot = 0;
-            foreach (var (control, wide) in _cells)
+            int max = StudioWorkspaceLayout.InspectorColumns(width);
+            int row = 0;
+            for (int i = 0; i < _cells.Count; row++)
             {
-                int span = wide || width < 510 ? 2 : 1;
-                if (span == 2 && slot % 2 != 0) slot++;
-                Grid.SetRow(control, slot / 2);
-                Grid.SetColumn(control, slot % 2);
-                Grid.SetColumnSpan(control, span);
-                slot += span;
+                int count = 1;
+                if (!_cells[i].Wide)
+                    while (count < max && i + count < _cells.Count && !_cells[i + count].Wide) count++;
+                int span = 6 / count;
+                for (int col = 0; col < count; col++)
+                {
+                    var control = _cells[i++].Control;
+                    Grid.SetRow(control, row);
+                    Grid.SetColumn(control, col * span);
+                    Grid.SetColumnSpan(control, span);
+                }
             }
         }
     }

@@ -4,12 +4,27 @@ namespace DeskBox.Services;
 
 /// <summary>Choose native interaction primitives by the user's intended effect. These are composable
 /// instructions, never a replacement widget. The agent still owns the manifest and layout.</summary>
-internal sealed record WidgetNativeAuthoring
+internal sealed partial record WidgetNativeAuthoring
 {
     internal bool Counter, Switch, Checklist, Entry, Sheet, Formula, Chart, Pages, Cycle, Progress;
     internal string? Accent;
-    internal bool Timetable, Keypad;
+    internal bool Timetable, Keypad, SaveHistory;
     internal bool HasPattern => Counter || Switch || Checklist || Entry || Sheet || Formula || Chart || Pages || Cycle;
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?<![\d.])(?<w>[1-9]\d{2,3})\s*[×xX]\s*(?<h>[1-9]\d{1,3})(?![\d.])")]
+    private static partial System.Text.RegularExpressions.Regex RequestedDimensions();
+
+    internal (int Width, int Height) InitialSize(string request, int hostWidth, int hostHeight)
+    {
+        var match = RequestedDimensions().Match(request);
+        if (!Keypad && !Formula && match.Success && int.TryParse(match.Groups["w"].Value, out int width) &&
+            int.TryParse(match.Groups["h"].Value, out int height) && width is >= 180 and <= 1200 && height is >= 80 and <= 1200)
+            return (width, height);
+        if (StudioSizeIntentGuard.RequestsSizeChange(request) || StudioSizeIntentGuard.HasSizeLockConstraint(request))
+            return (hostWidth, hostHeight);
+        int required = Timetable ? 560 : Sheet ? 420 : SaveHistory ? 340 : 0;
+        return (Math.Max(hostWidth, required), hostHeight);
+    }
 
     internal static WidgetNativeAuthoring From(string text)
     {
@@ -37,9 +52,14 @@ internal sealed record WidgetNativeAuthoring
             "第一个数","前一个减","两个数","还能花","自动算","算进","算出","转换成","换算","product of","calculator","calculate","divide","multiply");
         intent.Entry=!intent.Sheet && Has("便签","笔记","随手写","写字","直接写","写上去","写下","留几行","输入框","签名栏","输入备注",
             "文本框","随手记下","随记","留言","多行输入","记事","多行文字","记个事","note","text box","type in");
+        intent.SaveHistory = !intent.Sheet &&
+            (Has("保存按钮", "保存到历史", "保存记录", "历史便签", "保留历史", "历史记录", "历史列表", "之前的记录", "save button", "save to history", "saved notes", "entry history") ||
+             intent.Entry && Has("保存多条", "每次保存", "查看历史", "多条记录", "save each", "previous entries")) &&
+            !Has("不需要历史", "不用保存按钮", "不要保存按钮", "不要历史", "no history", "without history");
         intent.Counter=!intent.Sheet && !intent.Cycle && Has("点一下","按一下","点击一次","每按","每点","每记","每组","每包","每次点","每次加","每次存","存一次","加一次","每存","存一笔","点一次","点错","一分","积分",
             "计数","次数","几回","几次","几个","走动了","一组","做完","赚","退一","减去","减一次","记一次","一记","清零","归零",
             "counter","per click","each tap","increment","decrement");
+        intent.ReadConstraints(text);
         return intent;
     }
 
@@ -61,12 +81,16 @@ internal sealed record WidgetNativeAuthoring
         Avoid a form, scripted handlers or demo rows for these local interactions. If additional needs go beyond these shapes, use the corresponding capability.
         """;
 
+    internal const string RecordGuide = """Separate the editable draft from saved records. Bind each input to its own state key. Save with {"type":"collection.prepend","collection":"records","item":{"text":"${state.draft}"}} and display {"type":"List","items":"records","itemTemplate":"row"}. Use the same field names in the row, e.g. ${$item.text}. Use item, never value, for the record. Keep existing collection and field names when editing. Leave room for the first saved row. Test with distinct inputs and verify both stored values and the visible row, not only its count.""";
+
     internal string Describe(WidgetCreationIntent goal)
     {
         var b=new StringBuilder();
         b.AppendLine("""Start with the smallest local native interaction requested. The task is actionable. Use sensible defaults, not a question. Unless the user requests otherwise, use only schemaVersion 1, string root, flat elements, scalar state, local collections and computed properties. Omit logic.js, scripts, sources, permissions, analytics, popovers, settings and extras. Persisted state is a flat map of primitive defaults, e.g. "state":{"n":0,"flag":false,"note":""}. Never put schema descriptors, arrays or nested objects in state.""");
 
         if(!HasPattern && !goal.Delta.HasValue) b.AppendLine(ByShape);
+        if (NonNegative) b.AppendLine("Guard every decrement against going below zero. Never clamp the displayed label alone.");
+        if (NewDay) b.AppendLine(DayRule);
         if(Counter || goal.Delta.HasValue)
             b.AppendLine("""Use one numeric state key per independent quantity. Start at 0 unless told otherwise. Use a Text with "text":"${state.n}" and a unit, and a Button with "onClick":{"type":"state.increment","key":"n","value":1}. Adapt the numeric step to the amount per activation in the requested unit. For undo or spending use a negative increment. When one activation represents a batch, increment and display the requested quantity by the batch size, unless the user asks to count batches. Never substitute a count of batches for the accumulated measurement. For reset use state.set to numeric 0. Do not add unrequested actions. Keep all independent counters and their readouts separate. Show goals as a separate caption. For conversions keep a primary count plus a second Text bound to computed values.""");
         if(Progress)
@@ -75,14 +99,16 @@ internal sealed record WidgetNativeAuthoring
             b.AppendLine("""Avoid redundant change handlers and derived status summaries. For a changing check mark, never add onChange, onClick or custom save. Each checkable task is its own {"type":"CheckBox","title":"Task","bind":"state.done"} with a different boolean state key initialized to false. The binding is already persistent. No extra action or list is needed for fixed tasks.""");
         if(Switch)
             b.AppendLine("""Use one native Toggle {"type":"Toggle","title":"Active","bind":"state.flag"} and a visible {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"}. Adapt both labels to the user's words directly in Text.text even when editing an existing widget. Do not invent onLabel/offLabel properties. No timer or redundant event handler.""");
-        if(Entry || Pages)
+        if (SaveHistory)
+            b.AppendLine(RecordGuide);
+        else if(Entry || Pages)
             b.AppendLine("""Editable free text uses {"type":"TextArea","bind":"state.note","placeholder":"…"} for multiple lines or Input for one line. Each field has a distinct top-level state key initialized to "". It writes directly. No save button, collection or script is necessary.""");
         if(Formula)
             b.AppendLine("""Inputs already recompute. Omit extra actions and buttons. For live calculations declare "state":{"a":0,"b":0} and "computed":{"result":"state.a + state.b"}. Use two NumberBox controls with "bind":"state.a" and "bind":"state.b" in user order. Render {"type":"Text","style":"hero","text":"${computed.result}"}. Replace + with the requested operator. For division use "state.b == 0 ? 0 : state.a / state.b". Formulas are strings, not objects or JS handlers. Never use a value property in place of a writable bind.""");
         if(Sheet)
         {
             b.AppendLine("""Use a native Table bound to an empty writable local collection. Declare "collections":{"rows":{"maxItems":500}}. Example node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"item","header":"Name","type":"text","editable":true,"width":"*"},{"key":"value","header":"Value","type":"number","editable":true,"width":"*"}]}. Adapt the columns to the user's fields. Make each requested column editable. To let users add rows, set allowAdd:true and editable:true on text columns. Do not create a separate Add button or input handler. For search, set only searchable:true directly on Table. Do not add a second Input or filter. A filter must be a boolean expression that passes every row for an empty query. For sorting use sortable:true. Column widths accept numbers, "*" or "2*", never spacing tokens. Use type checkbox for boolean columns. Give wide tables adaptive priorities. No fake rows. Do not replace native tools with handmade controls.""");
-            if (Timetable)b.AppendLine("""For a weekly timetable the user will type directly. No data source or course list is needed. Model the requested weekdays as separate editable text columns with short localized headers. Keep the first column for the row label and hide lower-priority columns responsively. No scripted cell editor or dialog.""");
+            if (Timetable)b.AppendLine("""For a weekly timetable the user will type directly. Unless an explicit width was requested, use 480-600 DIP for six or more columns, with short localized headers, useful initial row labels and blank editable course cells. No invented courses. Avoid unrelated toolbars. No data source or course list is needed. Model the requested weekdays as separate editable text columns with short localized headers. Keep the first column for the row label and hide lower-priority columns responsively. No scripted cell editor or dialog.""");
             if(goal.Total)b.AppendLine("""Set "aggregate":"sum" on the editable number/currency column. The native footer recalculates on add and edit. No duplicate total or extra formula.""");
         }
         if(Pages)

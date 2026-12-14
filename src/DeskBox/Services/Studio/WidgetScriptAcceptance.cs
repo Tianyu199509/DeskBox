@@ -101,8 +101,12 @@ internal static class WidgetScriptAcceptance
     }
 
     internal static bool HasInteractiveControls(CustomWidgetManifest manifest) =>
-        manifest.EnumerateAllNodes().Any(n=>n.OnClick.Count>0 || n.OnSubmit.Count>0 || n.OnChange.Count>0 ||
-            n.TableAllowAdd || n.TableColumns.Any(c=>c.Editable) || n.Bind is not null);
+        manifest.EnumerateAllNodes().Any(IsInteractive);
+
+    internal static bool IsInteractive(CustomWidgetNodeSpec n) =>
+        n.OnClick.Count > 0 || n.OnSubmit.Count > 0 || n.OnChange.Count > 0 || n.Bind is not null ||
+        n.TableAllowAdd || n.TableAllowImport || n.TableSearchable || n.TablePageSize > 0 ||
+        n.TableColumns.Any(c => c.Editable);
 
     // A clicked control followed by a verified state or rendered output is stronger evidence
     // than a layout measurement, a click alone or visibility of an unrelated static element.
