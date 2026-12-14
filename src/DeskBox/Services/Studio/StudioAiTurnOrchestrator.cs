@@ -584,7 +584,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         var goal=WidgetCreationIntent.Read(userMessage);
         bool directLocal=!readOnly && string.IsNullOrWhiteSpace(currentManifestJson) &&
             referenceImages is not {Count:>0} && string.IsNullOrWhiteSpace(briefMarkdown) &&
-            recentMessages is not {Count:>0} && pinnedCapabilityIds is not {Count:>0} && goal.PreferLocalPrimitives(userMessage);
+            recentMessages is not {Count:>0} && pinnedCapabilityIds is not {Count:>0} && (goal.PreferLocalPrimitives(userMessage) || goal.SuggestByShape(userMessage));
         string[] requestedIds = readOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)

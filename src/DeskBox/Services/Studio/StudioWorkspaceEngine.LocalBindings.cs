@@ -14,6 +14,19 @@ public sealed partial class StudioWorkspaceEngine
         foreach(var (_,value) in nodes)
         {
             if(value is not JsonObject node) continue;
+            // A spacing token is not a pixel width. Only adapt known tokens, using relative
+            // weights so a narrow column can still fit the renderer's minimum content width.
+            if(node["type"]?.ToString()=="Table" && node["columns"] is JsonArray columns)
+                foreach(var column in columns.OfType<JsonObject>())
+                {
+                    string? adaptive=column["width"]?.ToString() switch
+                    {
+                        "xs" or "sm"=>"*", "md"=>"2*", "lg" or "xl"=>"3*", _=>null
+                    };
+                    if(adaptive is null)continue;
+                    column["width"]=adaptive;
+                    changed=true;
+                }
             if(node["type"]?.ToString()=="Chart" && node["collection"] is JsonValue name &&
                 name.TryGetValue<string>(out var key) && WidgetComposition.Identifier(key) &&
                 node["seedItems"] is JsonArray {Count:>0 and <=100} seed &&
@@ -27,6 +40,15 @@ public sealed partial class StudioWorkspaceEngine
                 changed=true;
             }
             if(root["state"] is not JsonObject state)continue;
+            if(node["type"]?.ToString() is "Button" or "IconButton" && node["onClick"] is JsonObject {Count:2} toggle &&
+                !toggle.ContainsKey("type") && toggle["action"]?.ToString()=="state.toggle" &&
+                toggle["key"] is JsonValue keyValue && keyValue.TryGetValue<string>(out var stateKey) &&
+                WidgetComposition.Identifier(stateKey) && state[stateKey] is JsonValue declared && declared.TryGetValue<bool>(out _))
+            {
+                toggle.Remove("action");
+                toggle["type"]="state.toggle";
+                changed=true;
+            }
             if(node["type"]?.ToString() is "Input" or "TextArea" or "NumberBox" &&
                 node["bind"] is null && node["onChange"] is JsonObject {Count:1} handler &&
                 handler["setState"] is JsonObject {Count:1} map)

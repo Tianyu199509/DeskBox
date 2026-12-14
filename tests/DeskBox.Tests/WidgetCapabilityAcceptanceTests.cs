@@ -51,6 +51,52 @@ public sealed class WidgetCapabilityAcceptanceTests
     public void DistinguishAGivenMeasurementFromCounts(string text,int? expected) =>
         Assert.Equal(expected,WidgetCreationIntent.Read(text).Delta);
 
+    [Fact]
+    public void GeneralGuidanceDoesNotMaskAnExternalDependency()
+    {
+        string text="替我做个可以随时调整的小工具吧";
+        Assert.Contains("native data shape",WidgetNativeAuthoring.ByShape);
+        Assert.True(WidgetCreationIntent.Read(text).SuggestByShape(text));
+        Assert.False(WidgetCreationIntent.Read("网页接口获取内容").SuggestByShape("网页接口获取内容"));
+        Assert.False(WidgetCreationIntent.Read("先问我需要什么").SuggestByShape("先问我需要什么"));
+    }
+
+    [Fact]
+    public void LocalAliasesAreRepairedWithoutRewritingOtherActionTypes()
+    {
+        const string raw="""
+            {"schemaVersion":1,"id":"custom.actions","name":"test","root":"root",
+             "state":{"flip":false},"collections":{"data":{}},
+             "elements":{"root":{"type":"Stack","children":["change","tbl"]},
+             "change":{"type":"Button","text":"Change","onClick":{"action":"state.toggle","key":"flip"}},
+             "tbl":{"type":"Table","collection":"data","columns":[{"key":"qty","width":"sm","header":"Qty"}]}}}
+            """;
+        var compiled=CustomWidgetCompilerPipeline.Compile(raw);
+        Assert.False(compiled.HasHardErrors);
+        var nodes=compiled.Manifest!.EnumerateAllNodes().ToDictionary(n=>n.Id!);
+        Assert.Equal("state.toggle",nodes["change"].OnClick.Single().Type);
+        Assert.Equal("*",nodes["tbl"].TableColumns.Single().Width);
+        Assert.True(CustomWidgetCompilerPipeline.Compile(raw.Replace("state.toggle","url.open")).HasHardErrors);
+    }
+
+    [Theory]
+    [InlineData("!state.keyword || ($item.name || '').toLowerCase().includes(state.keyword.toLowerCase()) || ($item.owner || '').toLowerCase().includes(state.keyword.toLowerCase())","name","owner")]
+    [InlineData("!state.keyword || ($item.title || '').toLowerCase().includes(state.keyword.toLowerCase()) || ($item.author || '').toLowerCase().includes(state.keyword.toLowerCase())","title","author")]
+    [InlineData("!state.keyword || ($item.item || '').toLowerCase().includes(state.keyword.toLowerCase())","item",null)]
+    public void EvaluateCustomTableFiltersWithEmptyMatchingAndUnrelatedSearch(string filter,string first,string? second)
+    {
+        bool Test(string input,string field)
+        {
+            var ctx=new CustomWidgetEvaluationContext { State=new Dictionary<string,string>{{"keyword",input}} };
+            var record=new CustomWidgetRecord{Id="test",Fields=new Dictionary<string,string>{{field,"DeskBox"}}};
+            return CustomWidgetExpressionEvaluator.EvaluateCondition(filter,ctx.WithItem(record,0));
+        }
+        Assert.True(Test("",first));
+        Assert.True(Test("skB",first));
+        if(second!=null)Assert.True(Test("box",second));
+        Assert.False(Test("missing",first));
+    }
+
     private sealed class Transport : HttpMessageHandler
     {
         public int Calls;

@@ -1785,6 +1785,11 @@ public static partial class DeskBoxAgentCliEntry
             if (matches.Count == 0)
             {
                 if (sb.Length > 0) return sb.ToString();
+                if (query.Any(char.IsWhiteSpace) || query.Any(char.IsPunctuation))
+                {
+                    if (goal.SuggestByShape(query))
+                        return WidgetNativeAuthoring.ByShape;
+                }
                 sb.AppendLine($"No capability matched '{query}'. Showing Tier-0 capability directory:");
                 sb.AppendLine();
                 sb.AppendLine(CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock());

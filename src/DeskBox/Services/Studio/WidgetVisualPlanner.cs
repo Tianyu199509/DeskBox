@@ -136,7 +136,7 @@ internal static class WidgetVisualPlanner
                 interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
             ["reuse"] = repeated && !simple ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
             ["data"] = editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" :
-                simple ? goal.PrimitiveHint() : editing ? "The current draft is the source of truth. Apply the requested incremental change using the same native controls." :
+                simple ? goal.PrimitiveHint() : !editing && goal.SuggestByShape(text) ? goal.PrimitiveHint() : editing ? "The current draft is the source of truth. Apply the requested incremental change using the same native controls." :
                 "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
             ["verify"] = "test_widget(request=<original words>, refine=true) with assertions. Replay pre-edit actions at 280/480 DIP in light and dark."
         };

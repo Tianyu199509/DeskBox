@@ -2297,7 +2297,7 @@ public static class CustomWidgetTemplates
         var goal=WidgetCreationIntent.Read(normalizedMessage);
         bool directLocal = !hasExistingManifest && referenceImageCount==0 && effectivePinnedIds is not {Count:>0} &&
             string.IsNullOrWhiteSpace(briefMarkdown) && recentMessages is not {Count:>0} &&
-            goal.PreferLocalPrimitives(normalizedMessage);
+            (goal.PreferLocalPrimitives(normalizedMessage) || string.IsNullOrWhiteSpace(blueprintBlock) && goal.SuggestByShape(normalizedMessage));
         bool compactRecording = isRecording && !hasExistingManifest && referenceImageCount == 0;
         int compositionQuota = !hasExistingManifest || !string.IsNullOrWhiteSpace(blueprintBlock) ? 2 : 0;
         (IReadOnlyList<CustomWidgetCapabilitySpec> pinnedSpecs, IReadOnlyList<CustomWidgetCapabilitySpec> autoSpecs) =

@@ -126,7 +126,26 @@ export function add(ctx){ctx.state.n=Number(ctx.state.n)+Number(ctx.event.arg);u
         @{op='assert';id='plus';enabled=$false},@{op='click';id='reset'},@{op='assert';id='plus';enabled=$true}
     )}
     Assert-LabResult $dynamic 4 'Dynamic enablement'
-    @{cases=@('dynamic-enable','changed-guard','script-handler','time-resume','time-limit','source-0','source-1','source-2','source-3','changed-effect','disabled-control','preserved-interactions','deliberate-change')
+    # The same collection and editable fields are insufficient if a new predicate hides all rows.
+    $records=@{schemaVersion=1;id='custom.lab-table';name='Ledger';root='rows';state=@{query=''}
+        collections=@{entries=@{maxItems=50}}
+        elements=@{rows=@{type='Table';collection='entries';allowAdd=$true;columns=@(
+            @{key='title';header='Title';editable=$true},@{key='amount';header='Price';type='number';editable=$true;aggregate='sum'}
+        )}}}
+    $stage=New-LabDraft $records
+    Assert-RegressionBlocked @{
+        baseStageId=$stage;request='再加一个搜索框'
+        upsertElements=@{rows=@{searchable=$true;filter='${state.query}'}}
+    } 'previously working interaction'
+    $searchable=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$stage;request='再加一个搜索框';upsertElements=@{rows=@{searchable=$true}}
+    }|ConvertFrom-Json
+    if($searchable.priorBehavior -ne 'passed' -or $searchable.priorAssertions -lt 5){
+        throw "Previous aggregate was not verified. Inspect $evidence"
+    }
+    $afterSearch=Invoke-WidgetPreviewCase 'sum-after-search' @{stageId=$searchable.stageId;request='记录每笔支出并合计金额'}
+    if($afterSearch.goalReview.checked -notcontains 'computed_total'){throw 'Missing sum evidence after search edit'}
+    @{cases=@('filtered-sum-regression','sum-after-search','dynamic-enable','changed-guard','script-handler','time-resume','time-limit','source-0','source-1','source-2','source-3','changed-effect','disabled-control','preserved-interactions','deliberate-change')
       priorAssertions=$good.priorAssertions;sourceTransport='fixture';clock='virtual';committed=$false}|ConvertTo-Json|
         Set-Content (Join-Path $evidence 'acceptance.json') -Encoding utf8
     Write-Output "Offline native acceptance passed. Evidence in $evidence"

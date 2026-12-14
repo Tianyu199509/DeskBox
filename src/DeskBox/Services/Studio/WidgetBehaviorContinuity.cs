@@ -104,6 +104,21 @@ internal static partial class WidgetBehaviorContinuity
 
             var ids=actions.OfType<JsonObject>().Select(a=>a["id"]?.ToString()).OfType<string>().ToHashSet(StringComparer.Ordinal);
             var steps=WidgetPreviewAcceptance.Infer(original,original.State,ids.Contains,_=>true);
+            // A working row editor can still have a broken filtered total. Reuse native footer
+            // assertions for the table we actually exercised, keeping unrelated checks intact.
+            if(original.EnumerateAllNodes().Any(n=>n.Type=="Table" && n.Id is {} id && ids.Contains(id) &&
+               n.TableColumns.Any(c=>c.Editable && c.Aggregate=="sum")))
+            {
+                var totals=new WidgetCreationIntent(null,false,false,true,true,false,false,false)
+                    .Infer(original,original.State,ids.Contains,_=>true);
+                if(totals.Planned.Contains("computed_total"))
+                {
+                    var tables=totals.Steps.Where(s=>s.Op=="table_add").Select(s=>s.Id).ToHashSet();
+                    var other=WidgetPreviewAcceptance.Infer(original,original.State,
+                        id=>ids.Contains(id) && !tables.Contains(id),_=>true);
+                    steps=[..other,..totals.Steps];
+                }
+            }
             if(steps.Count==0)return new("structure_only");
             var replay=plan with {Steps=steps,AutoTest=false};
             var control=await WidgetPreviewRunner.RunAsync(baseline,replay,budget.Token).ConfigureAwait(false);

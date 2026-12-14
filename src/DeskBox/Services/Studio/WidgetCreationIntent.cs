@@ -74,8 +74,19 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
 
     // Limit examples, never the user's actual task or explicit capability pins.
     internal bool PreferLocalPrimitives(string text) =>
-        !Timer && (Native.HasPattern || Delta.HasValue || Toggle || Records && Total) &&
-        !NeedsDecision(text,false) && !Has(text,
+        (Native.HasPattern || Delta.HasValue || Toggle || Records && Total) && CanSuggestLocal(text);
+
+    internal bool SuggestByShape(string text) =>
+        !string.IsNullOrWhiteSpace(text) && !Native.HasPattern && !Delta.HasValue && !AppearanceOnly &&
+        !WidgetCompositionGuide.Relevant(text) && !WidgetDesignOptions.Requested(text) &&
+        !CustomWidgetDesign.IsDesignRequest(text) && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(text) &&
+        !Has(text,"打卡","系统","时间","日期","文件","网站","api","source","http","time") &&
+        WidgetAuthoringRecipes.Intent(text) is null &&
+        !CustomWidgetCapabilityRegistry.Search(text).Any(c=>c.Category is CustomWidgetCapabilityCategory.DataSource or CustomWidgetCapabilityCategory.ConfigAndSecurity) &&
+        !text.Contains('#') && CanSuggestLocal(text);
+
+    private bool CanSuggestLocal(string text) =>
+        !Timer && !NeedsDecision(text,false) && !Has(text,
             "://","接口","网络","读取","提醒","通知","时钟","同步","导出","附件","脚本","表单","联动","动画",
             "趋势图","历史","日历","热力图","实时","天气","待办同步","倒计时","自动清零","每日重置","每天重置","自动重置",
             "script","sync","export","import","alarm","history","file","http","clock","notify");
