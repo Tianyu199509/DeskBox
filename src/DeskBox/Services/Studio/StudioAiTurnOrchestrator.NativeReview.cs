@@ -54,7 +54,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             steps.OfType<JsonObject>().FirstOrDefault(s => s["ok"]?.GetValue<bool>() == false) is { } failed)
         {
             string? id = failed["id"]?.GetValue<string>();
-            string reason = $"Replay failed at step {steps.IndexOf(failed) + 1}: {failed["op"]} {id} ({failed["reason"]}). Check the binding or event, then replay the same assertions.";
+            string reason=WidgetScriptAcceptance.Feedback(report);
             var diagnostic = new StudioAggregatedDiagnostic("behavior.preview_failed", 1, id is null ? [] : [id], reason, reason);
             return new(false, true, false, (gate.PreflightFeedback + "\n" + reason).Trim(),
                 facts with { BlockingGroups = [.. facts.BlockingGroups, diagnostic] });
@@ -63,6 +63,12 @@ internal sealed partial class StudioAiTurnOrchestrator
         var blocking = facts.BlockingGroups.ToList();
         var soft = facts.SoftGroups.ToList();
         var reasons = new List<string>();
+        if(report["goalReview"]?["unverified"] is JsonArray unverified && unverified.Any(n=>n?.ToString()=="arithmetic"))
+        {
+            const string missing="No verified arithmetic readout. Check for missing or overlapping active keys, initialize a visible dynamic result and replay a whole operation including equals. "+CustomWidgetScriptEngine.ActionContract;
+            blocking.Add(new StudioAggregatedDiagnostic("behavior.unverified",1,[],missing,missing));
+            reasons.Add(missing);
+        }
         foreach (var issue in issues.OfType<JsonObject>())
         {
             if (issue["id"]?.GetValue<string>() is not { Length: > 0 } id ||
@@ -81,7 +87,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             foreach (var issue in visual.OfType<JsonObject>().Where(i => i["confidence"]?.ToString() == "measured").Take(4))
             {
                 string code = issue["code"]?.ToString() ?? "";
-                if (code is not ("visual.contrast" or "visual.target" or "visual.small_text")) continue;
+                if (code is not ("visual.contrast" or "visual.target" or "visual.small_text" or "visual.grid_key_clipped")) continue;
                 string id = issue["id"]?.ToString() ?? "";
                 string hint = $"{issue["hint"]} ({issue["evidence"]})";
                 soft.Add(new StudioAggregatedDiagnostic(code,1,[id],hint,hint));

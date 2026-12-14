@@ -77,7 +77,7 @@ internal static class WidgetVisualPlanner
     internal static string? ApplyVerified(WidgetPreviewBundle bundle, JsonObject comparison)
     {
         if (comparison["reviewedRevision"]?.ToString() != bundle.Revision ||
-            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm" or "reference" or "balanced" or "spotlight" or "split" or "repair") ||
+            comparison["selection"]?.ToString() is not ("hierarchy" or "rhythm" or "reference" or "balanced" or "spotlight" or "split" or "action_grid" or "repair") ||
             comparison["edit"]?["upsertElements"] is not JsonObject edits ||
             JsonNode.Parse(bundle.Manifest) is not JsonObject root || root["elements"] is not JsonObject elements)
             return null;
@@ -96,6 +96,16 @@ internal static class WidgetVisualPlanner
             foreach (var (field,value) in proposed)
                 if (!JsonNode.DeepEquals(value,node[field]))
                 {
+                    if (field is "rowSpacing" or "columnSpacing" or "minHeight")
+                    {
+                        if (comparison["selection"]?.ToString()!="action_grid" ||
+                            value is not JsonValue length || length.GetValueKind()!=System.Text.Json.JsonValueKind.Number ||
+                            !double.TryParse(length.ToString(),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out double n) ||
+                            !double.IsFinite(n) || field is "rowSpacing" or "columnSpacing" && (node["type"]?.ToString()!="Grid" || n is <0 or >8) ||
+                            field=="minHeight" && (node["type"]?.ToString()!="Button" || n is <30 or >120))return null;
+                        node[field]=value.DeepClone();
+                        continue;
+                    }
                     if (field is not ("style" or "spacing" or "padding" or "variant" or "horizontalAlignment" or "verticalAlignment" or "gap" or "orientation" or "collapseBelow"
                         or "textAlignment" or "wrapText" or "maxLines" or "color" or "textColor")) return null;
                     if (field is "orientation" or "collapseBelow" && comparison["selection"]?.ToString() is not ("split" or "repair")) return null;
@@ -135,7 +145,7 @@ internal static class WidgetVisualPlanner
                 !goal.Native.Counter ? "direct editing via native bindings. Avoid redundant buttons and manual save" :
                 interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
             ["reuse"] = repeated && !simple ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
-            ["data"] = editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" :
+            ["data"] = goal.Native.Keypad ? WidgetKeypadLayout.Guide : editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" :
                 simple ? goal.PrimitiveHint() : !editing && goal.SuggestByShape(text) ? goal.PrimitiveHint() : editing ? "The current draft is the source of truth. Apply the requested incremental change using the same native controls." :
                 "prefer direct bindings. Use computed for derived values and event.emit only for shared interactions",
             ["verify"] = "test_widget(request=<original words>, refine=true) with assertions. Replay pre-edit actions at 280/480 DIP in light and dark."

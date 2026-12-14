@@ -667,7 +667,7 @@ public static partial class StudioBehavioralSmokeVerifier
                     Args = resolvedArgs,
                     Event = new CustomWidgetScriptEventPayload(
                         Arg: resolvedArg ?? string.Empty,
-                        Value: inv.IsOnChange ? "probe" : string.Empty,
+                        Value: CustomWidgetScriptEngine.ResolveActionValue(inv.Action,resolvedArg,inv.IsOnChange ? "probe" : null) ?? string.Empty,
                         Item: inv.SampleItem,
                         Args: resolvedArgs),
                     CallKind = CustomWidgetScriptCallKind.UiEvent,

@@ -1620,7 +1620,7 @@ internal sealed class CustomWidgetActionDispatcher
                     bool scriptOk = _vm.InvokeScriptCore(
                         functionName: fnName,
                         arg: resolvedArg,
-                        eventValue: evalContext.EventValue,
+                        eventValue: CustomWidgetScriptEngine.ResolveActionValue(action,resolvedArg,evalContext.EventValue),
                         currentItem: evalContext.CurrentItem,
                         dropFile: evalContext.DropFile,
                         sourceId: null,

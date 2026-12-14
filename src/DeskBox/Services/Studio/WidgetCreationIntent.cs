@@ -77,7 +77,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         (Native.HasPattern || Delta.HasValue || Toggle || Records && Total) && CanSuggestLocal(text);
 
     internal bool SuggestByShape(string text) =>
-        !string.IsNullOrWhiteSpace(text) && !Native.HasPattern && !Delta.HasValue && !AppearanceOnly &&
+        !string.IsNullOrWhiteSpace(text) && !Native.HasPattern && !Native.Keypad && !Delta.HasValue && !AppearanceOnly &&
         !WidgetCompositionGuide.Relevant(text) && !WidgetDesignOptions.Requested(text) &&
         !CustomWidgetDesign.IsDesignRequest(text) && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(text) &&
         !Has(text,"打卡","系统","时间","日期","文件","网站","api","source","http","time") &&
@@ -140,12 +140,17 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     // Use the requested effect as the oracle. Discover control and state IDs only from the
     // candidate, and refuse to guess when there are multiple plausible actions.
     internal Checks Infer(CustomWidgetManifest manifest,IReadOnlyDictionary<string,string> state,
-        Func<string,bool> usable,Func<string,bool> empty)
+        Func<string,bool> usable,Func<string,bool> empty,Func<string,string?>? lookupText=null)
     {
         var steps=new List<PreviewStep>();
         var planned=new List<string>();
         var unknown=new List<string>();
         var nodes=manifest.EnumerateAllNodes().Where(n=>n.Id is {Length:>0} id && usable(id)).ToArray();
+        // A readout can be blank before the first input. Only actions require a hit-testable target.
+        var interactionNodes=manifest.EnumerateAllNodes().Where(n=>n.Id is {Length:>0} id &&
+            (n.Type=="Text" || usable(id))).ToArray();
+        if(WidgetScriptAcceptance.Infer(interactionNodes,this,lookupText) is {} interaction)return interaction;
+        if(Native.Keypad)unknown.Add("arithmetic");
         var actions=nodes.Where(n=>n.Type is "Button" or "IconButton" && n.OnClick.Count>0).ToArray();
         void Step(JsonObject obj)=>steps.Add(WidgetPreviewAcceptance.ToStep(obj));
         void Click(string id)=>Step(new JsonObject {["op"]="click",["id"]=id});

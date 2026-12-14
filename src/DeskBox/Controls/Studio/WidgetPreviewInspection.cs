@@ -151,6 +151,7 @@ internal sealed class WidgetPreviewInspection
             catch (Exception) { report.Incomplete = true; }
         }
 
+        WidgetKeypadLayout.Measure(manifest,report);
         report.Visual.Evaluate(nodes, report.Height);
         if (visualOnly) return report;
 

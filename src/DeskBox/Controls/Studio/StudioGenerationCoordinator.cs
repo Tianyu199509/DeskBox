@@ -325,7 +325,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
         bool suppressUserPromptMessage = false,
         IReadOnlyList<string>? planChecklist = null,
-        bool repairLoopOwnsReview = false)
+        bool repairLoopOwnsReview = false, int unresolvedBlocking=0)
     {
         if (WidgetEditConstraints.Check(_session.BriefMarkdown, _session.CurrentManifestJson, _session.CurrentLogicJs,
             normalizedManifestJson, hasExplicitLogicJs ? nextLogicJs : _session.CurrentLogicJs) is { } conflict)
@@ -521,7 +521,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 _shell.ChatPanel.HealthRepair.TrackRepairCandidate(rev.RevisionId);
             else
                 _shell.ChatPanel.HealthRepair.ScheduleCandidateReview(rev, persist: !isAgentStage,
-                    previousManifestJson, previousLogicJs, prompt);
+                    previousManifestJson, previousLogicJs, prompt, unresolvedBlocking);
         }
         _shell.StageViewport.RefreshScriptErrorBannerChrome();
         _shell.ChatPanel.RefreshSuggestionChips();
@@ -578,7 +578,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 activeProviderId,
                 combinedPrompt,
                 _session.LastBrokenJson,
-                _loc.T("CustomWidget.Workshop.Repair.DirectAction"));
+                _loc.T("CustomWidget.Workshop.Repair.DirectAction"),repairFailedDraft:true);
         });
         return button;
     }
@@ -928,7 +928,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         bool fromPreviewComposer = true,
         bool isFromInspirationOrTemplate = false,
         StudioRequestBudget? requestBudget = null,
-        bool planOnly = false)
+        bool planOnly = false, bool repairFailedDraft=false)
     {
         CancelCurrentTurn();
         var cts = _planRun is null ? new CancellationTokenSource() :
@@ -957,7 +957,10 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             effectiveAttachedImages = [.. carriedImages];
         }
         string? effectiveContextJson = contextJson;
-        string? currentLogicJs = _session.CurrentLogicJs;
+        // The first failed draft can have a complete script but no accepted revision.
+        // Patch the same bundle the diagnostic was produced from.
+        string? currentLogicJs = repairFailedDraft && contextJson==_session.LastBrokenJson &&
+            !string.IsNullOrWhiteSpace(_session.LastBrokenLogicJs) ? _session.LastBrokenLogicJs : _session.CurrentLogicJs;
         CustomWidgetLocaleCatalog? currentLocales = _session.CurrentLocales;
         string? targetNodePath = _session.SelectedTargetNode?.NodePath;
         string? targetNodePromptCtx = StudioManifestInspector.FormatTargetNodePromptContext(effectiveContextJson, targetNodePath);
@@ -1281,7 +1284,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                     referenceImages: effectiveAttachedImages,
                     suppressUserPromptMessage: continuation is not null,
                     planChecklist: effectiveChecklist,
-                    repairLoopOwnsReview: requestBudget is not null && _planRun is null);
+                    repairLoopOwnsReview: requestBudget is not null && _planRun is null,
+                    unresolvedBlocking: result.GetResidualBlockingCount());
                 if (_planRun is not null) _stepApplied=appliedStep;
                 return;
             }

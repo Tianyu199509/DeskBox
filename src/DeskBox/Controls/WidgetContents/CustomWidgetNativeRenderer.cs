@@ -1550,6 +1550,15 @@ public sealed partial class CustomWidgetNativeRenderer
             buttonContent = btnTb;
         }
 
+        if (liveLabelTb is { } buttonText && (spec.FontSize.HasValue || IsDynamicScalarExpression(spec.FontSizeExpression)))
+        {
+            void UpdateLabelSize(CustomWidgetEvaluationContext current)
+            {
+                if (TryResolveExplicitFontSize(spec,current,out var size)) buttonText.FontSize=size;
+            }
+            UpdateLabelSize(ctx);
+            if (IsDynamicScalarExpression(spec.FontSizeExpression)) RegisterRetainedPatcher(UpdateLabelSize);
+        }
         string lastResolvedIcon = icon ?? string.Empty;
         if (hasDynamicIcon || hasDynamicLabel)
         {

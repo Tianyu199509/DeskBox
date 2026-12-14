@@ -111,6 +111,16 @@ dotnet build tests/DeskBox.Tests/DeskBox.Tests.csproj -p:Platform=x64
 
 为保证与早期结果可比，`-Natural` 沿用原始暂存方式，单独把用户需求送入验收，评估模型产出的第一份可用草稿。需要验证 MCP 附带原话暂存时的自动视觉调整、连续修改保护、主动修改功能和动态文字切换，运行 `./scripts/test-widget-preview-agent.ps1`。这组原生回放不调用模型，不计入真实模型的通过率。
 
+## 脚本交互实测
+
+在同一套 x64 Debug 构建环境下运行 `./scripts/test-widget-interaction-replay.ps1` 可离线检查无效果的脚本、标量事件参数、旧稿兼容、未验证结果与密集按钮布局。人工触发真实模型测试使用以下命令，会消耗本机已配置服务的额度。
+
+```powershell
+./scripts/benchmark-widget-agent.ps1 -Live -Interaction -Provider deepseek -RequestLimit 8
+```
+
+内置和外部路径使用同一句简短需求。外部路径将模型输出的清单与原始 JavaScript 分块读取，再通过 MCP 在隔离宿主内暂存和回放。不会将实际用户草稿或参考图发送给服务。最终在 280 和 480 DIP 的深浅色布局中分别检测数值输入和可见运算结果。仅复测 MCP 时可加 `-McpOnly` 并将请求上限设为 1 至 3。每次结果分开保存，不将单次复测计入原先的成功率。
+
 ## 多步骤真实模型基准
 
 先编译匹配的 x64 Debug 客户端与测试。以下命令使用已配置的内置模型，产生实际请求和费用。仅使用测试生成的清单、固定任务和公开能力说明。脚本会验证独立宿主的数据目录，禁止提交桌面格子。

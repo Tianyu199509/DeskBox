@@ -8,7 +8,7 @@ internal sealed record WidgetNativeAuthoring
 {
     internal bool Counter, Switch, Checklist, Entry, Sheet, Formula, Chart, Pages, Cycle, Progress;
     internal string? Accent;
-    internal bool Timetable;
+    internal bool Timetable, Keypad;
     internal bool HasPattern => Counter || Switch || Checklist || Entry || Sheet || Formula || Chart || Pages || Cycle;
 
     internal static WidgetNativeAuthoring From(string text)
@@ -21,6 +21,8 @@ internal sealed record WidgetNativeAuthoring
             Has("珊瑚","coral")?"coral":Has("玫红","rose")?"rose":Has("青色","cyan")?"cyan":null;
         if(Has("不要","不喜欢","去掉","避免","不用","别用","not ","avoid ","instead of","except "))
             intent.Accent=null;
+        intent.Keypad=Has("按键计算器","标准计算器","计算器","calculator","数字键盘","按键面板") &&
+            !Has("单价","数量","贷款","汇率","输入框","利率","面积","房贷","身高","体重","折扣","两个数","convert","mortgage","percentage","bmi");
         intent.Chart=Has("柱状图","折线图","bar chart","line chart");
         intent.Pages=Has("标签页","选项卡","分页切换","分两个页面","two tabs","tabbed");
         intent.Cycle=Has("下一张","上一个","轮换","翻卡","循环显示","flashcard","cycle through");
@@ -31,7 +33,7 @@ internal sealed record WidgetNativeAuthoring
         intent.Timetable=intent.Sheet && Has("周一","工作日","课表","课名","排班","星期","weekday","timetable","schedule");
         intent.Checklist=!intent.Sheet && Has("勾一下","勾选","打勾","勾掉","就勾","勾上","分开勾","独立勾","复选框","checkbox","checklist","tick off");
         intent.Switch=!intent.Pages && !intent.Checklist && Has("开关","切换","切回","状态牌","两种状态","toggle","switch between");
-        intent.Formula=!intent.Sheet && Has("单价","总价","总费用","人均","算一下","计算器","自动显示","加法","乘法","除法","减法","相减","相加",
+        intent.Formula=!intent.Keypad && !intent.Sheet && Has("单价","总价","总费用","人均","算一下","计算器","自动显示","加法","乘法","除法","减法","相减","相加",
             "第一个数","前一个减","两个数","还能花","自动算","算进","算出","转换成","换算","product of","calculator","calculate","divide","multiply");
         intent.Entry=!intent.Sheet && Has("便签","笔记","随手写","写字","直接写","写上去","写下","留几行","输入框","签名栏","输入备注",
             "文本框","随手记下","随记","留言","多行输入","记事","多行文字","记个事","note","text box","type in");

@@ -1765,6 +1765,7 @@ public static partial class DeskBoxAgentCliEntry
         if (!string.IsNullOrWhiteSpace(query))
         {
             var goal=WidgetCreationIntent.Read(query);
+            if (goal.Native.Keypad) return CustomWidgetScriptEngine.ActionContract+"\n"+WidgetKeypadLayout.Guide;
             if (goal.AppearanceOnly) return goal.Guidance(editing:true);
             if (goal.PreferLocalPrimitives(query) && WidgetAuthoringRecipes.NodeName(query) is null &&
                 (query.Length>12 || WidgetAuthoringRecipes.Choose(query) is null) && !goal.AppearanceOnly)

@@ -13,6 +13,8 @@ param(
     [Parameter(ParameterSetName='Live')][switch]$IncludeDesign,
     [Parameter(ParameterSetName='Live')][switch]$Complex,
     [Parameter(ParameterSetName='Live')][switch]$Natural,
+    [Parameter(ParameterSetName='Live')][switch]$Interaction,
+    [Parameter(ParameterSetName='Live')][switch]$McpOnly,
     [Parameter(ParameterSetName='Live')][string]$ResumeComplex,
     [Parameter(ParameterSetName='Live')][ValidatePattern('^(read|timer|responsive|repair|style|edit|reading|focus|expenses|counter|revise)-(studio|mcp)$')][string]$Single,
     [Parameter(Mandatory,ParameterSetName='Replay')][string]$Replay,
@@ -30,7 +32,9 @@ if ($Live) {
         throw 'The requested task does not belong to this suite.'
     }
     if ($Natural -and ($Complex -or $ResumeComplex -or $Repeats -ne 1 -or $CompareRefinement -or $IncludeDesign)) { throw 'Run Natural separately.' }
-    @{natural=$Natural.IsPresent; complex=$Complex.IsPresent; provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
+    if ($Interaction -and ($Natural -or $Complex -or $Single -or $ResumeComplex -or $Repeats -ne 1 -or $CompareRefinement -or $IncludeDesign -or (!$McpOnly -and $RequestLimit -lt 3) -or $RequestLimit -gt 8 -or ($McpOnly -and $RequestLimit -gt 3))) {throw 'Use Interaction alone with 3–8 requests or McpOnly with 1–3.'}
+    if ($McpOnly -and !$Interaction){throw 'McpOnly is for Interaction.'}
+    @{mcpOnly=$McpOnly.IsPresent;interaction=$Interaction.IsPresent;natural=$Natural.IsPresent; complex=$Complex.IsPresent; provider=$Provider; repeats=$Repeats; limit=$RequestLimit; single=$Single; includeDesign=($IncludeDesign.IsPresent -or $Single -match "^(style|edit)-")} | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $candidates 'run.json') -Encoding utf8
     $previousMode = $env:DESKBOX_RUN_MODEL_BENCHMARK
     $previousOutput = $env:DESKBOX_BENCH_OUTPUT
@@ -40,7 +44,7 @@ if ($Live) {
         $env:DESKBOX_BENCH_OUTPUT=$candidates
         $env:DESKBOX_DEV_DATA_ROOT=Join-Path $candidates 'generator'
         Write-Output "Live benchmark with $Provider. Provider request ceiling $RequestLimit. Evidence in $candidates"
-        if ($Complex -or $Natural) {
+        if ($Complex -or $Natural -or $Interaction) {
             if ($ResumeComplex) {
                 $prior = (Resolve-Path -LiteralPath $ResumeComplex).Path
                 $old = Get-Content (Join-Path $prior 'complex.json') -Raw | ConvertFrom-Json
@@ -55,7 +59,7 @@ if ($Live) {
                 dotnet test (Join-Path $projectRoot 'tests/DeskBox.Tests/DeskBox.Tests.csproj') --no-build --no-restore -p:Platform=x64 --filter 'FullyQualifiedName~WidgetAgentLiveBenchmark'
                 if ($LASTEXITCODE -ne 0) { throw 'Live evaluation did not finish.' }
             }
-            $suite = if ($Natural) { 'natural' } else { 'complex' }
+            $suite = if ($Interaction) { 'interaction' } elseif ($Natural) { 'natural' } else { 'complex' }
             $report=Get-Content (Join-Path $benchDir "$suite.json") -Raw | ConvertFrom-Json
             $report.turns | Format-Table route,step,passed,requests,elapsedMs,failure
             Write-Output "$suite benchmark evidence in $benchDir"

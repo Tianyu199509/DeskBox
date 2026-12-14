@@ -11,7 +11,9 @@ internal sealed partial class StudioHealthRepairController
     internal void InvalidateReviews() => _reviewEpoch++;
 
     private sealed record CandidateReview(List<StudioRepairIssueItem> Issues, RepairViewport? Viewport,
-        bool Measured, string Scope);
+        bool Measured, string Scope, string Behavior, int Assertions);
+    private string? _interactionRevision;
+    private StudioRepairIssueItem? _interactionIssue;
 
     internal void ReviewImport(StudioPersistedRevision revision, IReadOnlyList<CustomWidgetValidationDiagnostic> diagnostics,
         StudioPersistedRevision? previous = null)
@@ -29,7 +31,7 @@ internal sealed partial class StudioHealthRepairController
     }
 
     internal void ScheduleCandidateReview(StudioPersistedRevision revision, bool persist,
-        string? baseline, string? previousScript, string? prompt)
+        string? baseline, string? previousScript, string? prompt, int unresolvedBlocking=0)
     {
         _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "CandidateReview", async () =>
         {
@@ -50,9 +52,12 @@ internal sealed partial class StudioHealthRepairController
                     review = review with { Issues = CollectCurrentIssues() };
                 }
             }
-            string summary = review.Issues.Count > 0
-                ? _loc.Format("CustomWidget.Workshop.RepairAll.Remaining", review.Issues.Count)
-                : _loc.T(review.Measured ? "CustomWidget.Workshop.Simple.Ready" : "CustomWidget.Workshop.Review.Unmeasured");
+            int issueCount=Math.Max(unresolvedBlocking,review.Issues.Count);
+            string summary = issueCount > 0
+                ? _loc.Format("CustomWidget.Workshop.RepairAll.Remaining", issueCount)
+                : _loc.T(!review.Measured ? "CustomWidget.Workshop.Review.Unmeasured" :
+                    review.Behavior=="unverified" ? "CustomWidget.Workshop.Review.InteractionUnknown" :
+                    "CustomWidget.Workshop.Simple.Ready");
             var lines = new List<string> { summary };
             string? scope = summary == review.Scope ? null : review.Scope;
             lines.AddRange(review.Issues.OrderByDescending(issue => issue.IsBlocking).Take(3).Select(issue => issue.Message));
@@ -68,12 +73,13 @@ internal sealed partial class StudioHealthRepairController
                 {
                     ["stageId"] = stage, ["revision"] = revision.ManifestSha256,
                     ["status"] = review.Measured ? "measured" : "unmeasured",
+                    ["behavior"]=review.Behavior, ["assertions"]=review.Assertions,
                     ["checkedAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
                     ["view"] = _session.IsCapsulePreviewMode ? "capsule" : "expanded",
                     ["selectedTabs"] = _shell.StageViewport.PreviewContent?.Renderer.PreviewTabSelection,
                     ["scope"] = review.Scope, ["width"] = report?.TargetWidth, ["height"] = report?.TargetHeight,
                     ["verticalOverflowPx"] = review.Measured ? report?.VerticalOverflowPx : null,
-                    ["issueCount"] = review.Issues.Count, ["issueCodes"] = codes
+                    ["issueCount"] = issueCount, ["issueCodes"] = codes
                 };
                 if (review.Measured && _shell.StageViewport.PreviewContent is { } content)
                 {
@@ -93,7 +99,7 @@ internal sealed partial class StudioHealthRepairController
                 _session.StageReview = receipt;
             }
             RecordRepairReceipt(revision.RevisionId, string.Join("\n", lines), persist, scope);
-            _shell.HostBridge.Log($"[Studio] CandidateReview source={revision.Source} revision={revision.RevisionId} measured={review.Measured} issues={review.Issues.Count}");
+            _shell.HostBridge.Log($"[Studio] CandidateReview source={revision.Source} revision={revision.RevisionId} measured={review.Measured} behavior={review.Behavior} assertions={review.Assertions} issues={issueCount}");
         });
     }
 
@@ -131,6 +137,35 @@ internal sealed partial class StudioHealthRepairController
         var report = _shell.BuildCurrentHealthReport(revision.ManifestJson);
         _session.LatestHealthReport = report;
         bool measured = report is { MeasuredHeight: > 0 } && _shell.MeasureCurrentPreviewGeometry();
+        string behavior="not_applicable";
+        int assertions=0;
+        JsonObject? proof=null;
+        if(CustomWidgetManifestParser.Parse(revision.ManifestJson).Manifest is {} model &&
+            WidgetScriptAcceptance.HasInteractiveControls(model))
+        {
+            behavior="unverified";
+            if(measured && !_session.IsCapsulePreviewMode && model.Sources.Count==0)
+            {
+                try
+                {
+                    var plan=new WidgetPreviewPlan(0,0,"light",
+                        _session.IsSampleDataMutedInPreview?null:_session.PreviewSampleDataJson,[],false,null,null)
+                        {AutoTest=true,Goal=WidgetCreationIntent.Read(revision.ChangeSummary)};
+                    proof=await WidgetPreviewRunner.RunAsync(new WidgetPreviewBundle(revision.ManifestJson,revision.LogicJs,revision.Locales),
+                        plan,CancellationToken.None);
+                    assertions=proof["assertions"]?.GetValue<int>()??0;
+                    if(WidgetScriptAcceptance.HasOutcome(proof))behavior="passed";
+                    else if(proof["status"]?.ToString()=="failed" && proof["complete"]?.GetValue<bool>()==true)
+                        behavior="failed";
+                }
+                catch(Exception ex){_shell.HostBridge.Log($"[Studio] Interaction review unavailable ({ex.GetType().Name}).");}
+            }
+        }
+        if(!IsCurrent() || _session.IsInPlaceGenerating)return null;
+        _interactionRevision=revision.ManifestSha256;
+        _interactionIssue=behavior=="failed" ? new StudioRepairIssueItem("behavior.preview_failed",
+            _loc.T("CustomWidget.Workshop.Review.InteractionFailed"),
+            WidgetScriptAcceptance.Feedback(proof!),false,true,null) : null;
         var issues = CollectCurrentIssues();
         var viewport = compareViewport ? CaptureViewport(_session.LatestHealthReport) : null;
         string scope = measured
@@ -146,6 +181,6 @@ internal sealed partial class StudioHealthRepairController
         if (!_session.IsSampleDataMutedInPreview && !string.IsNullOrWhiteSpace(_session.PreviewSampleDataJson))
             scope += " · " + _loc.T("CustomWidget.Workshop.CoCreate.SampleDataShort");
         if (sourceKey is not null) scope += " · " + _loc.T(sourceKey);
-        return new(issues, viewport, measured, scope);
+        return new(issues,viewport,measured,scope,behavior,assertions);
     }
 }

@@ -67,7 +67,9 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             bool Usable(string id)=>plan.VisitPages || first.Nodes.TryGetValue(id,out var node) && node.Visible && node.Enabled && node.HitTest &&
                 node.CoveredBy is null && !runtime.SkippedVisuals.Contains(id);
             bool Empty(string name)=>vm.Collections.GetValueOrDefault(name) is null or {Count:0};
-            Expectations=plan.Goal?.Infer(vm.Manifest,vm.State,Usable,Empty);
+            string? Rendered(string id)=>first.Nodes.GetValueOrDefault(id)?.Text;
+            Expectations=plan.Goal?.Infer(vm.Manifest,vm.State,Usable,Empty,Rendered) ??
+                WidgetScriptAcceptance.Infer(vm.Manifest.EnumerateAllNodes().Where(n=>n.Id is {} id && (n.Type=="Text" || Usable(id))).ToArray(),null,Rendered);
             Inferred=Expectations is {Steps.Count:>0} checks ? checks.Steps :
                 WidgetPreviewAcceptance.Infer(vm.Manifest,vm.State,Usable,Empty);
         }
@@ -182,6 +184,17 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 ["durationMs"] = Math.Round(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 1),
                 ["actions"] = runtime.ActionCount - prevActions
             };
+            if (step.Op=="assert" && (step.Id is null || step.Args.TryGetProperty("text",out _) ||
+                step.Args.TryGetProperty("visibleNumber",out _) || step.Args.TryGetProperty("containsText",out _) ||
+                step.Args.TryGetProperty("tableTotal",out _) || step.Args.TryGetProperty("enabled",out _)))
+                result["effectAssertion"]=true;
+            if (Failure is not null && step.Args.TryGetProperty("visibleNumber",out var expected))
+            {
+                result["expectedNumber"]=expected.GetDecimal();
+                if (step.Id is {} readout && before.Nodes.GetValueOrDefault(readout)?.Text is {} value &&
+                    decimal.TryParse(value,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var actual))
+                    result["actualNumber"]=actual;
+            }
             if (revealed) result["scrolledIntoView"]=true;
             if (Failure is not null) result["reason"] = Failure;
             if (vm.LastScriptError is { } error)
@@ -305,6 +318,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             report["nodes"] = Last?.Tree(plan.Focus);
             report["nodesLimited"] = plan.Focus is not null || Last?.Nodes.Count > 96;
         }
+        if (!summaryOnly) report["effectVerified"]=WidgetScriptAcceptance.HasOutcome(report);
         return report;
     }
 }

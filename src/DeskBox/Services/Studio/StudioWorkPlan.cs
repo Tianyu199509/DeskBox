@@ -86,9 +86,10 @@ internal sealed partial record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Item
         string[] required=Items.Skip(firstRelevant).Take(Next+1-firstRelevant)
             .SelectMany(step=>WidgetElementRequirements.ReadPrompt(step.Title)).Distinct().ToArray();
         var missing=parsed is null ? required : required.Except(parsed.EnumerateAllNodes().Select(n=>n.Id)).ToArray();
-        bool valid=parsed is not null && missing.Length==0 && result["status"]?.ToString() is "passed" or "measured" or "review" &&
+        bool needsProof=parsed is not null && WidgetScriptAcceptance.HasInteractiveControls(parsed) && result["effectVerified"]?.GetValue<bool>()==false;
+        bool valid=!needsProof && parsed is not null && missing.Length==0 && result["status"]?.ToString() is "passed" or "measured" or "review" &&
             WidgetDesignOptions.Verified(result);
-        string? reason=missing.Length>0 ? "missing: "+string.Join(",",missing.Take(4)) :
+        string? reason=needsProof && result["failure"] is null ? "interaction_unverified" : missing.Length>0 ? "missing: "+string.Join(",",missing.Take(4)) :
             result["failure"]?.ToString() ?? result["issues"]?.AsArray().OfType<JsonObject>().FirstOrDefault()?["code"]?.ToString() ??
             "incomplete_preview";
         return Replace(item with {Status=valid?"passed":"failed",Reason=valid?null:reason,

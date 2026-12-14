@@ -7,6 +7,53 @@ public sealed partial class StudioWorkspaceEngine
 {
     // Recover only unambiguous local declarations. Never reinterpret a guarded action, scripted
     // handler, arbitrary state path, or a collection that already has a schema or external source.
+    private static bool NormalizeScriptCallbacks(JsonObject root,JsonObject nodes,string script)
+    {
+        var recovered=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var (id,child) in nodes)
+        {
+            if(child is not JsonObject node || node["type"]?.ToString() is not ("Button" or "IconButton") ||
+                node["onClick"] is not JsonObject call || call["type"]?.ToString() is not (null or "script") ||
+                call["script"]?.ToString()!="logic.js" || call["fn"] is not JsonValue fn ||
+                !fn.TryGetValue<string>(out var name) || !WidgetComposition.Identifier(name) ||
+                call.Any(p=>p.Key is not ("type" or "script" or "fn" or "arg" or "args"))) continue;
+            // Only the local sidecar declared on this bundle. No new script, capabilities,
+            // lifecycle invocation, or permission. The normal export and sandbox checks still run.
+            call["type"]="script.run";
+            call.Remove("script");
+            recovered.Add(id);
+        }
+        if(recovered.Count==0)return false;
+        // Some invalid generated grids duplicate a final primary button to fill the row.
+        // Only coalesce the just-recovered pair. Preserve existing authored controls, references,
+        // dynamic captions and any distinct argument or secondary behavior.
+        foreach(var grid in nodes.Select(p=>p.Value).OfType<JsonObject>().Where(g=>g["type"]?.ToString()=="Grid").ToArray())
+        {
+            if(grid["children"] is not JsonArray {Count:>=6} children ||
+               children[^2]?.ToString() is not {} first || children[^1]?.ToString() is not {} last ||
+               first==last || !recovered.Contains(first) || !recovered.Contains(last) ||
+               nodes[first] is not JsonObject left || nodes[last] is not JsonObject right ||
+               left["type"]?.ToString()!="Button" || left["variant"]?.ToString()!="accent" ||
+               left["text"]?.ToString() is not {Length:>0} caption || caption.Contains('$') ||
+               left["columnSpan"]!=null || left["rowSpan"]!=null || left["row"]==null ||
+               left["column"] is not JsonValue x || !x.TryGetValue<int>(out int index) ||
+               right["column"] is not JsonValue y || !y.TryGetValue<int>(out int next) || next!=index+1 ||
+               left["onClick"]?["arg"] is not JsonValue arg || arg.ToString().Contains('$') ||
+               script.Contains(last,StringComparison.Ordinal))continue;
+            var normalized=right.DeepClone().AsObject();
+            normalized["column"]=index;
+            if(!JsonNode.DeepEquals(normalized,left))continue;
+            string idToken=last;
+            // Include property names as well as string references. Only the definition and its
+            // one parent link may mention this ID.
+            if (root.ToJsonString().Split(idToken,4,StringSplitOptions.None).Length!=3) continue;
+            left["columnSpan"]=2;
+            children.RemoveAt(children.Count-1);
+            nodes.Remove(last);
+        }
+        return true;
+    }
+
     private static bool NormalizeLocalBindings(JsonObject root,JsonObject nodes)
     {
         if(root["script"]!=null || root["sources"] is not (null or JsonArray {Count:0})) return false;

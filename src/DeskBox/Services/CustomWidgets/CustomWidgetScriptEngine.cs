@@ -173,6 +173,14 @@ internal interface IComputedRecordCacheOwner
 /// </summary>
 public static partial class CustomWidgetScriptEngine
 {
+    // Single arguments belong to event.arg, keyed arguments to ctx.args. A bare button click
+    // has no input value. Support older drafts that read event.value in that one case only.
+    internal static string? ResolveActionValue(CustomWidgetActionSpec action,string? scalar,string? input) =>
+        input is null && action.Arg is not null && action.Args is not { Count:>0 } &&
+        action.ArgsJson is not {Count:>0} ? scalar : input;
+
+    internal const string ActionContract =
+        "script.run calls export function fn(ctx,event). Read arg from ctx.event.arg (string), named args from ctx.args.key, input from ctx.event.value. The second argument is an event object. Persist cross-click values in ctx.state, never mutable module globals.";
     public const int MaxSourceUtf8Bytes = 128 * 1024;
     public const nuint DefaultMemoryLimitBytes = 4u * 1024u * 1024u;
     public const uint DefaultActionTimeoutMs = 50;

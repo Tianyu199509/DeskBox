@@ -2220,6 +2220,9 @@ public sealed partial class StudioWorkspaceEngine
             changed |= AlignTabsInitialStateInPlace(_manifestRoot, flatElementsObj);
             if (_lockedCanonicalPath is null && string.IsNullOrWhiteSpace(_logicJs))
                 changed |= NormalizeLocalBindings(_manifestRoot,flatElementsObj);
+            else if (_lockedCanonicalPath is null && !string.IsNullOrWhiteSpace(_logicJs) &&
+                     _manifestRoot["script"] is JsonObject script && script["entry"]?.ToString()=="logic.js")
+                changed |= NormalizeScriptCallbacks(_manifestRoot,flatElementsObj,_logicJs);
         }
 
         if ((!_manifestRoot.ContainsKey("capsule") || _manifestRoot["capsule"] is null) &&

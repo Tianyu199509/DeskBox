@@ -44,10 +44,13 @@ internal sealed partial class StudioHealthRepairController : IDisposable
         bool diagnosticsBelongToCurrentRevision =
             !string.IsNullOrWhiteSpace(_session.CurrentManifestJson) &&
             string.Equals(_session.LastBrokenJson, _session.CurrentManifestJson, StringComparison.Ordinal);
-        return StudioHealthRepairPlanner.CollectIssues(
+        var issues=StudioHealthRepairPlanner.CollectIssues(
             _session.LatestHealthReport,
             _session.LastDiagnostics,
             diagnosticsBelongToCurrentRevision);
+        if(_interactionRevision==_session.ActiveRevision && _interactionIssue is {} item && !issues.Any(i=>i.Code==item.Code))
+            issues.Add(item);
+        return issues;
     }
 
     /// <summary>Renders the health card into <paramref name="host"/>. Skips the rebuild when nothing changed (no flicker).</summary>

@@ -45,6 +45,11 @@ internal static partial class WidgetPreviewRunner
                     .Concat(variants).DistinctBy(p=>p.Manifest).Take(2).ToList();
             }
         }
+        if (WidgetKeypadLayout.Propose(bundle,manifest,initial,plan.Focus) is {} grid)
+            variants=variants.Prepend(grid).DistinctBy(item=>item.Manifest).Take(3).ToList();
+        if (plan.Reference is {HasSignal:true} targetImage && original.Match is not null &&
+            WidgetKeypadLayout.Propose(bundle,manifest,initial,plan.Focus,targetImage,height) is {} gridMatch)
+            variants=variants.Prepend(gridMatch).DistinctBy(item=>item.Manifest).Take(3).ToList();
         if (variants.Count == 0) { summary["reason"] = "no_safe_edits"; return; }
         var baselines = new List<(WidgetPreviewPlan Plan,WidgetPreviewTrial Trial)>();
         foreach (int width in new[] {280,480})

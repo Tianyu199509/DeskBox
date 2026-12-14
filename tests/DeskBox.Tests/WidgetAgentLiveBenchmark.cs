@@ -20,7 +20,7 @@ public sealed partial class WidgetAgentLiveBenchmark
     }
 
     // The model never chooses an endpoint, a desktop target, a file, or what a case asserts.
-    private sealed class Guard(Uri endpoint, int limit) : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
+    private sealed class Guard(Uri endpoint, int limit, int outputLimit=2400) : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
     {
         public int Sends { get; private set; }
         public int LastStatus { get; private set; }
@@ -34,7 +34,7 @@ public sealed partial class WidgetAgentLiveBenchmark
                 Sends >= Math.Min(limit, MaxForCase) || request.Content is null)
                 throw new InvalidOperationException("Request outside benchmark budget or origin.");
             var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync(ct))!.AsObject();
-            payload[payload.ContainsKey("max_completion_tokens") ? "max_completion_tokens" : "max_tokens"] = 2400;
+            payload[payload.ContainsKey("max_completion_tokens") ? "max_completion_tokens" : "max_tokens"] = outputLimit;
             if (endpoint.Host == "api.deepseek.com") payload["thinking"] = new JsonObject { ["type"] = "disabled" };
             Finish = ResponseModel = null;
             CompletionTokens = 0;
@@ -97,10 +97,16 @@ public sealed partial class WidgetAgentLiveBenchmark
             await FieldAsync(root,provider,source,resolved.Endpoint,resolved.Model,config);
             return;
         }
-        var handler = new Guard(new Uri(resolved.Endpoint), limit);
+        bool interaction=config.TryGetProperty("interaction",out var mode) && mode.GetBoolean();
+        var handler = new Guard(new Uri(resolved.Endpoint),limit,interaction?6144:2400);
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
         var ai = new DeskBoxAiService(credentials, prefs, client);
         var generator = new CustomWidgetAiGeneratorService(ai);
+        if(interaction)
+        {
+            await InteractionAsync(root,provider,Math.Min(limit,8),handler,ai,generator,config.TryGetProperty("mcpOnly",out var only) && only.GetBoolean());
+            return;
+        }
         if (config.TryGetProperty("natural",out var natural) && natural.GetBoolean())
         {
             await NaturalAsync(root,provider,limit,handler,ai,generator,

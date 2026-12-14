@@ -2235,6 +2235,7 @@ public static partial class CustomWidgetScriptValidator
         string logicJs,
         List<CustomWidgetValidationDiagnostic> diagnostics)
     {
+        var scalarByFn = new Dictionary<string,string>(StringComparer.Ordinal);
         var suppliedByFn = new Dictionary<string, (HashSet<string> Keys, string FirstPath)>(StringComparer.Ordinal);
 
         void CollectFromActions(IReadOnlyList<CustomWidgetActionSpec>? actions, string path)
@@ -2253,6 +2254,7 @@ public static partial class CustomWidgetScriptValidator
                 {
                     string fn = act.Fn.Trim();
                     bool hasNamed = (act.Args is { Count: > 0 }) || (act.ArgsJson is { Count: > 0 });
+                    if (!hasNamed && act.Arg is not null) scalarByFn.TryAdd(fn,actPath+".arg");
                     if (hasNamed)
                     {
                         if (!suppliedByFn.TryGetValue(fn, out var entry))
@@ -2353,13 +2355,21 @@ public static partial class CustomWidgetScriptValidator
             CollectFromActions(pa.OnClick, "$.capsule.primaryAction.onClick");
         }
 
-        if (suppliedByFn.Count == 0)
-        {
-            return;
-        }
+        if (suppliedByFn.Count == 0 && scalarByFn.Count == 0) return;
 
         string codeOnly = MaskJsCommentsAndStringsPreservingLines(logicJs, maskStrings: true);
         string commentsMasked = MaskJsCommentsAndStringsPreservingLines(logicJs, maskStrings: false);
+
+        foreach (var (fn,path) in scalarByFn)
+        {
+            if(suppliedByFn.ContainsKey(fn) || !compiled.ExportedFunctions.Contains(fn) ||
+               !TryExtractJsFunctionBodySlice(codeOnly,codeOnly,fn,out var body,out _) ||
+               !body.Contains("ctx.args",StringComparison.Ordinal) || (body.Contains("event.arg",StringComparison.Ordinal) || body.Contains("event?.arg",StringComparison.Ordinal)) ||
+               body.Contains("event.value",StringComparison.Ordinal) || body.Contains("event?.value",StringComparison.Ordinal)) continue;
+            diagnostics.Add(new CustomWidgetValidationDiagnostic(path,
+                $"'{fn}' receives a scalar arg but reads structured ctx.args. "+CustomWidgetScriptEngine.ActionContract,
+                IsError:false,Code:CustomWidgetStrictAuthoringRules.ScriptActionArgsKeyMismatch));
+        }
 
         HashSet<string> allFileReadKeys = ExtractReadArgsKeysFromSlice(commentsMasked);
 

@@ -129,6 +129,7 @@ internal static partial class WidgetPreviewRunner
                     independent.Runtime.SkippedVisuals.Count==0);
             }
         }
+        result["effectVerified"]=WidgetScriptAcceptance.HasOutcome(result);
         if (first.Trial.Inferred.Count > 0)
             plan = plan with { Steps=first.Trial.Inferred, AutoTest=false };
         if (plan.Reference is not null) result["reference"] = plan.Reference.Describe();
