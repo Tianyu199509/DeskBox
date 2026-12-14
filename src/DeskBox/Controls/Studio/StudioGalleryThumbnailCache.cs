@@ -1,4 +1,9 @@
 using System.Globalization;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -58,9 +63,12 @@ internal static class StudioGalleryThumbnailCache
         return Path.Combine(appRoot, "cache", "studio-gallery-thumbs");
     }
 
-    internal static string BuildMaterialFingerprint(StudioShellVisualSettings shellVisual)
+    internal static string BuildMaterialFingerprint(StudioShellVisualSettings shellVisual) =>
+        BuildMaterialFingerprint(shellVisual.WidgetMaterialType, shellVisual.WidgetOpacity);
+
+    internal static string BuildMaterialFingerprint(string widgetMaterialType, double widgetOpacity)
     {
-        string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(shellVisual.WidgetMaterialType);
+        string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(widgetMaterialType);
         if (SettingsService.IsMicaMaterial(materialType))
         {
             return materialType == SettingsService.WidgetMaterialTypeMicaAlt ? "micaalt" : "mica";
@@ -71,8 +79,55 @@ internal static class StudioGalleryThumbnailCache
             return materialType == SettingsService.WidgetMaterialTypeAcrylicBase ? "acrylicbase" : "acrylicthin";
         }
 
-        int opacityPct = (int)Math.Round(Math.Clamp(shellVisual.WidgetOpacity, 0.0, 1.0) * 100.0);
+        int opacityPct = (int)Math.Round(Math.Clamp(widgetOpacity, 0.0, 1.0) * 100.0);
         return $"solid{opacityPct.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    internal static async Task WaitForThumbFrameLoadedAsync(FrameworkElement frame, int timeoutMs)
+    {
+        if (frame.IsLoaded)
+        {
+            return;
+        }
+
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnLoaded(object sender, RoutedEventArgs e) => tcs.TrySetResult();
+        frame.Loaded += OnLoaded;
+        try
+        {
+            if (!frame.IsLoaded)
+            {
+                await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+            }
+        }
+        finally
+        {
+            frame.Loaded -= OnLoaded;
+        }
+    }
+
+    internal static async Task<Image?> CreateStaticThumbnailImageAsync(byte[] pngBytes, bool fadeIn = false)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        await stream.WriteAsync(pngBytes.AsBuffer());
+        stream.Seek(0);
+
+        var bmp = new BitmapImage { DecodePixelWidth = StudioGalleryThumbnailCache.ThumbnailDecodePixelWidth };
+        await bmp.SetSourceAsync(stream);
+
+        var img = new Image
+        {
+            Source = bmp,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(14, 12, 14, 12),
+            Opacity = fadeIn ? 0 : 1
+        };
+        if (fadeIn)
+        {
+            img.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
+        }
+
+        return img;
     }
 
     internal static string ResolveTemplateThumbCachePath(

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using CommunityToolkit.WinUI.Controls;
 using DeskBox.Contracts;
+using DeskBox.Controls.Studio;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
@@ -29,7 +30,9 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         IReadOnlyDictionary<string, string> SavedValues,
         bool UsesAiCapability = false,
         CustomWidgetManifest? Manifest = null,
-        string? LogicJs = null);
+        string? LogicJs = null,
+        string? RawManifest = null,
+        CustomWidgetLocaleCatalog? Locales = null);
 
     private readonly struct LocalizationAccess(CustomWidgetSettingsSection owner)
     {
@@ -52,7 +55,8 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
     private readonly List<Action<IReadOnlyDictionary<string, string>>> _detailSyncHandlers = [];
     private bool _isSectionLoaded;
     private bool _isDialogOpen;
-    private string _instanceStateSignature = string.Empty;
+    private readonly SettingsWidgetThumbnail _galleryThumbnails = new();
+    private SettingsService? _settingsService;
 
     public CustomWidgetSettingsSection()
     {
@@ -81,8 +85,10 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
 
     private LocalizationAccess Localization => new(this);
 
-    public void Configure(ISettingsWidgetActions widgetActions, IntPtr ownerWindow, LocalizationService? localization = null)
+    public void Configure(ISettingsWidgetActions widgetActions, IntPtr ownerWindow,
+        LocalizationService? localization = null, SettingsService? settingsService = null)
     {
+        _settingsService = settingsService;
         _widgetActions = widgetActions;
         _ownerWindow = ownerWindow;
         if (localization is not null && !ReferenceEquals(_localization, localization))
@@ -318,8 +324,6 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             return;
         }
 
-        _instanceStateSignature = CreateInstanceStateSignature(instances);
-
         bool animateDetailEnter = false;
         if (!string.IsNullOrWhiteSpace(_pendingDetailWidgetId))
         {
@@ -385,37 +389,22 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             instanceCount);
     }
 
-    // ── Single-Column SettingsCard Instance List ────────────────────────────
-
     private async Task BuildMyWidgetsListAsync(IReadOnlyList<GlanceWidgetInstanceInfo> instances)
     {
-        var metadataList = new List<(GlanceWidgetInstanceInfo Info, InstanceCardMetadata Meta)>(instances.Count);
+        var gallery = SettingsWidgetGalleryCard.CreatePanel();
+        FrameworkElement? highlightedCard = null;
         foreach (GlanceWidgetInstanceInfo info in instances)
         {
-            InstanceCardMetadata meta = await ReadInstanceMetadataAsync(info.Id);
-            if (!_isSectionLoaded)
-            {
-                return;
-            }
-
-            metadataList.Add((info, meta));
+            InstanceCardMetadata meta = await ReadInstanceMetadataAsync(info.Id, forGallery: true);
+            if (!_isSectionLoaded || IsDetailViewOpen) return;
+            bool isHighlighted = string.Equals(info.Id, _highlightedWidgetId, StringComparison.Ordinal);
+            var card = CreateWidgetGalleryCard(info, meta, isHighlighted);
+            gallery.Children.Add(card);
+            if (isHighlighted) highlightedCard = card;
         }
 
         MyWidgetsListPanel.Children.Clear();
-
-        SettingsCard? highlightedCard = null;
-        for (int index = 0; index < metadataList.Count; index++)
-        {
-            (GlanceWidgetInstanceInfo info, InstanceCardMetadata meta) = metadataList[index];
-            bool isHighlighted = !string.IsNullOrWhiteSpace(_highlightedWidgetId) &&
-                                 string.Equals(info.Id, _highlightedWidgetId, StringComparison.Ordinal);
-            SettingsCard card = CreateMyWidgetSettingsCardRow(info, meta, isHighlighted);
-            MyWidgetsListPanel.Children.Add(card);
-            if (isHighlighted)
-            {
-                highlightedCard = card;
-            }
-        }
+        MyWidgetsListPanel.Children.Add(gallery);
 
         if (highlightedCard is not null)
         {
@@ -539,7 +528,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         return btn;
     }
 
-    private SettingsCard CreateMyWidgetSettingsCardRow(
+    private Grid CreateWidgetGalleryCard(
         GlanceWidgetInstanceInfo info,
         InstanceCardMetadata meta,
         bool isHighlighted)
@@ -550,100 +539,36 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             ? info.Name
             : (meta.Manifest?.ResolveLocalizedName(Localization.CurrentCultureName) ?? info.Name);
 
-        var card = new SettingsCard
-        {
-            IsClickEnabled = true,
-            HorizontalContentAlignment = HorizontalAlignment.Right
-        };
+        var actions = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        if (isHighlighted)
-        {
-            card.BorderBrush = ResolveBrush(
-                "AccentFillColorDefaultBrush",
-                Color.FromArgb(0xFF, 0x00, 0x78, 0xD4));
-            card.BorderThickness = new Thickness(1.5);
-        }
-
-        card.Click += async (_, _) => await OpenWidgetDetailAsync(widgetId);
-
-        var headerGrid = new Grid
-        {
-            ColumnSpacing = 12,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        Button iconButton = CreateInteractiveWidgetIconButton(
-            widgetId,
-            widgetName,
-            meta.IconGlyph,
-            VerticalAlignment.Center);
-        headerGrid.Children.Add(iconButton);
-
-        var textPanel = new StackPanel
-        {
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        textPanel.Children.Add(new TextBlock
-        {
-            Text = widgetName,
-            Style = (Style)Resources["SettingTitleTextStyle"],
-            MaxLines = 1,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        textPanel.Children.Add(new TextBlock
-        {
-            Text = meta.Description,
-            Style = (Style)Resources["SettingDescriptionTextStyle"],
-            MaxLines = 1,
-            TextWrapping = TextWrapping.NoWrap,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        Grid.SetColumn(textPanel, 1);
-        headerGrid.Children.Add(textPanel);
-
-        card.Header = headerGrid;
-        AutomationProperties.SetName(card, widgetName);
-
-        var rightContent = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        var aiEditPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        string editText = Localization.T("CustomWidget.Studio.Card.AiEdit");
+        var aiEditPanel = new Grid { ColumnSpacing = 6 };
+        aiEditPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        aiEditPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         aiEditPanel.Children.Add(new FontIcon { Glyph = "\uE945", FontSize = 13 });
-        aiEditPanel.Children.Add(new TextBlock
+        var editLabel = new TextBlock
         {
-            Text = Localization.T("CustomWidget.Studio.Card.AiEdit"),
-            VerticalAlignment = VerticalAlignment.Center
-        });
+            Text = editText, VerticalAlignment = VerticalAlignment.Center, FontSize = 13,
+            MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        Grid.SetColumn(editLabel, 1);
+        aiEditPanel.Children.Add(editLabel);
         var aiEditBtn = new Button
         {
-            Height = 32,
-            MinHeight = 32,
-            Padding = new Thickness(10, 0, 10, 0),
-            CornerRadius = new CornerRadius(6),
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = aiEditPanel
+            MinWidth = 32, Padding = new Thickness(9, 0, 9, 0), HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center, Content = aiEditPanel
         };
-        AutomationProperties.SetName(
-            aiEditBtn,
-            $"{widgetName} - {Localization.T("CustomWidget.Studio.Card.AiEdit")}");
+        ToolTipService.SetToolTip(aiEditBtn, editText);
+        AutomationProperties.SetName(aiEditBtn, $"{widgetName} - {editText}");
         aiEditBtn.Click += async (_, _) =>
         {
             _highlightedWidgetId = widgetId;
             await OpenWidgetStudioWindowAsync(widgetId, null);
         };
-        rightContent.Children.Add(aiEditBtn);
+        actions.Children.Add(aiEditBtn);
 
         var locateBtn = new Button
         {
@@ -669,7 +594,8 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
                 App.Log($"[CustomWidgetSettings] Locate widget failed: {ex.Message}");
             }
         };
-        rightContent.Children.Add(locateBtn);
+        Grid.SetColumn(locateBtn, 1);
+        actions.Children.Add(locateBtn);
 
         var moreBtn = new Button
         {
@@ -681,7 +607,8 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         string moreTip = Localization.T("Glance.Instances.More");
         ToolTipService.SetToolTip(moreBtn, moreTip);
         AutomationProperties.SetName(moreBtn, $"{widgetName} - {moreTip}");
-        rightContent.Children.Add(moreBtn);
+        Grid.SetColumn(moreBtn, 2);
+        actions.Children.Add(moreBtn);
 
         var visibleToggle = new ToggleSwitch
         {
@@ -691,36 +618,60 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             IsOn = info.IsEnabled,
             VerticalAlignment = VerticalAlignment.Center
         };
-        ToolTipService.SetToolTip(visibleToggle, Localization.T("CustomWidget.Studio.Card.ShowOnDesktop"));
-        AutomationProperties.SetName(visibleToggle, widgetName);
-        bool suppressToggle = false;
+        string toggleLabel = Localization.T("CustomWidget.Studio.Card.ShowOnDesktop");
+        ToolTipService.SetToolTip(visibleToggle, toggleLabel);
+        AutomationProperties.SetName(visibleToggle, $"{widgetName} - {toggleLabel}");
+        bool lastEnabled = info.IsEnabled;
         visibleToggle.Toggled += async (_, _) =>
         {
-            if (suppressToggle || !_widgetActions.IsHostAvailable)
-            {
-                return;
-            }
-
-            suppressToggle = true;
+            if (!visibleToggle.IsEnabled || visibleToggle.IsOn == lastEnabled) return;
+            visibleToggle.IsEnabled = false;
             try
             {
-                await _widgetActions.SetCustomWidgetInstanceEnabledAsync(widgetId, visibleToggle.IsOn);
-                locateBtn.IsEnabled = visibleToggle.IsOn;
-                await RefreshStudioAsync();
+                if (_widgetActions.IsHostAvailable)
+                {
+                    await _widgetActions.SetCustomWidgetInstanceEnabledAsync(widgetId, visibleToggle.IsOn);
+                    lastEnabled = visibleToggle.IsOn;
+                    locateBtn.IsEnabled = lastEnabled;
+                }
             }
             catch (Exception ex)
             {
                 App.Log($"[CustomWidgetSettings] Toggle widget visibility failed: {ex.Message}");
+                ShowErrorBanner(ex.Message);
             }
             finally
             {
-                suppressToggle = false;
+                visibleToggle.IsOn = lastEnabled;
+                visibleToggle.IsEnabled = true;
             }
         };
-        rightContent.Children.Add(visibleToggle);
 
-        card.Content = rightContent;
-        return card;
+        var icon = CreateInteractiveWidgetIconButton(widgetId, widgetName, meta.IconGlyph, VerticalAlignment.Center);
+        icon.Width = icon.Height = icon.MinWidth = icon.MinHeight = 28;
+        var card = new SettingsWidgetGalleryCard(icon, actions, visibleToggle);
+        card.SetText(widgetName, meta.Description);
+        card.Open.Click += async (_, _) => await OpenWidgetDetailAsync(widgetId);
+        if (isHighlighted)
+        {
+            card.Open.BorderBrush = ResolveBrush("AccentFillColorDefaultBrush", Colors.DodgerBlue);
+            card.Open.BorderThickness = new Thickness(2);
+        }
+
+        card.Preview.Child = CreateIconGlyphContent(meta.IconGlyph,
+            ResolveBrush("TextFillColorPrimaryBrush", Colors.Gray), 42, 36);
+        if (meta.RawManifest is { } raw && _localization is { } localization)
+        {
+            var shell = _settingsService?.Settings.WidgetShell;
+            var material = StudioGalleryThumbnailCache.BuildMaterialFingerprint(
+                shell?.WidgetMaterialType ?? "Mica", shell?.WidgetOpacity ?? 1);
+            string culture = localization.CurrentCultureName;
+            string hash = StudioGalleryThumbnailCache.ComputeUserWidgetContentHash(raw, meta.LogicJs, meta.Locales, culture);
+            string path = StudioGalleryThumbnailCache.ResolveUserWidgetThumbCachePath(
+                widgetId, hash, ActualTheme, culture, material);
+            _galleryThumbnails.Attach(card.Preview, widgetId, widgetName, raw, meta.Locales, path, localization);
+        }
+        return card.Root;
     }
 
     // ── Native Drill-in Subview (SettingsCard + Reorderable ListView) ───────
@@ -2017,7 +1968,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         }
     }
 
-    private async Task<InstanceCardMetadata> ReadInstanceMetadataAsync(string widgetId)
+    private async Task<InstanceCardMetadata> ReadInstanceMetadataAsync(string widgetId, bool forGallery = false)
     {
         try
         {
@@ -2032,7 +1983,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
 
             CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(widgetId);
             IReadOnlyDictionary<string, string> savedValues = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (File.Exists(store.StorePath))
+            if (!forGallery && File.Exists(store.StorePath))
             {
                 CustomWidgetStorePayload payload = await store.ReloadFromDiskAsync();
                 savedValues = new Dictionary<string, string>(payload.Settings, StringComparer.Ordinal);
@@ -2093,11 +2044,13 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
                     return new InstanceCardMetadata(
                         glyph,
                         desc,
-                        manifest.ResolveLocalizedSettings(Localization.CurrentCultureName),
+                        forGallery ? [] : manifest.ResolveLocalizedSettings(Localization.CurrentCultureName),
                         savedValues,
                         usesAi,
                         manifest,
-                        logicJs);
+                        logicJs,
+                        raw,
+                        locales.HasAnyLocale ? locales : null);
                 }
             }
         }
@@ -2463,10 +2416,4 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
 
     private static void CopyToClipboard(string text) =>
         McpQuickConnectPanelBuilder.CopyTextToClipboard(text);
-
-    private static string CreateInstanceStateSignature(
-        IEnumerable<GlanceWidgetInstanceInfo> instances) =>
-        string.Join(
-            "|",
-            instances.Select(i => $"{i.Id}:{i.Name}:{i.IsEnabled}"));
 }

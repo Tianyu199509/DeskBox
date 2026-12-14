@@ -87,18 +87,49 @@ public sealed class SettingsEntryRowHitAreaContractTests
     }
 
     [Fact]
-    public void FeatureWidgetRow_IsANativeSettingsCard()
+    public void BothWidgetGalleries_ShareOneResponsiveCardWithIndependentNavigationAndSwitch()
     {
-        string code = ReadRepositoryFile(
-            "src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs");
+        string builtIn = ReadRepositoryFile("src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs");
+        string custom = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml.cs");
+        string shell = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs");
+        foreach (string source in new[] { builtIn, custom })
+        {
+            Assert.Contains("SettingsWidgetGalleryCard.CreatePanel()", source, StringComparison.Ordinal);
+            Assert.Contains("new SettingsWidgetGalleryCard(", source, StringComparison.Ordinal);
+            Assert.Contains("card.Open.Click +=", source, StringComparison.Ordinal);
+            Assert.Contains("new ToggleSwitch", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("Glyph = \"\\uE76C\"", source, StringComparison.Ordinal);
+        }
+        Assert.Contains("Grid.SetRowSpan(Open, 3)", shell, StringComparison.Ordinal);
+        Assert.Contains("Root.Children.Add(Open)", shell, StringComparison.Ordinal);
+        Assert.Contains("Root.Children.Add(actions)", shell, StringComparison.Ordinal);
+        Assert.Contains("actions.Children.Add(toggle)", shell, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetName(Open, title)", shell, StringComparison.Ordinal);
+        Assert.Contains("entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag)", builtIn);
+        Assert.Contains("card.Open.Click += FeatureWidgetSettingsButton_Click;", builtIn);
+        Assert.Contains("OpenWidgetDetailAsync(widgetId)", custom);
+        Assert.Contains("LocateCustomWidgetAsync(widgetId)", custom);
+        Assert.Contains("BuildCardMoreFlyout(widgetId, widgetName, includeRename: true)", custom);
+        Assert.Contains("OpenWidgetStudioWindowAsync(widgetId, null)", custom);
+    }
 
-        Assert.Contains("new SettingsCard", code, StringComparison.Ordinal);
-        Assert.Contains("IsClickEnabled = entry.HasSettingsPage", code, StringComparison.Ordinal);
-        Assert.Contains("card.Click += FeatureWidgetSettingsButton_Click;", code, StringComparison.Ordinal);
-        // The hand-built row scaffolding and manual duplicate chevron must not come back.
-        Assert.DoesNotContain("Grid.SetColumnSpan", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("Glyph = \"\\uE76C\"", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("DrillDownRowStyle", code, StringComparison.Ordinal);
+    [Fact]
+    public void SettingsGallery_UsesIsolatedSnapshotsAndNeverBindsTheLiveWidget()
+    {
+        string preview = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/SettingsWidgetThumbnail.cs");
+        Assert.Contains("PreviewRuntime = new WidgetPreviewRuntime()", preview);
+        Assert.Contains("IsUntrustedStagePreview = true", preview);
+        Assert.Contains("AllowPreviewHostStandIns = false", preview);
+        Assert.Contains("isPreviewOnly: true", preview);
+        Assert.Contains("logicJs: null", preview);
+        Assert.Contains("renderer.ReleaseResources()", preview);
+        Assert.Contains("new RenderTargetBitmap()", preview);
+        Assert.DoesNotContain("CustomWidgetDataStore.ForWidget", preview);
+        string builtIn = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/BuiltInWidgetPreview.cs");
+        foreach (string kind in new[] { "Todo", "QuickCapture", "Clipboard", "Glance", "Music", "Weather" })
+            Assert.Contains("WidgetKind." + kind, builtIn);
+        Assert.DoesNotContain("Clipboard.GetContent", builtIn);
+        Assert.DoesNotContain("ViewModel", builtIn);
     }
 
     [Fact]

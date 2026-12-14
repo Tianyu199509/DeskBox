@@ -1895,7 +1895,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             previewViewbox.Opacity = 1;
             job.SetScaleTarget(previewViewbox);
 
-            await WaitForThumbFrameLoadedAsync(thumbFrame, timeoutMs: 320);
+            await StudioGalleryThumbnailCache.WaitForThumbFrameLoadedAsync(thumbFrame, timeoutMs: 320);
             if (_shell.IsClosed ||
                 _session.Page != StudioPage.Start ||
                 job.RunId != _galleryHydrationRunId ||
@@ -1938,7 +1938,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             }
 
             // Immediately swap the live WinUI/QuickJS tree for a lightweight static Image before disposing vm & content.
-            Image? staticImg = await CreateStaticThumbnailImageAsync(pngBytes);
+            Image? staticImg = await StudioGalleryThumbnailCache.CreateStaticThumbnailImageAsync(pngBytes);
             if (!_shell.IsClosed &&
                 _session.Page == StudioPage.Start &&
                 job.RunId == _galleryHydrationRunId &&
@@ -1974,29 +1974,6 @@ internal sealed class StudioStartGalleryView : IDisposable
             {
                 try { vm.Dispose(); } catch { }
             }
-        }
-    }
-
-    private static async Task WaitForThumbFrameLoadedAsync(FrameworkElement frame, int timeoutMs)
-    {
-        if (frame.IsLoaded)
-        {
-            return;
-        }
-
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnLoaded(object sender, RoutedEventArgs e) => tcs.TrySetResult();
-        frame.Loaded += OnLoaded;
-        try
-        {
-            if (!frame.IsLoaded)
-            {
-                await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
-            }
-        }
-        finally
-        {
-            frame.Loaded -= OnLoaded;
         }
     }
 
@@ -2046,30 +2023,6 @@ internal sealed class StudioStartGalleryView : IDisposable
         return pngBytes;
     }
 
-    private static async Task<Image?> CreateStaticThumbnailImageAsync(byte[] pngBytes, bool fadeIn = false)
-    {
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(pngBytes.AsBuffer());
-        stream.Seek(0);
-
-        var bmp = new BitmapImage { DecodePixelWidth = StudioGalleryThumbnailCache.ThumbnailDecodePixelWidth };
-        await bmp.SetSourceAsync(stream);
-
-        var img = new Image
-        {
-            Source = bmp,
-            Stretch = Stretch.Uniform,
-            Margin = new Thickness(14, 12, 14, 12),
-            Opacity = fadeIn ? 0 : 1
-        };
-        if (fadeIn)
-        {
-            img.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
-        }
-
-        return img;
-    }
-
     private async Task LoadCachedGalleryThumbnailAsync(
         string cachePngPath,
         Border previewWell,
@@ -2092,7 +2045,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 return;
             }
 
-            Image? img = await CreateStaticThumbnailImageAsync(pngBytes, fadeIn: true);
+            Image? img = await StudioGalleryThumbnailCache.CreateStaticThumbnailImageAsync(pngBytes, fadeIn: true);
             if (img is null ||
                 _shell.IsClosed ||
                 _session.Page != StudioPage.Start ||

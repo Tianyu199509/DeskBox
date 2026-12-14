@@ -329,8 +329,7 @@ public sealed class SettingsCopyAndHierarchyTests
             root,
             "src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs"));
 
-        // The colorful kind icon rides in the composed header (WidgetTitleIcon
-        // is a UserControl and cannot fill the native HeaderIcon slot).
+        // Gallery tiles retain the same colorful kind icon as the original settings header.
         Assert.Contains("new WidgetTitleIcon", source, StringComparison.Ordinal);
         Assert.Contains(
             "IconKind = WidgetTitleIconKindNames.FromWidgetKind(entry.Kind)",
@@ -338,8 +337,11 @@ public sealed class SettingsCopyAndHierarchyTests
             StringComparison.Ordinal);
         Assert.Contains("Mode = WidgetTitleIconModeNames.Color", source, StringComparison.Ordinal);
         Assert.Contains("IconSize = 16", source, StringComparison.Ordinal);
-        Assert.Contains("card.Header = headerPanel;", source, StringComparison.Ordinal);
-        Assert.Contains("new SettingsCard", source, StringComparison.Ordinal);
+        Assert.Contains("new SettingsWidgetGalleryCard(icon, label, toggle)", source, StringComparison.Ordinal);
+        string shell = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs"));
+        Assert.Contains("meta.Children.Add(icon)", shell);
+        Assert.Contains("Spacing = 14", shell);
+        Assert.Contains("toggle.MinWidth = 44", shell);
     }
 
     [Fact]
