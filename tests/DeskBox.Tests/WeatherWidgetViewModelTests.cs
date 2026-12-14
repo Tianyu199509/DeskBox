@@ -648,6 +648,34 @@ public sealed class WeatherWidgetViewModelTests
     }
 
     [Fact]
+    public void HourlyPrecipitation_ShowsZeroAndDistinguishesUnavailableValuesAfterRefresh()
+    {
+        using var model = CreateViewModel();
+        var start = DateTimeOffset.UtcNow.AddHours(1);
+        var hourly = new WeatherHourly
+        {
+            Time = Enumerable.Range(0, 5)
+                .Select(i => start.AddHours(i).ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture)).ToList(),
+            WeatherCode = [3, 3, 3, 3, 3],
+            Temperature = [4, 2, 2, 2, 2],
+            PrecipitationProbability = [0, 11, 10, 12, 13]
+        };
+        var data = new WeatherData
+        {
+            Current = new WeatherCurrent { Temperature = 3, WeatherCode = 3 },
+            UtcOffsetSeconds = 0, Hourly = hourly
+        };
+        model.ApplyWeatherData(data);
+        Assert.Equal(["0%", "11%", "10%", "12%", "13%"],
+            model.HourlyForecast.Select(hour => hour.PrecipitationText));
+
+        hourly.PrecipitationProbability = [double.NaN, 0, 100, 101];
+        model.ApplyWeatherData(data);
+        Assert.Equal(["—", "0%", "100%", "—", "—"],
+            model.HourlyForecast.Select(hour => hour.PrecipitationText));
+    }
+
+    [Fact]
     public void Outlook_UsesFutureCityTimeAndIgnoresStaleAndMissingSamples()
     {
         using var model = CreateViewModel();

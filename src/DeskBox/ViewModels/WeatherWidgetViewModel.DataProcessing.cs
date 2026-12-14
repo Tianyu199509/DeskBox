@@ -446,7 +446,7 @@ public sealed partial class WeatherWidgetViewModel
             }
             bool isDaytime = IsDaytimeHour(timeStr, daily, idx < hourly.Daylight.Count ? hourly.Daylight[idx] : -1);
             string temperatureText = FormatTemperature(temp, abbreviated: true);
-            string precipitationText = precip > 0 ? $"{(int)precip}%" : "";
+            string precipitationText = precip is >= 0 and <= 100 ? $"{(int)precip}%" : "—";
             string iconGlyph = WeatherCodeMapper.GetGlyph(wmoCode, isDaytime);
             ImageSource? icon = CreateIcon(wmoCode, isDaytime);
             bool isCurrentHour = i == 0 && MatchesForecastHour(timeStr, cityNow);
