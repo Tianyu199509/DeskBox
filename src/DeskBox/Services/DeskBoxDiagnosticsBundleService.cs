@@ -226,6 +226,7 @@ public sealed record DeskBoxDiagnosticSnapshot(
     public TextShadowDiagnostic? TextShadow { get; init; }
     public BackgroundWorkDiagnostic? BackgroundWork { get; init; }
     public ThumbnailProxyDiagnostic? ThumbnailProxy { get; init; }
+    public StartupAttempt? LastStartup { get; init; }
 }
 
 [JsonSourceGenerationOptions(
@@ -253,7 +254,7 @@ public sealed partial class DeskBoxDiagnosticsBundleService
     /// 13: native layer facts per widget host (NativeVisible / DesktopOwned /
     /// TopMost / Cloaked), DesktopHostTopMost, and VerboseLogEnabled.
     /// </summary>
-    internal const int CurrentSchemaVersion = 15;
+    internal const int CurrentSchemaVersion = 16;
     private const int MaximumLogTailBytes = 2 * 1024 * 1024;
     private const string ReadmeText = """
         DeskBox diagnostic package

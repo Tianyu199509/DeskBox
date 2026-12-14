@@ -397,6 +397,14 @@ begin
       Result := MigrationError;
       Exit;
     end;
+    // The old uninstaller may remove StartupApproved along with Run. Carry
+    // the opt-out across that gap without modifying Windows approval bytes.
+    if PendingPerUserMigrationOptOut then
+    begin
+      RegDeleteValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'PendingStartupRepairDir');
+      if not RegWriteStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'StartupOptOutDir', NormalizeDirPath(WizardDirValue)) then
+        Log('Unable to persist the previous startup opt-out.');
+    end;
     if PendingPerUserMigrationAutoStart and not IsOtherUserProfileInstallPath(PendingPerUserMigrationSourcePath) then
       if not RegWriteStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'PendingStartupRepairDir', NormalizeDirPath(WizardDirValue)) then
         Log('Unable to persist migrated startup preference for a repair install.');

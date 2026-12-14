@@ -2298,6 +2298,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
+            DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
+
         if (message == Win32Helper.WM_DROPFILES)
         {
             IReadOnlyList<string> rawPaths = Win32Helper.GetDroppedFilePathsAndScreenPoint(

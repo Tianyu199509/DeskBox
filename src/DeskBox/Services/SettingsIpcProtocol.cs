@@ -196,6 +196,8 @@ public static class SettingsIpcMethods
     public const string AppDiagnoseDragDrop = "app.diagnose-drag-drop";
     public const string AppRepairDragDrop = "app.repair-drag-drop";
     public const string AppGetAutoStartStatus = "app.get-autostart-status";
+    public const string AppSetStartupPreference = "app.set-startup-preference";
+    public const string AppSwitchAutoStartInstallation = "app.switch-autostart-installation";
     public const string AppSetAutoStartEnabled = "app.set-autostart-enabled";
     public const string AppAutoStartStateChanged = "app.autostart-state-changed";
     public const string AppDisplayTopologyChanged = "app.display-topology-changed";

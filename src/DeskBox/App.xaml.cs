@@ -510,6 +510,7 @@ public partial class App : Application
                         Log(
                             $"[Elevation] Pre-mutex launch relaunched unelevated " +
                             $"(startup={_processStartupLaunchDetected}); exiting elevated instance");
+                        StartupHealth.Cancel();
                         _startupSessionLedger?.MarkCleanExit();
                         DrainLogQueue();
                         Environment.Exit(0);
@@ -570,8 +571,11 @@ public partial class App : Application
             StartStartupWatchdog();
             EnsureNativeNotificationService();
         }
+        // Ordinary logon has no notification to deserialize. Capture it after
+        // widget restore, while preserving early delivery for real toast clicks.
         NativeAppNotificationActivation? nativeNotificationActivation =
-            TryGetCurrentNativeNotificationActivation();
+            StartupRecovery.DeferNotificationCapture(createdNew, _processStartupLaunchDetected, notificationLaunch)
+                ? null : TryGetCurrentNativeNotificationActivation();
         if (!createdNew)
         {
             string? jumpListArg = nativeNotificationActivation is null &&
@@ -612,6 +616,7 @@ public partial class App : Application
             }
             else if (_processStartupLaunchDetected)
             {
+                StartupHealth.Cancel();
                 Log("Another instance running; startup launch exiting silently");
                 DrainLogQueue();
                 Environment.Exit(0);
@@ -1409,6 +1414,7 @@ public partial class App : Application
             "App.OnLaunched",
             $"startup={isStartupLaunch}");
         Log("OnLaunched start");
+        if (isStartupLaunch) BeginStartupTracking(startupTaskActivation);
         Log($"[Startup] Runtime build mode: {DescribeRuntimeBuildConfiguration()}");
         // Armed before the try: a startup that stalls (rather than throwing)
         // would otherwise hold the single-instance mutex with no UI at all.
@@ -1423,19 +1429,20 @@ public partial class App : Application
                 UiDispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
                 DeskBox.Platform.UiDispatch.MarkReady(UiDispatcherQueue);
                 WidgetSegmentedLayoutHelper.Initialize(UiDispatcherQueue);
-                EnsureXamlLoopLifelineIfNoOtherWindows();
             });
+
+            InitializeStartupWindowLifetime();
 
             // The diagnostic report walks a snapshot of every process on the
             // machine plus several registry hives; none of it gates startup,
             // so keep it off the UI thread's first-render path. The queued
             // log writer is thread-safe.
+            ProcessEnvironmentSyncService.WarmUp();
             _ = Task.Run(() =>
             {
                 try
                 {
                     _ = LegacySearchIndexCleanupService.TryCleanup();
-                    ProcessEnvironmentSyncService.RefreshProcessEnvironmentFromRegistry("startup");
                     Log($"Process integrity {GetProcessIntegrityReport()} pid={Environment.ProcessId} processPath={Environment.ProcessPath ?? "unknown"} baseDir={AppContext.BaseDirectory}");
                     Log($"Process parent {(EnableStartupProcessSnapshotDiagnostics ? GetParentProcessReport() : "parent=skipped")} commandLine={Environment.CommandLine}");
                     Log($"UAC {GetUacPolicyReport()}");
@@ -1558,6 +1565,8 @@ public partial class App : Application
 
                         await DataBackupService.CaptureStartupMetadataPinIfDueAsync();
                         startupSnapshotMetadataPinned.TrySetResult();
+                        await WaitForStartupPresentationAsync();
+                        if (IsShuttingDown) return;
                         await _backupRuntime.RunScheduledLocalAsync();
                     }
                     finally
@@ -1697,15 +1706,7 @@ public partial class App : Application
 
             await themeTask;
 
-            await RunOptionalStartupStepAsync("uiaccess-relay", async () =>
-            {
-                _uiAccessRelayService = new UIAccessRelayService(
-                    DeskBoxDataPathService.Current.InstanceScope,
-                    preCaptureClipboardExternalWindow: externalHwnd =>
-                        _clipboardHistoryService?.CaptureExternalForegroundWindow(externalHwnd),
-                    onActiveStateChanged: OnUIAccessRelayStateChanged);
-                _ = await _uiAccessRelayService.TryStartAsync();
-            });
+            if (!StartupHealth.Recovering) RunOptionalStartupStep("uiaccess-relay", StartInputRelay);
 
             // The search shell is lightweight. Everything owns the filename index;
             // DeskBox does not scan, preload, or watch the filesystem at startup.
@@ -1859,7 +1860,9 @@ public partial class App : Application
             if (IsShuttingDown) return;
             try
             {
+                LogStartupCheckpoint("restore-start");
                 await widgetManager.RestoreWidgetsAsync();
+                LogStartupCheckpoint("restore-complete");
 #if DESKBOX_PGO_INSTRUMENTATION
                 PgoProfileSeedRunner.ScheduleInteractiveWarmupIfEnabled(this);
 #endif
@@ -1888,6 +1891,9 @@ public partial class App : Application
                     "startup-desktop-layer");
             }
 
+            ReleaseStartupBackgroundWork();
+            if (IsStartupMode)
+                RunOptionalStartupStep("xaml-lifeline", EnsureXamlLoopLifelineIfNoOtherWindows);
             RunOptionalStartupStep("global-hotkey-service", () => InitializeGlobalHotkeyService(localizationService));
             RunOptionalStartupStep("shell-context-menu-prewarm", ScheduleShellContextMenuPrewarm);
             RunOptionalStartupStep("tray-context-menu-prewarm", ScheduleTrayContextMenuPrewarm);
@@ -2185,13 +2191,11 @@ public partial class App : Application
                 });
             }
 
-            // The process must not keep running startup with nothing the user
-            // can act on: it would own the single-instance mutex and swallow
-            // every later launch.
             await EnsureStartupProducedUsableSurfaceAsync();
 
             RunOptionalStartupStep("elevation-notice", ShowElevationNoticeIfNeeded);
 
+            CompleteStartupTracking();
             EnsureStartupPipeline().WriteSummary();
             Log("OnLaunched completed successfully");
 #if DEBUG
@@ -2204,17 +2208,7 @@ public partial class App : Application
                 _ = ShutdownApplicationAsync();
             }
 #endif
-            // Startup registration does not gate the first usable widgets.
-            // DirectStartupService serializes migration with user toggle changes.
-            _ = Task.Run(async () =>
-            {
-                if (StartupService.Current is DirectStartupService directStartupService)
-                {
-                    directStartupService.TryMigrateLegacyRegistration();
-                }
-
-                await InitializeAutoStartOnLaunchAsync().ConfigureAwait(false);
-            });
+            StartRegistrationReconciliation();
 #if DESKBOX_NATIVE_AOT && DESKBOX_AOT_SMOKE_HARNESS
             StartAotShortcutSmokeIfRequested();
             StartAotShellSmokeIfRequested();
@@ -2241,17 +2235,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Adapts a freshly applied full restore to this machine. The archived
-    /// settings describe the source machine: its startup registration and its
-    /// user-profile-local paths do not exist here. The startup choice is
-    /// re-registered only when the restored setting is "on" and this machine
-    /// has no registration of its own (AutoStartDefaultApplied=true keeps the
-    /// one-time default out of the way, so the two never race on the task
-    /// backend); profile-local paths are rebased from the source user profile
-    /// derived off the backup manifest. Scoped cloud restores never touch
-    /// these settings and are skipped.
-    /// </summary>
+    /// <summary>Reconcile startup and local paths after a full machine restore.</summary>
     private async Task<PostRestoreRecoverySummary> RecoverMachineLocalStateAfterRestoreAsync(
         DeskBoxRestoreApplyResult restoreResult)
     {
@@ -2361,6 +2345,7 @@ public partial class App : Application
             $"explorerReady={explorerDesktopReady}");
         widgetManager.RefreshVisibleWidgetDesktopLayers(
             "startup-explorer-desktop-ready");
+        LogStartupCheckpoint("desktop-layer");
     }
 
     private void OnUIAccessRelayStateChanged()
@@ -7235,6 +7220,7 @@ public partial class App : Application
     {
         // Recorded first so a death anywhere inside teardown still reads as
         // an intentional exit on the next launch (storm-guard semantics).
+        StartupHealth.Cancel();
         _startupSessionLedger?.MarkCleanExit();
         // Intentional app exit (tray quit, updater, restart) must not let
         // Windows ARSO re-launch DeskBox on next sign-in. OS reboot/logoff

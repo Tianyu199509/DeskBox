@@ -41,8 +41,9 @@ public sealed class CoreSettingsSlice
     /// </summary>
     public bool AutoStartDefaultApplied { get; set; }
 
-    /// <summary>Null adopts the existing registration on upgrade; new installs use Standard.</summary>
+    /// <summary>Last verified Windows registration, independent of the user's choice.</summary>
     public StartupMode? AutoStartMode { get; set; }
+    public StartupPreference AutoStartPreference { get; set; }
 
     /// <summary>
     /// Whether widgets stay hidden after launch. The first reveal arrives

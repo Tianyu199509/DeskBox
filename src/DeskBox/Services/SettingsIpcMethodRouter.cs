@@ -1064,6 +1064,19 @@ public sealed class SettingsIpcMethodRouter
                     await _appActions.GetAutoStartStatusAsync(),
                     SettingsIpcJsonContext.Default.StartupOperationResult), null);
 
+            case SettingsIpcMethods.AppSetStartupPreference:
+                if (_appActions is null || !Enum.TryParse<StartupPreference>(payload, out var startupPreference) ||
+                    !Enum.IsDefined(startupPreference)) return unavailable(method);
+                return (true, SettingsIpcPayload.Encode(
+                    await _appActions.SetStartupPreferenceAsync(startupPreference),
+                    SettingsIpcJsonContext.Default.StartupOperationResult), null);
+
+            case SettingsIpcMethods.AppSwitchAutoStartInstallation:
+                if (_appActions is null || string.IsNullOrWhiteSpace(payload)) return unavailable(method);
+                return (true, SettingsIpcPayload.Encode(
+                    await _appActions.SwitchAutoStartInstallationAsync(payload),
+                    SettingsIpcJsonContext.Default.StartupOperationResult), null);
+
             case SettingsIpcMethods.AppSetAutoStartEnabled:
                 if (_appActions is null) return unavailable(method);
                 return (true, SettingsIpcPayload.Encode(

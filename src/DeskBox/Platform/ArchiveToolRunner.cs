@@ -136,10 +136,9 @@ internal static class ArchiveToolRunner
     {
         token.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = info };
-        using (ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope())
-        {
-            if (!process.Start()) throw new IOException("Unable to start archiver.");
-        }
+        (await ProcessEnvironmentSyncService.GetAsync().ConfigureAwait(false)).Apply(info);
+        token.ThrowIfCancellationRequested();
+        if (!process.Start()) throw new IOException("Unable to start archiver.");
         // Do not abandon an in-flight writer and clean up its output underneath it.
         await process.WaitForExitAsync().ConfigureAwait(false);
         if (process.ExitCode is 255 or 130) return false;

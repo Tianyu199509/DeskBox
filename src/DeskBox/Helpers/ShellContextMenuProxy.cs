@@ -665,7 +665,8 @@ internal static partial class ShellContextMenuProxy
 
     private static async Task<ProxyServer> EnsureServerAsync()
     {
-        if (s_server is { } alive && !alive.HasExited)
+        var environment = await DeskBox.Services.ProcessEnvironmentSyncService.GetAsync().ConfigureAwait(false);
+        if (s_server is { } alive && !alive.HasExited && alive.EnvironmentVersion == environment.Version)
         {
             return alive;
         }
@@ -695,14 +696,15 @@ internal static partial class ShellContextMenuProxy
         startInfo.ArgumentList.Add(MenuThemeToken());
 
         var process = new Process { StartInfo = startInfo };
-        if (!StartProxyProcess(process))
+        environment.Apply(startInfo);
+        if (!process.Start())
         {
             process.Dispose();
             throw new InvalidOperationException("Native proxy did not start");
         }
 
         int generation = Interlocked.Increment(ref s_serverGeneration);
-        var server = new ProxyServer(process, generation);
+        var server = new ProxyServer(process, generation, environment.Version);
         s_server = server;
         try
         {
@@ -790,8 +792,7 @@ internal static partial class ShellContextMenuProxy
 
     private static bool StartProxyProcess(Process process)
     {
-        using IDisposable? childScope =
-            DeskBox.Services.ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
+        DeskBox.Services.ProcessEnvironmentSyncService.Apply(process.StartInfo);
         return process.Start();
     }
 
@@ -947,8 +948,11 @@ internal static partial class ShellContextMenuProxy
         private string _errorTail = string.Empty;
         private bool _disposed;
 
-        internal ProxyServer(Process process, int generation)
+        internal long EnvironmentVersion { get; }
+
+        internal ProxyServer(Process process, int generation, long environmentVersion)
         {
+            EnvironmentVersion = environmentVersion;
             _process = process;
             Generation = generation;
             _errorDrain = Task.Run(async () =>

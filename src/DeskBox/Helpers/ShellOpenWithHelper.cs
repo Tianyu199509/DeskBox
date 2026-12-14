@@ -44,8 +44,8 @@ public sealed class OpenWithHandlerEntry : IDisposable
 
     /// <summary>
     /// Opens <paramref name="filePath"/> with this application through the
-    /// Shell (works for desktop and store applications). Must be called on
-    /// the UI thread from a user gesture.
+    /// Shell (works for desktop and store applications). Must run on the same STA
+    /// that enumerated the handler, in response to a user gesture.
     /// </summary>
     public bool TryInvoke(string filePath)
     {
@@ -53,6 +53,8 @@ public sealed class OpenWithHandlerEntry : IDisposable
         {
             return false;
         }
+
+        if (IsolatedShellLaunch.InvokeHandler(filePath, AssocName) is bool invoked) return invoked;
 
         if (!ShellOpenWithInterop.TryCreateDataObjectForPath(
                 filePath,
@@ -63,8 +65,6 @@ public sealed class OpenWithHandlerEntry : IDisposable
 
         try
         {
-            using IDisposable? childScope =
-                DeskBox.Services.ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
             _ = Win32Helper.AllowSetForegroundWindow(uint.MaxValue);
             int hr = ShellOpenWithInterop.HandlerInvoke(_handler, dataObject);
             if (hr < 0)
@@ -483,9 +483,8 @@ public static class ShellOpenWithHelper
 
         try
         {
-            return ShellOpenWithInterop.TryShowOpenAsDialog(
-                ownerWindow,
-                filePath);
+            return IsolatedShellLaunch.ChooseApp(ownerWindow, filePath) ??
+                ShellOpenWithInterop.TryShowOpenAsDialog(ownerWindow, filePath);
         }
         catch (Exception ex)
         {

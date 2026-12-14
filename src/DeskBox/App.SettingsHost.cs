@@ -405,7 +405,7 @@ public partial class App
         SettingsHostLocalizationService = localization;
         LocalizationService = localization;
         ThemeService = theme;
-        _ = Task.Run(() => ProcessEnvironmentSyncService.RefreshProcessEnvironmentFromRegistry("startup"));
+        ProcessEnvironmentSyncService.WarmUp();
 
         client.EventReceived += OnSettingsHostCommandEvent;
         client.EventReceived += (method, payload) =>

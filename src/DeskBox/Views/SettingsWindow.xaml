@@ -3658,16 +3658,73 @@
                             <toolkit:SettingsCard.HeaderIcon>
                                 <FontIcon Glyph="&#xE7BA;" />
                             </toolkit:SettingsCard.HeaderIcon>
-                            <Button
-                                Click="OpenStartupAppsSettingsButton_Click"
-                                Style="{StaticResource ActionButtonStyle}"
-                                Visibility="{Binding AutoStartSystemSettingsVisibility}">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon FontSize="16" Glyph="&#xE713;" />
-                                    <TextBlock svc:Localized.Key="Settings.AutoStart.OpenSystemSettings" />
-                                </StackPanel>
-                            </Button>
+                            <StackPanel Orientation="Horizontal">
+                                <Button
+                                    Click="OpenStartupAppsSettingsButton_Click"
+                                    Style="{StaticResource ActionButtonStyle}"
+                                    Visibility="{Binding AutoStartSystemSettingsVisibility}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon FontSize="16" Glyph="&#xE713;" />
+                                        <TextBlock svc:Localized.Key="Settings.AutoStart.OpenSystemSettings" />
+                                    </StackPanel>
+                                </Button>
+                                <Button
+                                    Click="SwitchStartupInstallation_Click"
+                                    Style="{StaticResource ActionButtonStyle}"
+                                    Visibility="{Binding AutoStartSwitchVisibility}">
+                                    <TextBlock svc:Localized.Key="Settings.AutoStart.Switch" />
+                                </Button>
+                            </StackPanel>
                         </toolkit:SettingsCard>
+
+                        <toolkit:SettingsExpander
+                            HorizontalContentAlignment="Stretch"
+                            IsExpanded="False"
+                            Description="{Binding StartupHealthSummary}"
+                            svc:Localized.HeaderKey="Settings.AutoStart.Health">
+                            <toolkit:SettingsExpander.HeaderIcon>
+                                <FontIcon Glyph="&#xE9D9;" />
+                            </toolkit:SettingsExpander.HeaderIcon>
+                            <toolkit:SettingsExpander.Items>
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    Visibility="{Binding StartupPreferenceVisibility}"
+                                    svc:Localized.HeaderKey="Settings.AutoStart.Mode.Title"
+                                    svc:Localized.DescriptionKey="Settings.AutoStart.MethodHelp">
+                                    <ComboBox
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        IsEnabled="{Binding CanChooseStartupPreference}"
+                                        SelectedIndex="{Binding StartupPreferenceIndex, Mode=TwoWay}"
+                                        svc:Localized.AutomationNameKey="Settings.AutoStart.Mode.Title">
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Automatic" />
+                                        </ComboBoxItem>
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Fast" />
+                                        </ComboBoxItem>
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Compatible" />
+                                        </ComboBoxItem>
+                                    </ComboBox>
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock Text="{Binding StartupHealthDetails}" TextWrapping="Wrap"
+                                            IsTextSelectionEnabled="True" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Style="{StaticResource ActionButtonStyle}" Click="RefreshStartupStatus_Click">
+                                                <TextBlock svc:Localized.Key="Common.Refresh" />
+                                            </Button>
+                                            <Button Style="{StaticResource ActionButtonStyle}" Click="RepairStartup_Click"
+                                                Visibility="{Binding StartupRepairVisibility}">
+                                                <TextBlock svc:Localized.Key="Settings.AutoStart.Repair" />
+                                            </Button>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </toolkit:SettingsCard>
+                            </toolkit:SettingsExpander.Items>
+                        </toolkit:SettingsExpander>
 
                         <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"

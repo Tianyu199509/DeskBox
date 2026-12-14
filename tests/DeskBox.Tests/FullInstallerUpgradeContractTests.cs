@@ -385,6 +385,12 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
               StateKey := RootKey + '\State';
               RunKey := RootKey + '\Startup';
               try
+                Result := 'startup approval detection failed';
+                if StartupApprovalDisabled(StateKey, 'Probe') then Exit;
+                if not RegWriteBinaryValue(HKEY_CURRENT_USER, StateKey, 'Probe', #3#0#0#0) or
+                   not StartupApprovalDisabled(StateKey, 'Probe') then Exit;
+                if not RegWriteBinaryValue(HKEY_CURRENT_USER, StateKey, 'Probe', #2#0#0#0) or
+                   StartupApprovalDisabled(StateKey, 'Probe') then Exit;
                 Result := 'could not seed migration intent';
                 if not RegWriteStringValue(HKEY_CURRENT_USER, StateKey, 'PendingStartupRepairDir', Target) then Exit;
                 PendingPerUserMigrationAutoStart := False;
@@ -394,6 +400,16 @@ public sealed class FullInstallerUpgradeContractTests : IDisposable
                 if RegValueExists(HKEY_CURRENT_USER, RunKey, 'DeskBox') then Exit;
 
                 InstalledProxyCheckFailed := False;
+                PendingPerUserMigrationOptOut := True;
+                RestoreMigratedStartupFromState(Target, StateKey, RunKey, True);
+                Result := 'migration bypassed disabled startup';
+                if RegValueExists(HKEY_CURRENT_USER, RunKey, 'DeskBox') then Exit;
+                PendingPerUserMigrationOptOut := False;
+                Result := 'migration replaced another installation';
+                if not RegWriteStringValue(HKEY_CURRENT_USER, RunKey, 'DeskBox', 'other.exe') then Exit;
+                RestoreMigratedStartupFromState(Target, StateKey, RunKey, True);
+                if not RegQueryStringValue(HKEY_CURRENT_USER, RunKey, 'DeskBox', Value) or (Value <> 'other.exe') then Exit;
+                RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'DeskBox');
                 RestoreMigratedStartupFromState(Target, StateKey, RunKey, False);
                 RestoreMigratedStartupFromState(ExtractFileDir(Target), StateKey, RunKey, True);
                 Result := 'another scope or directory consumed the repair intent';

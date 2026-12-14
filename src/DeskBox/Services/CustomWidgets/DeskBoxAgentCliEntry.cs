@@ -1450,33 +1450,30 @@ public static partial class DeskBoxAgentCliEntry
         {
             string? exePath = CustomWidgetAgentConnectorService.ResolveAutoLaunchExecutablePath();
             bool launched = false;
-            using (ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope())
+            if (!string.IsNullOrWhiteSpace(exePath))
             {
-                if (!string.IsNullOrWhiteSpace(exePath))
+                var psi = new ProcessStartInfo
                 {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = exePath,
-                        Arguments = "--startup",
-                        WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
-                        UseShellExecute = false
-                    };
-                    psi.Environment.Remove("ELECTRON_RUN_AS_NODE");
-                    psi.Environment.Remove("__COMPAT_LAYER");
-                    Process.Start(psi);
-                    launched = true;
-                }
-                else if (AppDistributionService.Current.IsPackaged ||
-                         AppDistributionService.Current.IsMicrosoftStore)
+                    FileName = exePath,
+                    Arguments = "--startup",
+                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
+                    UseShellExecute = false
+                };
+                psi.Environment.Remove("ELECTRON_RUN_AS_NODE");
+                psi.Environment.Remove("__COMPAT_LAYER");
+                Process.Start(psi);
+                launched = true;
+            }
+            else if (AppDistributionService.Current.IsPackaged ||
+                     AppDistributionService.Current.IsMicrosoftStore)
+            {
+                // Fallback when Windows AppExecutionAlias is disabled: activate via registered protocol.
+                Process.Start(new ProcessStartInfo
                 {
-                    // Fallback when Windows AppExecutionAlias is disabled: activate via registered protocol.
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "deskbox://startup",
-                        UseShellExecute = true
-                    });
-                    launched = true;
-                }
+                    FileName = "deskbox://startup",
+                    UseShellExecute = true
+                });
+                launched = true;
             }
 
             if (launched)

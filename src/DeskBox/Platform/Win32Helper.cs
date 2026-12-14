@@ -3866,7 +3866,6 @@ public static partial class Win32Helper
                 $"{explorerLaunchError ?? "unknown error"}. Falling back to local ShellExecuteEx.");
         }
 
-        using IDisposable? electronRunAsNodeScope = SuppressElectronRunAsNodeForChildLaunch();
         LocalShellExecuteCompletionMarker pendingLocalLaunch =
             WatchPendingLocalShellExecute(effectivePath);
 
@@ -3888,9 +3887,8 @@ public static partial class Win32Helper
                 Directory = string.IsNullOrWhiteSpace(directory) ? null : directory,
                 Show = 1 // SW_SHOWNORMAL
             };
-            if (!ElevatedLaunchNativeMethods.ShellExecuteEx(ref executeInfo))
+            if (!IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode))
             {
-                int errorCode = Marshal.GetLastWin32Error();
                 if (errorCode == 1223) // ERROR_CANCELLED (e.g. user dismissed UAC/SmartScreen)
                 {
                     pendingLocalLaunch.MarkCompleted();
@@ -3953,7 +3951,6 @@ public static partial class Win32Helper
         string workingDirectory,
         out ShellLaunchOutcome outcome)
     {
-        using IDisposable? electronRunAsNodeScope = SuppressElectronRunAsNodeForChildLaunch();
         LocalShellExecuteCompletionMarker pendingLocalLaunch =
             WatchPendingLocalShellExecute(path);
 
@@ -3975,9 +3972,8 @@ public static partial class Win32Helper
                 Directory = effectiveWorkingDir,
                 Show = 1 // SW_SHOWNORMAL
             };
-            if (!ElevatedLaunchNativeMethods.ShellExecuteEx(ref executeInfo))
+            if (!IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode))
             {
-                int errorCode = Marshal.GetLastWin32Error();
                 if (errorCode == 1223) // ERROR_CANCELLED
                 {
                     pendingLocalLaunch.MarkCompleted();
@@ -4001,22 +3997,6 @@ public static partial class Win32Helper
             outcome = ShellLaunchOutcome.Failed;
             return outcome;
         }
-    }
-
-    /// <summary>
-    /// ELECTRON_RUN_AS_NODE=1 makes any Electron-based default handler (MarkText,
-    /// VS Code, Obsidian, ...) run as a plain Node.js process and crash trying to
-    /// execute the target file as a script. Explorer doesn't carry this variable, so
-    /// double-clicking there works; a process launched from developer tooling that
-    /// sets it (e.g., an Electron-based host shell) would otherwise break opening
-    /// such files. UseShellExecute=true cannot set a custom env block, so temporarily
-    /// clear it from this process's environment and restore it on disposal, so the
-    /// child behaves like it does from Explorer. Returns null when the variable is
-    /// not set.
-    /// </summary>
-    private static IDisposable? SuppressElectronRunAsNodeForChildLaunch()
-    {
-        return DeskBox.Services.ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
     }
 
     private const int LocalShellExecutePendingLogSeconds = 15;
@@ -4072,6 +4052,7 @@ public static partial class Win32Helper
         // the user can pick an app instead of getting a silent no-op. A user
         // dismissal returns S_OK on current Windows, so it is reported as
         // handled: no reliable cancellation signal exists.
+        if (IsolatedShellLaunch.ChooseApp(ownerWindow, path) is bool handled) return handled;
         int hResult;
         fixed (char* filePtr = path)
         {
@@ -4125,7 +4106,6 @@ public static partial class Win32Helper
         string? verb,
         out ShellLaunchOutcome outcome)
     {
-        using IDisposable? electronRunAsNodeScope = SuppressElectronRunAsNodeForChildLaunch();
         LocalShellExecuteCompletionMarker pendingLocalLaunch =
             WatchPendingLocalShellExecute(path);
 
@@ -4144,9 +4124,8 @@ public static partial class Win32Helper
                 Directory = effectiveWorkingDir,
                 Show = 1 // SW_SHOWNORMAL
             };
-            if (!ElevatedLaunchNativeMethods.ShellExecuteEx(ref executeInfo))
+            if (!IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode))
             {
-                int errorCode = Marshal.GetLastWin32Error();
                 if (errorCode == 1223) // ERROR_CANCELLED
                 {
                     pendingLocalLaunch.MarkCompleted();
@@ -4244,7 +4223,6 @@ public static partial class Win32Helper
         string arguments = selectTarget
             ? $"/select,\"{resolvedPath}\""
             : $"\"{resolvedPath}\"";
-        using IDisposable? electronRunAsNodeScope = SuppressElectronRunAsNodeForChildLaunch();
         _ = AllowSetForegroundWindow(uint.MaxValue);
         var result = ShellExecute(
             IntPtr.Zero,

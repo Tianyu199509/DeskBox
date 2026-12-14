@@ -50,6 +50,7 @@ public partial class SettingsViewModel
                     return;
                 }
 
+                _startupDetails = status;
                 _autoStartUsedFallback = status.UsedFallback;
                 _autoStartOperationFailed = false;
                 ApplyAutoStartState(status.State);
@@ -63,25 +64,23 @@ public partial class SettingsViewModel
         }
     }
 
-    internal async Task SetAutoStartEnabledAsync(bool value)
+    internal Task SetAutoStartEnabledAsync(bool value, string? confirmedPath = null) =>
+        UpdateStartupAsync(() => confirmedPath is null
+            ? _appActions.SetAutoStartEnabledAsync(value)
+            : _appActions.SwitchAutoStartInstallationAsync(confirmedPath));
+
+    private async Task UpdateStartupAsync(Func<Task<StartupOperationResult>> change)
     {
         long sequence = Interlocked.Increment(ref _autoStartOperationSequence);
         Interlocked.Increment(ref _autoStartMutationInFlight);
         try
         {
-            StartupOperationResult result = await _appActions.SetAutoStartEnabledAsync(value);
+            StartupOperationResult result = await change();
             StartupOperationResult? refreshedStatus = null;
-            bool failed = IsAutoStartOperationFailure(result);
-            if (failed)
+            if (result.State != StartupRegistrationState.Pending)
             {
-                try
-                {
-                    refreshedStatus = await _appActions.GetAutoStartStatusAsync();
-                }
-                catch
-                {
-                    // Fall back to the operation result when live status lookup fails.
-                }
+                try { refreshedStatus = await _appActions.GetAutoStartStatusAsync(); }
+                catch { /* Keep the verified result when the settings channel disconnects. */ }
             }
 
             void Apply()
@@ -123,12 +122,10 @@ public partial class SettingsViewModel
                 $"[Settings] Startup state={result.State}: {result.ErrorMessage}");
         }
 
-        _autoStartUsedFallback = result.UsedFallback;
+        _startupDetails = refreshedStatus ?? result;
+        _autoStartUsedFallback = _startupDetails.UsedFallback;
         _autoStartOperationFailed = IsAutoStartOperationFailure(result);
-        StartupRegistrationState stateToDisplay = _autoStartOperationFailed && refreshedStatus is not null
-            ? refreshedStatus.State
-            : result.State;
-        ApplyAutoStartState(stateToDisplay);
+        ApplyAutoStartState(_startupDetails.State);
     }
 
     private void ApplyAutoStartState(StartupRegistrationState state)
@@ -151,6 +148,8 @@ public partial class SettingsViewModel
         OnPropertyChanged(nameof(AutoStartStatusText));
         OnPropertyChanged(nameof(AutoStartStatusVisibility));
         OnPropertyChanged(nameof(AutoStartSystemSettingsVisibility));
+        OnPropertyChanged(nameof(AutoStartSwitchVisibility));
+        RefreshStartupDetails();
     }
 
     partial void OnAutoCheckForUpdatesChanged(bool value)
@@ -211,6 +210,8 @@ public partial class SettingsViewModel
         }
 
         _interactionSettings.SetSilentStartup(value);
+        OnPropertyChanged(nameof(AutoStartStatusText));
+        OnPropertyChanged(nameof(AutoStartStatusVisibility));
     }
 
     /// <summary>

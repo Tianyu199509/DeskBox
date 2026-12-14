@@ -226,15 +226,15 @@ public sealed class FileServiceOpenItemTests
         string method = Slice(
             source,
             "internal static bool OpenWithDefaultVerbLocally",
-            "private static IDisposable? SuppressElectronRunAsNodeForChildLaunch");
+            "private const int LocalShellExecutePendingLogSeconds");
 
         Assert.DoesNotContain("Verb = \"open\"", method, StringComparison.Ordinal);
         Assert.DoesNotContain("ExplorerShellLaunchService", method, StringComparison.Ordinal);
         // The desktop double-click dispatch keeps the local pipeline: the
-        // ELECTRON_RUN_AS_NODE scrub and the pending observation must apply
+        // isolated environment and the pending observation must apply
         // here exactly as they do for the explicit-"open" local fallback.
         Assert.Contains(
-            "SuppressElectronRunAsNodeForChildLaunch();",
+            "IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode)",
             method,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -247,7 +247,7 @@ public sealed class FileServiceOpenItemTests
             "public static bool OpenFileOrChooseApp",
             "internal static string ResolveShellLaunchDirectory");
         Assert.Contains(
-            "SuppressElectronRunAsNodeForChildLaunch();",
+            "IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode)",
             fallback,
             StringComparison.Ordinal);
     }

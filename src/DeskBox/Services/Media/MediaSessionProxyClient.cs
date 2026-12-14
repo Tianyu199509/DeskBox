@@ -504,8 +504,7 @@ internal sealed class MediaSessionProxyClient
         var nativeProcess = new Process { StartInfo = startInfo };
         try
         {
-            using IDisposable? childScope =
-                ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
+            ProcessEnvironmentSyncService.Apply(startInfo);
             if (!nativeProcess.Start())
             {
                 nativeProcess.Dispose();

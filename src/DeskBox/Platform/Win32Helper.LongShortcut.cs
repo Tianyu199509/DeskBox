@@ -147,7 +147,8 @@ public static partial class Win32Helper
     private static unsafe LongShortcutLaunchResult StartShortcutProcess(
         string target, string commandLine, string directory, int showCommand)
     {
-        using var environment = SuppressElectronRunAsNodeForChildLaunch();
+        const uint CreateUnicodeEnvironment = 0x400;
+        string environment = DeskBox.Services.ProcessEnvironmentSyncService.Current.UnicodeBlock;
         var startup = new ShortcutStartupInfo
         {
             Size = (uint)sizeof(ShortcutStartupInfo),
@@ -157,9 +158,10 @@ public static partial class Win32Helper
 
         // CreateProcessW can modify its command line. Never pass the address
         // of an immutable string, and never let it infer the executable.
+        fixed (char* block = environment)
         fixed (char* buffer = (commandLine + '\0').ToCharArray())
         {
-            if (!CreateProcessW(target, buffer, 0, 0, false, 0, 0, directory, ref startup, out var process))
+            if (!CreateProcessW(target, buffer, 0, 0, false, CreateUnicodeEnvironment, (nint)block, directory, ref startup, out var process))
             {
                 int error = Marshal.GetLastPInvokeError();
                 App.Log($"[OpenItem] Long shortcut launch failed win32={error}");

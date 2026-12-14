@@ -740,9 +740,10 @@ public sealed partial class FileSurfaceContent
                 Icon = new FontIcon { Glyph = "\uECAA" }
             };
             iconPairs.Add((appItem, app));
-            appItem.Click += (_, _) =>
+            appItem.Click += async (_, _) =>
             {
-                if (!ShellOpenWithHelper.TryInvokeRecommendedApp(item.Path, capturedAssocName, capturedUiName))
+                string path = item.Path;
+                if (!await ShellLaunchService.TryInvokeRecommendedAppAsync(path, capturedAssocName, capturedUiName))
                 {
                     ShowFeedback(new WidgetFeedbackRequest(
                         T("Widget.Error.OperationIncomplete"),

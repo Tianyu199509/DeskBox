@@ -532,7 +532,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         Text = _loc.T("CustomWidget.Workshop.Composer.InstallCursorMcp"),
                         Icon = new FontIcon { Glyph = "\uE8A7" }
                     };
-                    installCursorItem.Click += (_, _) => CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLink("cursor");
+                    installCursorItem.Click += async (_, _) => await CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLinkAsync("cursor");
                     flyout.Items.Add(installCursorItem);
                 }
 
@@ -543,7 +543,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         Text = _loc.T("CustomWidget.Workshop.Composer.InstallVsCodeMcp"),
                         Icon = new FontIcon { Glyph = "\uE8A7" }
                     };
-                    installVsCodeItem.Click += (_, _) => CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLink("vscode");
+                    installVsCodeItem.Click += async (_, _) => await CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLinkAsync("vscode");
                     flyout.Items.Add(installVsCodeItem);
                 }
 

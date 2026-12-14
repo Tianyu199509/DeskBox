@@ -100,6 +100,9 @@ public sealed class AppSettings
     /// <inheritdoc cref="CoreSettingsSlice.AutoStartMode"/>
     public StartupMode? AutoStartMode { get => Core.AutoStartMode; set => Core.AutoStartMode = value; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public StartupPreference AutoStartPreference { get => Core.AutoStartPreference; set => Core.AutoStartPreference = value; }
+
     /// <inheritdoc cref="CoreSettingsSlice.SilentStartup"/>
     public bool SilentStartup { get => Core.SilentStartup; set => Core.SilentStartup = value; }
 
