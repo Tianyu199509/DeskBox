@@ -29,7 +29,7 @@ internal sealed partial class StudioStageViewportController
 
     // Both the palette and tree use pointer capture so the drop can end over the scaled WinUI preview.
     private Action BindEditorLibrary(EditorView view, WidgetVisualEdit edit, Func<string> selection,
-        Func<CustomWidgetContent?> active, Action<string> select, Action<Func<string>> change)
+        Func<CustomWidgetContent?> active, Func<string,string> labelFor, Action<string> select, Action<Func<string>> change)
     {
         var layerList = edit.Layers().ToList();
         var brushes = new Dictionary<string, Border>();
@@ -152,15 +152,16 @@ internal sealed partial class StudioStageViewportController
         // Keep the search box and the tile collection mounted across selections and resizes.
         var tiles = new List<(string Search, Border Tile)>();
         for (int i = 0; i < 4; i++) shelf.ColumnDefinitions.Add(new ColumnDefinition());
-        foreach (var type in WidgetVisualEdit.Palette)
-        {
-            string glyph = type switch
+        static string Glyph(string type) => type switch
             {
                 "Stack" => "\uE8FD", "Grid" => "\uE80A", "Card" => "\uE8A1", "Text" => "\uE8D2",
                 "Input" => "\uE70F", "NumberBox" => "\uE1D0", "Toggle" => "\uF19E", "List" => "\uE8FD",
                 "Slider" => "\uE9E9", "ProgressBar" => "\uE9D5", "Table" => "\uE80A",
                 "Button" => "\uE8A7", "Badge" => "\uE8EC", "Divider" => "\uE738", _ => "\uE710"
             };
+        foreach (var type in StudioManualEditPolicy.CommonComponents.Union(WidgetVisualEdit.Palette))
+        {
+            string glyph = Glyph(type);
             string label = ComponentLabel(type);
             var tile = new Border
             {
@@ -170,6 +171,8 @@ internal sealed partial class StudioStageViewportController
             };
             ToolTipService.SetToolTip(tile, label + "\n" + BuilderLabel("Drag"));
             AutomationProperties.SetName(tile, label);
+            tile.PointerEntered += (_, _) => tile.Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush");
+            tile.PointerExited += (_, _) => tile.Background = hover;
             Drag(tile, null, type, true);
             shelf.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             shelf.Children.Add(tile);
@@ -180,9 +183,13 @@ internal sealed partial class StudioStageViewportController
         {
             int columns = StudioWorkspaceLayout.PaletteColumns(shelf.ActualWidth);
             int index = 0;
-            foreach (var (text, tile) in tiles)
+            string search = filter.Text.Trim();
+            view.AllComponents.Visibility = search.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            for (int i = 0; i < tiles.Count; i++)
             {
-                bool matches = text.Contains(filter.Text.Trim(), StringComparison.CurrentCultureIgnoreCase);
+                var (text, tile) = tiles[i];
+                bool matches = search.Length != 0 ? text.Contains(search, StringComparison.CurrentCultureIgnoreCase)
+                    : i < StudioManualEditPolicy.CommonComponents.Length || view.AllComponents.IsChecked == true;
                 tile.Visibility = matches ? Visibility.Visible : Visibility.Collapsed;
                 if (!matches) continue;
                 Grid.SetColumnSpan(tile, 4 / columns);
@@ -192,11 +199,12 @@ internal sealed partial class StudioStageViewportController
             }
             view.NoMatches.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+        view.AllComponents.Click += (_, _) => ArrangeTiles();
         filter.TextChanged += (_, _) => ArrangeTiles();
         shelf.SizeChanged += (_, _) => ArrangeTiles();
         ArrangeTiles();
 
-        return () =>
+        void Refresh()
         {
             string id = selection();
             layerList = edit.Layers().ToList();
@@ -206,24 +214,57 @@ internal sealed partial class StudioStageViewportController
             view.MoveDown.IsEnabled = at >= 0 && at + 1 < count;
             view.Duplicate.Visibility = view.Delete.Visibility = movable ? Visibility.Visible : Visibility.Collapsed;
             view.MoveUp.Visibility = view.MoveDown.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            view.More.Visibility = movable || count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            string? parent = WidgetVisualEdit.IsContainer(edit.Node(id)) ? id : layerList.FirstOrDefault(l => l.Id == id)?.Parent;
+            view.Destination.Text = _loc.Format("CustomWidget.Workshop.UX.AddHere",
+                parent is null || parent == edit.Root || !WidgetVisualEdit.IsContainer(edit.Node(parent))
+                    ? _loc.T("CustomWidget.Title") : labelFor(parent));
+            view.Destination.Visibility = edit.Elements.Count <= 1 ? Visibility.Collapsed : Visibility.Visible;
+            if (view.Page == InspectorPage.Layers) PopulateRows();
+        }
+
+        void PopulateRows()
+        {
+            string id = selection();
+            bool tree = view.ShowStructure.IsChecked == true;
             rows.Children.Clear();
             brushes.Clear();
-            foreach (var item in layerList)
+            var visible = tree ? layerList : layerList.Where(i => StudioManualEditPolicy.IsContent(i.Type)).ToList();
+            if (visible.Count == 0) visible = layerList;
+            foreach (var item in visible)
             {
                 bool current = item.Id == id;
-                string text = DescribeElement(edit, item.Id);
+                string text = labelFor(item.Id);
                 var line = new Grid { ColumnSpacing = 10 };
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
                 line.ColumnDefinitions.Add(new ColumnDefinition());
-                line.Children.Add(new FontIcon { Glyph = item.CanMove ? "\uE700" : "\uE8A9", FontSize = 12 });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                line.Children.Add(new FontIcon { Glyph = tree ? item.CanMove ? "\uE700" : "\uE8A9" : Glyph(item.Type), FontSize = 13 });
                 var caption = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis };
                 Grid.SetColumn(caption, 1);
                 line.Children.Add(caption);
+                var chevron = new FontIcon { Glyph = "\uE76C", FontSize = 11 };
+                Grid.SetColumn(chevron, 2);
+                line.Children.Add(chevron);
+                if (!tree)
+                {
+                    var command = new Button
+                    {
+                        Content = line, HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        MinHeight = 42, Padding = new Thickness(12, 8, 12, 8)
+                    };
+                    AutomationProperties.SetName(command, text);
+                    ToolTipService.SetToolTip(command, text);
+                    command.Click += (_, _) => select(item.Id);
+                    rows.Children.Add(command);
+                    continue;
+                }
                 var row = new Border
                 {
                     Background = current ? hover : clear, BorderBrush = current ? accent : clear,
                     BorderThickness = new Thickness(3, 0, 0, 0), CornerRadius = new CornerRadius(4),
-                    Padding = new Thickness(Math.Min(96, item.Depth * 18) + 10, 9, 8, 9),
+                    Padding = new Thickness(Math.Min(96, item.Depth * 18) + 10, 10, 10, 10),
                     IsTabStop = true, Child = line
                 };
                 AutomationProperties.SetName(row, text);
@@ -232,6 +273,9 @@ internal sealed partial class StudioStageViewportController
                 Drag(row, item.Id, null, item.CanMove);
                 rows.Children.Add(row);
             }
-        };
+        }
+        view.RefreshContents = PopulateRows;
+        view.ShowStructure.Click += (_, _) => PopulateRows();
+        return Refresh;
     }
 }

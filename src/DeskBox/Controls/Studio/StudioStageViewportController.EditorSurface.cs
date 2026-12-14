@@ -9,7 +9,7 @@ namespace DeskBox.Controls.Studio;
 
 internal sealed partial class StudioStageViewportController
 {
-    private enum InspectorPage { Properties, Components, Layers }
+    private enum InspectorPage { Layers, Properties, Components, Appearance, Test }
 
     private sealed class EditorView
     {
@@ -19,13 +19,20 @@ internal sealed partial class StudioStageViewportController
         internal ToggleButton Try { get; }
         internal Button Undo { get; }
         internal Button Redo { get; }
-        internal Button MoveUp { get; }
-        internal Button MoveDown { get; }
-        internal Button Duplicate { get; }
-        internal Button Delete { get; }
+        internal MenuFlyoutItem MoveUp { get; }
+        internal MenuFlyoutItem MoveDown { get; }
+        internal MenuFlyoutItem Duplicate { get; }
+        internal MenuFlyoutItem Delete { get; }
+        internal Button More { get; }
+        internal Button Ask { get; }
+        internal Button ContinueEditing { get; }
+        internal ToggleButton ShowStructure { get; }
+        internal ToggleButton AllComponents { get; }
+        internal StackPanel Appearance { get; } = new() { Spacing = 8 };
+        internal TextBlock Destination { get; } = new() { TextTrimming = TextTrimming.CharacterEllipsis };
         internal TextBlock Selection { get; } = new()
         {
-            Style = StudioUiPrimitives.TextStyle("SubtitleTextBlockStyle"),
+            Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle"),
             TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
         };
         internal StackPanel Fields { get; } = new() { Spacing = 8 };
@@ -34,8 +41,10 @@ internal sealed partial class StudioStageViewportController
         internal StackPanel Layers { get; } = new() { Spacing = 2 };
         internal TextBlock NoMatches { get; }
         internal InspectorPage Page { get; private set; }
+        internal Action? RefreshContents { get; set; }
 
-        private readonly Dictionary<InspectorPage, (ToggleButton Tab, ScrollViewer Panel)> _pages = [];
+        private readonly Dictionary<InspectorPage, (ToggleButton? Tab, ScrollViewer Panel)> _pages = [];
+        private InspectorPage _beforeTest;
         private readonly TextBlock _status = new()
         {
             TextWrapping = TextWrapping.Wrap, MaxLines = 3, FontSize = 12, Visibility = Visibility.Collapsed
@@ -50,11 +59,26 @@ internal sealed partial class StudioStageViewportController
         internal void Show(InspectorPage page)
         {
             Page = page;
+            if (page == InspectorPage.Layers) RefreshContents?.Invoke();
             foreach (var (key, pair) in _pages)
             {
-                pair.Tab.IsChecked = key == page;
+                if (pair.Tab is { } tab)
+                {
+                    tab.IsChecked = key == page || (page == InspectorPage.Properties && key == InspectorPage.Layers);
+                    tab.IsEnabled = page != InspectorPage.Test;
+                }
                 pair.Panel.Visibility = key == page ? Visibility.Visible : Visibility.Collapsed;
             }
+        }
+
+        internal void SetTesting(bool enabled)
+        {
+            if (enabled && Page != InspectorPage.Test)
+            {
+                _beforeTest = Page;
+                Show(InspectorPage.Test);
+            }
+            else if (!enabled && Page == InspectorPage.Test) Show(_beforeTest);
         }
 
         internal void ShowProperties()
@@ -95,7 +119,7 @@ internal sealed partial class StudioStageViewportController
             ToolTipService.SetToolTip(Try, Label("Testing"));
             Cancel = new Button { Content = T("Common.Cancel"), MinWidth = 76, Height = 32 };
             Done = new Button { Content = T("Common.Done"), MinWidth = 76, Height = 32, Style = StudioUiPrimitives.AccentButtonStyle() };
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { Try, Cancel, Done } };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { Try, Done, Cancel } };
             Grid.SetColumn(actions, 1);
             header.Children.Add(actions);
 
@@ -105,24 +129,30 @@ internal sealed partial class StudioStageViewportController
             Grid.SetRow(_status, 1);
             body.Children.Add(_status);
             var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            var captions = new List<TextBlock>();
-            void Add(InspectorPage kind, string label, string glyph, FrameworkElement panel)
+            var captions = new List<(FontIcon Icon, TextBlock Text)>();
+            void Add(InspectorPage kind, string label, string glyph, FrameworkElement panel, bool showTab = true)
             {
-                var caption = new TextBlock
+                ToggleButton? tab = null;
+                if (showTab)
                 {
-                    Text = label, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-                    MaxWidth = 104, TextTrimming = TextTrimming.CharacterEllipsis
-                };
-                captions.Add(caption);
-                var tab = new ToggleButton
-                {
-                    Height = 32, MinWidth = 36, Padding = new Thickness(10, 0, 10, 0),
-                    Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
-                        Children = { new FontIcon { Glyph = glyph, FontSize = 14 }, caption } }
-                };
-                ToolTipService.SetToolTip(tab, label);
-                AutomationProperties.SetName(tab, label);
-                tab.Click += (_, _) => Show(kind);
+                    var caption = new TextBlock
+                    {
+                        Text = label, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
+                        MaxWidth = 132, TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    var image = new FontIcon { Glyph = glyph, FontSize = 14 };
+                    captions.Add((image, caption));
+                    tab = new ToggleButton
+                    {
+                        Height = 32, MinWidth = 36, Padding = new Thickness(10, 0, 10, 0),
+                        Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+                            Children = { image, caption } }
+                    };
+                    ToolTipService.SetToolTip(tab, label);
+                    AutomationProperties.SetName(tab, label);
+                    tab.Click += (_, _) => Show(kind);
+                    nav.Children.Add(tab);
+                }
                 var scroller = new ScrollViewer
                 {
                     Content = panel, Padding = new Thickness(0, 0, 12, 12),
@@ -130,46 +160,87 @@ internal sealed partial class StudioStageViewportController
                     HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto
                 };
-                nav.Children.Add(tab);
                 body.Children.Add(scroller);
                 _pages.Add(kind, (tab, scroller));
             }
 
-            MoveUp = Icon("\uE74A", "Widget.Stack.MoveUp");
-            MoveDown = Icon("\uE74B", "Widget.Stack.MoveDown");
-            Duplicate = Icon("\uE8C8", "CustomWidget.Workshop.UX.Duplicate");
-            Delete = Icon("\uE74D", "Common.Delete");
-            var target = new Grid { ColumnSpacing = 10 };
+            string UX(string name) => T("CustomWidget.Workshop.UX." + name);
+            MenuFlyoutItem Item(string key, string glyph) => new()
+            {
+                Text = T(key), Icon = new FontIcon { Glyph = glyph }
+            };
+            var back = Icon("\uE72B", "DesktopOrganization.Common.Back");
+            back.Click += (_, _) => Show(InspectorPage.Layers);
+            MoveUp = Item("Widget.Stack.MoveUp", "\uE74A");
+            MoveDown = Item("Widget.Stack.MoveDown", "\uE74B");
+            Duplicate = Item("CustomWidget.Workshop.UX.Duplicate", "\uE8C8");
+            Delete = Item("Common.Delete", "\uE74D");
+            var menu = new MenuFlyout { Items = { MoveUp, MoveDown, Duplicate, Delete } };
+            More = Icon("\uE712", "Common.More");
+            More.Flyout = menu;
+
+            Ask = new Button { Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8BD", UX("Ask")), Height = 32 };
+            ToolTipService.SetToolTip(Ask, UX("AskTip"));
+            AutomationProperties.SetName(Ask, UX("Ask"));
+            var target = new Grid { ColumnSpacing = 8 };
+            target.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             target.ColumnDefinitions.Add(new ColumnDefinition());
             target.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            target.Children.Add(back);
+            Grid.SetColumn(Selection, 1);
             target.Children.Add(Selection);
+            Selection.ContextFlyout = menu;
             var operations = new StackPanel
             {
-                Orientation = Orientation.Horizontal, Spacing = 4,
-                Children = { MoveUp, MoveDown, Duplicate, Delete }
+                Orientation = Orientation.Horizontal, Spacing = 6,
+                Children = { Ask, More }
             };
-            Grid.SetColumn(operations, 1);
+            Grid.SetColumn(operations, 2);
             target.Children.Add(operations);
-            var properties = new StackPanel { Spacing = 10, Children = { target, Fields } };
-            Add(InspectorPage.Properties, T("Common.Properties"), "\uE70F", properties);
+            var properties = new StackPanel { Spacing = 14, Children = { target, Fields } };
 
-            Filter = new TextBox { PlaceholderText = T("CustomWidget.Workshop.UX.FindControl") };
+            var contentHeading = new Grid { ColumnSpacing = 8 };
+            contentHeading.ColumnDefinitions.Add(new ColumnDefinition());
+            contentHeading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            contentHeading.Children.Add(new TextBlock
+            {
+                Text = UX("Pick"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+                Style = StudioUiPrimitives.TextStyle("CaptionTextBlockStyle")
+            });
+            ShowStructure = new ToggleButton { Content = Label("Tree"), Height = 32 };
+            Grid.SetColumn(ShowStructure, 1);
+            contentHeading.Children.Add(ShowStructure);
+            var contents = new StackPanel { Spacing = 10, Children = { contentHeading, Layers } };
+            Add(InspectorPage.Layers, UX("Content"), "\uE8FD", contents);
+
+            Filter = new TextBox { PlaceholderText = UX("FindControl") };
             AutomationProperties.SetName(Filter, Filter.PlaceholderText);
             NoMatches = new TextBlock { Text = T("Search.NoResults.Title"), Margin = new Thickness(0, 12, 0, 0) };
-            var components = new StackPanel { Spacing = 12, Children = { Filter, Shelf, NoMatches } };
+            AllComponents = new ToggleButton { Content = UX("MoreComponents"), HorizontalAlignment = HorizontalAlignment.Left };
+            var components = new StackPanel { Spacing = 10, Children = { Destination, Filter, Shelf, NoMatches, AllComponents } };
             Add(InspectorPage.Components, Label("Components"), "\uE710", components);
-            Add(InspectorPage.Layers, Label("Tree"), "\uE8FD", Layers);
+            Add(InspectorPage.Appearance, T("Settings.Nav.Appearance"), "\uE790", Appearance);
+            Add(InspectorPage.Properties, T("Common.Properties"), "\uE70F", properties, showTab: false);
+
+            ContinueEditing = new Button { Content = UX("ResumeEdit") };
+            var testing = new StackPanel { Spacing = 12, Children =
+            {
+                new TextBlock { Text = Label("Testing"), TextWrapping = TextWrapping.Wrap },
+                ContinueEditing
+            }};
+            Add(InspectorPage.Test, Label("Try"), "\uE768", testing, showTab: false);
             body.SizeChanged += (_, args) =>
             {
                 double available = args.NewSize.Width - 100;
-                foreach (var caption in captions)
+                bool compact = available < 320;
+                foreach (var (image, caption) in captions)
                 {
-                    caption.MaxWidth = Math.Clamp(available / captions.Count - 50, 52, 152);
-                    caption.Visibility = available < 310 ? Visibility.Collapsed : Visibility.Visible;
+                    image.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                    caption.MaxWidth = Math.Clamp(available / captions.Count - (compact ? 26 : 46), 34, 152);
                 }
             };
             Surface = new EditorSurface(header, nav, body);
-            Show(blank ? InspectorPage.Components : InspectorPage.Properties);
+            Show(blank ? InspectorPage.Components : InspectorPage.Layers);
         }
     }
 

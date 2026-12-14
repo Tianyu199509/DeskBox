@@ -52,7 +52,8 @@ internal sealed partial class WidgetVisualEdit
         "variant"=>type=="Button",
         "padding"=>type is "Card" or "Stack" or "Grid" or "Wrap",
         "collapseBelow"=>type is "Stack" or "Grid",
-        "text"=>type is "Text" or "Button" or "Badge",
+        "text"=>type is "Text" or "Button" or "Badge" or "Toggle" or "CheckBox",
+        "placeholder"=>type is "Input" or "TextArea",
         "icon"=>type is "Button" or "IconButton" or "Badge",
         "width" or "height" or "horizontalAlignment" or "verticalAlignment" or "margin"=>type!="Component",
         _=>false
@@ -60,6 +61,9 @@ internal sealed partial class WidgetVisualEdit
 
     internal static string ActualKey(JsonObject node,string key) => key switch
     {
+        "text" when node["type"]?.ToString() is "Toggle" or "CheckBox" =>
+            node["title"] is not null ? "title" : node["label"] is not null ? "label" :
+            node["header"] is not null ? "header" : "text",
         "spacing" when node["spacing"] is null && node["gap"] is not null=>"gap",
         "orientation" when node["orientation"] is null && node["direction"] is not null=>"direction",
         _=>key
@@ -75,7 +79,7 @@ internal sealed partial class WidgetVisualEdit
             throw new ArgumentException($"Property {key} is bound or unavailable.");
         string actual=ActualKey(node,key);
         if (value is null) {node.Remove(actual);return;}
-        if (key is "text" or "icon")
+        if (key is "text" or "icon" or "placeholder")
         {
             if (value.GetValueKind()!=JsonValueKind.String || value.ToString().Length>1024 ||
                 value.ToString().Contains("${",StringComparison.Ordinal)) throw new ArgumentException("Expected literal text.");
@@ -174,12 +178,12 @@ internal sealed partial class WidgetVisualEdit
         if (request["order"] is {} order) Reorder(id,order.AsArray().Select(n=>n!.GetValue<string>()).ToArray());
     }
 
-    internal WidgetPreviewBundle Build(string? brief)
+    internal WidgetPreviewBundle Build(string? brief, CustomWidgetLocaleCatalog? locales = null)
     {
         string manifest=Document.ToJsonString();
         if (WidgetEditConstraints.Check(brief,Source.Manifest,Source.Logic,manifest,Source.Logic) is {} reason)
             throw new InvalidOperationException(reason);
-        return WidgetRemix.Validate(Source with { Manifest=manifest });
+        return WidgetRemix.Validate(Source with { Manifest=manifest, Locales=locales ?? Source.Locales });
     }
 
     internal JsonObject Changes()

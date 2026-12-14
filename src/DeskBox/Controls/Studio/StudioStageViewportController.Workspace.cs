@@ -149,11 +149,17 @@ internal sealed partial class StudioStageViewportController
 
         // Never infer an edit decision from control selection. Template application may
         // change a selection during Measure, where replacing the page is illegal.
+        Visibility previousInspector = Visibility.Collapsed;
         _showEditor = panel =>
         {
             bool manual = panel is not null;
             refine.Visibility = header.Visibility = banners.Visibility = chatLabel.Visibility =
                 stageTop.Visibility = stageBottom.Visibility = manual ? Visibility.Collapsed : Visibility.Visible;
+            if (_shell.StageInspector.StageInspectorBarBorder is { } inspector)
+            {
+                if (manual) previousInspector = inspector.Visibility;
+                inspector.Visibility = manual ? Visibility.Collapsed : previousInspector;
+            }
             manualHeader.Child = panel?.Header;
             navigation.Child = panel?.Navigation;
             editor.Child = panel?.Body;
