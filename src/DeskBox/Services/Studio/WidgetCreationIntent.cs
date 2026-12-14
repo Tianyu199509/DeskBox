@@ -12,6 +12,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     bool Total, bool KeepData, bool Styling, bool Timer)
 {
     internal bool AppearanceOnly { get; init; }
+    internal bool PreserveInteractions { get; init; }
     internal WidgetNativeAuthoring Native { get; init; } = new();
 
     private static bool Has(string text,params string[] words) =>
@@ -36,6 +37,9 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
 
     [GeneratedRegex(@"(?:每次|每点一次|每按一次|每点击一次|按一下|点一下|点击一次|再读|加上|增加|加|\+|add\s+|increment\s+by\s+)(?:就|再|都|记|加|增加|读|喝|记录|\s){0,6}(?<n>\d{1,5}|一|两|二|三|四|五|六|七|八|九|十)(?![\d.一二三四五六七八九十百千万个行列项条组张])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)]
     private static partial Regex DeltaPattern();
+
+    [GeneratedRegex(@"(?<![\d.])(?<size>[1-9]\d{0,4})\s*(?:毫升|ml|毫升水|千米|公里|克|kg|千克|米)(?![a-z])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)]
+    private static partial Regex MeasuredPortion();
     internal static WidgetCreationIntent Read(string? request)
     {
         string q=request??"";
@@ -48,6 +52,13 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
                 int.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out var parsed)?parsed:0;
             if (n>0 && !Has(q,"每次不同","每次输入","不要加","不要增加","增加一个按钮","增加一个","add a button")) amount=n;
         }
+        // A single stated capacity may be the unit of one activation. Do not convert a count of
+        // containers, a target, or an ambiguous range into a measured quantity.
+        if (!amount.HasValue && Has(q,"一杯","杯子","每份","每袋","每包","每趟","per serving","per cup") &&
+            Has(q,"点一下","按一下","每次","每回","每按","each tap") &&
+            !Has(q,"几杯","杯数","几份","多少份","目标","每天要","-","~","～","至","how many cups") &&
+            MeasuredPortion().Matches(q) is {Count:1} portions)
+            amount=int.Parse(portions[0].Groups["size"].Value,CultureInfo.InvariantCulture);
         bool visualOnly=WidgetAppearanceEdit.Requested(q);
         var native=WidgetNativeAuthoring.From(q);
         return new(amount,
@@ -57,7 +68,8 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
             Has(q,"合计","总计","总额","汇总","总共","总支出","total","sum up"),
             Has(q,"保留","不要动","不要改","不丢","不变","原来","keep","preserve","without losing"),
             visualOnly || CustomWidgetDesign.IsDesignRequest(q) || Has(q,"丑","好看","漂亮","清爽","更简洁","更高级","换个风格","beautif","prettier","cleaner"),
-            Has(q,"计时","番茄钟","timer","pomodoro","countdown")) { AppearanceOnly=visualOnly, Native=native };
+            Has(q,"计时","番茄钟","timer","pomodoro","countdown")) { AppearanceOnly=visualOnly, Native=native,
+                PreserveInteractions=WidgetBehaviorContinuity.ShouldPreserve(q,visualOnly) };
     }
 
     // Limit examples, never the user's actual task or explicit capability pins.
@@ -244,7 +256,7 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     internal JsonObject Describe(bool editing) => new()
     {
         ["createDirectly"]=!editing,["increment"]=Delta,["reset"]=Reset,["toggle"]=Toggle,["records"]=Records,
-        ["total"]=Total,["preserveExisting"]=editing||KeepData,["appearance"]=Styling,["appearanceOnly"]=editing && AppearanceOnly,["timer"]=Timer,
+        ["total"]=Total,["preserveExisting"]=editing||KeepData,["appearance"]=Styling,["preserveInteractions"]=editing && PreserveInteractions,["appearanceOnly"]=editing && AppearanceOnly,["timer"]=Timer,
         ["guidance"]=Guidance(editing)
     };
 }

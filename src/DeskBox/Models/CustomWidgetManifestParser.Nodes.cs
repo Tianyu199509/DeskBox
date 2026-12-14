@@ -423,6 +423,7 @@ public static partial class CustomWidgetManifestParser
             NodePath = path,
             Id = TryGetString(el, "id") ?? implicitElementId,
             When = TryGetString(el, "$when") ?? TryGetString(el, "when") ?? TryGetScalarAsString(el, "visible"),
+            EnabledWhen = TryGetScalarAsString(el,"enabled") ?? TryGetScalarAsString(el,"isEnabled"),
             Orientation = normalizedOrientation,
             Flex = normalizedFlex,
             Spacing = namedSpacing ?? GetDouble(el, spaceKey, 8),

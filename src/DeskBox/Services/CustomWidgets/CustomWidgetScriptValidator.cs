@@ -1619,6 +1619,7 @@ public static partial class CustomWidgetScriptValidator
         foreach (CustomWidgetNodeSpec node in manifest.EnumerateAllNodes())
         {
             CheckExpr(node.When);
+            CheckExpr(node.EnabledWhen);
             CheckExpr(node.Columns);
             CheckExpr(node.Rows);
             CheckExpr(node.Text);

@@ -737,6 +737,7 @@ public static class CustomWidgetTemplates
                 "id": { "type": "string" },
                 "when": { "type": ["string", "boolean"] },
                 "visible": { "type": ["string", "boolean"] },
+                "enabled": { "type": ["string", "boolean"], "description": "Button or IconButton availability. Boolean or state expression." },
                 "orientation": { "type": "string", "enum": ["vertical", "horizontal"] },
                 "spacing": { "oneOf":[{"type":"number"},{"enum":["none","xs","sm","md","lg","xl"]}] },
                 "gap": { "description":"Alias of spacing", "type": ["string","number"] },

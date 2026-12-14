@@ -96,7 +96,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                         host.Height = (frame.Height = vm.Config.Height = height.GetInt32()) + 8;
                     break;
                 case "advance_time":
-                    runtime.Advance(vm, step.Args.GetProperty("ms").GetInt32());
+                    runtime.Advance(vm, step.Args.GetProperty("ms").GetInt32(),ct);
                     reRender = true;
                     break;
                 case "reload":
@@ -282,6 +282,8 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             review["status"] = "review";
         }
         report["visualReview"] = review;
+        if(runtime.AdvancedMs>0)
+            report["clock"]=new JsonObject { ["advancedMs"]=runtime.AdvancedMs, ["scriptTicks"]=runtime.ScriptTicks };
         if (!summaryOnly && Performance is not null) report["performance"] = Performance;
         if (plan.AutoTest && !summaryOnly)
         {

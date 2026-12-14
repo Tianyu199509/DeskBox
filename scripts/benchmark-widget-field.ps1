@@ -7,17 +7,21 @@
 [CmdletBinding()]
 param(
     [switch]$Live,
+    [switch]$Transfer,
     [ValidateRange(1,270)][int]$RequestLimit=270,
     [string]$FailedFrom,
-    [ValidatePattern('^[ABC][0-9]{2}-(studio|mcp)$')][string[]]$Only,
+    [ValidatePattern('^[ABCD][0-9]{2}-(studio|mcp)$')][string[]]$Only,
     [string]$Executable=(Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe')
 )
 $ErrorActionPreference='Stop'
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$bankPath=Join-Path $projectRoot 'tests/DeskBox.Tests/Benchmarks/widget-field-50.json'
+$suite=if($Transfer){'widget-transfer-12'}else{'widget-field-50'}
+$bankPath=Join-Path $projectRoot "tests/DeskBox.Tests/Benchmarks/$suite.json"
 $bank=Get-Content -LiteralPath $bankPath -Raw -Encoding utf8 | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $bankPath -Algorithm SHA256).Hash
-if($bank.Count -ne 50 -or ($bank.turns.prompt|Sort-Object -Unique).Count -ne 90){throw 'Expected 50 cases and 90 unique prompts'}
+$expectedCases=if($Transfer){12}else{50}
+$expectedPrompts=if($Transfer){20}else{90}
+if($bank.Count -ne $expectedCases -or ($bank.turns.prompt|Sort-Object -Unique).Count -ne $expectedPrompts){throw 'Corpus size or number of unique prompts changed.'}
 if($FailedFrom){
     if ($Only) {throw 'Use either FailedFrom or Only'}
     $parent=(Resolve-Path -LiteralPath $FailedFrom).Path
@@ -44,7 +48,7 @@ if(!$jobs.Count -or $cost -gt $RequestLimit){throw 'Increase the request ceiling
 $dir=Join-Path $projectRoot ('.artifacts/field50-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($dir)
 Copy-Item -LiteralPath $bankPath -Destination (Join-Path $dir 'cases.json')
-@{provider='deepseek';field50=$true;limit=$cost;repeats=1;hash=$hash;jobs=$jobs} | ConvertTo-Json -Depth 5 |
+@{provider='deepseek';field50=$true;transfer=$Transfer.IsPresent;limit=$cost;repeats=1;hash=$hash;jobs=$jobs} | ConvertTo-Json -Depth 5 |
     Set-Content -LiteralPath (Join-Path $dir 'run.json') -Encoding utf8
 $old=@($env:DESKBOX_RUN_MODEL_BENCHMARK,$env:DESKBOX_BENCH_OUTPUT,$env:DESKBOX_DEV_DATA_ROOT)
 try {

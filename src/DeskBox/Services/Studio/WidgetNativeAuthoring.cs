@@ -8,6 +8,7 @@ internal sealed record WidgetNativeAuthoring
 {
     internal bool Counter, Switch, Checklist, Entry, Sheet, Formula, Chart, Pages, Cycle, Progress;
     internal string? Accent;
+    internal bool Timetable;
     internal bool HasPattern => Counter || Switch || Checklist || Entry || Sheet || Formula || Chart || Pages || Cycle;
 
     internal static WidgetNativeAuthoring From(string text)
@@ -27,13 +28,14 @@ internal sealed record WidgetNativeAuthoring
         intent.Sheet=Has("表格","列表里改","项目表","排班表","课表","周一到周五","横向是","排班","每笔","每一笔","流水","记账","账本","盘点","搜索框",
             "关键词搜索","搜用途","一列","列出","能新增","能搜索","借给谁","按列排序","经手人","班费","spreadsheet","editable table","ledger","expenses","inventory") &&
             !Has("不要表格","不用表格","without a table");
+        intent.Timetable=intent.Sheet && Has("周一","工作日","课表","课名","排班","星期","weekday","timetable","schedule");
         intent.Checklist=!intent.Sheet && Has("勾一下","勾选","打勾","勾掉","就勾","勾上","分开勾","独立勾","复选框","checkbox","checklist","tick off");
         intent.Switch=!intent.Pages && !intent.Checklist && Has("开关","切换","切回","状态牌","两种状态","toggle","switch between");
         intent.Formula=!intent.Sheet && Has("单价","总价","总费用","人均","算一下","计算器","自动显示","加法","乘法","除法","减法","相减","相加",
             "第一个数","前一个减","两个数","还能花","自动算","算进","算出","转换成","换算","product of","calculator","calculate","divide","multiply");
         intent.Entry=!intent.Sheet && Has("便签","笔记","随手写","写字","直接写","写上去","写下","留几行","输入框","签名栏","输入备注",
-            "文本框","随手记下","随记","记事","多行文字","记个事","note","text box","type in");
-        intent.Counter=!intent.Sheet && !intent.Cycle && Has("点一下","按一下","点击一次","每按","每点","每次点","每次加","每次存","存一次","加一次","每存","点一次","点错","一分","积分",
+            "文本框","随手记下","随记","留言","多行输入","记事","多行文字","记个事","note","text box","type in");
+        intent.Counter=!intent.Sheet && !intent.Cycle && Has("点一下","按一下","点击一次","每按","每点","每记","每组","每包","每次点","每次加","每次存","存一次","加一次","每存","存一笔","点一次","点错","一分","积分",
             "计数","次数","几回","几次","几个","走动了","一组","做完","赚","退一","减去","减一次","记一次","一记","清零","归零",
             "counter","per click","each tap","increment","decrement");
         return intent;
@@ -57,16 +59,17 @@ internal sealed record WidgetNativeAuthoring
         if(Progress)
             b.AppendLine("""ProgressBar accepts "progress":"${state.n}" and "max":100. Adapt max to the actual goal.""");
         if(Checklist)
-            b.AppendLine("""Avoid redundant change handlers and derived status summaries. Each checkable task is its own {"type":"CheckBox","title":"Task","bind":"state.done"} with a different boolean state key initialized to false. The binding is already persistent. No extra action or list is needed for fixed tasks.""");
+            b.AppendLine("""Avoid redundant change handlers and derived status summaries. For a changing check mark, never add onChange, onClick or custom save. Each checkable task is its own {"type":"CheckBox","title":"Task","bind":"state.done"} with a different boolean state key initialized to false. The binding is already persistent. No extra action or list is needed for fixed tasks.""");
         if(Switch)
             b.AppendLine("""Use one native Toggle {"type":"Toggle","title":"Active","bind":"state.flag"} and a visible {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"}. Adapt both labels to the user's words. No timer or redundant event handler.""");
         if(Entry || Pages)
             b.AppendLine("""Editable free text uses {"type":"TextArea","bind":"state.note","placeholder":"…"} for multiple lines or Input for one line. Each field has a distinct top-level state key initialized to "". It writes directly. No save button, collection or script is necessary.""");
         if(Formula)
-            b.AppendLine("""For live calculations declare "state":{"a":0,"b":0} and "computed":{"result":"state.a + state.b"}. Use two NumberBox controls with "bind":"state.a" and "bind":"state.b" in user order. Render {"type":"Text","style":"hero","text":"${computed.result}"}. Replace + with the requested operator. For division use "state.b == 0 ? 0 : state.a / state.b". Formulas are strings, not objects or JS handlers. Never use a value property in place of a writable bind.""");
+            b.AppendLine("""Inputs already recompute. Omit extra actions and buttons. For live calculations declare "state":{"a":0,"b":0} and "computed":{"result":"state.a + state.b"}. Use two NumberBox controls with "bind":"state.a" and "bind":"state.b" in user order. Render {"type":"Text","style":"hero","text":"${computed.result}"}. Replace + with the requested operator. For division use "state.b == 0 ? 0 : state.a / state.b". Formulas are strings, not objects or JS handlers. Never use a value property in place of a writable bind.""");
         if(Sheet)
         {
-            b.AppendLine("""Use a native Table bound to an empty writable local collection. Declare "collections":{"rows":{"maxItems":500}}. Example node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"item","header":"Name","type":"text","editable":true,"width":"*"},{"key":"value","header":"Value","type":"number","editable":true,"width":"*"}]}. Adapt the columns to the user's fields. Make each requested column editable. Always include an editable text column. On Table use searchable:true for search, sortable:true for sorting. Use type checkbox for boolean columns. Give wide tables adaptive priorities. No fake rows. Do not replace native tools with handmade controls.""");
+            b.AppendLine("""Use a native Table bound to an empty writable local collection. Declare "collections":{"rows":{"maxItems":500}}. Example node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"item","header":"Name","type":"text","editable":true,"width":"*"},{"key":"value","header":"Value","type":"number","editable":true,"width":"*"}]}. Adapt the columns to the user's fields. Make each requested column editable. To let users add rows, set allowAdd:true and editable:true on text columns. Do not create a separate Add button or input handler. Use searchable:true on Table for search and sortable:true for sorting. Use type checkbox for boolean columns. Give wide tables adaptive priorities. No fake rows. Do not replace native tools with handmade controls.""");
+            if (Timetable)b.AppendLine("""For a weekly timetable the user will type directly. No data source or course list is needed. Model the requested weekdays as separate editable text columns with short localized headers. Keep the first column for the row label and hide lower-priority columns responsively. No scripted cell editor or dialog.""");
             if(goal.Total)b.AppendLine("""Set "aggregate":"sum" on the editable number/currency column. The native footer recalculates on add and edit. No duplicate total or extra formula.""");
         }
         if(Pages)
@@ -76,6 +79,7 @@ internal sealed record WidgetNativeAuthoring
         if(Chart)
             b.AppendLine("""For explicit user-provided values put seedItems in the top-level collection declaration, never on a Chart node. Example: "collections":{"points":{"seedItems":[{"label":"A","value":3}]}}. Use one object per user-supplied point. Use Chart with chartKind bar or line, collection, xField and series:[{"field":"value","label":"…"}]. Use the same numeric value field in every seed item. No invented values.""");
 
+        b.Append(""" Layout lengths use only numbers in DIP or none/xs/sm/md/lg/xl. All action objects require a canonical type. Never put a setState map inside an event. """);
         b.Append("Use the user's language for name and controls. Buttons use text. IDs are unique. Keep prior working fields and actions when editing.").Append(DesignInstruction);
         return b.ToString();
     }

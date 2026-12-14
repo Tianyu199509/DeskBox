@@ -131,7 +131,9 @@ internal static class WidgetVisualPlanner
             ["focus"] = compare ? "equal-weight values with short labels" : "one dominant value or headline",
             ["flow"] = compare ? "Grid with explicit tracks; narrow reading order via collapseBelow" :
                 compact ? "single Stack, caption then key content" : "group related controls; keep edges aligned",
-            ["action"] = interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
+            ["action"] = simple && (goal.Native.Sheet || goal.Native.Checklist || goal.Native.Entry || goal.Native.Formula) &&
+                !goal.Native.Counter ? "direct editing via native bindings. Avoid redundant buttons and manual save" :
+                interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
             ["reuse"] = repeated && !simple ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
             ["data"] = editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" :
                 simple ? goal.PrimitiveHint() : editing ? "The current draft is the source of truth. Apply the requested incremental change using the same native controls." :

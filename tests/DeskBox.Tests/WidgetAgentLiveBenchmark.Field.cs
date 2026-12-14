@@ -25,8 +25,9 @@ public sealed partial class WidgetAgentLiveBenchmark
             host["widgets"] is not JsonArray {Count:0}) throw new InvalidOperationException("Expected a fresh isolated preview host.");
         var bank=JsonSerializer.Deserialize<FieldTask[]>(await File.ReadAllTextAsync(Path.Combine(root,"cases.json")),
             new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        if(bank.Length!=50 || bank.Sum(t=>t.Turns.Length)!=90 || bank.Select(x=>x.Id).Distinct().Count()!=50 ||
-           bank.Any(t=>!System.Text.RegularExpressions.Regex.IsMatch(t.Id,"^[ABC][0-9]{2}$")))
+        bool transfer=config.TryGetProperty("transfer",out var opt) && opt.GetBoolean();
+        if(bank.Length!=(transfer?12:50) || bank.Sum(t=>t.Turns.Length)!=(transfer?20:90) || bank.Select(x=>x.Id).Distinct().Count()!=bank.Length ||
+           bank.Any(t=>!System.Text.RegularExpressions.Regex.IsMatch(t.Id,transfer?"^D[0-9]{2}$":"^[ABC][0-9]{2}$")))
             throw new InvalidDataException("Unexpected benchmark corpus");
         var selection=config.GetProperty("jobs").EnumerateArray().Select(p=>p.GetString()).ToHashSet();
         var jobs=(from task in bank from route in new[]{"studio","mcp"} select new Job(task,route))
@@ -51,7 +52,7 @@ public sealed partial class WidgetAgentLiveBenchmark
             {
                 finished[job.Key]=result.DeepClone().AsObject();
                 var rows=new JsonArray(finished.OrderBy(p=>p.Key).Select(p=>(JsonNode)p.Value.DeepClone()).ToArray());
-                var report=new JsonObject { ["checkerVersion"]=2,["model"]=model,["jobCount"]=jobs.Length,["limit"]=cost,["elapsedMs"]=wall.ElapsedMilliseconds,
+                var report=new JsonObject { ["checkerVersion"]=2,["transfer"]=transfer,["model"]=model,["jobCount"]=jobs.Length,["limit"]=cost,["elapsedMs"]=wall.ElapsedMilliseconds,
                     ["requests"]=finished.Values.Sum(x=>x["requests"]!.GetValue<int>()),["jobs"]=rows };
                 string file=Path.Combine(root,"field.json");
                 await File.WriteAllTextAsync(file+".tmp",report.ToJsonString());

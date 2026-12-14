@@ -1871,6 +1871,14 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx)
     {
+        if (spec.Type is "Button" or "IconButton" && element is ButtonBase button &&
+            !string.IsNullOrWhiteSpace(spec.EnabledWhen))
+        {
+            void RefreshEnabled(CustomWidgetEvaluationContext active) =>
+                button.IsEnabled = CustomWidgetExpressionEvaluator.EvaluateCondition(spec.EnabledWhen,active);
+            RefreshEnabled(ctx);
+            if (!bool.TryParse(spec.EnabledWhen,out _)) RegisterRetainedPatcher(RefreshEnabled);
+        }
         if (spec.Width.HasValue) element.Width = spec.Width.Value;
         if (spec.Height.HasValue) element.Height = spec.Height.Value;
         if (spec.MinWidth.HasValue) element.MinWidth = spec.MinWidth.Value;

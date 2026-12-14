@@ -168,6 +168,21 @@ internal sealed partial class StudioAiTurnOrchestrator
                 (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
                     new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
                     sampleForSmoke, replay, allowVisualRefinement, cancellationToken, reference, briefMarkdown,goal).ConfigureAwait(false);
+            if (!gate.HasBlockingFailure && goal?.PreserveInteractions==true && !string.IsNullOrWhiteSpace(originalManifestJson))
+            {
+                var check=await WidgetBehaviorContinuity.CheckAsync(
+                    new WidgetPreviewBundle(originalManifestJson,originalLogicJs,originalLocales),
+                    new WidgetPreviewBundle(candidateTurn.ManifestJson,effectiveTurnJs,candidateTurn.Locales??originalLocales),
+                    cancellationToken).ConfigureAwait(false);
+                App.Log($"[StudioAI] Prior behavior status={check.Status} assertions={check.Assertions}");
+                if (check.Conflict is { } changed)
+                {
+                    var factsBefore=gate.Facts??BuildStructuralFacts(candidateTurn);
+                    var finding=new StudioAggregatedDiagnostic("behavior.regressed",1,[],changed,changed);
+                    gate=new(false,true,false,(gate.PreflightFeedback+"\n"+changed).Trim(),
+                        factsBefore with {BlockingGroups=[..factsBefore.BlockingGroups,finding]});
+                }
+            }
             if (WidgetEditConstraints.Check(briefMarkdown, originalManifestJson, originalLogicJs,
                     candidateTurn.ManifestJson, effectiveTurnJs) is { } conflict)
             {

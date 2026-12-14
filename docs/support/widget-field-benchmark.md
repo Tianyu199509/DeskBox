@@ -10,6 +10,10 @@
 
 每条路径有 50 个场景、90 个用户回合。每个场景独立，C 组使用上一步最近可运行的草稿。没有可用初稿时记录后续回合被阻断，不发送无意义的修改请求。判分用的 checks 仅供本地测试使用。
 
+## 独立新题
+
+[另 12 个场景](../../tests/DeskBox.Tests/Benchmarks/widget-transfer-12.json)在本次创作逻辑修改前固定，使用同一版验收器。包含 10 个单轮任务和 2 段五轮修改。每个入口合计 20 个用户回合。它们考察已支持的交互在新用途和说法上的表现，应单独统计，不能将其并入原题分母。后续若依据结果进行针对性调优，这批题只能作为回归集，需另建新题来测泛化。
+
 ## 执行
 
 在交互式 Windows 桌面、PowerShell 7.2 或更高版本中执行。先构建 x64 Debug 应用和测试，使用项目指定的 .NET SDK。真实模型模式会消耗本机配置的 DeepSeek API 额度。缺省命令只显示计划。普通单元测试不会调用真实模型。
@@ -18,11 +22,20 @@
 dotnet build tests/DeskBox.Tests/DeskBox.Tests.csproj -p:Platform=x64
 ./scripts/benchmark-widget-field.ps1
 ./scripts/benchmark-widget-field.ps1 -Live
+./scripts/benchmark-widget-field.ps1 -Transfer -Live -RequestLimit 60
 ./scripts/benchmark-widget-field.ps1 -Live -Only A01-studio,A01-mcp
 ./scripts/benchmark-widget-field.ps1 -Live -FailedFrom .artifacts/field50-<首轮标识>
 ```
 
 脚本会在独立目录中启动临时宿主，检查工作区和空白初始状态。内置 Agent 使用真实回合编排器，每个回合最多两次请求。MCP 测试程序调用公开规范、能力查询、真实暂存及原生预览工具，每回合一次请求。两条路径都用独立模型会话，最多三个并发任务，桌面暂存与测试串行。只暂存，不发布，不修改实际桌面。外部客户端自主决定调用哪些工具的能力没有包含在内。
+
+新的全量成绩应以同一运行目录的完整结果计算。两批各跑一次时，最多发起 270 和 60 次请求。不要将两轮累计通过数与单轮结果直接当作提分幅度。真实模型测试仅检查原始候选稿，不自动应用可选的 MCP 暂存优化。第三方客户端的实际多轮工具使用另作验证。
+
+## 独立运行时验收
+
+在上面的编译命令完成后运行 `./scripts/test-widget-runtime-acceptance.ps1`。脚本不请求模型。它会启动隔离的 WinUI 宿主，检查固定脚本回调、重载后的计算值、计时周期、暂停与恢复、外部数据映射及缓存、增量修改保护和明确改功能的放行。结果写入 `.artifacts/widget-runtime-*/`。
+
+网络输入由测试传输层合成。测试走生产的异步取数、解析和缓存路径，随后把映射结果作为独立预览样本重新渲染。它不连接实际服务，不校验真实账户授权、网络延迟或后台轮询。虚拟时钟驱动的是预览回调，不代表真实机器的挂起唤醒、长期精度或后台计时。运行时用例独立于真实模型场景的通过率。
 
 ## 评分和边界
 

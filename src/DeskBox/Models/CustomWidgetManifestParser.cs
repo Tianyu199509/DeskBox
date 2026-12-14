@@ -1237,6 +1237,7 @@ public static partial class CustomWidgetManifestParser
             ScanDomainTokens(node.Collection, ref usesPomodoroTokens, ref usesCountdownTokens, ref usesAiMonitorTokens, ref usesProcessTokens);
 
             InspectExpression(node.When, $"{path}.when");
+            InspectExpression(node.EnabledWhen, $"{path}.enabled");
             InspectExpression(node.Text, $"{path}.text");
             InspectExpression(node.Title, $"{path}.title");
             InspectExpression(node.Subtitle, $"{path}.subtitle");

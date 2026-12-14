@@ -81,6 +81,14 @@
 
 可以移除清单里的 `collapseBelow` 再运行，观察窄版裁切和建议修改。断点作用于当前容器的可用宽度。Grid 在窄版采用单列，恢复时还原列宽、行高、跨行与跨列设置。横向 Stack 包括使用 flex 的布局。未声明断点的旧格子沿用原布局。
 
+## 保护连续修改
+
+在当前草稿上追加功能、修改文案或只改外观时，内置 Agent 会从上一修订提取原有的输入绑定、读数、按钮效果和表格操作。外部 MCP 客户端可通过 `deskbox_get_studio_context` 请求当前内容，查看 `priorInteractions`。将当前的 `baseStageId`、必要时的 `baseRevision` 及原始 `request` 交给暂存工具。每次以最近的实际修订为准。明确要求替换或删除既有功能时按用户当轮意图编辑。
+
+对支持的纯本地草稿，宿主先验证旧版能执行的操作，再对新稿回放相同断言。不相干的动作变更或已验证交互的回退会阻止该稿替换原稿。外部调用返回的 `priorBehavior=passed` 与 `priorAssertions` 反映这组检查。仅结构检查、无法测量或超时均不能宣称行为通过。需要手动添加的业务断言仍应通过 `deskbox_test_widget` 单独验证。
+
+`Button` 和 `IconButton` 可通过 `enabled` 设置布尔值或依赖状态的条件表达式。可以在脚本中交替检查按钮启用与禁用，例如在余额不足时禁用兑换按钮，在补足余额后重新启用。
+
 ## 按原始需求检查交互
 
 调用 `deskbox_test_widget` 时，把用户的原话放在 `request` 中。例如，`{"stageId":"<暂存 ID>","request":"点一下加 5 页，还能清零"}`。测试从草稿定位按钮、读数和状态字段，按用户指定的增量检查点击后的值、显示、重载与清零。即使显式 `steps` 已通过，原始需求仍会在独立预览里验证。原生开关可检查来回切换，可编辑表格可检查新增、纠错和合计。
@@ -105,7 +113,7 @@
 | drag | id、from、to | 按集合索引重排允许排序的 List |
 | scroll | id、offset | 移动原生滚动区域，纵向偏移单位为 DIP |
 | resize | width 或 height | 在当前窗口中重排 |
-| advance_time | ms | 推进预览时钟，触发一次 onTick。脚本使用 ctx.env.nowMs，系统时钟不变 |
+| advance_time | ms | 推进隔离预览时钟，按脚本的有效周期触发 onTick，保留不足一周期的余量。一个预览最多执行 60 次定时回调，超限时该步不部分执行。系统时钟不变 |
 | reload | 无 | 以当前内存数据重新加载清单，验证状态恢复逻辑 |
 | assert | id 加 text、visible、enabled 或 trimmed | 对已渲染节点检查文本和可见状态 |
 | assert | state 或 computed 加 value | 核对状态或计算值 |

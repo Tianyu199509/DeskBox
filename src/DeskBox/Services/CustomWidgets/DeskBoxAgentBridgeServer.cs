@@ -1046,6 +1046,11 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                         value.WriteTo(w);
                     }
             }
+            if (contents)
+            {
+                string? initial=active ? ReadOptionalString(context,"manifestJson") : stage.ManifestJson;
+                if (WidgetBehaviorContinuity.Describe(initial) is {Length:>0} outline) w.WriteString("priorInteractions",outline);
+            }
             w.WritePropertyName("previewReview");
             if (active && context.TryGetProperty("previewReview", out var receipt))
                 receipt.WriteTo(w);
@@ -1237,6 +1242,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         string? baseStageId = null;
         string? checkedRevision = null;
         string? appearanceBaseline=null;
+        string? priorStageLogic=null;
+        CustomWidgetLocaleCatalog? priorStageLocales=null;
         string? request=ReadOptionalString(root,"request");
         if (root.TryGetProperty("request",out _) && (commit || request is not {Length:>0 and <=6000}))
             return BuildErrorJson("request is only valid for staging, 1-6000 characters.");
@@ -1263,12 +1270,18 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 return BuildErrorJson($"Preview changed (current revision: {checkedRevision ?? "unavailable"}). Read get_studio_context and retry with its revision.");
             bool usePreview = active && requestedRevision is not null;
             appearanceBaseline = usePreview ? ReadOptionalString(context, "manifestJson") : parent.ManifestJson;
+            priorStageLogic=usePreview ? ReadOptionalString(context,"logicJs") : parent.LogicJs;
+            if (parent.HasLocales || usePreview)
+            {
+                string? priorRaw=usePreview ? (context.TryGetProperty("locales",out var currentCatalog) ? currentCatalog.GetRawText() : null) : parent.LocalesJson;
+                if (!string.IsNullOrWhiteSpace(priorRaw)) priorStageLocales=CustomWidgetLocaleCatalog.ParseCatalogJson(priorRaw);
+            }
             if (!hasCallerManifest) manifestJson = appearanceBaseline ?? "";
             if (string.IsNullOrWhiteSpace(manifestJson)) return BuildErrorJson("Draft contents unavailable. Refresh Studio context.");
             if (!hasCallerLogicJs)
             {
                 updateLogicJs = usePreview || parent.HasLogicJs;
-                logicJs = usePreview ? ReadOptionalString(context, "logicJs") : parent.LogicJs;
+                logicJs = priorStageLogic;
             }
             if (!hasCallerLocales)
             {
@@ -1563,6 +1576,17 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                     else reviewStatus="locked";
                 }
             }
+            WidgetBehaviorContinuity.Review? continuity=null;
+            string? previousGraph=restage?appearanceBaseline:existingDiskManifest;
+            if (!string.IsNullOrWhiteSpace(previousGraph) && request is not null &&
+                WidgetBehaviorContinuity.ShouldPreserve(request,appearanceOnly))
+            {
+                var priorLocales=restage ? priorStageLocales : existingStore is null ? null : await existingStore.ReadLocaleCatalogAsync();
+                continuity=await WidgetBehaviorContinuity.CheckAsync(
+                    new WidgetPreviewBundle(previousGraph,restage?priorStageLogic:existingDiskLogicJs,priorLocales),
+                    new WidgetPreviewBundle(manifestToStage,validationLogicJs,validationLocales),CancellationToken.None);
+                if(continuity.Conflict is { } conflict)return BuildErrorJson(conflict);
+            }
             bool preserveCommunityStageOrigin = string.Equals(
                 compiled.Manifest.Origin,
                 CustomWidgetOriginKinds.Community,
@@ -1606,6 +1630,11 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 {
                     writer.WriteBoolean("presentationRefined",reviewStatus=="verified");
                     writer.WriteString("presentationReview",reviewStatus);
+                    if(continuity is not null)
+                    {
+                        writer.WriteString("priorBehavior",continuity.Status);
+                        writer.WriteNumber("priorAssertions",continuity.Assertions);
+                    }
                 }
                 if (!string.IsNullOrWhiteSpace(widgetId))
                 {

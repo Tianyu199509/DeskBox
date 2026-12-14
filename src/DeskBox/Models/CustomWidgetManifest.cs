@@ -288,6 +288,7 @@ public sealed record CustomWidgetNodeSpec
     public string NodePath { get; init; } = "$.view";
     public string? Id { get; init; }
     public string? When { get; init; }
+    public string? EnabledWhen { get; init; }
 
     // Layout & Free Raw Styling properties
     public string Orientation { get; init; } = "vertical";

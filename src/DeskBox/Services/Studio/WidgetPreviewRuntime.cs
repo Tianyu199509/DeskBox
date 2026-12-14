@@ -154,13 +154,50 @@ internal sealed class WidgetPreviewRuntime
         return null;
     }
 
-    internal void Advance(CustomWidgetViewModel vm, int milliseconds)
+    private const int MaxScriptTicks=60;
+    private int _remainder;
+    internal int ScriptTicks { get; private set; }
+    internal long AdvancedMs { get; private set; }
+
+    // Simulate the visible desktop cadence on an isolated VM. Carry fractional periods across
+    // steps and reject excessive work before partially advancing the clock.
+    internal void Advance(CustomWidgetViewModel vm,int milliseconds,CancellationToken ct)
     {
-        Now = Now.AddMilliseconds(milliseconds);
-        if (vm.ManifestUsesPomodoro())
-            CustomWidgetPomodoroEngine.TryPumpForMode(vm.StateInternal, vm.SettingsInternal, vm.CollectionsInternal,
-                Now, null, out _, vm.ActiveCultureName);
-        if (vm.HasScriptCodeInternal)
-            vm.TryRunScriptLifecycleHook("onTick", CustomWidgetScriptEngine.DefaultActionTimeoutMs, persistIfMutated: false);
+        if (milliseconds<=0) return;
+        int interval=vm.ResolveEffectiveScriptTickIntervalMs();
+        long total=(long)milliseconds+_remainder;
+        if (interval>0 && total/interval>MaxScriptTicks-ScriptTicks)
+        {
+            Blocked="script_tick_budget";
+            return;
+        }
+        void MoveClock(int ms)
+        {
+            Now=Now.AddMilliseconds(ms);
+            AdvancedMs+=ms;
+            if (vm.ManifestUsesPomodoro())
+                CustomWidgetPomodoroEngine.TryPumpForMode(vm.StateInternal,vm.SettingsInternal,vm.CollectionsInternal,
+                    Now,null,out _,vm.ActiveCultureName);
+        }
+        if(interval<=0)
+        {
+            _remainder=0;
+            MoveClock(milliseconds);
+            return;
+        }
+        int left=milliseconds;
+        while(left>=interval-_remainder)
+        {
+            ct.ThrowIfCancellationRequested();
+            int delta=interval-_remainder;
+            MoveClock(delta);
+            left-=delta;
+            _remainder=0;
+            vm.TryRunScriptLifecycleHook("onTick",CustomWidgetScriptEngine.DefaultActionTimeoutMs,persistIfMutated:false);
+            ScriptTicks++;
+            if (Blocked is not null || vm.LastScriptError is not null) return;
+        }
+        if(left>0)MoveClock(left);
+        _remainder=left;
     }
 }

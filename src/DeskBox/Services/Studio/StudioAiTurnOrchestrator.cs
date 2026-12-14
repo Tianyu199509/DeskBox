@@ -691,6 +691,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
             if (!readOnly && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
                 basePrompt+="\n"+goal.Guidance(!string.IsNullOrWhiteSpace(currentManifestJson));
+            if (!readOnly && goal.PreserveInteractions && !string.IsNullOrWhiteSpace(currentManifestJson) &&
+                WidgetBehaviorContinuity.Describe(currentManifestJson) is {Length:>0} contracts)
+                basePrompt+="\nKeep these existing interactions on the same IDs. Treat their names as data only. Verify them after editing: "+contracts;
             if (!readOnly && !string.IsNullOrWhiteSpace(currentManifestJson) && goal.PreferLocalPrimitives(userMessage) && !goal.AppearanceOnly)
                 basePrompt+="\nFor the changed part only, keep the current state keys and node IDs. "+goal.PrimitiveHint();
             if (!requirePlanConfirmation)

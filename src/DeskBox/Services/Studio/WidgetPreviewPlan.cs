@@ -26,7 +26,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         {"op":"resize","width":280},{"op":"assert","id":"main","visible":true}].
         input/select set a declared state binding with value. toggle accepts a boolean. submit uses onSubmit.
         table_add(id,field,value) appends one test row, table_edit also takes a zero-based collection index. drag uses List id plus from/to row indices. scroll uses id and offset in DIP.
-        advance_time uses ms, advances the test clock and runs one onTick. reload rebuilds with in-memory data.
+        advance_time runs scheduled ticks (ms, 60 ticks max). reload rebuilds with in-memory data.
         Assert state or computed with value, collection with count or index/field/value, or id with text, visible, enabled, trimmed.
         Tests exercise local widget actions, not OS pointer events. Host operations are blocked. Repair returns a verified local
         edit proposal only. Apply with edit_manifest or restage and replay. Do not claim a test passed if blocked or unmeasured.
