@@ -57,6 +57,7 @@ TOOL_KEYS = {
     "deskbox_upsert_widget": "CustomWidget.AgentHub.Tool.Upsert",
     "deskbox_capture_widget_preview": "CustomWidget.AgentHub.Tool.Capture",
     "deskbox_push_widget_data": "CustomWidget.AgentHub.Tool.PushData",
+    "deskbox_test_widget": "CustomWidget.AgentHub.Tool.TestWidget",
 }
 
 TOOL_NAME = re.compile(r'writer\.WriteString\("name",\s*"(deskbox_[a-z_]+)"\)')
