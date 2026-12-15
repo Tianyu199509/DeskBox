@@ -829,9 +829,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             }
 
             return ShowOpacitySlider
-                ? $"{MaterialTypeText} · {WidgetOpacityValueText}"
+                ? $"{MaterialTypeText} · {_localize("Settings.Material.TransparencyLabel")} {WidgetOpacityValueText}"
                 : ShowMaterialIntensitySlider
-                    ? $"{MaterialTypeText} · {MaterialIntensityValueText}"
+                    ? $"{MaterialTypeText} · {_localize("Settings.MaterialIntensity.Title")} {MaterialIntensityValueText}"
                     : MaterialTypeText;
         }
     }

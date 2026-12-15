@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "Une couche d'organisation légère sur votre bureau",
   "Onboarding.Step1.Body": "DeskBox ne remplace pas votre bureau Windows. Il place les fichiers, les tâches et les outils quotidiens dans des widgets légers – visibles lorsque vous en avez besoin, silencieux lorsque vous n'en avez pas besoin.",
   "Onboarding.Step1.Hint": "Un widget de fichier vide est prêt sur le côté droit de votre écran. Essayez d'y glisser des fichiers.",
-  "Onboarding.Step2.Title": "Déposer dans un widget de rangement déplace le fichier",
+  "Onboarding.Step2.Title": "Emplacement des fichiers",
   "Onboarding.Step2.Body": "Les fichiers sont déplacés vers le dossier de rangement ci-dessous. Modifiable à tout moment dans les paramètres.",
   "Onboarding.Step3.Title": "Invoquer à tout moment, renvoyer à tout moment",
   "Onboarding.Step3.Body": "Appuyez sur {0} ou cliquez avec le bouton gauche sur l’icône DeskBox. Refaites la même action pour les masquer.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Choisir le widget de fichiers cible",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Envoyer",
   "ShellMenu.MoreWidgetsDialog.Cancel": "Annuler",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox s’exécute en tant qu’administrateur ; les commandes de fichiers du menu de l’Explorateur («Envoyer vers DeskBox», «Associer comme widget») sont donc indisponibles. Vos fichiers n’ont pas été déplacés."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox s’exécute en tant qu’administrateur ; les commandes de fichiers du menu de l’Explorateur («Envoyer vers DeskBox», «Associer comme widget») sont donc indisponibles. Vos fichiers n’ont pas été déplacés.",
+  "Settings.Onboarding.View": "Voir le guide",
+  "Settings.Personalize.Description": "Modifier le matériau d’arrière-plan, les coins, les bordures et les effets de texte.",
+  "Settings.Personalize.ReplaceAction": "Remplacer le style",
+  "Settings.Material.TransparencyLabel": "Transparence",
+  "Clipboard.Recording.StillOnNotice": "L’historique du Presse-papiers est toujours enregistré.",
+  "Clipboard.Settings.ClearAndReset": "Effacer et réinitialiser",
+  "Widget.Empty.FolderUnavailable": "Impossible d’accéder à ce dossier.",
+  "Onboarding.Step2.SystemExplain": "Les fichiers sont généralement déplacés sur le même lecteur et copiés entre deux lecteurs."
 }

@@ -460,7 +460,6 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(EmptyStateVisibility));
         OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
         OnPropertyChanged(nameof(EmptyStateTitle));
-        OnPropertyChanged(nameof(EmptyStateText));
         OnPropertyChanged(nameof(ListHeaderText));
     }
 
@@ -517,7 +516,6 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(ImportantFilterCountVisibility));
         OnPropertyChanged(nameof(CompletedFilterCountVisibility));
         OnPropertyChanged(nameof(EmptyStateTitle));
-        OnPropertyChanged(nameof(EmptyStateText));
         OnPropertyChanged(nameof(ClearCompletedText));
         OnPropertyChanged(nameof(ItemsLeftText));
         OnPropertyChanged(nameof(UndoActionText));
@@ -547,7 +545,6 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(DetailResizePanesText));
         OnPropertyChanged(nameof(DetailResizeTitleEditorText));
         OnPropertyChanged(nameof(WideDetailEmptyTitle));
-        OnPropertyChanged(nameof(WideDetailEmptyText));
         OnPropertyChanged(nameof(DeleteText));
         OnPropertyChanged(nameof(ColorMarkerText));
         OnPropertyChanged(nameof(RedColorText));

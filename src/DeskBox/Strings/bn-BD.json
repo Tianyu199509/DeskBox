@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "আপনার ডেস্কটপে গোছানোর হালকা একটি স্তর",
   "Onboarding.Step1.Body": "DeskBox আপনার Windows ডেস্কটপ প্রতিস্থাপন করে না। এটি ফাইল, করণীয় এবং দৈনন্দিন সরঞ্জাম কয়েকটি হালকা উইজেটে রাখে — দরকারের সময় সামনে থাকে, না লাগলে চুপচাপ থাকে।",
   "Onboarding.Step1.Hint": "স্ক্রিনের ডান-নিচে একটি খালি ফাইল উইজেট আগে থেকেই অপেক্ষা করছে। এতে একটি ফাইল টেনে ছাড়ুন।",
-  "Onboarding.Step2.Title": "স্টোরেজ উইজেটে ছাড়লে ফাইল সরে যায়",
+  "Onboarding.Step2.Title": "ফাইল সংরক্ষণের স্থান",
   "Onboarding.Step2.Body": "ফাইলগুলো নিচের স্টোরেজ ফোল্ডারে মুভ হয়। সেটিংস থেকে যেকোনো সময় এটি পরিবর্তন করা যাবে।",
   "Onboarding.Step3.Title": "যেকোনো সময় ডেকে আনুন, যেকোনো সময় লুকিয়ে রাখুন",
   "Onboarding.Step3.Body": "{0} চাপুন, অথবা টাস্কবারের ডান-নিচের DeskBox আইকনে ক্লিক করুন। লুকাতে আবার একই কাজ করুন।",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "গন্তব্য ফাইল উইজেট নির্বাচন করুন",
   "ShellMenu.MoreWidgetsDialog.Confirm": "পাঠান",
   "ShellMenu.MoreWidgetsDialog.Cancel": "বাতিল",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox প্রশাসক হিসেবে চলছে, তাই এক্সপ্লোরার মেনুর ফাইল কমান্ডগুলো (“DeskBox-এ পাঠান”, “উইজেট হিসেবে যুক্ত করুন”) এখন ব্যবহার করা যাচ্ছে না। আপনার ফাইল সরানো হয়নি।"
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox প্রশাসক হিসেবে চলছে, তাই এক্সপ্লোরার মেনুর ফাইল কমান্ডগুলো (“DeskBox-এ পাঠান”, “উইজেট হিসেবে যুক্ত করুন”) এখন ব্যবহার করা যাচ্ছে না। আপনার ফাইল সরানো হয়নি।",
+  "Settings.Onboarding.View": "নির্দেশিকা দেখুন",
+  "Settings.Personalize.Description": "পটভূমির উপাদান, কোণ, সীমানা এবং লেখার ইফেক্ট পরিবর্তন করুন।",
+  "Settings.Personalize.ReplaceAction": "শৈলী প্রতিস্থাপন করুন",
+  "Settings.Material.TransparencyLabel": "স্বচ্ছতা",
+  "Clipboard.Recording.StillOnNotice": "ক্লিপবোর্ডের ইতিহাস এখনও রেকর্ড হচ্ছে।",
+  "Clipboard.Settings.ClearAndReset": "মুছুন এবং রিসেট করুন",
+  "Widget.Empty.FolderUnavailable": "এই ফোল্ডারে প্রবেশ করা যাচ্ছে না।",
+  "Onboarding.Step2.SystemExplain": "সাধারণত একই ড্রাইভে ফাইল সরানো হয় এবং ভিন্ন ড্রাইভে কপি করা হয়।"
 }

@@ -52,11 +52,11 @@
                     Spacing="8"
                     VerticalAlignment="Center">
                     <Button
-                        svc:Localized.AutomationNameKey="Common.Open"
+                        svc:Localized.AutomationNameKey="Tray.OpenManagedStorage"
                         x:Name="OpenManagedStoragePathButton"
                         Click="OpenManagedStoragePathButton_Click"
                         Style="{StaticResource ActionButtonStyle}"
-                        svc:Localized.Key="Common.Open"
+                        svc:Localized.Key="Tray.OpenManagedStorage"
                         svc:Localized.ToolTipKey="Settings.ManagedPath.OpenTooltip" />
                     <Button
                         svc:Localized.AutomationNameKey="Common.Change"
@@ -228,7 +228,6 @@
                 x:Name="FileOpenAndMenuExpander"
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="False"
-                svc:Localized.DescriptionKey="Settings.FileWidget.OpenAndMenu.Description"
                 svc:Localized.HeaderKey="Settings.FileWidget.OpenAndMenu.Title">
                 <toolkit:SettingsExpander.HeaderIcon>
                     <FontIcon Glyph="&#xE8B0;" />
@@ -236,7 +235,6 @@
                 <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.OpenMethod.Description"
                         svc:Localized.HeaderKey="Settings.OpenMethod.Title">
                         <ComboBox
                             svc:Localized.AutomationNameKey="Settings.OpenMethod.Title"
@@ -248,7 +246,6 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.FileWidget.FolderOpenBehavior.Description"
                         svc:Localized.HeaderKey="Settings.FileWidget.FolderOpenBehavior.Title">
                         <ComboBox
                             svc:Localized.AutomationNameKey="Settings.FileWidget.FolderOpenBehavior.Title"

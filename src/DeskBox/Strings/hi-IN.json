@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "आपके डेस्कटॉप पर एक हल्की आयोजन परत",
   "Onboarding.Step1.Body": "डेस्कबॉक्स आपके विंडोज़ डेस्कटॉप को प्रतिस्थापित नहीं करता है। यह फ़ाइलों, खोज और रोज़मर्रा के टूल को हल्के विजेट में रखता है - जब आपको उनकी आवश्यकता होती है तो दृश्यमान होता है, जब आपको उनकी आवश्यकता नहीं होती है तो शांत हो जाता है।",
   "Onboarding.Step1.Hint": "आपकी स्क्रीन के दाईं ओर एक खाली फ़ाइल विजेट तैयार है। इसमें कुछ फ़ाइलें खींचने का प्रयास करें।",
-  "Onboarding.Step2.Title": "स्टोरेज विजेट में छोड़ने से फ़ाइल मूव होती है",
+  "Onboarding.Step2.Title": "फ़ाइल संग्रहण स्थान",
   "Onboarding.Step2.Body": "फ़ाइलें नीचे दिए गए स्टोरेज फ़ोल्डर में मूव हो जाती हैं। इसे कभी भी सेटिंग्स में बदला जा सकता है।",
   "Onboarding.Step3.Title": "कभी भी बुलाएँ, कभी भी छिपाएँ",
   "Onboarding.Step3.Body": "{0} दबाएँ या टास्कबार के दाएँ-निचले कोने में DeskBox आइकन पर क्लिक करें। छिपाने के लिए वही दोबारा करें।",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "लक्ष्य फ़ाइल विजेट चुनें",
   "ShellMenu.MoreWidgetsDialog.Confirm": "भेजें",
   "ShellMenu.MoreWidgetsDialog.Cancel": "रद्द करें",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox व्यवस्थापक के रूप में चल रहा है, इसलिए एक्सप्लोरर मेनू की फ़ाइल कमांड (“DeskBox में भेजें”, “विजेट के रूप में जोड़ें”) उपलब्ध नहीं हैं। आपकी फ़ाइलें स्थानांतरित नहीं हुईं।"
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox व्यवस्थापक के रूप में चल रहा है, इसलिए एक्सप्लोरर मेनू की फ़ाइल कमांड (“DeskBox में भेजें”, “विजेट के रूप में जोड़ें”) उपलब्ध नहीं हैं। आपकी फ़ाइलें स्थानांतरित नहीं हुईं।",
+  "Settings.Onboarding.View": "मार्गदर्शिका देखें",
+  "Settings.Personalize.Description": "पृष्ठभूमि की सामग्री, कोने, बॉर्डर और टेक्स्ट प्रभाव बदलें।",
+  "Settings.Personalize.ReplaceAction": "शैली बदलें",
+  "Settings.Material.TransparencyLabel": "पारदर्शिता",
+  "Clipboard.Recording.StillOnNotice": "क्लिपबोर्ड इतिहास अभी भी रिकॉर्ड हो रहा है।",
+  "Clipboard.Settings.ClearAndReset": "साफ़ करके रीसेट करें",
+  "Widget.Empty.FolderUnavailable": "इस फ़ोल्डर तक नहीं पहुँचा जा सकता।",
+  "Onboarding.Step2.SystemExplain": "आम तौर पर फ़ाइलें एक ही ड्राइव में ले जाई जाती हैं और अलग-अलग ड्राइव के बीच कॉपी की जाती हैं।"
 }

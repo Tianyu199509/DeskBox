@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "A lighter layer over your desktop",
   "Onboarding.Step1.Body": "DeskBox doesn't replace your Windows desktop. It keeps files, to-dos, and handy tools inside a few lightweight widgets — there when you need them, quiet when you don't.",
   "Onboarding.Step1.Hint": "An empty file widget is already waiting at the bottom-right of your screen. Try dropping a file into it.",
-  "Onboarding.Step2.Title": "Dropping into a storage widget moves the file",
+  "Onboarding.Step2.Title": "File storage location",
   "Onboarding.Step2.Body": "Files move into the storage folder below and leave their original location. You can change this anytime in Settings.",
   "Onboarding.Step3.Title": "Summon it anytime, tuck it away anytime",
   "Onboarding.Step3.Body": "Press {0}, or click the DeskBox icon at the bottom-right of the taskbar. Do the same again to hide it.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Choose target file widget",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Send",
   "ShellMenu.MoreWidgetsDialog.Cancel": "Cancel",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox is running as administrator, so the Explorer menu's file commands (“Send to DeskBox”, “Map as widget”) are unavailable. Your files were not moved."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox is running as administrator, so the Explorer menu's file commands (“Send to DeskBox”, “Map as widget”) are unavailable. Your files were not moved.",
+  "Settings.Onboarding.View": "View guide",
+  "Settings.Personalize.Description": "Change the background material, corners, borders, and text effects.",
+  "Settings.Personalize.ReplaceAction": "Replace style",
+  "Settings.Material.TransparencyLabel": "Transparency",
+  "Clipboard.Recording.StillOnNotice": "Clipboard history is still being recorded.",
+  "Clipboard.Settings.ClearAndReset": "Clear and reset",
+  "Widget.Empty.FolderUnavailable": "Can't access this folder.",
+  "Onboarding.Step2.SystemExplain": "Files usually move within a drive and are copied between drives."
 }

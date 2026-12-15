@@ -147,7 +147,8 @@ public sealed class SettingsAboutContactTests
         Assert.Contains("ViewModel.StoreSupportCardVisibility != Visibility.Visible", storeActions, StringComparison.Ordinal);
         Assert.Contains("Launcher.LaunchUriAsync(new Uri(links.App))", storeActions, StringComparison.Ordinal);
         Assert.Contains("ShellLaunchService.FireAndForgetOpenPath(links.Web)", storeActions, StringComparison.Ordinal);
-        Assert.Contains("如果 DeskBox 已经成了你每天都会用的小工具", zhCn, StringComparison.Ordinal);
+        Assert.Contains("支持作者", zhCn, StringComparison.Ordinal);
+        Assert.DoesNotContain("如果 DeskBox 已经成了你每天都会用的小工具", zhCn, StringComparison.Ordinal);
         Assert.Contains("能有人用得顺手，又愿意为它付一份小心意，对我来说是很实在的鼓励。", zhCn, StringComparison.Ordinal);
         Assert.DoesNotContain("不会解锁额外功能", zhCn, StringComparison.Ordinal);
         Assert.DoesNotContain("暂时不支持", zhCn, StringComparison.Ordinal);

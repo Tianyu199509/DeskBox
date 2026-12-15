@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "Masaüstünüz için sade bir düzen",
   "Onboarding.Step1.Body": "DeskBox, Windows masaüstünüzün yerini almaz. Dosyalarınızı, yapılacak işlerinizi ve kullanışlı araçları birkaç küçük panelde toplar. İhtiyacınız olduğunda elinizin altında, diğer zamanlarda gözden uzakta.",
   "Onboarding.Step1.Hint": "Ekranın sağ alt köşesinde boş bir dosya paneli sizi bekliyor. İçine bir dosya sürüklemeyi deneyin.",
-  "Onboarding.Step2.Title": "Depolama paneline bırakmak dosyayı taşır",
+  "Onboarding.Step2.Title": "Dosya depolama konumu",
   "Onboarding.Step2.Body": "Dosyalar aşağıdaki depolama klasörüne taşınır ve asıl konumlarından ayrılır. Bunu Ayarlar'dan istediğiniz zaman değiştirebilirsiniz.",
   "Onboarding.Step3.Title": "İstediğiniz an gösterin, istediğiniz an gizleyin",
   "Onboarding.Step3.Body": "{0} tuşuna basın veya görev çubuğunun sağ altındaki DeskBox simgesine tıklayın. Gizlemek için aynı işlemi tekrarlayın.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Hedef dosya widget'ını seçin",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Gönder",
   "ShellMenu.MoreWidgetsDialog.Cancel": "İptal",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox yönetici olarak çalıştığı için Dosya Gezgini menüsündeki dosya komutları (“DeskBox'a Gönder”, “Widget olarak bağla”) kullanılamıyor. Dosyalarınız taşınmadı."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox yönetici olarak çalıştığı için Dosya Gezgini menüsündeki dosya komutları (“DeskBox'a Gönder”, “Widget olarak bağla”) kullanılamıyor. Dosyalarınız taşınmadı.",
+  "Settings.Onboarding.View": "Kılavuzu aç",
+  "Settings.Personalize.Description": "Arka plan malzemesini, köşeleri, kenarlıkları ve metin efektlerini değiştirin.",
+  "Settings.Personalize.ReplaceAction": "Stili değiştir",
+  "Settings.Material.TransparencyLabel": "Saydamlık",
+  "Clipboard.Recording.StillOnNotice": "Pano geçmişi kaydedilmeye devam ediyor.",
+  "Clipboard.Settings.ClearAndReset": "Temizle ve sıfırla",
+  "Widget.Empty.FolderUnavailable": "Bu klasöre erişilemiyor.",
+  "Onboarding.Step2.SystemExplain": "Dosyalar genellikle aynı sürücüde taşınır, farklı sürücüler arasında kopyalanır."
 }

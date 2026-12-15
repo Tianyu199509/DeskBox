@@ -712,7 +712,7 @@ public sealed partial class SettingsWindow
         {
             XamlRoot = SettingsRoot.XamlRoot,
             Title = _localizationService.T("Settings.Dialog.RestoreTitle"),
-            PrimaryButtonText = _localizationService.T("Common.Restore"),
+            PrimaryButtonText = _localizationService.T("Common.Reset"),
             CloseButtonText = _localizationService.T("Common.Cancel"),
             DefaultButton = ContentDialogButton.Close,
             Content = new TextBlock

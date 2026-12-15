@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "Una capa ligera sobre tu escritorio",
   "Onboarding.Step1.Body": "DeskBox no sustituye tu escritorio de Windows. Guarda archivos, tareas y herramientas útiles en unos widgets ligeros: presentes cuando los necesitas y discretos cuando no.",
   "Onboarding.Step1.Hint": "Un widget de archivo vacío ya te espera en la esquina inferior derecha de la pantalla. Prueba a soltar un archivo dentro.",
-  "Onboarding.Step2.Title": "Soltar en un widget de almacenamiento mueve el archivo",
+  "Onboarding.Step2.Title": "Ubicación de los archivos",
   "Onboarding.Step2.Body": "Los archivos se mueven a la carpeta de almacenamiento inferior y salen de su origen. Puedes cambiarlo en Configuración.",
   "Onboarding.Step3.Title": "Muéstralo cuando quieras, escóndelo cuando quieras",
   "Onboarding.Step3.Body": "Pulsa {0} o haz clic en el icono de DeskBox de la esquina inferior derecha de la barra de tareas. Repite la acción para ocultarlo.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Seleccionar widget de archivos de destino",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Enviar",
   "ShellMenu.MoreWidgetsDialog.Cancel": "Cancelar",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox se está ejecutando como administrador, por lo que los comandos de archivos del menú del Explorador («Enviar a DeskBox», «Vincular como widget») no están disponibles. Los archivos no se han movido."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox se está ejecutando como administrador, por lo que los comandos de archivos del menú del Explorador («Enviar a DeskBox», «Vincular como widget») no están disponibles. Los archivos no se han movido.",
+  "Settings.Onboarding.View": "Ver guía",
+  "Settings.Personalize.Description": "Cambia el material de fondo, las esquinas, los bordes y los efectos de texto.",
+  "Settings.Personalize.ReplaceAction": "Reemplazar estilo",
+  "Settings.Material.TransparencyLabel": "Transparencia",
+  "Clipboard.Recording.StillOnNotice": "El historial del Portapapeles se sigue registrando.",
+  "Clipboard.Settings.ClearAndReset": "Borrar y restablecer",
+  "Widget.Empty.FolderUnavailable": "No se puede acceder a esta carpeta.",
+  "Onboarding.Step2.SystemExplain": "Normalmente, los archivos se mueven dentro de la misma unidad y se copian entre unidades."
 }

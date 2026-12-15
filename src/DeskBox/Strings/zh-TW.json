@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "在桌面上加一層輕量整理空間",
   "Onboarding.Step1.Body": "DeskBox 不會替代你的 Windows 桌面。它把檔案、待辦事項和常用工具放進幾個輕量小工具裡，需要時喚起，不需要時安靜待在旁邊。",
   "Onboarding.Step1.Hint": "螢幕右下角已為你建立了一個空的收納小工具。把檔案拖進去試試吧。",
-  "Onboarding.Step2.Title": "拖進收納小工具，就是移動檔案",
+  "Onboarding.Step2.Title": "檔案收納位置",
   "Onboarding.Step2.Body": "檔案會移動到下方收納資料夾，原處不再保留；隨時可在設定中調整。",
   "Onboarding.Step3.Title": "隨時喚起，隨時收起",
   "Onboarding.Step3.Body": "按 {0}，或按一下工作列右下角的 DeskBox 圖示。再次操作即可收起。",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "選擇目標檔案格子",
   "ShellMenu.MoreWidgetsDialog.Confirm": "傳送",
   "ShellMenu.MoreWidgetsDialog.Cancel": "取消",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox 正以系統管理員身分執行，檔案總管右鍵選單中的「傳送到 DeskBox / 映射為格子」暫無法使用；檔案未被移動。"
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox 正以系統管理員身分執行，檔案總管右鍵選單中的「傳送到 DeskBox / 映射為格子」暫無法使用；檔案未被移動。",
+  "Settings.Onboarding.View": "查看導覽",
+  "Settings.Personalize.Description": "變更背景材質、圓角、框線和文字效果。",
+  "Settings.Personalize.ReplaceAction": "取代樣式",
+  "Settings.Material.TransparencyLabel": "透明度",
+  "Clipboard.Recording.StillOnNotice": "仍在記錄剪貼簿歷程記錄。",
+  "Clipboard.Settings.ClearAndReset": "清除並重設",
+  "Widget.Empty.FolderUnavailable": "無法存取此資料夾。",
+  "Onboarding.Step2.SystemExplain": "在同一磁碟機內通常會移動檔案，跨磁碟機時通常會複製檔案。"
 }

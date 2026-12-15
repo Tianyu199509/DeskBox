@@ -4,6 +4,18 @@ namespace DeskBox.Tests;
 
 public sealed class FeatureWidgetEntryFactoryTests
 {
+    [Theory]
+    [InlineData(WidgetKind.QuickCapture, "Settings.QuickCapture.ResetWidget.Description")]
+    [InlineData(WidgetKind.Todo, "Settings.Todo.ResetWidget.Description")]
+    public void PersonalContentResetsUseOnlyPreferences(WidgetKind kind, string expectedDescription)
+    {
+        var plan = DeskBox.ViewModels.SettingsViewModel.GetFeatureResetPlan(kind);
+        Assert.True(plan.PreferencesOnly);
+        Assert.Equal(expectedDescription, plan.DescriptionKey);
+        Assert.Contains("保留", TestServices.CreateLocalizationService("zh-CN").T(plan.DescriptionKey));
+        Assert.False(DeskBox.ViewModels.SettingsViewModel.GetFeatureResetPlan(WidgetKind.Clipboard).PreferencesOnly);
+    }
+
     [Fact]
     public void CreateEntries_OnlyIncludesAvailableImplementedKinds()
     {

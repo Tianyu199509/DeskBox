@@ -304,9 +304,7 @@ public sealed partial class SettingsWindow
             _ => $"{kind}.Title"
         };
         string widgetName = _localizationService.T(titleKey);
-        string bodyKey = kind == WidgetKind.Custom
-            ? "Settings.FeatureWidgets.ResetCustomDialogBody"
-            : "Settings.FeatureWidgets.ResetDialogBody";
+        string bodyKey = SettingsViewModel.GetFeatureResetPlan(kind).DescriptionKey;
         return await ShowDialogWhenFreeAsync(() => SettingsRoot.XamlRoot is null
             ? null
             : new ContentDialog

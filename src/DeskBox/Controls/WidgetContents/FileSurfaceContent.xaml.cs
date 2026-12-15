@@ -528,6 +528,11 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        if (e.PropertyName == nameof(WidgetViewModel.IsLoading))
+        {
+            QueueEmptyStateUpdate();
+        }
+
         if (string.IsNullOrEmpty(e.PropertyName) ||
             e.PropertyName is nameof(WidgetViewModel.IsListMode)
                 or nameof(WidgetViewModel.IsIconMode)
@@ -1132,7 +1137,7 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        if (ShouldShowEmptyState(ViewModel.IsLoading, ViewModel.Items.Count))
+        if (ViewModel.IsInitialized && ShouldShowEmptyState(ViewModel.IsLoading, ViewModel.Items.Count))
         {
             EnsureEmptyStateLoaded();
             if (EmptyState is not null)

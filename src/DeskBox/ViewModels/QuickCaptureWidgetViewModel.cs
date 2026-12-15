@@ -43,7 +43,6 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     private int _recordCount;
     private int _pinnedCount;
     private string _emptyStateTitle = string.Empty;
-    private string _emptyStateText = string.Empty;
     private bool _isSwitchingView;
     private int _itemsViewTransitionToken;
     private bool _isDisposed;
@@ -517,12 +516,6 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     {
         get => _emptyStateTitle;
         private set => SetProperty(ref _emptyStateTitle, value);
-    }
-
-    public string EmptyStateText
-    {
-        get => _emptyStateText;
-        private set => SetProperty(ref _emptyStateText, value);
     }
 
     public void UpdateBounds(int x, int y, int width, int height, bool persist)

@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "Eine leichte Organisationsebene auf Ihrem Desktop",
   "Onboarding.Step1.Body": "DeskBox ersetzt nicht Ihren Windows-Desktop. Es bündelt Dateien, Aufgaben und häufig genutzte Tools in leichten Widgets — sichtbar bei Bedarf, leise im Hintergrund.",
   "Onboarding.Step1.Hint": "Auf der rechten Seite des Bildschirms steht ein leeres Datei-Widget bereit. Ziehen Sie Dateien hinein, um es auszuprobieren.",
-  "Onboarding.Step2.Title": "Ablegen in ein Ablage-Widget verschiebt die Datei",
+  "Onboarding.Step2.Title": "Speicherort für Dateien",
   "Onboarding.Step2.Body": "Dateien werden in den Speicherordner unten verschoben und verlassen ihren Ursprungsort. In den Einstellungen jederzeit änderbar.",
   "Onboarding.Step3.Title": "Jederzeit aufrufen, jederzeit ausblenden",
   "Onboarding.Step3.Body": "Drücken Sie {0}, oder klicken Sie auf das DeskBox-Symbol unten rechts in der Taskleiste. Wiederholen Sie den Vorgang, um die Widgets auszublenden.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Ziel-Datei-Widget auswählen",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Senden",
   "ShellMenu.MoreWidgetsDialog.Cancel": "Abbrechen",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox läuft als Administrator, daher sind die Dateibefehle im Explorer-Menü („An DeskBox senden“, „Als Widget verknüpfen“) nicht verfügbar. Ihre Dateien wurden nicht verschoben."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox läuft als Administrator, daher sind die Dateibefehle im Explorer-Menü („An DeskBox senden“, „Als Widget verknüpfen“) nicht verfügbar. Ihre Dateien wurden nicht verschoben.",
+  "Settings.Onboarding.View": "Anleitung öffnen",
+  "Settings.Personalize.Description": "Hintergrundmaterial, Ecken, Rahmen und Texteffekte ändern.",
+  "Settings.Personalize.ReplaceAction": "Stil ersetzen",
+  "Settings.Material.TransparencyLabel": "Transparenz",
+  "Clipboard.Recording.StillOnNotice": "Der Zwischenablageverlauf wird weiterhin aufgezeichnet.",
+  "Clipboard.Settings.ClearAndReset": "Löschen und zurücksetzen",
+  "Widget.Empty.FolderUnavailable": "Auf diesen Ordner kann nicht zugegriffen werden.",
+  "Onboarding.Step2.SystemExplain": "Dateien werden normalerweise innerhalb eines Laufwerks verschoben und zwischen Laufwerken kopiert."
 }

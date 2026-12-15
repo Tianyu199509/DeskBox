@@ -103,6 +103,7 @@ public partial class WidgetViewModel
                 App.Log(
                     $"[FolderRefresh] Desktop snapshot incomplete; retaining existing items " +
                     $"user={userResult.Status} public={publicResult.Status}");
+                SetFolderUnavailable(folderPath, true);
                 return false;
             }
 
@@ -132,6 +133,7 @@ public partial class WidgetViewModel
             {
                 App.Log(
                     $"[FolderRefresh] Snapshot {result.Status}; retaining existing items for '{folderPath}'");
+                SetFolderUnavailable(folderPath, true);
                 return false;
             }
 
@@ -165,6 +167,7 @@ public partial class WidgetViewModel
         ApplyPersistedAddedTimes(items);
         cancellationToken.ThrowIfCancellationRequested();
         beforeItemsReplaced?.Invoke();
+        SetFolderUnavailable(folderPath, false);
         long afterAddedMs = loadStopwatch.ElapsedMilliseconds;
         long afterSyncMs;
         long afterSortMs;

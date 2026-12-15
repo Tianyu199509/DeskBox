@@ -24,6 +24,7 @@ internal sealed class VisualThemePicker
     private readonly HyperlinkButton _undo = Link();
     private readonly HyperlinkButton _save = Link();
     private readonly HyperlinkButton _mine = Link();
+    private readonly TextBlock _description = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _imageHint = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly List<Tile> _tiles = [];
     private bool? _compact;
@@ -52,6 +53,7 @@ internal sealed class VisualThemePicker
         header.Children.Add(_heading);
         header.Children.Add(actions);
         Root.Children.Add(header);
+        Root.Children.Add(_description);
         Root.Children.Add(_gallery);
         Root.Children.Add(_imageHint);
         for (int i = 0; i < 4; i++) _gallery.ColumnDefinitions.Add(new());
@@ -140,13 +142,14 @@ internal sealed class VisualThemePicker
     {
         _undo.Content = _strings.T("Common.Undo");
         _save.Content = _strings.T("Settings.Personalize.Save");
+        _description.Text = _strings.T("Settings.Personalize.Description");
         _imageHint.Text = _strings.T("Settings.Personalize.ImageHint");
         foreach (var tile in _tiles)
         {
             VisualTheme style = tile.Option.Style;
             string material = WindowsCompatibilityService.ResolveWidgetMaterialType(style.Material);
             bool opacity = WidgetMaterialKinds.SupportsOpacity(material);
-            string parameter = _strings.T(opacity ? "Settings.Opacity.Title" : "Settings.MaterialIntensity.Title");
+            string parameter = _strings.T(opacity ? "Settings.Material.TransparencyLabel" : "Settings.MaterialIntensity.Title");
             double percent = opacity ? 1 - style.Opacity : style.Intensity;
             string description = $"{_strings.T("Settings.Material." + material)} · {parameter} {Math.Round(percent * 100)}%";
             tile.Label.Text = _strings.T(tile.Option.NameKey);

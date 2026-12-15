@@ -2508,8 +2508,9 @@ public sealed class SearchEngineService : IDisposable
                     var matchedSettings = catalog
                         .Select(entry => (
                             Entry: entry,
-                            Score: SettingsSearchMatcher.GetScore(
+                            Score: SettingsSearchMatcher.GetSettingScore(
                                 effectiveQuery,
+                                entry.HeaderKey,
                                 entry.Title,
                                 entry.Breadcrumb,
                                 entry.Description)))

@@ -42,6 +42,60 @@ internal static partial class SettingsSearchMatcher
         ["language", "locale", "i18n", "语言"]
     ];
 
+    // Only settings have header keys. Keep these aliases out of document,
+    // clipboard and command-palette matching, and out of the displayed copy.
+    internal static int GetSettingScore(
+        string? query,
+        string? headerKey,
+        string title,
+        string breadcrumb,
+        string description)
+    {
+        string term = (query ?? string.Empty).Trim().TrimEnd('?', '？');
+        int aliasScore = (headerKey, term) switch
+        {
+            ("Settings.GlobalHotkey.Title", "格子不见了" or "显示格子" or "隐藏格子" or "全局快捷键") => 1,
+            ("Settings.ManagedStorage.OrphanRow.Title", "格子不见了" or "未关联的收纳文件夹") => 2,
+            ("Settings.Displays.Title", "格子不见了" or "副屏" or "副屏拔了") => 3,
+            ("Settings.WidgetLayerMode.Title", "格子层级" or "前后顺序" or "不想挡住窗口") => 1,
+            ("Settings.ClickRaiseScope.Title", "点击格子时") => 1,
+            ("Settings.ShowDesktopBehavior.Title", "按 Win+D 后" or "Win+D") => 1,
+            ("Settings.Section.CapsuleMode", "收成小条") => 1,
+            ("Settings.ManagedPath.Title", "文件去哪了" or "收纳路径" or "默认收纳路径" or "打开收纳目录") => 1,
+            ("Settings.DragBehavior.Group.Title", "原文件别动" or "拖放行为" or "文件拖放行为") => 1,
+            ("Settings.Personalize.Clear", "背景透明" or "全透明") => 1,
+            ("Settings.AutoStart.Title", "开机启动" or "开机就打开") => 1,
+            ("Settings.AutoStart.Health", "自启诊断") => 1,
+            ("Settings.SilentStartup.Title", "静默启动") => 1,
+            ("Settings.Material.Title", "窗口材质与背景") => 1,
+            ("Settings.MaterialIntensity.Title", "材质浓度") => 1,
+            ("Settings.Group.Animation.Title", "显示与隐藏动画") => 1,
+            ("Settings.WidgetSnap.Spacing.Title", "格子间距") => 1,
+            ("Settings.Interaction.Hover.Title", "格子操作按钮") => 1,
+            ("Settings.ShellContextMenu.Title", "桌面与资源管理器右键菜单") => 1,
+            ("Settings.Displays.NewWidgets.Header", "新格子的显示器") => 1,
+            ("Settings.FileWidget.OpenAndMenu.Title", "打开方式") => 1,
+            ("Settings.FileWidget.FolderOpenBehavior.Title", "文件夹打开方式") => 1,
+            ("Settings.ContentEditor.EnterBehavior.Title", "回车键行为") => 1,
+            ("Settings.Music.SpectrumLiveAudioCapture.Title", "实时音频频谱分析") => 1,
+            ("Settings.Glance.CurrentInstance.Title", "当前编辑的时光格子") => 1,
+            ("Settings.Clipboard.Enable.Title", "启用剪贴板格子") => 1,
+            ("Settings.Clipboard.Recording.Title", "不想记录复制内容") => 1,
+            ("Settings.Search.DesktopEntry.Handoff.Title", "桌面输入唤起方式") => 1,
+            ("Settings.Search.LocalScope.Title", "搜索内容与分类标签") => 1,
+            ("Settings.Search.ResultsView.Title", "结果视图与排序") => 1,
+            ("Settings.DataBackup.Manual.Title", "手动备份与恢复" or "换电脑") => 1,
+            ("Settings.CloudBackup.Scope.Title", "同步内容范围") => 1,
+            ("Settings.Restore.Title", "重置默认设置") => 1,
+            ("Settings.About.Diagnostics.Title", "故障排查与诊断") => 1,
+            ("Settings.DragDropPermission.Title", "拖拽诊断") => 1,
+            ("DesktopOrganization.Auto.Title", "自动分类") => 1,
+            _ => NoMatch
+        };
+
+        return Math.Min(aliasScore, GetScore(query, title, breadcrumb, description));
+    }
+
     internal static int GetScore(
         string? query,
         string title,

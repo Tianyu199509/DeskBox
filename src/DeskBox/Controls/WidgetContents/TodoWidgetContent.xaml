@@ -845,12 +845,6 @@
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Style="{StaticResource WidgetEmptyStateTitleTextStyle}"
                     Text="{Binding EmptyStateTitle}" />
-                <TextBlock
-                    helpers:WidgetTextShadow.Cast="True"
-                    FontSize="{Binding SecondaryTextSize}"
-                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                    Style="{StaticResource WidgetEmptyStateDescriptionTextStyle}"
-                    Text="{Binding EmptyStateText}" />
             </StackPanel>
         </Grid>
 
@@ -922,13 +916,6 @@
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 Text="{Binding WideDetailEmptyTitle}"
                 TextAlignment="Center" />
-            <TextBlock
-                HorizontalAlignment="Center"
-                FontSize="{Binding ContentSecondaryTextSize}"
-                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                Text="{Binding WideDetailEmptyText}"
-                TextAlignment="Center"
-                TextWrapping="Wrap" />
             <Button
                 HorizontalAlignment="Center"
                 Click="AddCard_Click"

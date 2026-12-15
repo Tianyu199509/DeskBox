@@ -513,7 +513,6 @@
                 <StackPanel Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7" Visibility="{Binding EmptyStateVisibility}">
                     <FontIcon HorizontalAlignment="Center" FontSize="{Binding EmptyIconSize}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE8A5;" />
                     <TextBlock HorizontalAlignment="Center" FontSize="{Binding TitleTextSize}" Text="{Binding EmptyStateTitle}" />
-                    <TextBlock HorizontalAlignment="Center" FontSize="{Binding TextSize}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding EmptyStateText}" TextAlignment="Center" TextWrapping="Wrap" />
                 </StackPanel>
             </Grid>
         </Grid>
@@ -740,13 +739,6 @@
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         Text="{Binding EmptyStateTitle}"
                         TextAlignment="Center" />
-                    <TextBlock
-                        HorizontalAlignment="Center"
-                        FontSize="{Binding ContentSecondaryTextSize}"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="{Binding EmptyStateText}"
-                        TextAlignment="Center"
-                        TextWrapping="Wrap" />
                     <Button
                         HorizontalAlignment="Center"
                         Click="AddNoteCardButton_Click"

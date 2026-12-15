@@ -195,8 +195,8 @@ public sealed partial class SettingsWindow
         {
             results.Add(new SettingsSearchResult(
                 "Appearance", _localizationService.T(theme.NameKey),
-                _localizationService.T("Settings.Section.Appearance"),
-                _localizationService.T("Settings.Personalize.Choose"),
+                $"{_localizationService.T("Settings.Section.Appearance")} / {_localizationService.T("Settings.Personalize.Choose")}",
+                string.Empty,
                 "Appearance", theme.NameKey));
         }
         if (TryGetSectionRoute("About", out SettingsSectionRoute aboutRoute))
@@ -327,8 +327,9 @@ public sealed partial class SettingsWindow
             .Select(result => new
             {
                 Result = result,
-                Score = SettingsSearchMatcher.GetScore(
+                Score = SettingsSearchMatcher.GetSettingScore(
                     query,
+                    result.TargetHeaderKey,
                     result.Title,
                     result.Breadcrumb,
                     result.Description)

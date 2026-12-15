@@ -184,6 +184,17 @@ public partial class SettingsViewModel
 
     internal event Action? ClipboardSettingsRefreshRequested;
 
+    // Use one decision for the confirmation text and the operation. The
+    // full reset IPC also clears stores, removes duplicates and seeds samples.
+    internal static (string DescriptionKey, bool PreferencesOnly) GetFeatureResetPlan(WidgetKind kind) =>
+        kind switch
+        {
+            WidgetKind.QuickCapture => ("Settings.QuickCapture.ResetWidget.Description", true),
+            WidgetKind.Todo => ("Settings.Todo.ResetWidget.Description", true),
+            WidgetKind.Custom => ("Settings.FeatureWidgets.ResetCustomDialogBody", false),
+            _ => ("Settings.FeatureWidgets.ResetDialogBody", false)
+        };
+
     public async Task ResetFeatureWidgetAsync(WidgetKind kind)
     {
         if (!FeatureWidgetSettings.IsFeatureWidget(kind))
@@ -194,7 +205,10 @@ public partial class SettingsViewModel
         try
         {
             await ApplyFeatureWidgetDefaultSettingsAsync(kind);
-            await _widgetActions.ResetFeatureWidgetAsync(kind);
+            if (!GetFeatureResetPlan(kind).PreferencesOnly)
+            {
+                await _widgetActions.ResetFeatureWidgetAsync(kind);
+            }
         }
         catch (Exception ex)
         {

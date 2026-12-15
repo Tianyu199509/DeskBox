@@ -220,7 +220,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
-                OnPropertyChanged(nameof(EmptyStateText));
                 OnPropertyChanged(nameof(EmptyStateVisibility));
             }
         }
@@ -564,7 +563,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
-                OnPropertyChanged(nameof(EmptyStateText));
                 OnPropertyChanged(nameof(IsAllFilterSelected));
                 OnPropertyChanged(nameof(IsActiveFilterSelected));
                 OnPropertyChanged(nameof(IsTodayFilterSelected));
@@ -593,7 +591,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
-                OnPropertyChanged(nameof(EmptyStateText));
                 OnPropertyChanged(nameof(IsRedColorFilterSelected));
                 OnPropertyChanged(nameof(IsOrangeColorFilterSelected));
                 OnPropertyChanged(nameof(IsYellowColorFilterSelected));
@@ -698,7 +695,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     public Visibility ListVisibility => HasVisibleItems ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility EmptyStateVisibility =>
-        HasVisibleItems || (!HasSearchQuery && SelectedFilter == TodoFilter.Today && TodayOverdueCount > 0)
+        !IsInitialized || HasVisibleItems || (!HasSearchQuery && SelectedFilter == TodoFilter.Today && TodayOverdueCount > 0)
             ? Visibility.Collapsed
             : Visibility.Visible;
 
@@ -841,8 +838,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public string WideDetailEmptyTitle => _localizationService.T("Todo.Detail.EmptyTitle");
 
-    public string WideDetailEmptyText => _localizationService.T("Todo.Detail.EmptyText");
-
     public MasterDetailLayoutPreference LayoutPreference =>
         SettingsService.NormalizeTodoLayoutMode(
             _settingsService?.Settings.TodoLayoutMode,
@@ -917,27 +912,20 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         SelectedFilter == TodoFilter.All &&
         SelectedColorFilter == TodoColorFilter.All;
 
-    public string EmptyStateTitle => HasSearchQuery && !HasVisibleItems
-        ? _localizationService.T("Search.NoResults.Title")
-        : IsAllTasksCompletedEmptyState
-            ? _localizationService.T("Todo.Empty.AllCompleted")
-            : _localizationService.T("Todo.Empty.Title");
-
-    public string EmptyStateText => SelectedFilter switch
+    public string EmptyStateTitle => _localizationService.T(SelectedFilter switch
     {
-        _ when HasSearchQuery && !HasVisibleItems => _localizationService.T("Search.NoResults.Subtitle"),
-        _ when SelectedColorFilter != TodoColorFilter.All => _localizationService.T("Todo.Empty.Color"),
-        TodoFilter.Active => _localizationService.T("Todo.Empty.Active"),
-        TodoFilter.Today => _localizationService.T("Todo.Empty.Today"),
-        TodoFilter.Overdue => _localizationService.T("Todo.Empty.Overdue"),
-        TodoFilter.ThisWeek => _localizationService.T("Todo.Empty.ThisWeek"),
-        TodoFilter.ThisMonth => _localizationService.T("Todo.Empty.ThisMonth"),
-        TodoFilter.Important => _localizationService.T("Todo.Empty.Important"),
-        TodoFilter.Completed => _localizationService.T("Todo.Empty.Completed"),
-        _ when IsAllTasksCompletedEmptyState
-            => _localizationService.T("Todo.Empty.AllCompletedDesc"),
-        _ => _localizationService.T("Todo.Empty.All")
-    };
+        _ when HasSearchQuery => "Search.NoResults.Title",
+        _ when SelectedColorFilter != TodoColorFilter.All => "Todo.Empty.Color",
+        _ when IsAllTasksCompletedEmptyState => "Todo.Empty.AllCompleted",
+        TodoFilter.Active => "Todo.Empty.Active",
+        TodoFilter.Today => "Todo.Empty.Today",
+        TodoFilter.Overdue => "Todo.Empty.Overdue",
+        TodoFilter.ThisWeek => "Todo.Empty.ThisWeek",
+        TodoFilter.ThisMonth => "Todo.Empty.ThisMonth",
+        TodoFilter.Important => "Todo.Empty.Important",
+        TodoFilter.Completed => "Todo.Empty.Completed",
+        _ => "Todo.Empty.Title"
+    });
 
     public string ClearCompletedText => _localizationService.T("Todo.ClearCompleted");
 
@@ -1208,7 +1196,13 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     public bool IsInitialized
     {
         get => _isInitialized;
-        private set => SetProperty(ref _isInitialized, value);
+        private set
+        {
+            if (SetProperty(ref _isInitialized, value))
+            {
+                OnPropertyChanged(nameof(EmptyStateVisibility));
+            }
+        }
     }
 
     internal void ReleaseAttachmentThumbnails(bool includeSelectedDetail = true)

@@ -350,7 +350,7 @@ public sealed class OnboardingExperienceTests
             strings.RootElement.GetProperty("Onboarding.Step2.Body").GetString(),
             StringComparison.Ordinal);
         Assert.Contains(
-            "映射为格子",
+            "通知区域",
             strings.RootElement.GetProperty("Onboarding.Step4.Body").GetString(),
             StringComparison.Ordinal);
         Assert.DoesNotContain(
@@ -410,9 +410,14 @@ public sealed class OnboardingExperienceTests
             root,
             "src/DeskBox/Strings/zh-CN.json")));
 
-        // The move consequence is the headline, and the warning names the
-        // safe alternatives (folder mapping, Alt-drop shortcut).
-        Assert.Contains("移动", strings.RootElement.GetProperty("Onboarding.Step2.Title").GetString(), StringComparison.Ordinal);
+        // The title is stable on replay. The explanation follows the selected action.
+        Assert.Equal("文件收纳位置", strings.RootElement.GetProperty("Onboarding.Step2.Title").GetString());
+        Assert.Contains("保留在原位置", strings.RootElement.GetProperty("Onboarding.Step2.CopyExplain").GetString(), StringComparison.Ordinal);
+        Assert.Contains("跨驱动器", strings.RootElement.GetProperty("Onboarding.Step2.SystemExplain").GetString(), StringComparison.Ordinal);
+        Assert.Contains("ManagedDropActions.Copy => \"Onboarding.Step2.CopyExplain\"", steps, StringComparison.Ordinal);
+        Assert.Contains("ManagedDropActions.FollowWindows => \"Onboarding.Step2.SystemExplain\"", steps, StringComparison.Ordinal);
+        Assert.Contains("Step2PathValue.Text = root;", steps, StringComparison.Ordinal);
+        Assert.Contains("FireAndForgetOpenPath(root)", steps, StringComparison.Ordinal);
         string warning = strings.RootElement.GetProperty("Onboarding.Step2.WarningBody").GetString()!;
         Assert.Contains("映射", warning, StringComparison.Ordinal);
         Assert.Contains("Alt", warning, StringComparison.Ordinal);

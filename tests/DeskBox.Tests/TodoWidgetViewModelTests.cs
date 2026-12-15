@@ -900,12 +900,16 @@ public sealed class TodoWidgetViewModelTests : IDisposable
     public async Task EmptyAndListVisibility_FollowVisibleItems()
     {
         var viewModel = CreateViewModel("todo-widget");
+        Assert.Equal(Visibility.Collapsed, viewModel.EmptyStateVisibility);
         await viewModel.InitializeAsync();
 
         Assert.False(viewModel.HasVisibleItems);
         Assert.Equal(Visibility.Collapsed, viewModel.ListVisibility);
         Assert.Equal(Visibility.Visible, viewModel.EmptyStateVisibility);
-        Assert.Equal("Add a task to get started.", viewModel.EmptyStateText);
+        Assert.Equal("No tasks", viewModel.EmptyStateTitle);
+        viewModel.SelectedFilter = TodoFilter.Today;
+        Assert.Equal("No tasks due today.", viewModel.EmptyStateTitle);
+        viewModel.SelectedFilter = TodoFilter.All;
 
         var item = await viewModel.AddItemAsync("task");
         Assert.NotNull(item);
@@ -920,12 +924,12 @@ public sealed class TodoWidgetViewModelTests : IDisposable
         Assert.False(viewModel.HasVisibleItems);
         Assert.Equal(Visibility.Collapsed, viewModel.ListVisibility);
         Assert.Equal(Visibility.Visible, viewModel.EmptyStateVisibility);
-        Assert.Equal("No active tasks.", viewModel.EmptyStateText);
+        Assert.Equal("No active tasks.", viewModel.EmptyStateTitle);
 
         viewModel.SelectedFilter = TodoFilter.Important;
 
         Assert.False(viewModel.HasVisibleItems);
-        Assert.Equal("No important tasks.", viewModel.EmptyStateText);
+        Assert.Equal("No important tasks.", viewModel.EmptyStateTitle);
     }
 
     [Fact]
@@ -1060,7 +1064,6 @@ public sealed class TodoWidgetViewModelTests : IDisposable
 
         Assert.True(viewModel.IsAllTasksCompletedEmptyState);
         Assert.Equal(LocalizationService.DefaultText("Todo.Empty.AllCompleted"), viewModel.EmptyStateTitle);
-        Assert.Equal(LocalizationService.DefaultText("Todo.Empty.AllCompletedDesc"), viewModel.EmptyStateText);
         Assert.Equal(Visibility.Visible, viewModel.EmptyStateVisibility);
     }
 

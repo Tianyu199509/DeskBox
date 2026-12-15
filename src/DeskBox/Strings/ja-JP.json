@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "デスクトップに軽量な整理スペースを追加",
   "Onboarding.Step1.Body": "DeskBox は Windows デスクトップを置き換えません。ファイル、タスク、よく使うツールを軽量なウィジェットにまとめ、必要なときだけ表示します。",
   "Onboarding.Step1.Hint": "画面の右下に空のファイルウィジェットを作成しました。ファイルをドラッグして試してみてください。",
-  "Onboarding.Step2.Title": "収納ウィジェットへのドロップはファイルの移動です",
+  "Onboarding.Step2.Title": "ファイルの保存場所",
   "Onboarding.Step2.Body": "ファイルは下の収納フォルダに移動し、元の場所には残りません。設定からいつでも変更できます。",
   "Onboarding.Step3.Title": "いつでも呼び出して、いつでもしまえる",
   "Onboarding.Step3.Body": "{0} を押すか、タスクバー右下の DeskBox アイコンをクリックします。もう一度操作すると非表示になります。",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "送信先のファイルウィジェットを選択",
   "ShellMenu.MoreWidgetsDialog.Confirm": "送信",
   "ShellMenu.MoreWidgetsDialog.Cancel": "キャンセル",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox は管理者として実行されているため、エクスプローラーのメニューからファイルを送る操作（「DeskBox に送る」、「ウィジェットとしてマップ」）は利用できません。ファイルは移動されていません。"
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox は管理者として実行されているため、エクスプローラーのメニューからファイルを送る操作（「DeskBox に送る」、「ウィジェットとしてマップ」）は利用できません。ファイルは移動されていません。",
+  "Settings.Onboarding.View": "ガイドを表示",
+  "Settings.Personalize.Description": "背景の素材、角の丸み、枠線、文字の効果を変更します。",
+  "Settings.Personalize.ReplaceAction": "スタイルを置換",
+  "Settings.Material.TransparencyLabel": "透明度",
+  "Clipboard.Recording.StillOnNotice": "クリップボードの履歴は引き続き記録されます。",
+  "Clipboard.Settings.ClearAndReset": "消去してリセット",
+  "Widget.Empty.FolderUnavailable": "このフォルダーにアクセスできません。",
+  "Onboarding.Step2.SystemExplain": "通常、同じドライブ内ではファイルが移動され、異なるドライブ間ではコピーされます。"
 }

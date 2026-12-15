@@ -327,19 +327,16 @@ public sealed partial class QuickCaptureWidgetViewModel
         if (HasSearchText || HasActiveFilter)
         {
             EmptyStateTitle = _localizationService.T("QuickCapture.Empty.SearchTitle");
-            EmptyStateText = _localizationService.T("QuickCapture.Empty.SearchText");
             return;
         }
 
         if (SelectedView == QuickCaptureViewMode.Pinned)
         {
             EmptyStateTitle = _localizationService.T("QuickCapture.Empty.PinnedTitle");
-            EmptyStateText = _localizationService.T("QuickCapture.Empty.PinnedText");
             return;
         }
 
         EmptyStateTitle = _localizationService.T("QuickCapture.Empty.RecordsTitle");
-        EmptyStateText = _localizationService.T("QuickCapture.Empty.RecordsText");
     }
 
     private bool MatchesSearch(QuickCaptureItem item, string searchText)

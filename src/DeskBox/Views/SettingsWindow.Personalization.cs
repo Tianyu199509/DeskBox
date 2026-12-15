@@ -146,7 +146,8 @@ public sealed partial class SettingsWindow
             XamlRoot = SettingsRoot.XamlRoot,
             Title = _localizationService.T("Settings.Personalize.Save"),
             Content = panel,
-            PrimaryButtonText = _localizationService.T("Common.Save"),
+            PrimaryButtonText = _localizationService.T(_preferences.SavedTheme is null
+                ? "Common.Save" : "Settings.Personalize.ReplaceAction"),
             CloseButtonText = _localizationService.T("Common.Cancel"),
             DefaultButton = ContentDialogButton.Primary
         };

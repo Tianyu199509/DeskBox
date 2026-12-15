@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "Uma camada leve de organização sobre a sua área de trabalho",
   "Onboarding.Step1.Body": "O DeskBox não substitui a sua área de trabalho do Windows. Ele coloca arquivos, tarefas e ferramentas em widgets leves — visíveis quando você precisa, discretos quando não precisa.",
   "Onboarding.Step1.Hint": "Um widget de arquivos vazio está pronto no lado direito da tela. Arraste alguns arquivos para experimentá-lo.",
-  "Onboarding.Step2.Title": "Soltar em um widget de armazenamento move o arquivo",
+  "Onboarding.Step2.Title": "Local de armazenamento dos arquivos",
   "Onboarding.Step2.Body": "Os arquivos são movidos para a pasta de armazenamento abaixo e saem do local original. Você pode alterar isso nas Configurações.",
   "Onboarding.Step3.Title": "Chame quando quiser, esconda quando quiser",
   "Onboarding.Step3.Body": "Pressione {0} ou clique no ícone do DeskBox no canto inferior direito da barra de tarefas. Repita a ação para ocultar os widgets.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Escolher widget de arquivos de destino",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Enviar",
   "ShellMenu.MoreWidgetsDialog.Cancel": "Cancelar",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "O DeskBox está sendo executado como administrador, portanto os comandos de arquivo do menu do Explorador (“Enviar para o DeskBox”, “Mapear como widget”) não estão disponíveis. Seus arquivos não foram movidos."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "O DeskBox está sendo executado como administrador, portanto os comandos de arquivo do menu do Explorador (“Enviar para o DeskBox”, “Mapear como widget”) não estão disponíveis. Seus arquivos não foram movidos.",
+  "Settings.Onboarding.View": "Ver guia",
+  "Settings.Personalize.Description": "Altere o material do fundo, os cantos, as bordas e os efeitos de texto.",
+  "Settings.Personalize.ReplaceAction": "Substituir estilo",
+  "Settings.Material.TransparencyLabel": "Transparência",
+  "Clipboard.Recording.StillOnNotice": "O histórico da área de transferência continua sendo registrado.",
+  "Clipboard.Settings.ClearAndReset": "Limpar e redefinir",
+  "Widget.Empty.FolderUnavailable": "Não é possível acessar esta pasta.",
+  "Onboarding.Step2.SystemExplain": "Normalmente, os arquivos são movidos na mesma unidade e copiados entre unidades."
 }

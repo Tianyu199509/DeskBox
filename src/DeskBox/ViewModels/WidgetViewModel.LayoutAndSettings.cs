@@ -15,6 +15,7 @@ public partial class WidgetViewModel
         WindowsCompatibilityService.MinSystemTextScaleFactor;
     private double _iconCellWidth;
     private double _iconCellHeight;
+    private bool _folderUnavailable;
 
     /// <summary>
     /// Uniform slot dimensions consumed by the main ItemsWrapGrid. They
@@ -65,17 +66,39 @@ public partial class WidgetViewModel
         ModeDescription = isManagedStorage
             ? _localizationService.T("Widget.Mode.ManagedDescription")
             : _localizationService.T("Widget.Mode.MappedDescription");
-        EmptyStateTitle = ResolveEmptyStateTitle(
-            _localizationService,
-            DragDropPermissionService.IsCurrentProcessElevatedAboveShellCached());
+        UpdateFolderEmptyTitle();
         OnPropertyChanged(nameof(SortModeLabel));
         UpdateFolderNavigationPresentation();
     }
 
+    private void UpdateFolderEmptyTitle() =>
+        EmptyStateTitle = ResolveEmptyStateTitle(
+            _localizationService,
+            DragDropPermissionService.IsCurrentProcessElevatedAboveShellCached(),
+            _folderUnavailable);
+
+    private void SetFolderUnavailable(string path, bool unavailable)
+    {
+        // A failed navigation leaves the previous directory on screen.
+        if (_folderUnavailable == unavailable || !PathsEqual(path, CurrentFolderPath))
+        {
+            return;
+        }
+
+        _folderUnavailable = unavailable;
+        UpdateFolderEmptyTitle();
+    }
+
     internal static string ResolveEmptyStateTitle(
         LocalizationService localizationService,
-        bool isElevatedAboveShell)
+        bool isElevatedAboveShell,
+        bool folderUnavailable = false)
     {
+        if (folderUnavailable)
+        {
+            return localizationService.T("Widget.Empty.FolderUnavailable");
+        }
+
         return isElevatedAboveShell
             ? localizationService.T("Widget.Empty.ElevatedWarning")
             : localizationService.T("Widget.Empty.FolderEmpty");

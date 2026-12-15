@@ -41,10 +41,10 @@
                     x:Name="OrganizeNowButton"
                     Style="{StaticResource AccentActionButtonStyle}"
                     Click="OrganizeNowButton_Click"
-                    svc:Localized.AutomationNameKey="DesktopOrganization.Action.OpenWorkbench">
+                    svc:Localized.AutomationNameKey="DesktopOrganization.Settings.StartAction">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon FontSize="16" Glyph="&#xE8FD;" />
-                        <TextBlock svc:Localized.Key="DesktopOrganization.Action.OpenWorkbench" />
+                        <TextBlock svc:Localized.Key="DesktopOrganization.Settings.StartAction" />
                     </StackPanel>
                 </Button>
             </toolkit:SettingsCard>
@@ -176,10 +176,10 @@
                 <Button
                     Style="{StaticResource AccentActionButtonStyle}"
                     Click="OrganizeNowButton_Click"
-                    svc:Localized.AutomationNameKey="DesktopOrganization.Action.OpenWorkbench">
+                    svc:Localized.AutomationNameKey="DesktopOrganization.Settings.StartAction">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon FontSize="16" Glyph="&#xE8FD;" />
-                        <TextBlock svc:Localized.Key="DesktopOrganization.Action.OpenWorkbench" />
+                        <TextBlock svc:Localized.Key="DesktopOrganization.Settings.StartAction" />
                     </StackPanel>
                 </Button>
             </toolkit:SettingsCard>

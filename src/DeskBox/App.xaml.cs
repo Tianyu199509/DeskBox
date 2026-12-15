@@ -7935,7 +7935,7 @@ public partial class App : Application
                     await _clipboardFeatureRuntime.DisposeAsync();
                 }
 
-                NotifyIfRecordingStoppedWithWidget();
+                NotifyClipboardRecordingAfterWidgetClosed();
                 _clipboardHotkeyService?.RefreshRegistration();
             }
         }
@@ -7970,34 +7970,29 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// One-shot notice when the Clipboard widget took recording down with it:
-    /// both were on at the previous reconcile and both are off now. The linkage
-    /// only does that while the user never set the switch by hand.
-    /// </summary>
-    private void NotifyIfRecordingStoppedWithWidget()
+    // Report the effective recording state once, after the widget is disabled.
+    private void NotifyClipboardRecordingAfterWidgetClosed()
     {
         var current =
             (Recording: ClipboardRuntimePolicy.IsRecordingEnabled(SettingsService.Settings),
              WidgetEnabled: FeatureWidgetSettings.IsEnabled(SettingsService.Settings, WidgetKind.Clipboard));
         (bool Recording, bool WidgetEnabled)? previous = _lastSeenClipboardState;
         _lastSeenClipboardState = current;
-        if (previous is not { Recording: true, WidgetEnabled: true } ||
-            current.Recording ||
-            current.WidgetEnabled ||
-            SettingsService.Settings.Clipboard.ClipboardRecordingPinnedByUser)
+        if (previous is not { Recording: true, WidgetEnabled: true } || current.WidgetEnabled ||
+            (!current.Recording && SettingsService.Settings.Clipboard.ClipboardRecordingPinnedByUser))
         {
             return;
         }
 
         DesktopToastHudService.Shared.TryShow(
             new DesktopToastRequest(
-                HintId: "clipboard-recording-stopped-with-widget",
+                HintId: current.Recording ? "clipboard-recording-still-on" : "clipboard-recording-stopped-with-widget",
                 // Not a "Settings." key: those are purged from the resident process.
-                Message: LocalizationService.T("Clipboard.Recording.AutoOffNotice"),
+                Message: LocalizationService.T(current.Recording
+                    ? "Clipboard.Recording.StillOnNotice" : "Clipboard.Recording.AutoOffNotice"),
                 Severity: DesktopToastSeverity.Info,
                 Priority: DesktopToastPriority.ContextualGuide,
-                DurationMs: 8000),
+                DurationMs: current.Recording ? 3500 : 8000),
             SettingsService);
     }
 

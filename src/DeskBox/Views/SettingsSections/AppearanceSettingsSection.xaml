@@ -177,7 +177,6 @@
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
                         controls:SettingsDetailVisibility.Applicable="{Binding ShowMaterialIntensitySlider}"
-                        svc:Localized.DescriptionKey="Settings.MaterialIntensity.Description"
                         svc:Localized.HeaderKey="Settings.MaterialIntensity.Title">
                         <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
                             <TextBlock Style="{StaticResource SliderSettingValueTextStyle}" Text="{Binding MaterialIntensityValueText}" />
@@ -459,7 +458,6 @@
             <toolkit:SettingsExpander
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="False"
-                Description="{Binding AnimationSummaryText}"
                 svc:Localized.HeaderKey="Settings.Group.Animation.Title"
                 svc:InfoTip.TitleKey="Settings.Group.Animation.InfoTip.Title"
                 svc:InfoTip.BodyKey="Settings.Group.Animation.InfoTip.Description">

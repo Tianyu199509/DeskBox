@@ -397,7 +397,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
     public string ControlsArtistText =>
         !HasSession
-            ? StatusText
+            ? (IsMediaServiceUnavailable ? StatusText : string.Empty)
             : !string.IsNullOrWhiteSpace(_artist)
                 ? _artist
                 : !string.IsNullOrWhiteSpace(_album)

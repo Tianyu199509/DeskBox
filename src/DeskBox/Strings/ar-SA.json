@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "طبقة تنظيم خفيفة الوزن على سطح مكتبك",
   "Onboarding.Step1.Body": "لا يحل DeskBox محل سطح مكتب Windows لديك. فهو يضع الملفات والمهام والأدوات المفيدة داخل عناصر واجهة مستخدم خفيفة الوزن — تكون حاضرة عندما تحتاج إليها، وهادئة عندما لا تحتاج إليها.",
   "Onboarding.Step1.Hint": "أداة الملفات الفارغة تنتظرك في أسفل يمين شاشتك. جرّب إفلات ملف فيها.",
-  "Onboarding.Step2.Title": "الإفلات في أداة التخزين ينقل الملف",
+  "Onboarding.Step2.Title": "موقع تخزين الملفات",
   "Onboarding.Step2.Body": "تنتقل الملفات إلى مجلد التخزين أدناه وتغادر مكانها الأصلي، ويمكنك التعديل في أي وقت من الإعدادات.",
   "Onboarding.Step3.Title": "استدعِه في أي وقت، وأخفِه في أي وقت",
   "Onboarding.Step3.Body": "اضغط {0} أو انقر على أيقونة DeskBox في الجانب الأيمن من شريط المهام. كرر الإجراء نفسه للإخفاء.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "اختر عنصر الملفات المستهدف",
   "ShellMenu.MoreWidgetsDialog.Confirm": "إرسال",
   "ShellMenu.MoreWidgetsDialog.Cancel": "إلغاء",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "يتم تشغيل DeskBox بصلاحيات المسؤول، لذا أوامر الملفات في قائمة المستكشف («إرسال إلى DeskBox»، «ربط كعنصر») غير متاحة. لم يتم نقل ملفاتك."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "يتم تشغيل DeskBox بصلاحيات المسؤول، لذا أوامر الملفات في قائمة المستكشف («إرسال إلى DeskBox»، «ربط كعنصر») غير متاحة. لم يتم نقل ملفاتك.",
+  "Settings.Onboarding.View": "عرض الدليل",
+  "Settings.Personalize.Description": "تغيير مادة الخلفية والزوايا والحدود وتأثيرات النص.",
+  "Settings.Personalize.ReplaceAction": "استبدال النمط",
+  "Settings.Material.TransparencyLabel": "الشفافية",
+  "Clipboard.Recording.StillOnNotice": "لا يزال تسجيل محفوظات الحافظة مستمرًا.",
+  "Clipboard.Settings.ClearAndReset": "مسح وإعادة تعيين",
+  "Widget.Empty.FolderUnavailable": "يتعذر الوصول إلى هذا المجلد.",
+  "Onboarding.Step2.SystemExplain": "عادةً ما تُنقل الملفات داخل محرك الأقراص نفسه وتُنسخ بين محركات الأقراص."
 }

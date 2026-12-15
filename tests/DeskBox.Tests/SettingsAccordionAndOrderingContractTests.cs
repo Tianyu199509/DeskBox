@@ -609,7 +609,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
         Match? expander = FindOpeningTag(
             xaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.FileWidget.OpenAndMenu.Title\"");
         Assert.NotNull(expander);
-        Assert.Contains(
+        Assert.DoesNotContain(
             "DescriptionKey=\"Settings.FileWidget.OpenAndMenu.Description\"",
             expander.Value,
             StringComparison.Ordinal);

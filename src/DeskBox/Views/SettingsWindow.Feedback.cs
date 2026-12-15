@@ -134,7 +134,7 @@ public sealed partial class SettingsWindow
         {
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
-            Opacity = 0,
+            Visibility = Visibility.Collapsed,
             Margin = new Thickness(0, 10, 0, 0),
         };
 
@@ -149,7 +149,6 @@ public sealed partial class SettingsWindow
         });
         formPanel.Children.Add(contentBox);
         formPanel.Children.Add(new Grid { Children = { tooShortText, counterText } });
-        formPanel.Children.Add(diagnosticsCheckBox);
         formPanel.Children.Add(wallLink);
         // errorText intentionally lives OUTSIDE formPanel: once a submission
         // succeeds the form is collapsed, and a rate-limit or network error
@@ -204,9 +203,28 @@ public sealed partial class SettingsWindow
         contentGrid.Children.Add(formPanel);
         contentGrid.Children.Add(resultPanel);
 
-        var dialogContent = new StackPanel { Spacing = 0 };
-        dialogContent.Children.Add(contentGrid);
+        // Keep the attachment choice next to the submit action even when
+        // the body needs to scroll (for example, at the minimum window height).
+        var body = new ScrollViewer
+        {
+            Content = contentGrid,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        var dialogContent = new Grid();
+        dialogContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(errorText, 1);
+        Grid.SetRow(diagnosticsCheckBox, 2);
+        dialogContent.Children.Add(body);
         dialogContent.Children.Add(errorText);
+        dialogContent.Children.Add(diagnosticsCheckBox);
+
+        var root = SettingsRoot.XamlRoot;
+        void SizeFeedbackContent(XamlRoot sender, XamlRootChangedEventArgs? args) =>
+            dialogContent.MaxHeight = Math.Max(100, sender.Size.Height - 200);
+        SizeFeedbackContent(root, null);
 
         var dialog = new ContentDialog
         {
@@ -254,7 +272,7 @@ public sealed partial class SettingsWindow
             {
                 cooldownEndsAtUtc = null;
                 rateLimitedPrimaryDisabled = false;
-                errorText.Opacity = 0;
+                errorText.Visibility = Visibility.Collapsed;
                 StopCooldownTimer();
                 RefreshValidation();
                 return;
@@ -298,7 +316,7 @@ public sealed partial class SettingsWindow
         {
             rateLimitedPrimaryDisabled = disablePrimary;
             errorText.Text = message;
-            errorText.Opacity = 1;
+            errorText.Visibility = Visibility.Visible;
             RestoreFormControls();
             if (disablePrimary)
             {
@@ -325,8 +343,9 @@ public sealed partial class SettingsWindow
             cooldownEndsAtUtc = null;
             StopCooldownTimer();
             rateLimitedPrimaryDisabled = false;
-            errorText.Opacity = 0;
+            errorText.Visibility = Visibility.Collapsed;
             formPanel.Visibility = Visibility.Visible;
+            body.ChangeView(null, 0, null, true);
             resultPanel.Visibility = Visibility.Collapsed;
             contentBox.Text = string.Empty;
             // Re-selecting Suggestion also resets the kind and hides the
@@ -358,7 +377,7 @@ public sealed partial class SettingsWindow
                 contentBox.IsEnabled = false;
                 diagnosticsCheckBox.IsEnabled = false;
                 dialog.PrimaryButtonText = T("Feedback.Dialog.Submitting");
-                errorText.Opacity = 0;
+                errorText.Visibility = Visibility.Collapsed;
 
                 string originalText = contentBox.Text;
                 bool attachDiagnostics = diagnosticsCheckBox.IsChecked == true;
@@ -383,6 +402,8 @@ public sealed partial class SettingsWindow
                         ? Visibility.Visible
                         : Visibility.Collapsed;
                     formPanel.Visibility = Visibility.Collapsed;
+                    diagnosticsCheckBox.Visibility = Visibility.Collapsed;
+                    body.ChangeView(null, 0, null, true);
                     resultPanel.Visibility = Visibility.Visible;
                     // Empty button text collapses the primary button in ContentDialog.
                     dialog.PrimaryButtonText = string.Empty;
@@ -416,8 +437,16 @@ public sealed partial class SettingsWindow
             }
         };
 
-        dialog.Closed += (_, _) => StopCooldownTimer();
-        await dialog.ShowAsync();
+        root.Changed += SizeFeedbackContent;
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            root.Changed -= SizeFeedbackContent;
+            StopCooldownTimer();
+        }
     }
 
     private async Task<bool> TryUploadDiagnosticsAsync(long feedbackId)

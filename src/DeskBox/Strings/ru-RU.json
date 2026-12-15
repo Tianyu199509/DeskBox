@@ -3039,7 +3039,7 @@
   "Onboarding.Step1.Title": "Легкий организующий слой на вашем рабочем столе.",
   "Onboarding.Step1.Body": "DeskBox не заменяет рабочий стол Windows. Он собирает файлы, задачи и повседневные инструменты в лёгкие виджеты — доступные, когда нужны, и не мешающие, когда не нужны.",
   "Onboarding.Step1.Hint": "Пустой файловый виджет уже создан в правом нижнем углу экрана — попробуйте перетащить в него несколько файлов.",
-  "Onboarding.Step2.Title": "Перетаскивание в виджет хранения перемещает файл",
+  "Onboarding.Step2.Title": "Расположение файлов",
   "Onboarding.Step2.Body": "Файлы перемещаются в папку хранения ниже и не остаются на прежнем месте. Режим всегда можно изменить в настройках.",
   "Onboarding.Step3.Title": "Показать в любой момент, скрыть в любой момент",
   "Onboarding.Step3.Body": "Нажмите {0} или щёлкните левой кнопкой по значку DeskBox.",
@@ -6028,5 +6028,13 @@
   "ShellMenu.MoreWidgetsDialog.Title": "Выберите целевой файловый виджет",
   "ShellMenu.MoreWidgetsDialog.Confirm": "Отправить",
   "ShellMenu.MoreWidgetsDialog.Cancel": "Отмена",
-  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox запущен от имени администратора, поэтому файловые команды меню Проводника («Отправить в DeskBox», «Подключить как виджет») недоступны. Файлы не были перемещены."
+  "ShellMenu.Notice.ElevatedFileOperationRejected": "DeskBox запущен от имени администратора, поэтому файловые команды меню Проводника («Отправить в DeskBox», «Подключить как виджет») недоступны. Файлы не были перемещены.",
+  "Settings.Onboarding.View": "Открыть руководство",
+  "Settings.Personalize.Description": "Измените материал фона, углы, границы и эффекты текста.",
+  "Settings.Personalize.ReplaceAction": "Заменить стиль",
+  "Settings.Material.TransparencyLabel": "Прозрачность",
+  "Clipboard.Recording.StillOnNotice": "Запись журнала буфера обмена продолжается.",
+  "Clipboard.Settings.ClearAndReset": "Очистить и сбросить",
+  "Widget.Empty.FolderUnavailable": "Нет доступа к этой папке.",
+  "Onboarding.Step2.SystemExplain": "Обычно файлы перемещаются в пределах одного диска и копируются между дисками."
 }
