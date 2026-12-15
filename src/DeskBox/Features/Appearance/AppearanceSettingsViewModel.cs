@@ -167,6 +167,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     private string _selectedAccentColorHex = "#0078D4";
 
     // Material state.
+    // Picker-only alias. A fully transparent surface is persisted as Solid with zero opacity.
+    internal const string TransparentChoice = "FullyTransparent";
+    private double _opacityBeforeTransparent = WidgetMaterialKinds.DefaultOpacity;
     private string _materialType = WidgetMaterialKinds.Acrylic;
     private double _widgetOpacity;
     private double _materialIntensity;
@@ -421,6 +424,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
                 _settings.SetWidgetMaterialType(value);
             }
 
+            OnPropertyChanged(nameof(SelectedMaterial));
             OnPropertyChanged(nameof(MaterialTypeText));
             OnPropertyChanged(nameof(MaterialSummaryText));
             OnPropertyChanged(nameof(ShowOpacitySlider));
@@ -432,6 +436,42 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
 
     public string MaterialTypeText => GetMaterialTypeDisplayName(MaterialType);
 
+    public string SelectedMaterial
+    {
+        get => MaterialType == WidgetMaterialKinds.Solid && _widgetOpacity == 0
+            ? TransparentChoice : MaterialType;
+        set
+        {
+            if (!_isSyncingPresentation && !string.IsNullOrEmpty(value) && value != SelectedMaterial)
+                SelectMaterial(value);
+        }
+    }
+
+    internal void SelectMaterial(string choice)
+    {
+        string kind = choice == TransparentChoice ? WidgetMaterialKinds.Solid : choice;
+        if (_isSyncingPresentation || !Array.Exists(_supportedMaterialKinds, item => item == kind)) return;
+
+        double opacity = PreviewOpacity(choice);
+        if (choice == TransparentChoice && _widgetOpacity > 0)
+            _opacityBeforeTransparent = _widgetOpacity;
+
+        // Use the existing editor paths so preview, persistence and slider bounds
+        // stay identical. Changing mode retains both configured image files.
+        WidgetTransparency = 1 - opacity;
+        MaterialType = kind;
+        WidgetBackgroundMode = WidgetBackgroundModeKinds.Material;
+    }
+
+    internal double PreviewOpacity(string choice)
+    {
+        if (choice == TransparentChoice) return 0;
+        // Solid and fully transparent must remain distinct even after reopening settings.
+        if (_widgetOpacity == 0 && (choice == WidgetMaterialKinds.Solid || SelectedMaterial == TransparentChoice))
+            return _opacityBeforeTransparent;
+        return _widgetOpacity;
+    }
+
     public IReadOnlyList<SettingsOption> AvailableMaterialTypeOptions
     {
         get
@@ -439,7 +479,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _cachedMaterialTypeNames ??= _supportedMaterialKinds
                 .Select(GetMaterialTypeDisplayName)
                 .ToArray();
-            var options = new SettingsOption[_supportedMaterialKinds.Length];
+            bool includeTransparent = Array.IndexOf(_supportedMaterialKinds, WidgetMaterialKinds.Solid) >= 0;
+            var options = new SettingsOption[_supportedMaterialKinds.Length + (includeTransparent ? 1 : 0)];
             for (int index = 0; index < _supportedMaterialKinds.Length; index++)
             {
                 options[index] = new SettingsOption(
@@ -447,6 +488,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
                     _cachedMaterialTypeNames[index]);
             }
 
+            if (includeTransparent)
+                options[^1] = new SettingsOption(TransparentChoice, _localize("Settings.Material.Transparent"));
             return options;
         }
     }
@@ -549,7 +592,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
                 return;
             }
 
+            string previousChoice = SelectedMaterial;
             _widgetOpacity = opacity;
+            if (previousChoice != SelectedMaterial) OnPropertyChanged(nameof(SelectedMaterial));
             OnPropertyChanged(nameof(WidgetTransparency));
             OnPropertyChanged(nameof(WidgetOpacityValueText));
             OnPropertyChanged(nameof(MaterialSummaryText));
@@ -2210,6 +2255,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(TrayIconStyle));
             OnPropertyChanged(nameof(AccentColorSource));
             OnPropertyChanged(nameof(MaterialType));
+            OnPropertyChanged(nameof(SelectedMaterial));
             OnPropertyChanged(nameof(ForegroundMode));
             OnPropertyChanged(nameof(WidgetBackgroundMode));
             OnPropertyChanged(nameof(WidgetBackgroundUnifiedFit));

@@ -21,6 +21,8 @@ public sealed partial class AppearanceSettingsSection : UserControl
     public SettingsViewModel ViewModel { get; set; } = null!;
 
     internal HyperlinkButton BorderManagementLink => ManageBorderOverrides;
+    internal CommunityToolkit.WinUI.Controls.SettingsExpander MaterialGroup => MaterialExpander;
+    internal Grid MaterialSamples => MaterialPreviewHost;
 
     internal void ShowBorderScope(LocalizationService strings, int overrides, bool customBackground)
     {

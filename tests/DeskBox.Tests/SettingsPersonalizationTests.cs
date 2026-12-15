@@ -1,6 +1,7 @@
 using System.Xml.Linq;
 using DeskBox.Controls;
 using DeskBox.Services;
+using DeskBox.Views.SettingsSections;
 
 namespace DeskBox.Tests;
 
@@ -66,7 +67,7 @@ public sealed class SettingsPersonalizationTests
     {
         var panel = Element(LoadSection("AppearanceSettingsSection"), "AppearanceOverviewPanel");
         var groups = panel.Elements().Where(e => e.Name.LocalName == "SettingsExpander").ToList();
-        Assert.Equal(new[] { "Settings.Theme.Title", "Settings.Material.Title", "Settings.CornerAndBorder.Title",
+        Assert.Equal(new[] { "Settings.Material.Title", "Settings.Theme.Title", "Settings.CornerAndBorder.Title",
             "Settings.Density.Title", "Settings.Group.Animation.Title" }, groups.Select(g => g.Attribute(Header)!.Value));
         Assert.All(groups, g => Assert.Equal("False", (string?)g.Attribute("IsExpanded")));
 
@@ -101,6 +102,22 @@ public sealed class SettingsPersonalizationTests
         Assert.DoesNotContain(sizes.Descendants(), item => item.Name.LocalName == "NumberBox");
         Assert.Contains("ShowFileNameWidth", Card(sizes, "Settings.FileNameWidth.Title").Attribute("Visibility")!.Value);
         Assert.NotNull(Card(Card(panel, "Settings.Theme.Title"), "Settings.WidgetForeground.Title"));
+    }
+
+    [Theory]
+    [InlineData(900, 6, 6)]
+    [InlineData(552, 6, 6)]
+    [InlineData(510, 6, 6)]
+    [InlineData(486, 6, 6)]
+    [InlineData(485, 6, 3)]
+    [InlineData(320, 6, 3)]
+    [InlineData(200, 6, 2)]
+    [InlineData(100, 6, 1)]
+    [InlineData(322, 4, 4)]
+    [InlineData(321, 4, 2)]
+    public void MaterialPreviews_FitOneRowAndWrapIntoEvenRows(double width, int count, int columns)
+    {
+        Assert.Equal(columns, MaterialPreviewGallery.ColumnsFor(width, count));
     }
 
     [Theory]

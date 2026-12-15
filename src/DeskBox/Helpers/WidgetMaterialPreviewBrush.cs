@@ -12,13 +12,15 @@ namespace DeskBox.Helpers;
 /// </summary>
 internal static class WidgetMaterialPreviewBrush
 {
-    public static Brush Create(string requestedMaterial, bool dark, Color accent, double opacity, double intensity)
+    public static Brush Create(string requestedMaterial, bool dark, Color accent, double opacity, double intensity,
+        Brush? reuse = null)
     {
         string material = WindowsCompatibilityService.ResolveWidgetMaterialType(requestedMaterial);
         if (!SettingsService.IsMicaMaterial(material) && !SettingsService.IsAcrylicMaterial(material))
         {
-            return new SolidColorBrush(WidgetMaterialVisualCalculator.BuildContentSolidSurfaceColor(
-                dark, accent, opacity));
+            var solid = reuse as SolidColorBrush ?? new SolidColorBrush();
+            solid.Color = WidgetMaterialVisualCalculator.BuildContentSolidSurfaceColor(dark, accent, opacity);
+            return solid;
         }
 
         bool mica = SettingsService.IsMicaMaterial(material);
@@ -28,12 +30,13 @@ internal static class WidgetMaterialPreviewBrush
             : WidgetMaterialVisualCalculator.CalculateAcrylic(
                 dark, material == WidgetMaterialKinds.AcrylicBase, opacity, intensity);
         Color tint = WidgetMaterialVisualCalculator.BuildContentTintColor(dark, accent);
-        return new AcrylicBrush
-        {
-            TintColor = tint,
-            TintOpacity = profile.TintOpacity,
-            TintLuminosityOpacity = profile.LuminosityOpacity,
-            FallbackColor = mica ? WidgetMaterialVisualCalculator.BuildMicaFallbackColor(dark, alt) : tint
-        };
+        // The picker owns one brush per tile. Keep its composition resources
+        // alive while dragging an intensity or transparency slider.
+        var glass = reuse as AcrylicBrush ?? new AcrylicBrush();
+        glass.TintColor = tint;
+        glass.TintOpacity = profile.TintOpacity;
+        glass.TintLuminosityOpacity = profile.LuminosityOpacity;
+        glass.FallbackColor = mica ? WidgetMaterialVisualCalculator.BuildMicaFallbackColor(dark, alt) : tint;
+        return glass;
     }
 }

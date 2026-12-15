@@ -13,6 +13,7 @@ public static class WidgetMaterialKinds
     public const string Mica = "Mica";
     public const string MicaAlt = "MicaAlt";
     public const string Solid = "Solid";
+    public const double DefaultOpacity = 0.80;
 
     public static bool SupportsOpacity(string? materialType) =>
         materialType is Acrylic or AcrylicBase or Solid;

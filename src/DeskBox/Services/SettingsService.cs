@@ -66,7 +66,7 @@ public enum SettingsChangeKind
 /// </summary>
 public sealed class SettingsService
 {
-    public const double DefaultWidgetOpacity = 0.80;
+    public const double DefaultWidgetOpacity = Contracts.WidgetMaterialKinds.DefaultOpacity;
     public const double MinWidgetOpacity = 0.0;
     public const double MaxWidgetOpacity = 1.0;
     public const double DefaultWidgetMaterialIntensity = 0.65;

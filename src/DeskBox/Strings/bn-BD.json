@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "মাইকা",
   "Settings.Material.MicaAlt": "Mica Alt",
   "Settings.Material.Solid": "কঠিন",
+  "Settings.Material.Transparent": "সম্পূর্ণ স্বচ্ছ",
+  "Settings.Material.ImageModeHint": "উপাদান বেছে নিলে ছবির পটভূমি বন্ধ হবে। নির্বাচিত ছবিটি সংরক্ষিত থাকবে।",
   "Settings.Density.Title": "আকার ও ব্যবধান",
   "Settings.Metric.Decrease": "কমান",
   "Settings.Metric.Increase": "বাড়ান",

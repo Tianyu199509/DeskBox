@@ -14,7 +14,7 @@ public sealed class WidgetShellSettingsSlice
     /// <summary>
     /// Background opacity for widget windows (0.0 - 1.0).
     /// </summary>
-    public double WidgetOpacity { get; set; } = 0.80;
+    public double WidgetOpacity { get; set; } = Contracts.WidgetMaterialKinds.DefaultOpacity;
 
     /// <summary>
     /// Material type for widget window backdrops.

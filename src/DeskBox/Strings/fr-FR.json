@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "Mica",
   "Settings.Material.MicaAlt": "Mica Alt",
   "Settings.Material.Solid": "Solide",
+  "Settings.Material.Transparent": "Entièrement transparent",
+  "Settings.Material.ImageModeHint": "Choisir un matériau désactive le fond en image. Votre sélection est conservée.",
   "Settings.Density.Title": "Taille et espacement",
   "Settings.Metric.Decrease": "Diminuer",
   "Settings.Metric.Increase": "Augmenter",

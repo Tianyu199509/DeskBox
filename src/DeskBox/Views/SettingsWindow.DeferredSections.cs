@@ -162,6 +162,8 @@ public sealed partial class SettingsWindow
             case AppearanceSettingsSection appearanceSettings:
                 appearanceSettings.ViewModel = ViewModel;
                 appearanceSettings.BorderManagementLink.Click += ManageBorderOverrides_Click;
+                appearanceSettings.MaterialGroup.Expanded += MaterialGroup_ExpansionChanged;
+                appearanceSettings.MaterialGroup.Collapsed += MaterialGroup_ExpansionChanged;
                 _settingsService.SettingsChanged += QueueBorderScopeRefresh;
                 RefreshBorderScope();
                 RefreshSystemAppearanceStates();

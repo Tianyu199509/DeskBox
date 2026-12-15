@@ -465,7 +465,8 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
 
         Assert.False(editor.Windows10Compatibility);
         Assert.False(editor.NativeCornersSupported);
-        Assert.Equal(3, editor.AvailableMaterialTypeOptions.Count);
+        Assert.Equal(4, editor.AvailableMaterialTypeOptions.Count);
+        Assert.Equal(AppearanceSettingsViewModel.TransparentChoice, editor.AvailableMaterialTypeOptions[^1].Value);
 
         editor.UpdateHostEnvironment(
             windows10Compatibility: false,
@@ -476,6 +477,8 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
                 SettingsService.WidgetMaterialTypeMica
             ]);
         Assert.Equal(2, editor.AvailableMaterialTypeOptions.Count);
+        Assert.DoesNotContain(editor.AvailableMaterialTypeOptions,
+            option => Equals(option.Value, AppearanceSettingsViewModel.TransparentChoice));
 
         // The material-kind gates follow the current material type.
         editor.MaterialType = SettingsService.WidgetMaterialTypeMica;
@@ -484,6 +487,63 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
         editor.MaterialType = SettingsService.WidgetMaterialTypeSolid;
         Assert.True(editor.ShowOpacitySlider);
         Assert.False(editor.ShowMaterialIntensitySlider);
+    }
+
+    [Fact]
+    public void TransparentChoice_RoundTripsAsSolidAndRestoresTheLastVisibleOpacity()
+    {
+        var (service, editor) = CreateEditor(_root);
+        editor.WidgetTransparency = 0.34;
+        editor.SelectedMaterial = AppearanceSettingsViewModel.TransparentChoice;
+        var shell = service.Settings.WidgetShell;
+        Assert.Equal(WidgetMaterialKinds.Solid, shell.WidgetMaterialType);
+        Assert.Equal(0, shell.WidgetOpacity);
+        Assert.Equal(1, editor.WidgetTransparency);
+        Assert.True(editor.ShowOpacitySlider);
+        Assert.False(editor.ShowMaterialIntensitySlider);
+        Assert.Equal(0, editor.PreviewOpacity(AppearanceSettingsViewModel.TransparentChoice));
+        Assert.Equal(0.66, editor.PreviewOpacity(WidgetMaterialKinds.Solid), 6);
+        editor.SyncPresentation();
+        Assert.Equal(AppearanceSettingsViewModel.TransparentChoice, editor.SelectedMaterial);
+        editor.SelectedMaterial = WidgetMaterialKinds.Acrylic;
+        Assert.Equal(WidgetMaterialKinds.Acrylic, shell.WidgetMaterialType);
+        Assert.Equal(0.66, shell.WidgetOpacity, 6);
+    }
+
+    [Fact]
+    public void LegacyZeroOpacity_RecognizesTransparentAndKeepsSolidReachable()
+    {
+        var (service, editor) = CreateEditor(_root, s =>
+        {
+            s.Settings.WidgetShell.WidgetMaterialType = WidgetMaterialKinds.Solid;
+            s.Settings.WidgetShell.WidgetOpacity = 0;
+        });
+        Assert.Equal(AppearanceSettingsViewModel.TransparentChoice, editor.SelectedMaterial);
+        editor.SelectedMaterial = WidgetMaterialKinds.Solid;
+        Assert.Equal(SettingsService.DefaultWidgetOpacity, service.Settings.WidgetShell.WidgetOpacity);
+        editor.WidgetTransparency = 1;
+        Assert.Equal(AppearanceSettingsViewModel.TransparentChoice, editor.SelectedMaterial);
+        editor.WidgetTransparency = 0.98;
+        Assert.Equal(WidgetMaterialKinds.Solid, editor.SelectedMaterial);
+        Assert.Equal(0.02, service.Settings.WidgetShell.WidgetOpacity, 6);
+    }
+
+    [Fact]
+    public void MaterialSamples_ReturnToMaterialWithoutDeletingImageChoices()
+    {
+        var (service, editor) = CreateEditor(_root);
+        var shell = service.Settings.WidgetShell;
+        shell.WidgetBackgroundUnifiedImage = "unified.png";
+        shell.WidgetBackgroundPanoramaImage = "panorama.jpg";
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Panorama;
+        editor.SelectMaterial(AppearanceSettingsViewModel.TransparentChoice);
+        Assert.Equal(WidgetBackgroundModeKinds.Material, editor.WidgetBackgroundMode);
+        Assert.Null(shell.WidgetBackgroundMode);
+        Assert.Equal("unified.png", shell.WidgetBackgroundUnifiedImage);
+        Assert.Equal("panorama.jpg", shell.WidgetBackgroundPanoramaImage);
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.UnifiedImage;
+        editor.SelectMaterial(editor.SelectedMaterial);
+        Assert.False(editor.ShowImageBackgroundOptions);
     }
 
     [Fact]

@@ -293,6 +293,11 @@ public sealed partial class SettingsWindow
             {
                 description = _localizationService.T("Settings.ShowHoverButtons.Title");
             }
+            else if (entry.HeaderKey == "Settings.Material.Title")
+            {
+                description = string.Join(" ", _appearanceSettingsViewModel.AvailableMaterialTypeOptions
+                    .Select(option => option.DisplayName));
+            }
 
             yield return new SettingsSearchResult(
                 destinationTag,
@@ -1119,6 +1124,7 @@ public sealed partial class SettingsWindow
         }
 
         SyncFeatureWidgetsHubState(sectionTag);
+        SyncMaterialPreviews();
 
         // Reset scrolling before the enter transition starts: a page sliding
         // in at a stale scroll offset would visibly jump to the top mid-slide.

@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "मीका",
   "Settings.Material.MicaAlt": "मीका अल्ट",
   "Settings.Material.Solid": "ठोस",
+  "Settings.Material.Transparent": "पूरी तरह पारदर्शी",
+  "Settings.Material.ImageModeHint": "सामग्री चुनने पर पृष्ठभूमि में चित्र नहीं दिखेगा। चुना हुआ चित्र सहेजा रहेगा।",
   "Settings.Density.Title": "आकार और अंतर",
   "Settings.Metric.Decrease": "घटाएँ",
   "Settings.Metric.Increase": "बढ़ाएँ",

@@ -360,6 +360,7 @@ public sealed partial class SettingsWindow : Window
         bool wasShownOnce = _hasShownOnce;
         _appWindow.Show();
         EnsureFirstShowPlacementApplied();
+        SyncMaterialPreviews();
         UpdateTitleBarInsets();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -473,6 +474,7 @@ public sealed partial class SettingsWindow : Window
         if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
         {
             CaptureLiveWindowPlacement();
+            if (_materialGallery is not null) SyncMaterialPreviews(moved: true);
         }
     }
 
@@ -509,6 +511,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         RefreshDisplaysEntrySummary();
+        SyncMaterialPreviews(invalidate: true);
 
         try
         {
@@ -616,6 +619,7 @@ public sealed partial class SettingsWindow : Window
 
         args.Cancel = true;
         ClearSearchExpansion();
+        ReleaseMaterialPreviews();
         _appWindow.Hide();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -658,6 +662,7 @@ public sealed partial class SettingsWindow : Window
 
         PersistWindowPlacement();
         _isClosed = true;
+        ReleaseMaterialPreviews();
         // The app-scoped update service outlives this window; its download
         // event mirror must not keep the view model alive.
         ViewModel.DetachFromUpdateService();
@@ -738,6 +743,8 @@ public sealed partial class SettingsWindow : Window
             if (section is AppearanceSettingsSection appearanceSection)
             {
                 appearanceSection.BorderManagementLink.Click -= ManageBorderOverrides_Click;
+                appearanceSection.MaterialGroup.Expanded -= MaterialGroup_ExpansionChanged;
+                appearanceSection.MaterialGroup.Collapsed -= MaterialGroup_ExpansionChanged;
                 _settingsService.SettingsChanged -= QueueBorderScopeRefresh;
                 appearanceSection.NavigationRequested -= SettingsSection_NavigationRequested;
                 appearanceSection.ChooseBackgroundImageRequested -= AppearanceSection_ChooseBackgroundImageRequested;
@@ -1237,6 +1244,9 @@ public sealed partial class SettingsWindow : Window
     {
         if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
             DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
+
+        if (_materialGallery is not null && IsWallpaperChange(message, wParam))
+            SyncMaterialPreviews(invalidate: true);
 
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {

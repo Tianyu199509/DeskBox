@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "마이카",
   "Settings.Material.MicaAlt": "마이카 Alt",
   "Settings.Material.Solid": "단색",
+  "Settings.Material.Transparent": "완전 투명",
+  "Settings.Material.ImageModeHint": "재질을 선택하면 이미지 배경이 꺼집니다. 선택한 이미지는 유지됩니다.",
   "Settings.Density.Title": "크기 및 간격",
   "Settings.Metric.Decrease": "줄이기",
   "Settings.Metric.Increase": "늘리기",

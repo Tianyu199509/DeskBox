@@ -72,6 +72,7 @@ namespace DeskBox.Features.Appearance;
     nameof(MaterialIntensityValueText),
     nameof(MaterialSummaryText),
     nameof(MaterialType),
+    nameof(SelectedMaterial),
     nameof(MaterialTypeText),
     nameof(MultiWindowAcrylicAdvisoryMessage),
     nameof(MultiWindowAcrylicAdvisoryTitle),

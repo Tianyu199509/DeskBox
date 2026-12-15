@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "云母",
   "Settings.Material.MicaAlt": "云母 Alt",
   "Settings.Material.Solid": "纯色",
+  "Settings.Material.Transparent": "全透明",
+  "Settings.Material.ImageModeHint": "选择材质后将切换到“跟随材质”，已选的背景图会保留。",
   "Settings.Density.Title": "大小与间距",
   "Settings.Metric.Decrease": "减小",
   "Settings.Metric.Increase": "增大",

@@ -103,7 +103,7 @@ public sealed class SettingsCopyAndHierarchyTests
 
         int accentColor = appearanceXaml.IndexOf("Settings.Accent.Source.Title", StringComparison.Ordinal);
         int material = appearanceXaml.IndexOf("Settings.Material.Title", StringComparison.Ordinal);
-        Assert.True(accentColor >= 0 && material > accentColor);
+        Assert.True(material >= 0 && accentColor > material);
 
         Assert.DoesNotContain("[\"CapsuleMode\"]", routes, StringComparison.Ordinal);
         Assert.Contains(

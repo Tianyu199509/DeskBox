@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "Слюда",
   "Settings.Material.MicaAlt": "Слюда Альт",
   "Settings.Material.Solid": "Сплошной цвет",
+  "Settings.Material.Transparent": "Полностью прозрачный",
+  "Settings.Material.ImageModeHint": "При выборе материала фоновое изображение отключится. Выбранное изображение сохранится.",
   "Settings.Density.Title": "Размер и интервалы",
   "Settings.Metric.Decrease": "Уменьшить",
   "Settings.Metric.Increase": "Увеличить",

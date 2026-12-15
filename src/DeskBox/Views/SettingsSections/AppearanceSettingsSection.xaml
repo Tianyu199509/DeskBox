@@ -41,111 +41,6 @@
                 Title="{Binding Windows10CompatibilityTitle}" />
 
             <toolkit:SettingsExpander
-                x:Name="ThemeExpander"
-                HorizontalContentAlignment="Stretch"
-                IsExpanded="False"
-                svc:Localized.DescriptionKey="Settings.Theme.Description"
-                svc:Localized.HeaderKey="Settings.Theme.Title">
-                <toolkit:SettingsExpander.HeaderIcon>
-                    <FontIcon Glyph="&#xE790;" />
-                </toolkit:SettingsExpander.HeaderIcon>
-                <ComboBox svc:Localized.AutomationNameKey="Settings.Theme.Title"
-                    MinWidth="{StaticResource SettingsControlMinWidth}"
-                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                    ItemsSource="{Binding AvailableThemeOptions}"
-                    controls:SettingsComboBox.Value="{Binding Theme, Mode=TwoWay}" />
-                <toolkit:SettingsExpander.Items>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        Description="{Binding AccentColorDescription}"
-                        svc:Localized.HeaderKey="Settings.Accent.Title">
-                        <ComboBox svc:Localized.AutomationNameKey="Settings.Accent.Source.Title"
-                            MinWidth="{StaticResource SettingsControlMinWidth}"
-                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            ItemsSource="{Binding AvailableAccentColorSourceOptions}"
-                            controls:SettingsComboBox.Value="{Binding AccentColorSource, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        Visibility="{Binding CanEditCustomAccent, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
-                        svc:Localized.HeaderKey="Settings.Accent.CustomPalette.Title">
-                        <controls:WrapFlowPanel HorizontalAlignment="Right" VerticalAlignment="Center" HorizontalSpacing="6" VerticalSpacing="6">
-                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Blue" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#0078D4" svc:Localized.ToolTipKey="Settings.Accent.Preset.Blue">
-                                <Border Width="16" Height="16" Background="#0078D4" CornerRadius="8" />
-                            </Button>
-                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Coral" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#EF6950" svc:Localized.ToolTipKey="Settings.Accent.Preset.Coral">
-                                <Border Width="16" Height="16" Background="#EF6950" CornerRadius="8" />
-                            </Button>
-                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Green" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#2D7D46" svc:Localized.ToolTipKey="Settings.Accent.Preset.Green">
-                                <Border Width="16" Height="16" Background="#2D7D46" CornerRadius="8" />
-                            </Button>
-                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Purple" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#8764B8" svc:Localized.ToolTipKey="Settings.Accent.Preset.Purple">
-                                <Border Width="16" Height="16" Background="#8764B8" CornerRadius="8" />
-                            </Button>
-                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Orange" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#D83B01" svc:Localized.ToolTipKey="Settings.Accent.Preset.Orange">
-                                <Border Width="16" Height="16" Background="#D83B01" CornerRadius="8" />
-                            </Button>
-                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Teal" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#038387" svc:Localized.ToolTipKey="Settings.Accent.Preset.Teal">
-                                <Border Width="16" Height="16" Background="#038387" CornerRadius="8" />
-                            </Button>
-                            <Border Width="1" Height="20" Margin="4,0" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                            <toolkit:ColorPickerButton
-                                Width="72"
-                                Height="32"
-                                MinWidth="72"
-                                VerticalAlignment="Center"
-                                SelectedColor="{Binding SelectedAccentColorHex, Mode=TwoWay, Converter={StaticResource SettingsColorStringConverter}}"
-                                svc:Localized.ToolTipKey="Settings.Accent.Tooltip" />
-                        </controls:WrapFlowPanel>
-                    </toolkit:SettingsCard>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.WidgetForeground.Description"
-                        svc:Localized.HeaderKey="Settings.WidgetForeground.Title">
-                        <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetForeground.Title"
-                            MinWidth="{StaticResource SettingsControlMinWidth}"
-                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            ItemsSource="{Binding AvailableForegroundModeOptions}"
-                            controls:SettingsComboBox.Value="{Binding ForegroundMode, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        Visibility="{Binding ShowForegroundCustomColor, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
-                        svc:Localized.DescriptionKey="Settings.WidgetForeground.CustomColor.Description"
-                        svc:Localized.HeaderKey="Settings.WidgetForeground.CustomColor.Title"
-                        svc:InfoTip.TitleKey="Settings.WidgetForeground.CustomColor.InfoTip.Title"
-                        svc:InfoTip.BodyKey="Settings.WidgetForeground.CustomColor.InfoTip.Description">
-                        <toolkit:ColorPickerButton
-                            Width="72"
-                            Height="32"
-                            MinWidth="72"
-                            HorizontalAlignment="Right"
-                            SelectedColor="{Binding ForegroundColorHex, Mode=TwoWay, Converter={StaticResource SettingsColorStringConverter}}" />
-                    </toolkit:SettingsCard>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.TextShadow.Description"
-                        svc:Localized.HeaderKey="Settings.TextShadow.Title">
-                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.TextShadow.Title"
-                            MinWidth="0"
-                            OffContent=""
-                            OnContent=""
-                            IsOn="{Binding WidgetTextShadowEnabled, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.TrayIcon.Description"
-                        svc:Localized.HeaderKey="Settings.TrayIcon.Title">
-                        <ComboBox svc:Localized.AutomationNameKey="Settings.TrayIcon.Title"
-                            MinWidth="{StaticResource SettingsControlMinWidth}"
-                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            ItemsSource="{Binding AvailableTrayIconStyleOptions}"
-                            controls:SettingsComboBox.Value="{Binding TrayIconStyle, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-                </toolkit:SettingsExpander.Items>
-            </toolkit:SettingsExpander>
-
-            <toolkit:SettingsExpander
                 x:Name="MaterialExpander"
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="False"
@@ -158,8 +53,17 @@
                     MinWidth="{StaticResource SettingsControlMinWidth}"
                     MaxWidth="{StaticResource SettingsControlMaxWidth}"
                     ItemsSource="{Binding AvailableMaterialTypeOptions}"
-                    controls:SettingsComboBox.Value="{Binding MaterialType, Mode=TwoWay}" />
+                    controls:SettingsComboBox.Value="{Binding SelectedMaterial, Mode=TwoWay}" />
                 <toolkit:SettingsExpander.Items>
+                    <toolkit:SettingsCard ContentAlignment="Vertical" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="8">
+                            <Grid x:Name="MaterialPreviewHost" />
+                            <TextBlock Style="{StaticResource SettingDescriptionTextStyle}"
+                                TextWrapping="Wrap"
+                                Visibility="{Binding ShowImageBackgroundOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                svc:Localized.Key="Settings.Material.ImageModeHint" />
+                        </StackPanel>
+                    </toolkit:SettingsCard>
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
                         Visibility="{Binding ShowOpacitySlider, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
@@ -325,6 +229,111 @@
                                 <TextBlock svc:Localized.Key="Settings.WidgetBackground.PerWidget.Clear" />
                             </StackPanel>
                         </Button>
+                    </toolkit:SettingsCard>
+                </toolkit:SettingsExpander.Items>
+            </toolkit:SettingsExpander>
+
+            <toolkit:SettingsExpander
+                x:Name="ThemeExpander"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="False"
+                svc:Localized.DescriptionKey="Settings.Theme.Description"
+                svc:Localized.HeaderKey="Settings.Theme.Title">
+                <toolkit:SettingsExpander.HeaderIcon>
+                    <FontIcon Glyph="&#xE790;" />
+                </toolkit:SettingsExpander.HeaderIcon>
+                <ComboBox svc:Localized.AutomationNameKey="Settings.Theme.Title"
+                    MinWidth="{StaticResource SettingsControlMinWidth}"
+                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                    ItemsSource="{Binding AvailableThemeOptions}"
+                    controls:SettingsComboBox.Value="{Binding Theme, Mode=TwoWay}" />
+                <toolkit:SettingsExpander.Items>
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        Description="{Binding AccentColorDescription}"
+                        svc:Localized.HeaderKey="Settings.Accent.Title">
+                        <ComboBox svc:Localized.AutomationNameKey="Settings.Accent.Source.Title"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            ItemsSource="{Binding AvailableAccentColorSourceOptions}"
+                            controls:SettingsComboBox.Value="{Binding AccentColorSource, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        Visibility="{Binding CanEditCustomAccent, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        svc:Localized.HeaderKey="Settings.Accent.CustomPalette.Title">
+                        <controls:WrapFlowPanel HorizontalAlignment="Right" VerticalAlignment="Center" HorizontalSpacing="6" VerticalSpacing="6">
+                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Blue" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#0078D4" svc:Localized.ToolTipKey="Settings.Accent.Preset.Blue">
+                                <Border Width="16" Height="16" Background="#0078D4" CornerRadius="8" />
+                            </Button>
+                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Coral" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#EF6950" svc:Localized.ToolTipKey="Settings.Accent.Preset.Coral">
+                                <Border Width="16" Height="16" Background="#EF6950" CornerRadius="8" />
+                            </Button>
+                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Green" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#2D7D46" svc:Localized.ToolTipKey="Settings.Accent.Preset.Green">
+                                <Border Width="16" Height="16" Background="#2D7D46" CornerRadius="8" />
+                            </Button>
+                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Purple" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#8764B8" svc:Localized.ToolTipKey="Settings.Accent.Preset.Purple">
+                                <Border Width="16" Height="16" Background="#8764B8" CornerRadius="8" />
+                            </Button>
+                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Orange" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#D83B01" svc:Localized.ToolTipKey="Settings.Accent.Preset.Orange">
+                                <Border Width="16" Height="16" Background="#D83B01" CornerRadius="8" />
+                            </Button>
+                            <Button svc:Localized.AutomationNameKey="Settings.Accent.Preset.Teal" Click="AccentPresetButton_Click" Style="{StaticResource AccentSwatchButtonStyle}" Tag="#038387" svc:Localized.ToolTipKey="Settings.Accent.Preset.Teal">
+                                <Border Width="16" Height="16" Background="#038387" CornerRadius="8" />
+                            </Button>
+                            <Border Width="1" Height="20" Margin="4,0" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                            <toolkit:ColorPickerButton
+                                Width="72"
+                                Height="32"
+                                MinWidth="72"
+                                VerticalAlignment="Center"
+                                SelectedColor="{Binding SelectedAccentColorHex, Mode=TwoWay, Converter={StaticResource SettingsColorStringConverter}}"
+                                svc:Localized.ToolTipKey="Settings.Accent.Tooltip" />
+                        </controls:WrapFlowPanel>
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.WidgetForeground.Description"
+                        svc:Localized.HeaderKey="Settings.WidgetForeground.Title">
+                        <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetForeground.Title"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            ItemsSource="{Binding AvailableForegroundModeOptions}"
+                            controls:SettingsComboBox.Value="{Binding ForegroundMode, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        Visibility="{Binding ShowForegroundCustomColor, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        svc:Localized.DescriptionKey="Settings.WidgetForeground.CustomColor.Description"
+                        svc:Localized.HeaderKey="Settings.WidgetForeground.CustomColor.Title"
+                        svc:InfoTip.TitleKey="Settings.WidgetForeground.CustomColor.InfoTip.Title"
+                        svc:InfoTip.BodyKey="Settings.WidgetForeground.CustomColor.InfoTip.Description">
+                        <toolkit:ColorPickerButton
+                            Width="72"
+                            Height="32"
+                            MinWidth="72"
+                            HorizontalAlignment="Right"
+                            SelectedColor="{Binding ForegroundColorHex, Mode=TwoWay, Converter={StaticResource SettingsColorStringConverter}}" />
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.TextShadow.Description"
+                        svc:Localized.HeaderKey="Settings.TextShadow.Title">
+                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.TextShadow.Title"
+                            MinWidth="0"
+                            OffContent=""
+                            OnContent=""
+                            IsOn="{Binding WidgetTextShadowEnabled, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.TrayIcon.Description"
+                        svc:Localized.HeaderKey="Settings.TrayIcon.Title">
+                        <ComboBox svc:Localized.AutomationNameKey="Settings.TrayIcon.Title"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            ItemsSource="{Binding AvailableTrayIconStyleOptions}"
+                            controls:SettingsComboBox.Value="{Binding TrayIconStyle, Mode=TwoWay}" />
                     </toolkit:SettingsCard>
                 </toolkit:SettingsExpander.Items>
             </toolkit:SettingsExpander>

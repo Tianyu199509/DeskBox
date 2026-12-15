@@ -579,6 +579,8 @@ public sealed class SettingsAccordionAndOrderingContractTests
         AssertInsideExpander(xaml, themeExpander, "HeaderKey=\"Settings.Accent.CustomPalette.Title\"", "Theme");
 
         AssertAscending(xaml, "AppearanceSection top-to-bottom ordering",
+            "HeaderKey=\"Settings.Material.Title\"",
+            "x:Name=\"MaterialPreviewHost\"",
             "HeaderKey=\"Settings.Theme.Title\"",
             "HeaderKey=\"Settings.Accent.Title\"",
             "AutomationNameKey=\"Settings.Accent.Source.Title\"",
@@ -587,7 +589,6 @@ public sealed class SettingsAccordionAndOrderingContractTests
             "HeaderKey=\"Settings.WidgetForeground.CustomColor.Title\"",
             "HeaderKey=\"Settings.TextShadow.Title\"",
             "HeaderKey=\"Settings.TrayIcon.Title\"",
-            "HeaderKey=\"Settings.Material.Title\"",
             "HeaderKey=\"Settings.CornerAndBorder.Title\"",
             "AutomationNameKey=\"Settings.Corner.Title\"",
             "HeaderKey=\"Settings.Density.Title\"",

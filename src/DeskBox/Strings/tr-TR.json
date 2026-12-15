@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "Mica",
   "Settings.Material.MicaAlt": "Mica Alt",
   "Settings.Material.Solid": "Düz renk",
+  "Settings.Material.Transparent": "Tam saydam",
+  "Settings.Material.ImageModeHint": "Malzeme seçildiğinde arka plan resmi devre dışı kalır. Seçtiğiniz resim korunur.",
   "Settings.Density.Title": "Boyut ve aralık",
   "Settings.Metric.Decrease": "Azalt",
   "Settings.Metric.Increase": "Artır",

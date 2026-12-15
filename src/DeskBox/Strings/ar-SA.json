@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "ميكا",
   "Settings.Material.MicaAlt": "ميكا البديل",
   "Settings.Material.Solid": "صلب",
+  "Settings.Material.Transparent": "شفاف بالكامل",
+  "Settings.Material.ImageModeHint": "يؤدي اختيار مادة إلى تعطيل خلفية الصورة مع الاحتفاظ بالصورة المحددة.",
   "Settings.Density.Title": "الحجم والتباعد",
   "Settings.Metric.Decrease": "تقليل",
   "Settings.Metric.Increase": "زيادة",

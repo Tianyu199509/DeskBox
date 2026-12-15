@@ -609,6 +609,8 @@
   "Settings.Material.Mica": "マイカ",
   "Settings.Material.MicaAlt": "マイカ Alt",
   "Settings.Material.Solid": "ソリッド",
+  "Settings.Material.Transparent": "完全に透明",
+  "Settings.Material.ImageModeHint": "素材を選ぶと画像背景がオフになります。選択した画像は保持されます。",
   "Settings.Density.Title": "サイズと間隔",
   "Settings.Metric.Decrease": "減らす",
   "Settings.Metric.Increase": "増やす",
