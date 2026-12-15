@@ -18,6 +18,42 @@ public sealed class LayoutWriteSyncTests : IDisposable
         Directory.CreateDirectory(_tempRoot);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CapsuleReset_UsesAuthoritativeLayoutAndReportsRejectedWriteEvenWhenReadSucceeds(bool reject)
+    {
+        var main = new SettingsService(Path.Combine(_tempRoot, "main"));
+        var mirror = new SettingsService(Path.Combine(_tempRoot, "host"));
+        await main.LoadAsync();
+        await mirror.LoadAsync();
+        var widget = new Models.WidgetConfig { Id = "capsule", Name = "Capsule", WidgetKind = Models.WidgetKind.Todo };
+        WidgetCompactExpansionDirectionPolicy.SetOverride(widget, "Up");
+        main.Settings.Widgets.Add(widget);
+        Assert.True(mirror.ApplyExternalLayout(main.SerializeCurrentLayout()));
+        var actions = new InProcessSettingsWidgetActions(null, main, null, null, new LocalizationService(main));
+        var router = new SettingsIpcMethodRouter(main, null, null, restore: null, widget: actions);
+        var pipe = "deskbox-capsule-test-" + Guid.NewGuid().ToString("N");
+        await using var server = SettingsIpcServer.Start(pipe, async (method, payload, token) =>
+        {
+            if (reject && method == SettingsIpcMethods.WidgetResetCapsuleOverrides)
+                return (false, null, "rejected");
+            return await router.DispatchAsync(method, payload, token);
+        });
+        await using var client = await SettingsIpcClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(200), attempts: 25);
+        int failures = 0;
+        int updates = 0;
+        mirror.SettingsChanged += () => updates++;
+        var remote = new RemoteSettingsWidgetActions(client, mirror, () => failures++);
+        await remote.ResetCapsuleOverrides(new(CapsuleOverrideResetScope.WidgetAndGroup, widget.Id));
+        Assert.Equal(reject ? 1 : 0, failures);
+        Assert.Equal(1, updates);
+        Assert.Equal(reject, CapsuleOverrideState.Enumerate(mirror.Settings).Any());
+        Assert.Equal(reject, CapsuleOverrideState.Enumerate(main.Settings).Any());
+        Assert.False(mirror.HasPendingSave);
+        Assert.True(await main.FlushPendingSaveAsync());
+    }
+
     [Fact]
     public async Task ApplyExternalLayout_MergesSliceAndBroadcasts()
     {

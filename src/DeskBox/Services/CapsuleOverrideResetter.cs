@@ -3,7 +3,7 @@ namespace DeskBox.Services;
 using DeskBox.Models;
 
 /// <summary>
-/// Shared layout mutation for the settings mirror and main process.
+/// Capsule mutations run on the main layout. The settings host receives the resulting slice.
 /// The caller owns locking, persistence and presentation updates.
 /// </summary>
 internal static class CapsuleOverrideResetter

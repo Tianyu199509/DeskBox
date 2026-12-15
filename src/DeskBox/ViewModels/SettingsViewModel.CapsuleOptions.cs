@@ -8,8 +8,7 @@ namespace DeskBox.ViewModels;
 public partial class SettingsViewModel
 {
     public int CapsuleCustomWidthCount =>
-        _settingsService.Settings.WidgetLayout.Widgets.Count(widget => widget.CompactWidth is not null) +
-        _settingsService.Settings.WidgetLayout.WidgetGroups.Count(group => group.CompactWidth is not null);
+        CapsuleOverrideState.Enumerate(_settingsService.Settings).Count(state => state.Width.HasValue);
 
     public int CapsuleOverrideWidgetCount => CapsuleOverrideState.Enumerate(_settingsService.Settings).Count();
 
@@ -18,29 +17,33 @@ public partial class SettingsViewModel
     public bool HasSmartCapsuleCollapseOverride => CapsuleOverrideState.Enumerate(_settingsService.Settings)
         .Any(state => state.Behavior == WidgetCollapseBehavior.Smart);
 
+    // Both hosts execute the command against the authoritative graph. The
+    // SettingsChanged notification refreshes this projection on success.
     [RelayCommand]
-    private void ResetCapsuleBehaviorOverrides() => ResetOverrides(new(CapsuleOverrideResetScope.BehaviorOnly));
+    private Task ResetCapsuleBehaviorOverridesAsync() =>
+        ResetOverridesAsync(new(CapsuleOverrideResetScope.BehaviorOnly));
 
     [RelayCommand]
-    private void ResetCapsuleWidthOverrides() => ResetOverrides(new(CapsuleOverrideResetScope.WidthsOnly));
+    private Task ResetCapsuleWidthOverridesAsync() =>
+        ResetOverridesAsync(new(CapsuleOverrideResetScope.WidthsOnly));
 
     [RelayCommand]
-    private void ResetAllCapsuleOverrides() => ResetOverrides(new(CapsuleOverrideResetScope.All));
+    private Task ResetAllCapsuleOverridesAsync() =>
+        ResetOverridesAsync(new(CapsuleOverrideResetScope.All));
 
     public void ResetCapsuleOverridesForWidget(string widgetId) =>
-        ResetOverrides(new(CapsuleOverrideResetScope.WidgetAndGroup, widgetId));
+        _ = ResetOverridesAsync(new(CapsuleOverrideResetScope.WidgetAndGroup, widgetId));
 
-    private void ResetOverrides(CapsuleOverrideReset reset)
+    private async Task ResetOverridesAsync(CapsuleOverrideReset reset)
     {
-        // The settings host owns a mirror. The main process owns the durable layout.
-        bool changed = false;
-        _settingsService.MutateGraphUnderLock(() =>
-            changed = CapsuleOverrideResetter.Run(_settingsService.Settings, reset));
-        if (!changed) return;
-
-        _settingsService.SaveDebounced();
-        NotifyCapsuleOverridePropertiesChanged();
-        _ = _widgetActions.ResetCapsuleOverrides(reset);
+        try
+        {
+            await _widgetActions.ResetCapsuleOverrides(reset);
+        }
+        catch (OperationCanceledException)
+        {
+            // The UI dispatcher has shut down. Leave the mirror untouched.
+        }
     }
 
     private CapsuleOverrideSettingsItem CreateCapsuleOverrideSettingsItem(CapsuleOverrideState state)

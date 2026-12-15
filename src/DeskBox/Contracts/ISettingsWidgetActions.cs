@@ -75,9 +75,8 @@ public interface ISettingsWidgetActions
     Task ApplyLayoutPreferences(LayoutPreferencesChange change);
 
     /// <summary>
-    /// Runs a capsule-override reset on the authoritative layout (the reset
-    /// logic itself lives in CapsuleOverrideResetter so both processes run
-    /// identical code).
+    /// Runs a capsule-override reset on the authoritative layout. A remote
+    /// settings host refreshes its mirror from the returned layout.
     /// </summary>
     Task ResetCapsuleOverrides(CapsuleOverrideReset reset);
 
