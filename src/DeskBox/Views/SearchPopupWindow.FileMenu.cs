@@ -98,24 +98,63 @@ public sealed partial class SearchPopupWindow
         var selected = _multiSelectedItems.Count > 0
             ? _viewModel.CurrentResults.Where(_multiSelectedItems.Contains).ToArray()
             : _viewModel.SelectedItem is { } item ? [item] : Array.Empty<SearchResultItem>();
-        if (SearchFileMenuSelection.Create(selected) is not { } files) return false;
-        switch (key)
+        if (!SearchFileMenuSelection.CanSelect(selected) ||
+            (key == VirtualKey.F2 && selected.Length != 1) ||
+            (key == VirtualKey.V && (selected is not [{ Kind: SearchResultKind.Folder }] ||
+                !CanPasteIntoResultFolder(selected[0].DetailPath!))))
+            return false;
+
+        _ = ExecuteResultFileKeyAsync(key, selected);
+        return true;
+    }
+
+    private bool IsFileRequestCurrent(int generation, SearchResultItem[] items, bool multi) =>
+        !_isWindowClosed && IsPopupVisible && !IsQuickCreating && !HasOpenModalOrContextPopup() &&
+        _fileRequests.Matches(generation, items, multi, _viewModel.SelectedItem, _multiSelectedItems);
+
+    private async Task ExecuteResultFileKeyAsync(VirtualKey key, SearchResultItem[] selected, bool copyPaths = false)
+    {
+        int generation = _fileRequests.Begin();
+        bool multi = _multiSelectedItems.Count > 0;
+        uint sequence = ClipboardPlatformInterop.GetClipboardSequenceNumber();
+        try
         {
-            case VirtualKey.C:
-            case VirtualKey.X:
-                _ = CopyResultFilesAsync(files.Paths, key == VirtualKey.C ? DataPackageOperation.Copy : DataPackageOperation.Move);
-                return true;
-            case VirtualKey.Delete:
-                _ = DeleteFileSystemItemsCoreAsync(files.Paths, clearMultiSelectionOnSuccess: true);
-                return true;
-            case VirtualKey.F2 when selected.Length == 1:
-                UiDispatch.PostAfterCallback(() => RenameFileSystemItemAsync(selected[0]));
-                return true;
-            case VirtualKey.V when files.Files is [{ IsFolder: true } folder] && CanPasteIntoResultFolder(folder.Path):
-                _ = RunResultFileOperationAsync(() => PasteIntoResultFolderAsync(folder.Path));
-                return true;
-            default:
-                return false;
+            bool available = await SearchFileMenuSelection.CheckAsync(selected);
+            if (!IsFileRequestCurrent(generation, selected, multi)) return;
+            if (!available)
+            {
+                ShowResultMenuFailure();
+                return;
+            }
+
+            if (key is VirtualKey.C or VirtualKey.X or VirtualKey.V &&
+                sequence != ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
+            string[] paths = selected.Select(item => item.DetailPath!).ToArray();
+            switch (key)
+            {
+                case VirtualKey.C when copyPaths:
+                    CopyResultPathsToClipboard(paths);
+                    break;
+                case VirtualKey.C:
+                case VirtualKey.X:
+                    await CopyResultFilesAsync(paths, key == VirtualKey.C ? DataPackageOperation.Copy : DataPackageOperation.Move);
+                    break;
+                case VirtualKey.Delete:
+                    await DeleteFileSystemItemsCoreAsync(paths, clearMultiSelectionOnSuccess: true);
+                    break;
+                case VirtualKey.F2:
+                    await RenameFileSystemItemAsync(selected[0], alreadyChecked: true);
+                    break;
+                case VirtualKey.V:
+                    await RunResultFileOperationAsync(() => IsFileRequestCurrent(generation, selected, multi)
+                        ? PasteIntoResultFolderAsync(paths[0], sequence) : Task.CompletedTask);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[SearchPopup] File command failed: {ex.Message}");
+            if (_fileRequests.IsCurrent(generation)) ShowResultMenuFailure();
         }
     }
 
@@ -176,12 +215,12 @@ public sealed partial class SearchPopupWindow
         (ShellClipboardHelper.HasFileDropList() || ClipboardAccess.TryGetContent() is { } package &&
             ClipboardAccess.Contains(package, StandardDataFormats.StorageItems));
 
-    private async Task PasteIntoResultFolderAsync(string destination)
+    private async Task PasteIntoResultFolderAsync(string destination, uint? expectedSequence = null)
     {
         var fileService = CurrentApp?.FileService;
-        if (fileService is null || !Directory.Exists(destination)) return;
-
         uint sequence = ClipboardPlatformInterop.GetClipboardSequenceNumber();
+        if (fileService is null || (expectedSequence.HasValue && expectedSequence.Value != sequence)) return;
+        int session = _resumeGeneration;
         var (paths, cut) = await ShellClipboardHelper.ReadFileDropListAsync();
         if (paths.Length == 0 && ClipboardAccess.TryGetContent() is { } package &&
             ClipboardAccess.Contains(package, StandardDataFormats.StorageItems))
@@ -193,11 +232,12 @@ public sealed partial class SearchPopupWindow
         }
         if (paths.Length == 0 || sequence != ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
 
-        var origin = await Task.Run(() => PathOriginClassifier.ClassifySources(paths));
-        bool move = FileSurfaceContent.ResolveSafePasteMoveFlag(cut, false, origin) &&
+        bool move = cut && await Task.Run(() =>
+            FileSurfaceContent.ResolveSafePasteMoveFlag(true, false, PathOriginClassifier.ClassifySources(paths)) &&
             !DriveMediaInterop.IsProtectedDragOutSource(paths) &&
-            !StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(paths);
-        if (!IsPopupVisible || _isWindowClosed || !Directory.Exists(destination) ||
+            !StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(paths));
+        if (!await Task.Run(() => Directory.Exists(destination)) ||
+            !IsPopupVisible || _isWindowClosed || session != _resumeGeneration ||
             sequence != ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
         var completed = await fileService.TransferItemsWithResultAsync(
             paths, destination, move, useShellProgress: true, ownerWindowHandle: _hwnd);
@@ -218,7 +258,7 @@ public sealed partial class SearchPopupWindow
             StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(destination);
         }
 
-        if (!File.Exists(plan.Tool.Executable))
+        if (!await Task.Run(() => File.Exists(plan.Tool.Executable)))
         {
             ArchiveToolCatalog.Invalidate();
             if (action == ArchiveAction.Zip)

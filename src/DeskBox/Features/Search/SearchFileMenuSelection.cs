@@ -45,36 +45,36 @@ internal sealed class SearchFileMenuSelection
     private static readonly BoundedPathProbe<bool> MenuChecks = new();
     private static readonly BoundedPathProbe<bool> AdminChecks = new();
 
-    // Only strings and result kinds cross to the worker. WidgetItem/Icon
-    // construction must stay on the originating dispatcher.
+    internal static bool CanSelect(IReadOnlyList<SearchResultItem> items) =>
+        items.Count > 0 && items.All(IsFileSystemCandidate);
+
     internal static async Task<SearchFileMenuSelection?> CreateAsync(IEnumerable<SearchResultItem> items)
     {
         SearchResultItem[] results = items.ToArray();
-        if (results.Length == 0 || !results.All(IsFileSystemCandidate)) return null;
-        var paths = results.Select(r => (r.Kind, Path: r.DetailPath!)).ToArray();
-        string key = string.Join('\0', paths.Select(p => $"{p.Kind}:{p.Path}"));
-        bool available = await MenuChecks.RunAsync(key, () =>
-            paths.All(p => Exists(p.Kind, p.Path)), false, 3000);
-        return available ? new SearchFileMenuSelection(results) : null;
+        return await CheckAsync(results) ? new SearchFileMenuSelection(results) : null;
     }
+
+    // Keep result icons and WinUI objects on the dispatcher. Shortcuts and
+    // command availability only need immutable path and kind snapshots.
+    internal static Task<bool> CheckAsync(IReadOnlyList<SearchResultItem> items)
+    {
+        if (!CanSelect(items)) return Task.FromResult(false);
+        var paths = items.Select(r => (r.Kind, Path: r.DetailPath!)).ToArray();
+        string key = string.Join('\0', paths.Select(p => $"{p.Kind}:{p.Path}"));
+        return MenuChecks.RunAsync(key, () => paths.All(p =>
+            p.Kind == SearchResultKind.Folder ? Directory.Exists(p.Path) : File.Exists(p.Path)), false, 3000);
+    }
+
+    internal static bool MayElevate(SearchResultItem item) =>
+        item.Kind == SearchResultKind.File && item.DetailPath is { Length: > 0 } path &&
+        (ShortcutHelper.IsShellLinkPath(path) || ElevatedFileLauncher.ExecutableExtensions.Contains(Path.GetExtension(path)));
 
     internal static Task<bool> CanElevateAsync(SearchResultItem item) =>
-        item.Kind == SearchResultKind.File && item.DetailPath is { Length: > 0 } path
+        MayElevate(item) && item.DetailPath is { } path
             ? AdminChecks.RunAsync(path, () => ElevatedFileLauncher.CanRunAsAdministrator(path), false, 3000)
             : Task.FromResult(false);
-
-    internal static SearchFileMenuSelection? Create(IEnumerable<SearchResultItem> items)
-    {
-        SearchResultItem[] results = items.ToArray();
-        return results.Length > 0 && results.All(r => IsFileSystemCandidate(r) && Exists(r.Kind, r.DetailPath!))
-            ? new SearchFileMenuSelection(results)
-            : null;
-    }
 
     private static bool IsFileSystemCandidate(SearchResultItem item) =>
         item.Kind is SearchResultKind.File or SearchResultKind.Folder &&
         !string.IsNullOrWhiteSpace(item.DetailPath) && Path.IsPathFullyQualified(item.DetailPath);
-
-    private static bool Exists(SearchResultKind kind, string path) =>
-        kind == SearchResultKind.Folder ? Directory.Exists(path) : File.Exists(path);
 }

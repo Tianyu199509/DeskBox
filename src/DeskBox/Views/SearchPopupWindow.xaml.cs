@@ -572,6 +572,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _restoredDetails = null;
         _restoredSortHeader = null;
         _resumeGeneration++;
+        _fileRequests.Invalidate();
         App.Log("[Search] Popup hidden");
         CancelUnfocusedAutoHideTimer();
         DisarmDragOutCandidate();
@@ -1681,6 +1682,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        _fileRequests.Invalidate();
         if (e.Handled || HasOpenModalOrContextPopup() ||
             DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
         {
@@ -2710,6 +2712,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchBoxBorder_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _fileRequests.Invalidate();
         if (!e.GetCurrentPoint(SearchBoxBorder).Properties.IsLeftButtonPressed)
         {
             return;

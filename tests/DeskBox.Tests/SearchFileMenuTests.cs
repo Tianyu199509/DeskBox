@@ -11,6 +11,40 @@ public sealed class SearchFileMenuTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("DeskBox-SearchMenu-");
 
     [Fact]
+    public void DelayedFileRequests_RejectChangedSelectionsAndSupersededGestures()
+    {
+        var a = MakeFile("one.txt");
+        var b = MakeFile("two.txt");
+        var gate = new SearchFileRequestGate();
+        int first = gate.Begin();
+        Assert.True(gate.Matches(first, [a], false, a, []));
+        Assert.False(gate.Matches(first, [a], false, b, []));
+        Assert.False(gate.Matches(first, [a], false, a, [a, b]));
+        int second = gate.Begin();
+        Assert.False(gate.Matches(first, [a], false, a, []));
+        Assert.True(gate.Matches(second, [a, b], true, b, [b, a]));
+        Assert.False(gate.Matches(second, [a, b], true, b, [b]));
+        gate.Invalidate();
+        Assert.False(gate.Matches(second, [a, b], true, b, [a, b]));
+    }
+
+    [Fact]
+    public void ClosingPalette_ReleasesCallbacksAndDisallowsCommandsFromTheOldSelection()
+    {
+        var palette = new DeskBox.Views.SearchCommandPalette();
+        palette.Open();
+        var command = new DeskBox.Views.CommandPaletteActionEntry("copy", "Copy", "", null, "", () => Task.CompletedTask);
+        palette.Actions.Add(command);
+        palette.Filtered.Add(command);
+        Assert.Same(command, palette.EntryAt(0));
+        Assert.Null(palette.EntryAt(-1));
+        palette.Close();
+        Assert.Null(palette.EntryAt(0));
+        Assert.Empty(palette.Actions);
+        Assert.Empty(palette.Filtered);
+    }
+
+    [Fact]
     public async Task AdminMenuCapability_UsesTheCapturedExecutableAndRejectsMissingOrNonExecutableFiles()
     {
         var executable = MakeFile("menu.exe");
@@ -51,15 +85,15 @@ public sealed class SearchFileMenuTests : IDisposable
     }
 
     [Fact]
-    public void SameSelectionReadsLiveWidgetPreferencesAndShiftOnlyOverridesSingleItem()
+    public async Task SameSelectionReadsLiveWidgetPreferencesAndShiftOnlyOverridesSingleItem()
     {
         var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
         var editor = new InteractionSettingsViewModel(new InteractionSettingsCoordinator(settings), key => key);
         var file = MakeFile("A.txt");
         var folder = new SearchResultItem { Kind = SearchResultKind.Folder, Title = "Folder", DetailPath = _root.FullName };
-        var single = SearchFileMenuSelection.Create([file])!;
-        var directory = SearchFileMenuSelection.Create([folder])!;
-        var multiple = SearchFileMenuSelection.Create([file, folder])!;
+        var single = (await SearchFileMenuSelection.CreateAsync([file]))!;
+        var directory = (await SearchFileMenuSelection.CreateAsync([folder]))!;
+        var multiple = (await SearchFileMenuSelection.CreateAsync([file, folder]))!;
         var widget = settings.Settings.FileWidget;
 
         Assert.False(single.UseSystemMenu(widget, false));
@@ -74,13 +108,13 @@ public sealed class SearchFileMenuTests : IDisposable
     }
 
     [Fact]
-    public void FileSelectionFreezesPathsAndNeverFollowsShortcutTargets()
+    public async Task FileSelectionFreezesPathsAndNeverFollowsShortcutTargets()
     {
         var link = MakeFile("Alpha.LNK");
         var url = MakeFile("Beta.url");
         var file = MakeFile("Gamma.txt");
         var source = new List<SearchResultItem> { link, url, file };
-        var selected = SearchFileMenuSelection.Create(source)!;
+        var selected = (await SearchFileMenuSelection.CreateAsync(source))!;
         source.Clear();
         Assert.Equal(new[] { link.DetailPath, url.DetailPath, file.DetailPath }, selected.Paths);
         Assert.Equal(_root.FullName, selected.CommonParent);
@@ -99,23 +133,23 @@ public sealed class SearchFileMenuTests : IDisposable
     [InlineData(SearchResultKind.PackagedApp)]
     [InlineData(SearchResultKind.Todo)]
     [InlineData(SearchResultKind.QuickCapture)]
-    public void MixedResultsNeverExposeShellCommandsEvenWithAFilePath(SearchResultKind kind)
+    public async Task MixedResultsNeverExposeShellCommandsEvenWithAFilePath(SearchResultKind kind)
     {
         var file = MakeFile("Real.txt");
         var other = new SearchResultItem { Kind = kind, Title = "Other", DetailPath = file.DetailPath };
-        Assert.Null(SearchFileMenuSelection.Create([file, other]));
-        Assert.Null(SearchFileMenuSelection.Create([other]));
+        Assert.Null(await SearchFileMenuSelection.CreateAsync([file, other]));
+        Assert.Null(await SearchFileMenuSelection.CreateAsync([other]));
         File.Delete(file.DetailPath!);
-        Assert.Null(SearchFileMenuSelection.Create([file]));
+        Assert.Null(await SearchFileMenuSelection.CreateAsync([file]));
     }
 
     [Fact]
-    public void CreateShortcutUsesTheGridNamingAndCollisionRulesWithoutChangingSource()
+    public async Task CreateShortcutUsesTheGridNamingAndCollisionRulesWithoutChangingSource()
     {
         var source = MakeFile("Test.url");
         const string content = "[InternetShortcut]\r\nURL=https://example.org/\r\n";
         File.WriteAllText(source.DetailPath!, content);
-        var file = SearchFileMenuSelection.Create([source])!.Files[0];
+        var file = (await SearchFileMenuSelection.CreateAsync([source]))!.Files[0];
         FileSurfaceContent.CreateShortcutNextToItem(file, "Shortcut");
         FileSurfaceContent.CreateShortcutNextToItem(file, "Shortcut");
         var copies = Directory.GetFiles(_root.FullName, "*.url");

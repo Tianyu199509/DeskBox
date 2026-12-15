@@ -12,7 +12,7 @@ internal sealed record CommandPaletteActionEntry(
     string Glyph,
     string? ShortcutDisplay,
     string Keywords,
-    Func<Task<bool>> ExecuteAsync,
+    Func<Task> ExecuteAsync,
     ImageSource? CustomIcon = null);
 
 internal sealed class SearchCommandPalette
@@ -30,7 +30,25 @@ internal sealed class SearchCommandPalette
 
     internal bool IsCurrent(int generation) => IsOpen && generation == _generation;
 
-    internal void Close() => IsOpen = false;
+    internal void Close()
+    {
+        IsOpen = false;
+        Actions.Clear();
+        Filtered.Clear();
+    }
+
+    internal CommandPaletteActionEntry? EntryAt(int index) =>
+        IsOpen && (uint)index < (uint)Filtered.Count ? Filtered[index] : null;
+
+    internal void MoveSelection(ListView list, int direction)
+    {
+        if (Filtered.Count == 0) return;
+        int current = list.SelectedIndex;
+        int next = current < 0 ? (direction > 0 ? 0 : Filtered.Count - 1)
+            : (current + direction + Filtered.Count) % Filtered.Count;
+        list.SelectedIndex = next;
+        list.ScrollIntoView(list.SelectedItem);
+    }
 
     internal void Present(ListView list, FrameworkElement empty, DependencyObject scope, string? rawFilter,
         bool preserveSelection = false)

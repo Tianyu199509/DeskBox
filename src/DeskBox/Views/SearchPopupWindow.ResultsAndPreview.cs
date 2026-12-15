@@ -35,6 +35,7 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsPanel_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _fileRequests.Invalidate();
         var point = e.GetCurrentPoint(ResultsPanel);
         var source = e.OriginalSource as DependencyObject;
         var row = FindItemRow(source);
@@ -350,6 +351,7 @@ public sealed partial class SearchPopupWindow
         switch (e.PropertyName)
         {
             case nameof(SearchPopupViewModel.SelectedItem):
+                _fileRequests.Invalidate();
                 UpdateSelectionHighlight();
                 UpdateSelectionActions();
                 break;
@@ -1242,25 +1244,27 @@ public sealed partial class SearchPopupWindow
         await DeleteSelectedItemsAsync();
     }
 
-    private int _resultMenuGeneration;
+    private readonly SearchFileRequestGate _fileRequests = new();
 
     private async void ShowResultFlyout(SearchResultItem[] items, UIElement anchor, Point point)
     {
-        int generation = ++_resultMenuGeneration;
-        int session = _resumeGeneration;
+        int generation = _fileRequests.Begin();
         bool multi = _multiSelectedItems.Count > 0;
         bool shift = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
         Win32Helper.GetCursorPos(out var cursor);
         bool IsCurrent() =>
-            generation == _resultMenuGeneration && session == _resumeGeneration &&
-            !_isWindowClosed && IsPopupVisible && anchor.XamlRoot is not null &&
-            (multi ? _multiSelectedItems.SetEquals(items) :
-                _multiSelectedItems.Count == 0 && ReferenceEquals(_viewModel.SelectedItem, items[0]));
+            IsFileRequestCurrent(generation, items, multi) && anchor.XamlRoot is not null &&
+            (anchor is not SearchResultRowControl row || items.Any(item => ReferenceEquals(item, row.Item)));
 
         try
         {
             var files = await SearchFileMenuSelection.CreateAsync(items);
             if (!IsCurrent()) return;
+            if (files is null && SearchFileMenuSelection.CanSelect(items))
+            {
+                ShowResultMenuFailure();
+                return;
+            }
             bool canElevate = false;
             if (files is not null)
             {
@@ -1279,7 +1283,7 @@ public sealed partial class SearchPopupWindow
         catch (Exception ex)
         {
             App.Log($"[SearchPopup] Result menu failed: {ex.Message}");
-            if (IsCurrent()) ShowResultMenuFailure();
+            if (_fileRequests.IsCurrent(generation)) ShowResultMenuFailure();
         }
     }
 
@@ -1385,31 +1389,27 @@ public sealed partial class SearchPopupWindow
         return flyout;
     }
 
+    private IEnumerable<CommandPaletteActionEntry> CaptureCommands(SearchResultItem item)
+    {
+        if (CanAttachItem(item))
+            yield return new("attach-todo", _localizationService.T("Search.Menu.AttachToTodo"), "\uE723",
+                null, "todo task attach 待办", () => AttachItemToTodoAsync(item),
+                Controls.SearchResultRowControl.GetTodoSvgIcon());
+        if (CanSaveItem(item))
+            yield return new("save-note", _localizationService.T("Search.Menu.SaveToNote"), "\uE70B",
+                null, "note capture save 随记 笔记", () => SaveItemToNoteAsync(item),
+                Controls.SearchResultRowControl.GetQuickCaptureSvgIcon());
+    }
+
     private IReadOnlyList<MenuFlyoutItemBase> GetResultFileCommands(SearchResultItem item)
     {
         var rows = new List<MenuFlyoutItemBase>(2);
-        if (CanAttachItem(item))
+        foreach (var command in CaptureCommands(item))
         {
-            var attachTodoItem = new MenuFlyoutItem
-            {
-                Text = _localizationService.T("Search.Menu.AttachToTodo"),
-                Icon = new ImageIcon { Source = Controls.SearchResultRowControl.GetTodoSvgIcon() }
-            };
-            attachTodoItem.Click += async (_, _) => await AttachItemToTodoAsync(item);
-            rows.Add(attachTodoItem);
+            var row = new MenuFlyoutItem { Text = command.Title, Icon = new ImageIcon { Source = command.CustomIcon } };
+            row.Click += async (_, _) => await command.ExecuteAsync();
+            rows.Add(row);
         }
-
-        if (CanSaveItem(item))
-        {
-            var saveNoteItem = new MenuFlyoutItem
-            {
-                Text = _localizationService.T("Search.Menu.SaveToNote"),
-                Icon = new ImageIcon { Source = Controls.SearchResultRowControl.GetQuickCaptureSvgIcon() }
-            };
-            saveNoteItem.Click += async (_, _) => await SaveItemToNoteAsync(item);
-            rows.Add(saveNoteItem);
-        }
-
         return rows;
     }
 
@@ -1418,16 +1418,18 @@ public sealed partial class SearchPopupWindow
             ? Task.CompletedTask
             : CopyResultFilesAsync([item.DetailPath], operation);
 
-    private async Task RenameFileSystemItemAsync(SearchResultItem item)
+    private async Task RenameFileSystemItemAsync(SearchResultItem item, bool alreadyChecked = false)
     {
         string path = item.DetailPath ?? string.Empty;
-        if (!File.Exists(path) && !Directory.Exists(path))
+        int session = _resumeGeneration;
+        if ((!alreadyChecked && !await SearchFileMenuSelection.CheckAsync([item])) ||
+            _isWindowClosed || !IsPopupVisible || session != _resumeGeneration)
         {
             return;
         }
 
         string initialName = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        bool isDirectory = Directory.Exists(path);
+        bool isDirectory = item.Kind == SearchResultKind.Folder;
         var nameBox = new TextBox
         {
             Text = initialName,
@@ -1497,14 +1499,8 @@ public sealed partial class SearchPopupWindow
         {
             await Task.Run(() =>
             {
-                if (File.Exists(path))
-                {
-                    File.Move(path, targetPath);
-                }
-                else
-                {
-                    Directory.Move(path, targetPath);
-                }
+                if (isDirectory) Directory.Move(path, targetPath);
+                else File.Move(path, targetPath);
             });
             ShowTransientStatus(_localizationService.T("Search.Action.Renamed"));
             await RefreshResultsAfterFileOperationAsync();
@@ -1519,7 +1515,9 @@ public sealed partial class SearchPopupWindow
     private async Task DeleteFileSystemItemAsync(SearchResultItem item)
     {
         string path = item.DetailPath ?? string.Empty;
-        if (!File.Exists(path) && !Directory.Exists(path))
+        int session = _resumeGeneration;
+        if (!await SearchFileMenuSelection.CheckAsync([item]) ||
+            _isWindowClosed || !IsPopupVisible || session != _resumeGeneration)
         {
             return;
         }
