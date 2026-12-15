@@ -77,6 +77,32 @@ public sealed class ImportSourceProbeTests
     }
 
     [Fact]
+    public async Task StalledRead_ReturnsOnlyFinishedPathsAndCannotChangeTheResultLater()
+    {
+        using var release = new ManualResetEventSlim();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = new ImportSourceProbe(path =>
+        {
+            if (Path.GetFileName(path) == "slow")
+            {
+                release.Wait(TimeSpan.FromSeconds(10));
+                finished.TrySetResult();
+            }
+            return ImportSourceStatus.Available;
+        }, timeoutMs: 500);
+        ImportSourceSelection result;
+        try
+        {
+            result = await checks.SelectAsync(["slow", "ready"], default).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, result.SkippedCount);
+            Assert.Equal("ready", Assert.Single(result.Files).DisplayName);
+        }
+        finally { release.Set(); }
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(result.Files);
+    }
+
+    [Fact]
     public async Task Timeout_RetrySharesWorkerAndOtherRequestsRespectLimit()
     {
         var checks = new BoundedPathProbe<bool>(capacity: 1);

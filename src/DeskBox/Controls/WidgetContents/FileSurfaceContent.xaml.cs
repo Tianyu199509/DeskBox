@@ -7960,12 +7960,11 @@ public sealed partial class FileSurfaceContent :
             }
             IReadOnlyList<string> completed = await ImportDroppedFilesAsync(
                 selection.Files, moveWhenMapped, intentOverride: intentOverride);
-            if (!_isDisposed && selection.SkippedCount > 0)
+            if (!_isDisposed && selection.SkippedCount > 0 && _lastImportCompletedItemCount > 0 &&
+                !_lastImportShowedDedicatedWarning)
             {
                 _lastImportShowedDedicatedWarning = true;
-                ShowFeedback(new(
-                    _localizationService.Format("Widget.ImportPartialMaterializationSkipped", selection.SkippedCount),
-                    WidgetFeedbackSeverity.Warning, "file-import-partial"));
+                ShowMaterializationSkippedWarning(selection.SkippedCount);
             }
             return completed;
         }
