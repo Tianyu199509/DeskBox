@@ -3204,7 +3204,6 @@ public sealed partial class WidgetManager
         {
             _themeService.TrackWindow(window);
             _contentWindowRegistration.Register(config.Id, window);
-            window.LongHiddenCleanupElapsed += OnContentWindowLongHiddenCleanupElapsed;
             RegisterStandaloneUnifiedFileSessionIfNeeded(
                 config,
                 window,
@@ -3217,7 +3216,6 @@ public sealed partial class WidgetManager
 
             App.SubscribeWindowClosedOnce(window, () =>
             {
-                window.LongHiddenCleanupElapsed -= OnContentWindowLongHiddenCleanupElapsed;
                 IReadOnlyList<string> registeredIds = _contentWindowRegistration.Unregister(window);
 
                 RemoveFileWidgetSessionsForHost(window);

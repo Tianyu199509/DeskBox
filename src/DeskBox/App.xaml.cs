@@ -5653,45 +5653,6 @@ public partial class App : Application
     internal static bool IsBackgroundMemoryCleanupArmed =>
         Volatile.Read(ref s_backgroundMemoryCleanupCancellationSource) is
         { IsCancellationRequested: false };
-    private static long s_memoryCleanupEpoch;
-
-    /// <summary>
-    /// Changes only after a process working-set trim has made previously warmed
-    /// XAML pages non-resident. A forced GC alone does not invalidate a live
-    /// capsule layout and therefore must not make every widget cold again.
-    /// </summary>
-    internal static long MemoryCleanupEpoch => Volatile.Read(ref s_memoryCleanupEpoch);
-
-    /// <summary>
-    /// Raised (possibly from a background thread) after a working-set trim
-    /// invalidated warmed state. Observers must marshal to their own threads.
-    /// </summary>
-    internal static event Action? MemoryCleanupEpochAdvanced;
-
-    private static void AdvanceMemoryCleanupEpoch(string reason)
-    {
-        long cleanupEpoch = Interlocked.Increment(ref s_memoryCleanupEpoch);
-        PerformanceLogger.Mark(
-            "MemoryCleanupEpochAdvanced",
-            $"epoch={cleanupEpoch} reason={reason}");
-        Action? handlers = MemoryCleanupEpochAdvanced;
-        if (handlers is null)
-        {
-            return;
-        }
-
-        foreach (Action handler in handlers.GetInvocationList().Cast<Action>())
-        {
-            try
-            {
-                handler();
-            }
-            catch (Exception ex)
-            {
-                Log($"[MemoryCleanup] Epoch observer failed: {ex.Message}");
-            }
-        }
-    }
 
     private void StartVisibleIdleMemoryMaintenance()
     {
@@ -6904,8 +6865,7 @@ public partial class App : Application
         LongHiddenWidgetResourceReleaseResult preCollectRelease =
             WidgetManager?.ReleaseLongHiddenInactiveContent() ?? default;
         state.ReleasedCachedContentCount += preCollectRelease.CachedContentCount;
-        if (preCollectRelease.CachedContentCount > 0 ||
-            preCollectRelease.EvictedHostCount > 0)
+        if (preCollectRelease.CachedContentCount > 0)
         {
             await Task.Yield();
         }

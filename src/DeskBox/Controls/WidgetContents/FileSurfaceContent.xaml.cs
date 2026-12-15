@@ -160,7 +160,7 @@ public sealed partial class FileSurfaceContent :
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, bool> _dragUnsafeDropCache =
         new(StringComparer.OrdinalIgnoreCase);
-    private FileDropVisualState? _lastDropVisualState;
+    private bool _dropContentOpacityRestored;
     private bool _dragPayloadSessionActive;
     private string[] _externalDropPathHints = [];
     private int _externalDropInsertionIndex = -1;
@@ -3189,7 +3189,7 @@ public sealed partial class FileSurfaceContent :
             e.AcceptedOperation = DataPackageOperation.None;
             e.DragUIOverride.IsGlyphVisible = false;
             e.DragUIOverride.IsCaptionVisible = false;
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
             return;
         }
         if (payload.IsStackPopoverMemberDrag &&
@@ -3226,7 +3226,7 @@ public sealed partial class FileSurfaceContent :
             {
                 e.DragUIOverride.Caption = T("Widget.Stack.RemoveItem");
             }
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
             return;
         }
 
@@ -3239,7 +3239,7 @@ public sealed partial class FileSurfaceContent :
             TraceInternalDragDecision("surface-reorder", payload, e);
             e.DragUIOverride.IsGlyphVisible = false;
             e.DragUIOverride.IsCaptionVisible = false;
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
             if (allowInternalReorderPreview)
             {
                 HandleSurfaceRealTimeReorder(
@@ -3266,7 +3266,7 @@ public sealed partial class FileSurfaceContent :
                         DataPackageOperation.None,
                         T("Widget.Error.UnsafeFolderTransfer"));
                 }
-                ApplyDropVisual(FileDropVisualState.None);
+                RestoreDropContentOpacity();
                 return;
             }
 
@@ -3283,7 +3283,7 @@ public sealed partial class FileSurfaceContent :
                         DataPackageOperation.None,
                         T("Widget.DragCaption.CurrentWidget"));
                 }
-                ApplyDropVisual(FileDropVisualState.None);
+                RestoreDropContentOpacity();
                 return;
             }
 
@@ -3329,7 +3329,7 @@ public sealed partial class FileSurfaceContent :
             {
                 ResetExternalDropPreview();
             }
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
         }
         else if (allowInternalReorderPreview &&
                  _externalDropPathHints.Length > 0)
@@ -3341,13 +3341,13 @@ public sealed partial class FileSurfaceContent :
             UpdateExternalDropPreview(
                 [],
                 e.GetPosition(GetActiveItemsView()));
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
         }
         else
         {
             e.AcceptedOperation = DataPackageOperation.None;
             ResetExternalDropPreview();
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
         }
     }
 
@@ -4095,7 +4095,7 @@ public sealed partial class FileSurfaceContent :
         GetDragPayload(e.DataView);
         ClearExternalDropPreviewPlacement();
         HideStackPopoverReorderIndicator();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
     }
 
     private void Root_DragLeave(object sender, DragEventArgs e)
@@ -4111,7 +4111,7 @@ public sealed partial class FileSurfaceContent :
         ClearLaunchDropTarget();
         ClearStackMemberDropTarget();
         ResetExternalDropPreview();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         // Leaving the surface means the user may be dragging to Explorer,
         // another widget or another application. Discard the internal preview;
         // only a confirmed drop back onto this surface may change ordering.
@@ -4148,7 +4148,7 @@ public sealed partial class FileSurfaceContent :
         ClearFolderDropTarget();
         ClearStackMemberDropTarget();
         ResetExternalDropPreview();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         if (_isImportBusy ||
             HasTransferConflict(payload.Paths, ViewModel.CurrentFolderPath))
         {
@@ -4434,7 +4434,7 @@ public sealed partial class FileSurfaceContent :
             {
                 CancelAndResetTrackedImport();
             }
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
             ResetExternalDropPreview();
             ResetDragPayloadCache();
             deferral.Complete();
@@ -4519,7 +4519,7 @@ public sealed partial class FileSurfaceContent :
             ImportProgressBar.Value = 0;
             ImportStateIcon.Glyph = "\uE896";
             ImportStateIcon.Foreground = ImportProgressBar.Foreground;
-            ApplyDropVisual(FileDropVisualState.None);
+            RestoreDropContentOpacity();
         }
 
         if (ImportProgressCard is not null)
@@ -4628,7 +4628,7 @@ public sealed partial class FileSurfaceContent :
         _dragPayloadSessionActive = false;
         _dragDirectoryCache.Clear();
         _dragUnsafeDropCache.Clear();
-        _lastDropVisualState = null;
+        _dropContentOpacityRestored = false;
         _stackDropItemsDataView = null;
         _stackDropItemsTargetKey = null;
         _stackDropItemsTargetMemberCount = -1;
@@ -4645,7 +4645,7 @@ public sealed partial class FileSurfaceContent :
         ClearLaunchDropTarget();
         ClearStackMemberDropTarget();
         ResetExternalDropPreview();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         PersistSurfaceReorder();
         if (ViewModel.HasActiveInteractiveLayoutUndoBatch)
         {
@@ -4693,7 +4693,7 @@ public sealed partial class FileSurfaceContent :
         ClearFolderDropTarget();
         ClearStackMemberDropTarget();
         ResetExternalDropPreview();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         if (shouldCommit)
         {
             // Source completion has ended the native drag loop. Recover a
@@ -6669,18 +6669,11 @@ public sealed partial class FileSurfaceContent :
         }
     }
 
-    private void ApplyDropVisual(FileDropVisualState state)
+    private void RestoreDropContentOpacity()
     {
-        if (_lastDropVisualState == state)
-        {
-            return;
-        }
-
-        _lastDropVisualState = state;
-        // Match the standalone file widget: keep content readable and let the
-        // native drag caption communicate the operation and destination type.
-        DropOverlay.Visibility = Visibility.Collapsed;
-        DropOverlay.Opacity = 0;
+        // Native captions carry the drop feedback. Avoid repeating XAML writes on DragOver.
+        if (_dropContentOpacityRestored) return;
+        _dropContentOpacityRestored = true;
         ItemsGrid.Opacity = 1;
         ItemsList.Opacity = 1;
         if (EmptyState is not null)

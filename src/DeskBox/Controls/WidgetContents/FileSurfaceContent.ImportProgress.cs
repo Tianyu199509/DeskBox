@@ -58,7 +58,7 @@ public sealed partial class FileSurfaceContent
         {
             SelectionCommandBar.IsEnabled = false;
         }
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         ImportBusyChanged?.Invoke(true);
 
         _ = ShowImportCardAfterDelayAsync(_importCardDelayCancellation.Token);

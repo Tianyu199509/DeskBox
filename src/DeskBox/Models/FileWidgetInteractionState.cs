@@ -23,11 +23,3 @@ public sealed record FileSelectionCommandState(
             hasSelection);
     }
 }
-
-public enum FileDropVisualState
-{
-    None,
-    Waiting,
-    Accept,
-    Reject
-}

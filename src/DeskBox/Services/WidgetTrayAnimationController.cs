@@ -41,7 +41,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
     public const float SoftScale = 0.985f;
     public const float ScaleFadeStartScale = 0.955f;
 
-    private const double MinWidgetSlideOffset = 1.0;
     private const double OffscreenSlidePadding = 16.0;
     private const float TiltDegreesHorizontal = 4f;
     private const float TiltDegreesVertical = 3f;
@@ -56,10 +55,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
     private PointInt32? _targetPosition;
     private double? _offsetOverrideX;
     private double? _offsetOverrideY;
-    private bool _useCrossingFade;
-    private double _crossingFadeStartOffset;
-    private double _crossingFadeEndOffset;
-    private bool _crossingFadeAxisIsX;
     private double _centerAnchorX = 0.5;
     private double _centerAnchorY = 0.5;
     private float _showStartRotation;
@@ -379,7 +374,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
         bool isShowing = true,
         bool systemAnimationsEnabled = true)
     {
-        _useCrossingFade = false;
         string effect = WidgetAnimationSettings.NormalizeEffect(options.Effect);
         if (!systemAnimationsEnabled ||
             effect == SettingsService.WidgetAnimationEffectNone)
@@ -466,7 +460,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
         bool isShowing,
         bool systemAnimationsEnabled = true)
     {
-        _useCrossingFade = false;
         ResetVisualMotionChannels(
             SettingsService.WidgetAnimationEffectNone,
             SettingsService.WidgetAnimationSlideDirectionNone);
@@ -629,18 +622,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
         var easing = _compositionResources.GetTrayEasing(compositor, easingIntensity, isShowing);
         var duration = TimeSpan.FromMilliseconds(durationMs);
 
-        if (_useCrossingFade)
-        {
-            // Crossing fade replaces the opacity keyframe animation: opacity
-            // tracks the boundary-relative displacement of the window frame
-            // by frame. Anchor the first presented frame here so the parked
-            // state is already correct.
-            visual.Opacity = ComputeCrossingFadeOpacity(fromOffsetX, fromOffsetY);
-        }
-        else
-        {
-            StartOpacityAnimation(visual, compositor, easing, duration, fromOpacity, toOpacity);
-        }
+        StartOpacityAnimation(visual, compositor, easing, duration, fromOpacity, toOpacity);
 
         // Scale animation
         if (Math.Abs(fromScale - toScale) > 0.001f)
@@ -761,14 +743,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
         var duration = TimeSpan.FromMilliseconds(durationMs);
         var delay = clampedDelayMs > 0 ? TimeSpan.FromMilliseconds(clampedDelayMs) : TimeSpan.Zero;
 
-        if (_useCrossingFade)
-        {
-            visual.Opacity = ComputeCrossingFadeOpacity(fromOffsetX, fromOffsetY);
-        }
-        else
-        {
-            StartOpacityAnimation(visual, compositor, easing, duration, fromOpacity, toOpacity, delay);
-        }
+        StartOpacityAnimation(visual, compositor, easing, duration, fromOpacity, toOpacity, delay);
 
         if (Math.Abs(fromScale - toScale) > 0.001f)
         {
@@ -808,19 +783,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
             RefreshAnchorX = _preparedRefreshAnchorX,
             RefreshAnchorY = _preparedRefreshAnchorY,
             DelayMs = clampedDelayMs,
-            FrameVisual = _useCrossingFade
-                ? progress =>
-                {
-                    if (capturedGeneration != Generation)
-                    {
-                        return;
-                    }
-
-                    GetCachedRootVisual().Opacity = ComputeCrossingFadeOpacity(
-                        Lerp(fromOffsetX, toOffsetX, progress),
-                        Lerp(fromOffsetY, toOffsetY, progress));
-                }
-                : null,
             IsValid = () => capturedGeneration == Generation,
             Completed = () => CompleteAnimation(toOffsetX, toOffsetY, isShowing, capturedGeneration, completed,
                 positionAlreadyCommitted: true),
@@ -892,15 +854,7 @@ public sealed class WidgetTrayAnimationController : IDisposable
             double currentOffsetX = Lerp(_renderFromOffsetX, _renderToOffsetX, easedProgress);
             double currentOffsetY = Lerp(_renderFromOffsetY, _renderToOffsetY, easedProgress);
 
-            // Move the window; opacity/scale stay GPU-driven by Composition
-            // animations — except the crossing fade, which rides this very
-            // position clock so it stays pixel-exact against the monitor
-            // boundary regardless of easing.
-            if (_useCrossingFade)
-            {
-                GetCachedRootVisual().Opacity = ComputeCrossingFadeOpacity(currentOffsetX, currentOffsetY);
-            }
-
+            // Composition drives opacity and scale independently of the HWND move.
             long started = Stopwatch.GetTimestamp();
             bool submitted = ApplyWindowOffset(currentOffsetX, currentOffsetY, force: finalFrame);
             if (submitted)
@@ -958,11 +912,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
 
         try
         {
-            if (_useCrossingFade)
-            {
-                GetCachedRootVisual().Opacity = ComputeCrossingFadeOpacity(toOffsetX, toOffsetY);
-            }
-
             _ = ApplyWindowOffset(toOffsetX, toOffsetY, force: true);
             StopRendering("timeout-completed");
             CompleteAnimation(
@@ -1503,111 +1452,6 @@ public sealed class WidgetTrayAnimationController : IDisposable
             adjacentSides,
             offscreenPaddingPx,
             fallbackShortThrowPx);
-    }
-
-    /// <summary>
-    /// Arms the per-window crossing fade when the slide direction leads onto
-    /// an adjacent display. The fade span is derived from this window's own
-    /// resting geometry, so lockstep group slides still dissolve each window
-    /// as it individually crosses the monitor boundary.
-    /// </summary>
-    private void ResolveCrossingFadeState(string effectiveDirection, double unconfinedTravel)
-    {
-        _useCrossingFade = false;
-        _crossingFadeStartOffset = 0;
-        _crossingFadeEndOffset = 0;
-        _crossingFadeAxisIsX = false;
-
-        if (unconfinedTravel <= 0 ||
-            effectiveDirection == SettingsService.WidgetAnimationSlideDirectionNone)
-        {
-            return;
-        }
-
-        // Resting geometry, not physical: show profiles are re-created after
-        // prepare has already parked the HWND on the adjacent display, and the
-        // fade span must describe the resting position it animates back to.
-        Windows.Foundation.Rect rest = GetRestingAnimationBounds();
-        var displayArea = DisplayArea.GetFromPoint(
-            new PointInt32(
-                (int)Math.Round(rest.X + Math.Max(1.0, rest.Width) * 0.5),
-                (int)Math.Round(rest.Y + Math.Max(1.0, rest.Height) * 0.5)),
-            DisplayAreaFallback.Primary);
-
-        RectInt32 workArea = displayArea.WorkArea;
-        RectInt32 outerBounds = displayArea.OuterBounds;
-        double x = rest.X;
-        double y = rest.Y;
-        double width = Math.Max(MinWidgetSlideOffset, rest.Width);
-        double height = Math.Max(MinWidgetSlideOffset, rest.Height);
-
-        WidgetSlideBoundaryPolicy.CrossingFadeDecision decision = effectiveDirection switch
-        {
-            SettingsService.WidgetAnimationSlideDirectionLeft =>
-                WidgetSlideBoundaryPolicy.ResolveCrossingFade(
-                    unconfinedTravel,
-                    farEdge: x,
-                    nearEdge: x + width,
-                    workAreaEdge: workArea.X,
-                    WidgetSlideBoundaryPolicy.HasAdjacentDisplayBeyondEdge(
-                        outerBounds, SettingsService.WidgetAnimationSlideDirectionLeft)),
-            SettingsService.WidgetAnimationSlideDirectionUp =>
-                WidgetSlideBoundaryPolicy.ResolveCrossingFade(
-                    unconfinedTravel,
-                    farEdge: y,
-                    nearEdge: y + height,
-                    workAreaEdge: workArea.Y,
-                    WidgetSlideBoundaryPolicy.HasAdjacentDisplayBeyondEdge(
-                        outerBounds, SettingsService.WidgetAnimationSlideDirectionUp)),
-            SettingsService.WidgetAnimationSlideDirectionDown =>
-                WidgetSlideBoundaryPolicy.ResolveCrossingFade(
-                    unconfinedTravel,
-                    farEdge: y + height,
-                    nearEdge: y,
-                    workAreaEdge: workArea.Y + workArea.Height,
-                    WidgetSlideBoundaryPolicy.HasAdjacentDisplayBeyondEdge(
-                        outerBounds, SettingsService.WidgetAnimationSlideDirectionDown)),
-            SettingsService.WidgetAnimationSlideDirectionRight =>
-                WidgetSlideBoundaryPolicy.ResolveCrossingFade(
-                    unconfinedTravel,
-                    farEdge: x + width,
-                    nearEdge: x,
-                    workAreaEdge: workArea.X + workArea.Width,
-                    WidgetSlideBoundaryPolicy.HasAdjacentDisplayBeyondEdge(
-                        outerBounds, SettingsService.WidgetAnimationSlideDirectionRight)),
-            _ => default
-        };
-
-        if (!decision.UseCrossingFade)
-        {
-            return;
-        }
-
-        _useCrossingFade = true;
-        _crossingFadeStartOffset = decision.StartOffset;
-        _crossingFadeEndOffset = decision.EndOffset;
-        _crossingFadeAxisIsX = effectiveDirection is
-            SettingsService.WidgetAnimationSlideDirectionLeft or
-            SettingsService.WidgetAnimationSlideDirectionRight;
-    }
-
-    /// <summary>
-    /// Opacity implied by the window's current slide displacement: fully
-    /// opaque until the leading edge reaches the monitor boundary, then a
-    /// linear fade to invisible as the window crosses onto the adjacent
-    /// display. Symmetric for show (displacement shrinks) and hide.
-    /// </summary>
-    private float ComputeCrossingFadeOpacity(double offsetX, double offsetY)
-    {
-        double travel = Math.Abs(_crossingFadeAxisIsX ? offsetX : offsetY);
-        double span = _crossingFadeEndOffset - _crossingFadeStartOffset;
-        if (span <= 0)
-        {
-            return travel >= _crossingFadeEndOffset ? SoftOpacity : RestingOpacity;
-        }
-
-        double progress = (travel - _crossingFadeStartOffset) / span;
-        return (float)(1.0 - Math.Clamp(progress, 0.0, 1.0));
     }
 
     private Microsoft.UI.Composition.Visual GetCachedRootVisual()

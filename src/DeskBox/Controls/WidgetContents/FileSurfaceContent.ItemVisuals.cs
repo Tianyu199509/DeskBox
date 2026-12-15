@@ -878,7 +878,7 @@ public sealed partial class FileSurfaceContent
         e.AcceptedOperation = DataPackageOperation.None;
         ClearFolderDropTarget();
         PersistSurfaceReorder();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
 
         TraceTargetDropEntered("folder", payload, e);
         if (_isImportBusy ||
@@ -2059,7 +2059,7 @@ public sealed partial class FileSurfaceContent
         e.AcceptedOperation = DataPackageOperation.None;
         ClearFolderDropTarget();
         PersistSurfaceReorder();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
 
         DragPayloadSnapshot payload = GetDragPayload(e.DataView);
         TraceTargetDropEntered("recycle-bin", payload, e);
@@ -2402,7 +2402,7 @@ public sealed partial class FileSurfaceContent
 
         PersistSurfaceReorder();
         ResetExternalDropPreview();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         ClearFolderDropTarget();
         // The completion does not raise the tile's DragLeave, so the launch
         // hover would otherwise stay painted on the shortcut tile.
@@ -2506,7 +2506,7 @@ public sealed partial class FileSurfaceContent
         // A consumed drop does not raise the tile's DragLeave, so the launch
         // hover must be cleared here instead of waiting for it.
         ClearLaunchDropTarget();
-        ApplyDropVisual(FileDropVisualState.None);
+        RestoreDropContentOpacity();
         // Reading StorageItems yields past the synchronous handler body; the
         // deferral keeps the drag transaction (and the DataView) alive.
         var deferral = e.GetDeferral();

@@ -207,7 +207,6 @@ public abstract partial class WidgetWindowBase
     private bool _isCompactExpansionWarmupUrgent;
     private bool _isCompactExpansionWarmed;
     private bool _isCompactExpansionVisualTreePrimed;
-    private long _compactExpansionWarmupEpoch = -1;
     private long _compactExpansionWorkingSetEpoch = -1;
     private long _hostedContentSwapTimestamp;
     private Queue<DependencyObject>? _compactExpansionPrimeQueue;
@@ -233,11 +232,7 @@ public abstract partial class WidgetWindowBase
         long RequestedAtTimestamp);
 
     private bool IsCompactExpansionReady =>
-        !IsCollapsedContentHibernated &&
-        WidgetCompactWarmupPolicy.IsExpansionReady(
-            _isCompactExpansionWarmed,
-            _compactExpansionWarmupEpoch,
-            App.MemoryCleanupEpoch);
+        WidgetCompactWarmupPolicy.IsExpansionReady(_isCompactExpansionWarmed, IsCollapsedContentHibernated);
 
     private bool IsWarmLiveContentExpansionReady =>
         IsCompactExpansionReady &&
@@ -789,7 +784,6 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.CompactPlayPauseRequested += WidgetShellControl_CompactPlayPauseRequested;
         WidgetShellControl.CompactNextRequested += WidgetShellControl_CompactNextRequested;
         SettingsService.SettingsChanged += CollapseSettingsChanged;
-        App.MemoryCleanupEpochAdvanced += App_MemoryCleanupEpochAdvanced;
         App.Current.LocalizationService.LanguageChanged += CollapseLanguageChanged;
 
         RefreshCompactPresentation();
@@ -860,23 +854,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.CompactPlayPauseRequested -= WidgetShellControl_CompactPlayPauseRequested;
         WidgetShellControl.CompactNextRequested -= WidgetShellControl_CompactNextRequested;
         SettingsService.SettingsChanged -= CollapseSettingsChanged;
-        App.MemoryCleanupEpochAdvanced -= App_MemoryCleanupEpochAdvanced;
         App.Current.LocalizationService.LanguageChanged -= CollapseLanguageChanged;
-    }
-
-    private void App_MemoryCleanupEpochAdvanced()
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(App_MemoryCleanupEpochAdvanced);
-            return;
-        }
-
-        // A working-set trim made the primed expansion layout cold again
-        // (IsCompactExpansionReady now fails the epoch check). Re-arm the
-        // background warm-up so the next hover expand does not hit the
-        // readiness deadline; the slice still defers to application idle.
-        QueueCompactExpansionWarmup();
     }
 
     internal bool IsTargetCollapsed => _targetCollapsed;
@@ -1570,7 +1548,6 @@ public abstract partial class WidgetWindowBase
         }
 
         _isCompactExpansionWarmed = true;
-        _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
         _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
         double elapsedMs = _compactWarmupRenderBeginElapsedMs +
             Stopwatch.GetElapsedTime(endStarted).TotalMilliseconds;
@@ -1654,7 +1631,6 @@ public abstract partial class WidgetWindowBase
     {
         _isCompactExpansionWarmed = false;
         _isCompactExpansionVisualTreePrimed = false;
-        _compactExpansionWarmupEpoch = -1;
         _compactExpansionPrimeQueue = null;
     }
 
@@ -3669,7 +3645,6 @@ public abstract partial class WidgetWindowBase
                 !WidgetShellControl.IsCompactDeferredContentPresentationActive)
             {
                 _isCompactExpansionWarmed = true;
-                _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
                 _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
             }
 
@@ -4487,7 +4462,6 @@ public abstract partial class WidgetWindowBase
             }
 
             _isCompactExpansionWarmed = true;
-            _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
             _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
         }
 
@@ -4585,7 +4559,6 @@ public abstract partial class WidgetWindowBase
         if (WidgetShellControl.ShellContent is not null)
         {
             _isCompactExpansionWarmed = true;
-            _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
             _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
         }
 

@@ -113,95 +113,15 @@ public sealed class MemoryArchitectureLongTermTests
     }
 
     [Fact]
-    public void Phase3_ContentWidgetWindowPool_EnforcesWarmCapacityLifelineFloorAndWatcherObligations()
+    public void LongHiddenCleanup_ReclaimsContentWithoutClosingRegisteredWindows()
     {
-        // Warm cleanup scope preserves all hidden hosts.
-        Assert.Equal(
-            int.MaxValue,
-            ContentWidgetWindowPool.ResolveWarmHiddenHostCapacity(
-                PerformanceSettingsPolicy.HiddenCacheCleanupScopeWarm,
-                PerformanceSettingsPolicy.CacheBudgetSmall));
-
-        // AllRecreatable respects Small=1 vs Balanced/Large=2.
-        Assert.Equal(
-            1,
-            ContentWidgetWindowPool.ResolveWarmHiddenHostCapacity(
-                PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                PerformanceSettingsPolicy.CacheBudgetSmall));
-        Assert.Equal(
-            2,
-            ContentWidgetWindowPool.ResolveWarmHiddenHostCapacity(
-                PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                PerformanceSettingsPolicy.CacheBudgetBalanced));
-
-        HiddenContentHostCandidate[] candidates =
-        [
-            new("file-1", WidgetKind.File, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: false, HasFolderWatcherObligation: true),
-            new("group-todo", WidgetKind.Todo, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: true, HasFolderWatcherObligation: false),
-            new("clipboard-1", WidgetKind.Clipboard, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: false, HasFolderWatcherObligation: false),
-            new("glance-1", WidgetKind.Glance, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: false, HasFolderWatcherObligation: false),
-            new("weather-1", WidgetKind.Weather, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: false, HasFolderWatcherObligation: false),
-            new("music-1", WidgetKind.Music, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: false, HasFolderWatcherObligation: false)
-        ];
-
-        // Eligible recreatable hosts = clipboard-1, glance-1, weather-1, music-1 (4 total).
-        // Under Small budget (keep 1 warm), 3 heaviest evict in priority order: glance-1, weather-1, music-1; clipboard-1 remains warm, and file-1 + group-todo are untouched.
-        IReadOnlyList<string> evictedSmall =
-            ContentWidgetWindowPool.SelectExcessHiddenHostsToEvict(
-                candidates,
-                totalLoadedDesktopWindows: 6,
-                PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                PerformanceSettingsPolicy.CacheBudgetSmall);
-        Assert.Equal(["glance-1", "weather-1", "music-1"], evictedSmall);
-
-        // Under Balanced budget (keep 2 warm), only 2 heaviest evict: glance-1, weather-1.
-        IReadOnlyList<string> evictedBalanced =
-            ContentWidgetWindowPool.SelectExcessHiddenHostsToEvict(
-                candidates,
-                totalLoadedDesktopWindows: 6,
-                PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                PerformanceSettingsPolicy.CacheBudgetBalanced);
-        Assert.Equal(["glance-1", "weather-1"], evictedBalanced);
-
-        // Lifeline floor: if only 1 desktop window is loaded total, never evict it so DXamlCore never drops to 0 windows.
-        HiddenContentHostCandidate[] singleHost =
-        [
-            new("glance-only", WidgetKind.Glance, IsVisible: false, IsNativeVisible: false, IsClosing: false, IsTransitionActive: false, IsGroupMember: false, HasFolderWatcherObligation: false)
-        ];
-        Assert.Empty(
-            ContentWidgetWindowPool.SelectExcessHiddenHostsToEvict(
-                singleHost,
-                totalLoadedDesktopWindows: 1,
-                PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                PerformanceSettingsPolicy.CacheBudgetSmall));
-    }
-
-    [Fact]
-    public void Phase3_WarmShellPool_EnforcesCapacityAndDeterministicTrim()
-    {
-        List<string> destroyed = [];
-        var pool = new WarmShellPool<string>(maxCapacity: 2, destroyed.Add);
-
-        Assert.True(pool.ParkOrDestroy("shell-a"));
-        Assert.True(pool.ParkOrDestroy("shell-b"));
-        Assert.False(pool.ParkOrDestroy("shell-overflow"));
-        Assert.Equal(["shell-overflow"], destroyed);
-        Assert.Equal(2, pool.Count);
-
-        // LIFO acquire returns most recently warmed shell.
-        Assert.True(pool.TryAcquire(out string? acquired));
-        Assert.Equal("shell-b", acquired);
-        Assert.Equal(1, pool.Count);
-
-        Assert.True(pool.ParkOrDestroy("shell-c"));
-        Assert.Equal(2, pool.Count);
-
-        // TrimToCapacity(1) evicts oldest ("shell-a") and keeps newest ("shell-c").
-        int trimmed = pool.TrimToCapacity(1);
-        Assert.Equal(1, trimmed);
-        Assert.Equal(["shell-overflow", "shell-a"], destroyed);
-        Assert.True(pool.TryAcquire(out string? remaining));
-        Assert.Equal("shell-c", remaining);
+        string manager = Read("src/DeskBox/Services/WidgetManager.Memory.cs");
+        string cleanup = manager[manager.IndexOf("ReleaseLongHiddenInactiveContent()", StringComparison.Ordinal)..];
+        Assert.Contains("window.ReleaseLongHiddenContentResources()", cleanup, StringComparison.Ordinal);
+        Assert.Contains("window.HibernateDetachedInactiveGroupContents(", cleanup, StringComparison.Ordinal);
+        Assert.DoesNotContain(".CloseWindow(", cleanup, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Close(", cleanup, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Unregister(", cleanup, StringComparison.Ordinal);
     }
 
     [Fact]

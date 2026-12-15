@@ -1140,7 +1140,6 @@ public sealed partial class ContentWidgetWindow
     private long _hiddenSinceTickMs = Environment.TickCount64;
     internal bool IsSuspendedForMonitorOcclusion => _isSuspendedForMonitorOcclusion;
     internal long HiddenSinceTickMs => Visible ? 0 : _hiddenSinceTickMs;
-    internal event Action<ContentWidgetWindow>? LongHiddenCleanupElapsed;
 
     private void QueueVisibleContentResume()
     {
@@ -1281,7 +1280,6 @@ public sealed partial class ContentWidgetWindow
                         StringComparison.Ordinal))
                 {
                     _ = ReleaseLongHiddenContentResources();
-                    LongHiddenCleanupElapsed?.Invoke(this);
                 }
                 else
                 {

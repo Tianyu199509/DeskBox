@@ -857,37 +857,6 @@
                 TextWrapping="Wrap"
                 Visibility="Collapsed" />
 
-            <Border
-                x:Name="DropOverlay"
-                Margin="3"
-                Padding="18"
-                Background="{ThemeResource LayerFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="{StaticResource WidgetCornerRadiusLarge}"
-                IsHitTestVisible="False"
-                Opacity="0"
-                Visibility="Collapsed">
-                <Grid>
-                    <StackPanel
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Spacing="8">
-                        <FontIcon
-                            x:Name="DropOverlayIcon"
-                            HorizontalAlignment="Center"
-                            FontSize="24"
-                            Glyph="&#xE898;" />
-                        <TextBlock
-                            x:Name="DropOverlayText"
-                            MaxWidth="260"
-                            FontWeight="SemiBold"
-                            TextAlignment="Center"
-                            TextWrapping="Wrap" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-
             </Grid>
         </Grid>
 
