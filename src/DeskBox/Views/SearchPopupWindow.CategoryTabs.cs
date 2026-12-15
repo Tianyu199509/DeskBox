@@ -22,7 +22,7 @@ public sealed partial class SearchPopupWindow
     private bool _manageTabsRebuildQueued;
 
     private bool IsAnyPopupFlyoutOpen =>
-        _isCmdBarFlyoutOpen || IsCategoryWindowOpen || _resultViewMenu is not null || _resumeMenu is not null || _resultShellMenuOpen;
+        _commandPalette.IsOpen || IsCategoryWindowOpen || _resultViewMenu is not null || _resumeMenu is not null || _resultShellMenuOpen;
 
     private void ScheduleRebuildManageTabsFlyoutList()
     {

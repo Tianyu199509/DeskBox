@@ -11,6 +11,19 @@ public sealed class SearchFileMenuTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("DeskBox-SearchMenu-");
 
     [Fact]
+    public void ReopenedPaletteRejectsPreviousAsyncMenuResults()
+    {
+        var palette = new DeskBox.Views.SearchCommandPalette();
+        int first = palette.Open();
+        Assert.True(palette.IsCurrent(first));
+        palette.Close();
+        Assert.False(palette.IsCurrent(first));
+        int second = palette.Open();
+        Assert.False(palette.IsCurrent(first));
+        Assert.True(palette.IsCurrent(second));
+    }
+
+    [Fact]
     public async Task MenuProbe_FreezesSelectionAndRechecksExistenceOnEachOpen()
     {
         var file = MakeFile("menu.txt");

@@ -37,18 +37,7 @@ public sealed partial class SearchPopupWindow
     private bool _hasShownDetailsInQuerySession;
     private bool _hasExpandedResultsInQuerySession;
     private Storyboard? _detailsEntranceStoryboard;
-    private bool _isCmdBarFlyoutOpen;
-    private readonly List<CommandPaletteActionEntry> _allCmdBarActions = [];
-    private readonly List<CommandPaletteActionEntry> _filteredCmdBarActions = [];
-
-    private sealed record CommandPaletteActionEntry(
-        string Id,
-        string Title,
-        string Glyph,
-        string? ShortcutDisplay,
-        string Keywords,
-        Func<Task<bool>> ExecuteAsync,
-        ImageSource? CustomIcon = null);
+    private readonly SearchCommandPalette _commandPalette = new();
 
     private bool IsQuickCreating => _viewModel.QuickCreateKind.HasValue;
     private bool HasInputPrefix => IsQuickCreating || _latchedInlineScope != SearchInlineScope.None;
@@ -1356,7 +1345,7 @@ public sealed partial class SearchPopupWindow
         {
             if (CmdPalResultFooterGrid.Visibility == Visibility.Visible)
             {
-                if (_isCmdBarFlyoutOpen)
+                if (_commandPalette.IsOpen)
                 {
                     CmdBarActionsFlyout.Hide();
                 }
@@ -1410,12 +1399,9 @@ public sealed partial class SearchPopupWindow
         return false;
     }
 
-    private int _actionMenuGeneration;
-
     private async void CmdBarActionsFlyout_Opening(object sender, object e)
     {
-        _isCmdBarFlyoutOpen = true;
-        int generation = ++_actionMenuGeneration;
+        int generation = _commandPalette.Open();
         int session = _resumeGeneration;
         var item = _viewModel.SelectedItem;
         BuildCmdBarActionEntries(item);
@@ -1427,17 +1413,13 @@ public sealed partial class SearchPopupWindow
         {
             if (await SearchFileMenuSelection.CreateAsync([item]) is null) return;
             bool canElevate = await SearchFileMenuSelection.CanElevateAsync(item);
-            if (!_isCmdBarFlyoutOpen || _isWindowClosed || session != _resumeGeneration ||
-                generation != _actionMenuGeneration || !ReferenceEquals(item, _viewModel.SelectedItem))
+            if (!_commandPalette.IsCurrent(generation) || _isWindowClosed ||
+                session != _resumeGeneration || !ReferenceEquals(item, _viewModel.SelectedItem))
                 return;
             if (!canElevate && !CanAttachItem(item) && !CanSaveItem(item)) return;
 
-            string? selectedId = (CmdBarActionsListView.SelectedItem as FrameworkElement)?.Tag
-                is CommandPaletteActionEntry entry ? entry.Id : null;
             BuildCmdBarActionEntries(item, fileAvailable: true, canElevate: canElevate);
-            ApplyCmdBarActionsFilter(CmdBarActionsFilterBox.Text);
-            int index = _filteredCmdBarActions.FindIndex(row => row.Id == selectedId);
-            if (index >= 0) CmdBarActionsListView.SelectedIndex = index;
+            ApplyCmdBarActionsFilter(CmdBarActionsFilterBox.Text, preserveSelection: true);
         }
         catch (Exception ex)
         {
@@ -1452,7 +1434,7 @@ public sealed partial class SearchPopupWindow
 
     private void CmdBarActionsFlyout_Closed(object sender, object e)
     {
-        _isCmdBarFlyoutOpen = false;
+        _commandPalette.Close();
         if (IsPopupVisible && !_isWindowClosed && _isPopupInputActive)
         {
             SearchTextBox.Focus(FocusState.Programmatic);
@@ -1461,170 +1443,176 @@ public sealed partial class SearchPopupWindow
 
     private void BuildCmdBarActionEntries(SearchResultItem? item, bool fileAvailable = false, bool canElevate = false)
     {
-        _allCmdBarActions.Clear();
+        _commandPalette.Actions.Clear();
 
-        if (item is not null)
+        if (item is not null) AddSelectedItemActions(item, fileAvailable, canElevate);
+        AddQueryAndViewActions(item);
+    }
+
+    private void AddSelectedItemActions(SearchResultItem item, bool fileAvailable, bool canElevate)
+    {
+        string primaryVerb = ResolvePrimaryActionVerb(item);
+        _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+            Id: "primary",
+            Title: primaryVerb,
+            Glyph: "\uE8E5",
+            ShortcutDisplay: "↵",
+            Keywords: "open run execute launch copy primary save",
+            ExecuteAsync: () =>
+            {
+                if (_viewModel.ExecuteItem(item))
+                {
+                    HidePopup();
+                }
+                return Task.FromResult(true);
+            },
+            CustomIcon: Controls.SearchResultRowControl.ResolveNativeWidgetSvgIcon(item)));
+
+        if (IsQuickTodoCreateAction(item, out string itemTodoText))
         {
-            string primaryVerb = ResolvePrimaryActionVerb(item);
-            _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                Id: "primary",
-                Title: primaryVerb,
-                Glyph: "\uE8E5",
-                ShortcutDisplay: "↵",
-                Keywords: "open run execute launch copy primary save",
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "save-open-todo",
+                Title: _localizationService.T("Search.QuickCreate.CmdSaveAndOpenTodo"),
+                Glyph: "\uE9D5",
+                ShortcutDisplay: "Ctrl+↵",
+                Keywords: "todo task save open view 待办 查看 打开",
                 ExecuteAsync: () =>
                 {
-                    if (_viewModel.ExecuteItem(item))
-                    {
-                        HidePopup();
-                    }
+                    _viewModel.InvokeAction($"quick-todo-open:{itemTodoText}");
+                    HidePopup();
                     return Task.FromResult(true);
                 },
-                CustomIcon: Controls.SearchResultRowControl.ResolveNativeWidgetSvgIcon(item)));
+                CustomIcon: Controls.SearchResultRowControl.GetTodoSvgIcon()));
+        }
+        else if (IsQuickNoteCreateAction(item, out string itemNoteText))
+        {
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "save-open-note",
+                Title: _localizationService.T("Search.QuickCreate.CmdSaveAndOpenNote"),
+                Glyph: "\uE70B",
+                ShortcutDisplay: "Ctrl+↵",
+                Keywords: "note jot capture save open view 随记 便签 打开 查看",
+                ExecuteAsync: () =>
+                {
+                    _viewModel.InvokeAction($"quick-note-open:{itemNoteText}");
+                    HidePopup();
+                    return Task.FromResult(true);
+                },
+                CustomIcon: Controls.SearchResultRowControl.GetQuickCaptureSvgIcon()));
+        }
 
-            if (IsQuickTodoCreateAction(item, out string itemTodoText))
+        if (canElevate)
+        {
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "run-admin",
+                Title: _localizationService.T("Widget.RunAsAdministrator"),
+                Glyph: "\uE7EF",
+                ShortcutDisplay: "Ctrl+↵",
+                Keywords: "admin administrator elevate uac 管理员",
+                ExecuteAsync: async () =>
+                {
+                    await RunItemAsAdministratorAsync(item, hideOnLaunch: true);
+                    return true;
+                }));
+        }
+
+        if (CanOpenItemLocation(item))
+        {
+            string locShortcut = canElevate ? "Ctrl+Shift+E" : "Ctrl+↵";
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "open-location",
+                Title: _localizationService.T("Search.Menu.OpenLocation"),
+                Glyph: "\uE838",
+                ShortcutDisplay: locShortcut,
+                Keywords: "folder explorer location reveal 目录 位置 文件夹",
+                ExecuteAsync: () =>
+                {
+                    Services.ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath!);
+                    HidePopup();
+                    return Task.FromResult(true);
+                }));
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.DetailPath))
+        {
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "copy-path",
+                Title: _localizationService.T("Search.Menu.CopyPath"),
+                Glyph: "\uE8C8",
+                ShortcutDisplay: "Ctrl+Shift+C",
+                Keywords: "copy path url link 路径 复制",
+                ExecuteAsync: () =>
+                {
+                    CopyPathToClipboard(item);
+                    return Task.FromResult(true);
+                }));
+        }
+
+        if (CanOpenItemLocation(item))
+        {
+            if (fileAvailable && CanAttachItem(item))
             {
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "save-open-todo",
-                    Title: _localizationService.T("Search.QuickCreate.CmdSaveAndOpenTodo"),
-                    Glyph: "\uE9D5",
-                    ShortcutDisplay: "Ctrl+↵",
-                    Keywords: "todo task save open view 待办 查看 打开",
-                    ExecuteAsync: () =>
+                _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                    Id: "attach-todo",
+                    Title: _localizationService.T("Search.Menu.AttachToTodo"),
+                    Glyph: "\uE723",
+                    ShortcutDisplay: null,
+                    Keywords: "todo task attach 待办",
+                    ExecuteAsync: async () =>
                     {
-                        _viewModel.InvokeAction($"quick-todo-open:{itemTodoText}");
-                        HidePopup();
-                        return Task.FromResult(true);
+                        await AttachItemToTodoAsync(item);
+                        return true;
                     },
                     CustomIcon: Controls.SearchResultRowControl.GetTodoSvgIcon()));
             }
-            else if (IsQuickNoteCreateAction(item, out string itemNoteText))
+
+            if (fileAvailable && CanSaveItem(item))
             {
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "save-open-note",
-                    Title: _localizationService.T("Search.QuickCreate.CmdSaveAndOpenNote"),
+                _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                    Id: "save-note",
+                    Title: _localizationService.T("Search.Menu.SaveToNote"),
                     Glyph: "\uE70B",
-                    ShortcutDisplay: "Ctrl+↵",
-                    Keywords: "note jot capture save open view 随记 便签 打开 查看",
-                    ExecuteAsync: () =>
+                    ShortcutDisplay: null,
+                    Keywords: "note capture save 随记 笔记",
+                    ExecuteAsync: async () =>
                     {
-                        _viewModel.InvokeAction($"quick-note-open:{itemNoteText}");
-                        HidePopup();
-                        return Task.FromResult(true);
+                        await SaveItemToNoteAsync(item);
+                        return true;
                     },
                     CustomIcon: Controls.SearchResultRowControl.GetQuickCaptureSvgIcon()));
             }
 
-            if (canElevate)
-            {
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "run-admin",
-                    Title: _localizationService.T("Widget.RunAsAdministrator"),
-                    Glyph: "\uE7EF",
-                    ShortcutDisplay: "Ctrl+↵",
-                    Keywords: "admin administrator elevate uac 管理员",
-                    ExecuteAsync: async () =>
-                    {
-                        await RunItemAsAdministratorAsync(item, hideOnLaunch: true);
-                        return true;
-                    }));
-            }
-
-            if (CanOpenItemLocation(item))
-            {
-                string locShortcut = canElevate ? "Ctrl+Shift+E" : "Ctrl+↵";
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "open-location",
-                    Title: _localizationService.T("Search.Menu.OpenLocation"),
-                    Glyph: "\uE838",
-                    ShortcutDisplay: locShortcut,
-                    Keywords: "folder explorer location reveal 目录 位置 文件夹",
-                    ExecuteAsync: () =>
-                    {
-                        Services.ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath!);
-                        HidePopup();
-                        return Task.FromResult(true);
-                    }));
-            }
-
-            if (!string.IsNullOrWhiteSpace(item.DetailPath))
-            {
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "copy-path",
-                    Title: _localizationService.T("Search.Menu.CopyPath"),
-                    Glyph: "\uE8C8",
-                    ShortcutDisplay: "Ctrl+Shift+C",
-                    Keywords: "copy path url link 路径 复制",
-                    ExecuteAsync: () =>
-                    {
-                        CopyPathToClipboard(item);
-                        return Task.FromResult(true);
-                    }));
-            }
-
-            if (CanOpenItemLocation(item))
-            {
-                if (fileAvailable && CanAttachItem(item))
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "copy-file",
+                Title: _localizationService.T("Common.Copy"),
+                Glyph: "\uE8C8",
+                ShortcutDisplay: null,
+                Keywords: "copy file 复制文件",
+                ExecuteAsync: async () =>
                 {
-                    _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                        Id: "attach-todo",
-                        Title: _localizationService.T("Search.Menu.AttachToTodo"),
-                        Glyph: "\uE723",
-                        ShortcutDisplay: null,
-                        Keywords: "todo task attach 待办",
-                        ExecuteAsync: async () =>
-                        {
-                            await AttachItemToTodoAsync(item);
-                            return true;
-                        },
-                        CustomIcon: Controls.SearchResultRowControl.GetTodoSvgIcon()));
-                }
+                    await CopyFileSystemItemAsync(item, DataPackageOperation.Copy);
+                    return true;
+                }));
 
-                if (fileAvailable && CanSaveItem(item))
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
+                Id: "properties",
+                Title: _localizationService.T("Common.Properties"),
+                Glyph: "\uE946",
+                ShortcutDisplay: "Alt+↵",
+                Keywords: "properties info details 属性",
+                ExecuteAsync: async () =>
                 {
-                    _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                        Id: "save-note",
-                        Title: _localizationService.T("Search.Menu.SaveToNote"),
-                        Glyph: "\uE70B",
-                        ShortcutDisplay: null,
-                        Keywords: "note capture save 随记 笔记",
-                        ExecuteAsync: async () =>
-                        {
-                            await SaveItemToNoteAsync(item);
-                            return true;
-                        },
-                        CustomIcon: Controls.SearchResultRowControl.GetQuickCaptureSvgIcon()));
-                }
-
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "copy-file",
-                    Title: _localizationService.T("Common.Copy"),
-                    Glyph: "\uE8C8",
-                    ShortcutDisplay: null,
-                    Keywords: "copy file 复制文件",
-                    ExecuteAsync: async () =>
-                    {
-                        await CopyFileSystemItemAsync(item, DataPackageOperation.Copy);
-                        return true;
-                    }));
-
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
-                    Id: "properties",
-                    Title: _localizationService.T("Common.Properties"),
-                    Glyph: "\uE946",
-                    ShortcutDisplay: "Alt+↵",
-                    Keywords: "properties info details 属性",
-                    ExecuteAsync: async () =>
-                    {
-                        IntPtr ownerHwnd = IsPopupVisible && !_isWindowClosed ? _hwnd : IntPtr.Zero;
-                        _ = await Services.ShellLaunchService.ShowFilePropertiesAsync(
-                            ownerHwnd,
-                            item.DetailPath!);
-                        return true;
-                    }));
-            }
+                    IntPtr ownerHwnd = IsPopupVisible && !_isWindowClosed ? _hwnd : IntPtr.Zero;
+                    _ = await Services.ShellLaunchService.ShowFilePropertiesAsync(
+                        ownerHwnd,
+                        item.DetailPath!);
+                    return true;
+                }));
         }
+    }
 
+    private void AddQueryAndViewActions(SearchResultItem? item)
+    {
         string quickText = GetEffectiveQuickCreateText();
         if (!string.IsNullOrWhiteSpace(quickText))
         {
@@ -1634,7 +1622,7 @@ public sealed partial class SearchPopupWindow
 
             if (CanOfferShortcutQuickTodo() && !IsQuickTodoCreateAction(item, out _))
             {
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
+                _commandPalette.Actions.Add(new CommandPaletteActionEntry(
                     Id: "quick-create-todo-now",
                     Title: string.Format(_localizationService.T("Search.QuickCreate.TodoTitleFormat"), previewText),
                     Glyph: "\uE9D5",
@@ -1651,7 +1639,7 @@ public sealed partial class SearchPopupWindow
 
             if (CanOfferShortcutQuickNote() && !IsQuickNoteCreateAction(item, out _))
             {
-                _allCmdBarActions.Add(new CommandPaletteActionEntry(
+                _commandPalette.Actions.Add(new CommandPaletteActionEntry(
                     Id: "quick-create-note-now",
                     Title: string.Format(_localizationService.T("Search.QuickCreate.NoteTitleFormat"), previewText),
                     Glyph: "\uE70B",
@@ -1680,7 +1668,7 @@ public sealed partial class SearchPopupWindow
             string webTitle = string.Format(
                 _localizationService.T("Search.Web.FallbackFormat"),
                 activeText.Length > 28 ? string.Concat(activeText.AsSpan(0, 28), "…") : activeText);
-            _allCmdBarActions.Add(new CommandPaletteActionEntry(
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
                 Id: "web-search-now",
                 Title: webTitle,
                 Glyph: "\uE774",
@@ -1697,7 +1685,7 @@ public sealed partial class SearchPopupWindow
         }
 
         bool detailsVisible = ShowSearchDetails;
-        _allCmdBarActions.Add(new CommandPaletteActionEntry(
+        _commandPalette.Actions.Add(new CommandPaletteActionEntry(
             Id: "toggle-details",
             Title: _localizationService.T(
                 detailsVisible ? "Search.Actions.ToggleDetailsHide" : "Search.Actions.ToggleDetailsShow"),
@@ -1713,7 +1701,7 @@ public sealed partial class SearchPopupWindow
         if (_viewModel.SelectedTab?.SupportsFileSort == true)
         {
             bool sortHeaderVisible = ShowSearchSortHeader;
-            _allCmdBarActions.Add(new CommandPaletteActionEntry(
+            _commandPalette.Actions.Add(new CommandPaletteActionEntry(
                 Id: "toggle-sort-header",
                 Title: _localizationService.T(
                     sortHeaderVisible ? "Search.Actions.ToggleSortHeaderHide" : "Search.Actions.ToggleSortHeaderShow"),
@@ -1727,7 +1715,7 @@ public sealed partial class SearchPopupWindow
                 }));
         }
 
-        _allCmdBarActions.Add(new CommandPaletteActionEntry(
+        _commandPalette.Actions.Add(new CommandPaletteActionEntry(
             Id: "open-search-settings",
             Title: _localizationService.T("Search.Action.OpenSettings"),
             Glyph: "\uE713",
@@ -1741,125 +1729,8 @@ public sealed partial class SearchPopupWindow
             }));
     }
 
-    private void ApplyCmdBarActionsFilter(string? rawFilter)
-    {
-        string filter = (rawFilter ?? string.Empty).Trim();
-        _filteredCmdBarActions.Clear();
-
-        if (string.IsNullOrEmpty(filter))
-        {
-            _filteredCmdBarActions.AddRange(_allCmdBarActions);
-        }
-        else
-        {
-            foreach (var entry in _allCmdBarActions)
-            {
-                if (entry.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                    entry.Keywords.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                    SettingsSearchMatcher.GetScore(filter, entry.Title, entry.Keywords, entry.Id) != SettingsSearchMatcher.NoMatch)
-                {
-                    _filteredCmdBarActions.Add(entry);
-                }
-            }
-        }
-
-        CmdBarActionsListView.Items.Clear();
-        foreach (CommandPaletteActionEntry entry in _filteredCmdBarActions)
-        {
-            CmdBarActionsListView.Items.Add(CreateCmdBarActionListViewItem(entry));
-        }
-
-        bool hasAny = _filteredCmdBarActions.Count > 0;
-        CmdBarActionsListView.Visibility = hasAny ? Visibility.Visible : Visibility.Collapsed;
-        CmdBarActionsEmptyText.Visibility = hasAny ? Visibility.Collapsed : Visibility.Visible;
-        if (hasAny)
-        {
-            CmdBarActionsListView.SelectedIndex = 0;
-        }
-    }
-
-    private ListViewItem CreateCmdBarActionListViewItem(CommandPaletteActionEntry entry)
-    {
-        var rowGrid = new Grid
-        {
-            Tag = entry,
-            MinHeight = 32,
-            ColumnSpacing = 10,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        if (entry.CustomIcon is not null)
-        {
-            var customImg = new Image
-            {
-                Source = entry.CustomIcon,
-                Width = 16,
-                Height = 16,
-                Stretch = Stretch.Uniform,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(customImg, 0);
-            rowGrid.Children.Add(customImg);
-        }
-        else
-        {
-            var icon = new FontIcon
-            {
-                Glyph = entry.Glyph,
-                FontSize = 14,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = NeutralInteractionBrush.ResolveThemedResource("TextFillColorSecondaryBrush", Content)
-            };
-            Grid.SetColumn(icon, 0);
-            rowGrid.Children.Add(icon);
-        }
-
-        var title = new TextBlock
-        {
-            Text = entry.Title,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1
-        };
-        Grid.SetColumn(title, 1);
-        rowGrid.Children.Add(title);
-
-        if (!string.IsNullOrWhiteSpace(entry.ShortcutDisplay))
-        {
-            var badge = new Border
-            {
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(5, 1, 5, 2),
-                VerticalAlignment = VerticalAlignment.Center,
-                Background = NeutralInteractionBrush.ResolveThemedResource("ControlFillColorSecondaryBrush", Content),
-                BorderBrush = NeutralInteractionBrush.ResolveThemedResource("DividerStrokeColorDefaultBrush", Content),
-                BorderThickness = new Thickness(1),
-                Child = new TextBlock
-                {
-                    Text = entry.ShortcutDisplay,
-                    FontSize = 10.5,
-                    Foreground = NeutralInteractionBrush.ResolveThemedResource("TextFillColorSecondaryBrush", Content)
-                }
-            };
-            Grid.SetColumn(badge, 2);
-            rowGrid.Children.Add(badge);
-        }
-
-        return new ListViewItem
-        {
-            Tag = entry,
-            Content = rowGrid,
-            MinHeight = 34,
-            Padding = new Thickness(10, 2, 10, 2),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            AllowFocusOnInteraction = false,
-            IsTabStop = false
-        };
-    }
+    private void ApplyCmdBarActionsFilter(string? rawFilter, bool preserveSelection = false) =>
+        _commandPalette.Present(CmdBarActionsListView, CmdBarActionsEmptyText, Content, rawFilter, preserveSelection);
 
     private void CmdBarActionsFilterBox_TextChanged(object sender, TextChangedEventArgs e)
     {
@@ -1876,9 +1747,9 @@ public sealed partial class SearchPopupWindow
         }
 
         int idx = CmdBarActionsListView.SelectedIndex;
-        if (idx >= 0 && idx < _filteredCmdBarActions.Count)
+        if (idx >= 0 && idx < _commandPalette.Filtered.Count)
         {
-            CommandPaletteActionEntry entry = _filteredCmdBarActions[idx];
+            CommandPaletteActionEntry entry = _commandPalette.Filtered[idx];
             CmdBarActionsFlyout.Hide();
             await entry.ExecuteAsync();
         }
@@ -1901,9 +1772,9 @@ public sealed partial class SearchPopupWindow
         if (e.Key == VirtualKey.Down)
         {
             e.Handled = true;
-            if (_filteredCmdBarActions.Count > 0)
+            if (_commandPalette.Filtered.Count > 0)
             {
-                int next = (CmdBarActionsListView.SelectedIndex + 1) % _filteredCmdBarActions.Count;
+                int next = (CmdBarActionsListView.SelectedIndex + 1) % _commandPalette.Filtered.Count;
                 CmdBarActionsListView.SelectedIndex = next;
                 CmdBarActionsListView.ScrollIntoView(CmdBarActionsListView.SelectedItem);
             }
@@ -1913,10 +1784,10 @@ public sealed partial class SearchPopupWindow
         if (e.Key == VirtualKey.Up)
         {
             e.Handled = true;
-            if (_filteredCmdBarActions.Count > 0)
+            if (_commandPalette.Filtered.Count > 0)
             {
                 int prev = CmdBarActionsListView.SelectedIndex <= 0
-                    ? _filteredCmdBarActions.Count - 1
+                    ? _commandPalette.Filtered.Count - 1
                     : CmdBarActionsListView.SelectedIndex - 1;
                 CmdBarActionsListView.SelectedIndex = prev;
                 CmdBarActionsListView.ScrollIntoView(CmdBarActionsListView.SelectedItem);
@@ -1928,9 +1799,9 @@ public sealed partial class SearchPopupWindow
         {
             e.Handled = true;
             int idx = CmdBarActionsListView.SelectedIndex;
-            if (idx >= 0 && idx < _filteredCmdBarActions.Count)
+            if (idx >= 0 && idx < _commandPalette.Filtered.Count)
             {
-                CommandPaletteActionEntry selected = _filteredCmdBarActions[idx];
+                CommandPaletteActionEntry selected = _commandPalette.Filtered[idx];
                 CmdBarActionsFlyout.Hide();
                 await selected.ExecuteAsync();
             }

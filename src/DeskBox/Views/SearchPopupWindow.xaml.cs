@@ -586,7 +586,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         RecommendedAppsGrid.DisableEditMode();
         RecommendationOverlays.CloseOverlays(immediate: true);
         _resultViewMenu?.Hide();
-        if (_isCmdBarFlyoutOpen)
+        if (_commandPalette.IsOpen)
         {
             CmdBarActionsFlyout.Hide();
         }
@@ -1791,7 +1791,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 e.Handled = true;
                 return;
             }
-            if (_isCmdBarFlyoutOpen)
+            if (_commandPalette.IsOpen)
             {
                 CmdBarActionsFlyout.Hide();
                 e.Handled = true;
@@ -2887,7 +2887,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     e.Handled = true;
                     break;
                 }
-                if (_isCmdBarFlyoutOpen)
+                if (_commandPalette.IsOpen)
                 {
                     CmdBarActionsFlyout.Hide();
                     e.Handled = true;
