@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using DeskBox.Services;
 
 namespace DeskBox.Tests;
 
@@ -387,7 +389,31 @@ public sealed class AotCurrentStateInvariantsTests
         Assert.NotEmpty(usages);
         foreach (string key in usages.Keys)
         {
-            Assert.Contains(key, SupportedLocalizedTags);
+            if (key == "Grid|HeaderKey")
+                AssertAppearanceSearchMarkers(usages[key]);
+            else
+                Assert.Contains(key, SupportedLocalizedTags);
+        }
+    }
+
+    private static void AssertAppearanceSearchMarkers(int total)
+    {
+        // The paired editors use Grid.HeaderKey for search positioning only.
+        // Localized must have a real TextBlock target for each visible label.
+        var doc = XDocument.Load(TestPaths.FromRepository(
+            "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml"));
+        XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace svc = "using:DeskBox.Services";
+        var rows = doc.Descendants(ui + "Grid")
+            .Where(row => row.Attribute(svc + "Localized.HeaderKey") != null).ToArray();
+        Assert.Equal(total, rows.Length);
+        foreach (var row in rows)
+        {
+            string key = row.Attribute(svc + "Localized.HeaderKey")!.Value;
+            Assert.Single(row.Elements(ui + "TextBlock"), label =>
+                (string?)label.Attribute(svc + "Localized.Key") == key);
+            Assert.Single(SettingsSearchCatalog.Entries, entry =>
+                entry.SectionTag == "Appearance" && entry.HeaderKey == key);
         }
     }
 
