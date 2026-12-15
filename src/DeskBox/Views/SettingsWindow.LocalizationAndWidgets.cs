@@ -94,7 +94,7 @@ public sealed partial class SettingsWindow
         }
         Title = _localizationService.T("Settings.WindowTitle");
         Localized.RefreshAll(_localizationService);
-        RefreshPersonalizationLanguage();
+        RefreshBorderScope();
         UpdateTitleBarInsets();
         if (SaveFailedInfoBar.IsOpen)
         {
@@ -132,7 +132,6 @@ public sealed partial class SettingsWindow
         }
         SyncCapsuleModeEntryCard(reloadOptions: true);
         SyncMaintenanceEntryCards();
-        RefreshAiSettingsEntrySummary();
         RefreshDisplaysEntrySummary();
         RefreshManagedStoragePathWarning();
         RefreshManagedStorageDesktopShortcutState();

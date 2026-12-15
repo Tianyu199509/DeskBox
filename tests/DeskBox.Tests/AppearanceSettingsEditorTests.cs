@@ -44,6 +44,32 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void DensityUndo_RestoresOnlyPresetFieldsAndYieldsToManualEdits()
+    {
+        var (service, editor) = CreateEditor(_root);
+        editor.IconSize = 44;
+        editor.TextSize = 14;
+        editor.HorizontalSpacingScale = .74;
+        var oldWidth = editor.FileNameWidthScale;
+        editor.LayoutDensity = LayoutDensityKinds.Compact;
+        Assert.True(editor.CanUndoDensity);
+        editor.FileNameLineCount = LayoutDensityKinds.HiddenFileNameLineCount;
+        Assert.False(editor.ShowFileNameWidth);
+        editor.UndoDensity();
+        Assert.False(editor.CanUndoDensity);
+        Assert.Equal(44, editor.IconSize);
+        Assert.Equal(14, service.Settings.WidgetShell.TextSize);
+        Assert.Equal(.74, editor.HorizontalSpacingScale, 5);
+        Assert.Equal(oldWidth, editor.FileNameWidthScale);
+        Assert.False(editor.ShowFileNameWidth);
+        editor.LayoutDensity = LayoutDensityKinds.Standard;
+        editor.IconSize = 40;
+        Assert.False(editor.CanUndoDensity);
+        editor.UndoDensity();
+        Assert.Equal(40, service.Settings.WidgetShell.IconSize);
+    }
+
+    [Fact]
     public void EnergySaverBannerFollowsPowerAndSelectedBackground()
     {
         var (_, editor) = CreateEditor(_root);

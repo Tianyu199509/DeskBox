@@ -142,11 +142,13 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
         }
         else if (message == WmQueryEndSession)
         {
+            CrashRecovery.SessionEnding(true);
             InvokeEndSessionAction("query-end-session");
             return new IntPtr(1);
         }
         else if (message == WmEndSession)
         {
+            CrashRecovery.SessionEnding(wParam != UIntPtr.Zero);
             if (wParam != UIntPtr.Zero)
             {
                 InvokeEndSessionAction("end-session");

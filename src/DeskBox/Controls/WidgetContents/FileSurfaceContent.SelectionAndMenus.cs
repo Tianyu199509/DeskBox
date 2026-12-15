@@ -608,7 +608,6 @@ public sealed partial class FileSurfaceContent
     private FileItemMenuActions CreateFileItemMenuActions()
     {
         return new FileItemMenuActions(
-            CreateMenuItem,
             T,
             ActivateItemAsync,
             cut => RunAsync(
@@ -623,10 +622,10 @@ public sealed partial class FileSurfaceContent
                 }
             },
             ShowFileProperties,
-            CanMoveItemsBackToDesktop,
-            _ => MoveSelectedItemsBackToDesktopAsync(),
             items => DeleteItemsAsync(items),
             GetSelectedItems,
+            CanMoveItemsBackToDesktop,
+            _ => MoveSelectedItemsBackToDesktopAsync(),
             CanCreateManualStack: ViewModel.FileStacksEnabled,
             items =>
             {
@@ -710,63 +709,9 @@ public sealed partial class FileSurfaceContent
         }
     }
 
-    private OpenWithMenuPayload? GetOpenWithMenuItems(WidgetItem item)
-    {
-        if (item.IsFolder ||
-            !ShellOpenWithHelper.SupportsOpenWith(item.Path))
-        {
-            return null;
-        }
-
-        IReadOnlyList<CachedOpenWithAppDescriptor> apps;
-        try
-        {
-            apps = ShellOpenWithHelper.GetRecommendedAppDescriptors(item.Path);
-        }
-        catch
-        {
-            apps = [];
-        }
-
-        var items = new List<MenuFlyoutItemBase>();
-        var iconPairs = new List<(MenuFlyoutItem Row, CachedOpenWithAppDescriptor App)>();
-        foreach (CachedOpenWithAppDescriptor app in apps)
-        {
-            string capturedAssocName = app.AssocName;
-            string capturedUiName = app.UiName;
-            var appItem = new MenuFlyoutItem
-            {
-                Text = capturedUiName,
-                Icon = new FontIcon { Glyph = "\uECAA" }
-            };
-            iconPairs.Add((appItem, app));
-            appItem.Click += async (_, _) =>
-            {
-                string path = item.Path;
-                if (!await ShellLaunchService.TryInvokeRecommendedAppAsync(path, capturedAssocName, capturedUiName))
-                {
-                    ShowFeedback(new WidgetFeedbackRequest(
-                        T("Widget.Error.OperationIncomplete"),
-                        WidgetFeedbackSeverity.Warning,
-                        "open-with"));
-                }
-            };
-            items.Add(appItem);
-        }
-
-        if (apps.Count > 0)
-        {
-            items.Add(new MenuFlyoutSeparator());
-        }
-
-        var chooseApp = new MenuFlyoutItem
-        {
-            Text = T("Widget.OpenWith.ChooseApp"),
-            Icon = new FontIcon { Glyph = "\uE8A9" }
-        };
-        chooseApp.Click += (_, _) =>
-        {
-            UiDispatch.PostAfterCallback(async () =>
+    private OpenWithMenuPayload? GetOpenWithMenuItems(WidgetItem item) =>
+        FileOpenWithMenuBuilder.Build(item, Root, T("Widget.OpenWith.ChooseApp"),
+            async () =>
             {
                 if (_isDisposed)
                 {
@@ -786,41 +731,10 @@ public sealed partial class FileSurfaceContent
                         WidgetFeedbackSeverity.Warning,
                         "open-with-choose"));
                 }
-            });
-        };
-        items.Add(chooseApp);
-
-        // Reserve the icon column before the submenu opens. Some handlers only
-        // publish an executable name. A slow/broken handler must not stall others.
-        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
-        var dispatcher = Root.DispatcherQueue;
-        int size = (int)Math.Clamp(Math.Round(20 * (Root.XamlRoot?.RasterizationScale ?? 1)), 20, 48);
-        _ = Parallel.ForEachAsync(iconPairs, new ParallelOptions { MaxDegreeOfParallelism = 3 },
-            async (pair, _) =>
-            {
-                try
-                {
-                    if (lifetime.IsCancellationRequested) return;
-                    var bytes = await ShellOpenWithHelper.ResolveDescriptorIconPngBytesAsync(pair.App, size)
-                        .ConfigureAwait(false);
-                    if (bytes is null || lifetime.IsCancellationRequested) return;
-                    var image = await IconHelper.CreateBitmapImageAsync(dispatcher, bytes, size).ConfigureAwait(false);
-                    if (image is null || lifetime.IsCancellationRequested) return;
-                    dispatcher.TryEnqueue(() =>
-                    {
-                        if (!lifetime.IsCancellationRequested)
-                            pair.Row.Icon = new ImageIcon { Source = image };
-                    });
-                }
-                catch (Exception ex) { App.Log($"[OpenWith] Icon unavailable: {ex.Message}"); }
-            });
-
-        return new OpenWithMenuPayload(items, () =>
-        {
-            lifetime.Cancel();
-            lifetime.Dispose();
-        });
-    }
+            },
+            () => ShowFeedback(new WidgetFeedbackRequest(
+                T("Widget.Error.OperationIncomplete"), WidgetFeedbackSeverity.Warning, "open-with")),
+            _lifetimeCancellation.Token);
 
     private static bool CanExtractArchiveItem(WidgetItem item) =>
         !item.IsFolder &&
@@ -947,6 +861,54 @@ public sealed partial class FileSurfaceContent
     /// itself (a link source nests exactly the way Explorer's verb does, and
     /// Windows resolves the chain on open).
     /// </summary>
+    internal static void CreateShortcutNextToItem(WidgetItem item, string description)
+    {
+        string? directory = Path.GetDirectoryName(item.Path);
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
+
+        bool isDirectory = Directory.Exists(item.Path);
+        string linkPath = FileService.GetAvailablePath(
+            Path.Combine(directory, GetShortcutDisplayName(item.Path, isDirectory)));
+
+        if (!isDirectory &&
+            ShortcutHelper.IsShortcutPath(item.Path) &&
+            File.Exists(item.Path))
+        {
+            DropStagingFileOps.CopyShortcutFilePreservingStreams(
+                item.Path,
+                linkPath);
+            ShortcutHelper.InvalidateStoredMetadataCache(linkPath);
+        }
+        else if (item.NamespaceShortcutKind != NamespaceShortcutKind.None &&
+            !string.IsNullOrWhiteSpace(item.NamespaceShortcutParsingName))
+        {
+            ShortcutHelper.CreateShellNamespaceShortcut(
+                linkPath,
+                item.NamespaceShortcutParsingName,
+                description);
+        }
+        else if (isDirectory)
+        {
+            ShortcutHelper.CreateOrUpdateFolderShortcut(
+                linkPath,
+                item.Path,
+                description);
+        }
+        else
+        {
+            // No icon override: the system renders the target's own icon
+            // with the shortcut overlay, matching Explorer's native verb.
+            DragDropPermissionService.CreateOrUpdateShortcut(
+                linkPath,
+                item.Path,
+                string.Empty,
+                iconPath: null);
+        }
+    }
+
     private async Task CreateItemShortcutAsync(WidgetItem item)
     {
         if (TryBlockTransferMutation(new[] { item }) ||
@@ -957,51 +919,7 @@ public sealed partial class FileSurfaceContent
 
         try
         {
-            string? directory = Path.GetDirectoryName(item.Path);
-            if (string.IsNullOrWhiteSpace(directory))
-            {
-                return;
-            }
-
-            bool isDirectory = Directory.Exists(item.Path);
-            string linkPath = FileService.GetAvailablePath(
-                Path.Combine(directory, GetShortcutDisplayName(item.Path, isDirectory)));
-
-            if (!isDirectory &&
-                ShortcutHelper.IsShortcutPath(item.Path) &&
-                File.Exists(item.Path))
-            {
-                DropStagingFileOps.CopyShortcutFilePreservingStreams(
-                    item.Path,
-                    linkPath);
-                ShortcutHelper.InvalidateStoredMetadataCache(linkPath);
-            }
-            else if (item.NamespaceShortcutKind != NamespaceShortcutKind.None &&
-                !string.IsNullOrWhiteSpace(item.NamespaceShortcutParsingName))
-            {
-                ShortcutHelper.CreateShellNamespaceShortcut(
-                    linkPath,
-                    item.NamespaceShortcutParsingName,
-                    T("Widget.CreateShortcut"));
-            }
-            else if (isDirectory)
-            {
-                ShortcutHelper.CreateOrUpdateFolderShortcut(
-                    linkPath,
-                    item.Path,
-                    T("Widget.CreateShortcut"));
-            }
-            else
-            {
-                // No icon override: the system renders the target's own icon
-                // with the shortcut overlay, matching Explorer's native verb.
-                DragDropPermissionService.CreateOrUpdateShortcut(
-                    linkPath,
-                    item.Path,
-                    string.Empty,
-                    iconPath: null);
-            }
-
+            CreateShortcutNextToItem(item, T("Widget.CreateShortcut"));
             await RunAsync(() => ViewModel.RefreshFolderContentsAsync());
         }
         catch (Exception ex)
@@ -2166,7 +2084,7 @@ public sealed partial class FileSurfaceContent
             "\uE8C8");
         copyPaths.Click += (_, _) =>
         {
-            CopyPathsToClipboard(stack.Members);
+            _ = RunAsync(() => CopyPathsToClipboardAsync(stack.Members));
         };
         flyout.Items.Add(copyPaths);
         flyout.Items.Add(new MenuFlyoutSeparator());
@@ -2236,10 +2154,10 @@ public sealed partial class FileSurfaceContent
 
     private void CopySelectedPathsToClipboard()
     {
-        CopyPathsToClipboard(GetSelectedItems());
+        _ = RunAsync(() => CopyPathsToClipboardAsync(GetSelectedItems()));
     }
 
-    private void CopyPathsToClipboard(
+    private async Task CopyPathsToClipboardAsync(
         IEnumerable<WidgetItem> items)
     {
         string[] paths = items
@@ -2256,11 +2174,12 @@ public sealed partial class FileSurfaceContent
         string text = string.Join(Environment.NewLine, paths);
         var package = new DataPackage();
         package.SetText(text);
-        DeskBoxClipboardWriteScope.MarkWrite(
-            text: text,
-            paths: paths);
-        Clipboard.SetContent(package);
-        Clipboard.Flush();
+        if (!await Platform.ClipboardAccess.TryWriteAsync(package))
+        {
+            ShowFeedback(new(T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Error, "file-copy-path"));
+            return;
+        }
+        DeskBoxClipboardWriteScope.MarkWrite(text: text, paths: paths);
         ShowFeedback(new WidgetFeedbackRequest(
             _localizationService.Format(
                 "Widget.CopyPathCount",

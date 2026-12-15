@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using DeskBox.Contracts;
-using DeskBox.Features.Appearance;
 using DeskBox.Features.FeatureWidgets;
 using DeskBox.Features.FileDisplay;
 using DeskBox.Features.FileStack;
@@ -53,13 +52,6 @@ public sealed partial class FileWidgetSettingsSection : UserControl
         DependencyProperty.Register(
             nameof(FileDisplay),
             typeof(FileDisplaySettingsViewModel),
-            typeof(FileWidgetSettingsSection),
-            new PropertyMetadata(null));
-
-    public static readonly DependencyProperty AppearanceProperty =
-        DependencyProperty.Register(
-            nameof(Appearance),
-            typeof(AppearanceSettingsViewModel),
             typeof(FileWidgetSettingsSection),
             new PropertyMetadata(null));
 
@@ -122,12 +114,6 @@ public sealed partial class FileWidgetSettingsSection : UserControl
         set => SetValue(FileDisplayProperty, value);
     }
 
-    public AppearanceSettingsViewModel? Appearance
-    {
-        get => (AppearanceSettingsViewModel?)GetValue(AppearanceProperty);
-        set => SetValue(AppearanceProperty, value);
-    }
-
     /// <summary>
     /// Host app actions for the desktop-organization opener; injected by the
     /// settings window alongside the editor properties.
@@ -141,8 +127,6 @@ public sealed partial class FileWidgetSettingsSection : UserControl
     public event EventHandler<bool>? QuickAccessToggled;
     public event EventHandler<bool>? DesktopShortcutToggled;
     public event EventHandler<RoutedEventArgs>? ManageOrphanFoldersRequested;
-    public event EventHandler? SliderDragStarted;
-    public event EventHandler? SliderDragCompleted;
 
     public void SetQuickAccessState(bool isPinned, bool isEnabled)
     {
@@ -362,18 +346,4 @@ public sealed partial class FileWidgetSettingsSection : UserControl
     private void ManageOrphanFoldersButton_Click(object sender, RoutedEventArgs e) =>
         ManageOrphanFoldersRequested?.Invoke(sender, e);
 
-    private void AppearanceSlider_ManipulationStarted(object sender, ManipulationStartedRoutedEventArgs e) =>
-        SliderDragStarted?.Invoke(this, EventArgs.Empty);
-
-    private void AppearanceSlider_ManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e) =>
-        SliderDragCompleted?.Invoke(this, EventArgs.Empty);
-
-    private void AppearanceSlider_PointerPressed(object sender, PointerRoutedEventArgs e) =>
-        SliderDragStarted?.Invoke(this, EventArgs.Empty);
-
-    private void AppearanceSlider_PointerReleased(object sender, PointerRoutedEventArgs e) =>
-        SliderDragCompleted?.Invoke(this, EventArgs.Empty);
-
-    private void AppearanceSlider_LostFocus(object sender, RoutedEventArgs e) =>
-        SliderDragCompleted?.Invoke(this, EventArgs.Empty);
 }

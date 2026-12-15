@@ -29,26 +29,20 @@ internal static class McpQuickConnectPanelBuilder
         (McpConfigFormat.CliRegistration, "CustomWidget.AgentHub.Format.CliRegistration")
     ];
 
-    internal static void CopyTextToClipboard(string text)
+    internal static async Task<bool> CopyTextToClipboardAsync(string text)
     {
         try
         {
             var package = new DataPackage();
             package.SetText(text);
+            if (!await Platform.ClipboardAccess.TryWriteAsync(package)) return false;
             DeskBoxClipboardWriteScope.MarkText(text);
-            Clipboard.SetContent(package);
-            try
-            {
-                Clipboard.Flush();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[McpQuickConnect] Clipboard flush failed: {ex.Message}");
-            }
+            return true;
         }
         catch (Exception ex)
         {
-            App.Log($"[McpQuickConnect] Clipboard copy failed: {ex.Message}");
+            App.Log($"[McpQuickConnect] Clipboard copy failed hr=0x{ex.HResult:X8}");
+            return false;
         }
     }
 
@@ -114,7 +108,11 @@ internal static class McpQuickConnectPanelBuilder
             copyAutoBtn.Click += async (_, _) =>
             {
                 string prompt = CustomWidgetAgentConnectorService.BuildMcpSetupPrompt(cultureName);
-                CopyTextToClipboard(prompt);
+                if (!await CopyTextToClipboardAsync(prompt))
+                {
+                    onSelfTestBanner?.Invoke(false, translate("Widget.Error.ClipboardWrite"));
+                    return;
+                }
                 onSelfTestBanner?.Invoke(true, translate("CustomWidget.Workshop.AgentMcp.AutoPromptCopiedHint"));
                 await FlashCopiedButtonAsync(copyAutoBtn, autoLabel, translate("CustomWidget.Native.Dialog.CopiedButton"));
             };
@@ -165,7 +163,11 @@ internal static class McpQuickConnectPanelBuilder
         };
         copyCmdBtn.Click += async (_, _) =>
         {
-            CopyTextToClipboard(cmdLine);
+            if (!await CopyTextToClipboardAsync(cmdLine))
+            {
+                onSelfTestBanner?.Invoke(false, translate("Widget.Error.ClipboardWrite"));
+                return;
+            }
             await FlashCopiedButtonAsync(copyCmdBtn, copyCfgText, translate("CustomWidget.Native.Dialog.CopiedButton"));
         };
         container.Children.Add(CreateInlineHeaderWithAction(cmdBox, copyCmdBtn));
@@ -210,7 +212,11 @@ internal static class McpQuickConnectPanelBuilder
         };
         copySnippetBtn.Click += async (_, _) =>
         {
-            CopyTextToClipboard(currentSnippet);
+            if (!await CopyTextToClipboardAsync(currentSnippet))
+            {
+                onSelfTestBanner?.Invoke(false, translate("Widget.Error.ClipboardWrite"));
+                return;
+            }
             onSelfTestBanner?.Invoke(true, translate("CustomWidget.AgentHub.CopyMcpSuccessHint"));
             await FlashCopiedButtonAsync(copySnippetBtn, copyCfgText, translate("CustomWidget.Native.Dialog.CopiedButton"));
         };

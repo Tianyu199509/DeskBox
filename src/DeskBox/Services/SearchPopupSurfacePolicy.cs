@@ -61,6 +61,12 @@ internal readonly record struct SearchPopupHorizontalEnvelope(
 /// </summary>
 internal static class SearchPopupSurfacePolicy
 {
+    // Key repeat goes through the same rule as a fresh press. A deletion
+    // that still has text to edit must go to the TextBox, even at position zero.
+    internal static bool ShouldExitQuickCreate(Windows.System.VirtualKey key, string? text) =>
+        key == Windows.System.VirtualKey.Escape ||
+        (key is Windows.System.VirtualKey.Back or Windows.System.VirtualKey.Delete && string.IsNullOrEmpty(text));
+
     public const double OuterCornerRadius = 16.0;
     public const double InputCapsuleCornerRadius = 12.0;
     public const double ResultRowCornerRadius = 10.0;
@@ -275,22 +281,20 @@ internal static class SearchPopupSurfacePolicy
                 : leftColumnHeight;
 
             height += bodyHeight;
-            if (state.ShowFooter)
-            {
-                height += FooterHeightLogical;
-            }
         }
         else if (state.ShowNoResults)
         {
             height += NoResultsBodyHeightLogical;
-            if (state.ShowFooter)
-            {
-                height += FooterHeightLogical;
-            }
         }
         else if (state.ShowSortHeader)
         {
             height += SortHeaderHeightLogical;
+        }
+
+        // Quick-create shows the footer directly under the input, with no result body.
+        if (state.ShowFooter)
+        {
+            height += FooterHeightLogical;
         }
 
         return Math.Clamp(height, CapsuleOnlyHeightLogical, maxLogicalHeight);

@@ -19,6 +19,9 @@ internal static class Program
 {
     private const int InstallRegistrationMismatchExitCode = 20;
     internal const int PolicyBlockedExitCode = 21;
+    internal const int VersionMismatchExitCode = 22;
+    internal const int AccessDeniedExitCode = 23;
+    internal const int FilesInUseExitCode = 24;
     private const int InstallerTimedOutExitCode = 1460;
     private const string UpdateInstallResultArgument = "--update-install-result";
     internal const string BlockedByPolicyOutcome = "blocked-by-policy";
@@ -58,6 +61,9 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (DeskBox.UpdaterPlatform.CrashRecovery.TryWatch(args, out int watchResult))
+            return watchResult;
+
         UpdateOptions? options = null;
         try
         {
@@ -74,12 +80,24 @@ internal static class Program
                 return RestartApp(options.AppPath, parentProcessId: options.ParentProcessId) ? 0 : 3;
             }
 
+            if (options.Handoff is { } handoff && !ConfirmHandoff(handoff))
+            {
+                Log("Update handoff abandoned before shutdown.");
+                return 2;
+            }
+
             // Wait for the parent to exit BEFORE touching the installer or
             // deciding anything: restarting the app while the old instance
             // still holds the single-instance mutex makes the new process a
             // bare secondary that drops this result argument and exits,
             // leaving the desktop without an app until the next manual start.
             WaitForParentExit(options.ParentProcessId);
+            if (IsProcessStillRunning(options.ParentProcessId))
+            {
+                Log("DeskBox has not exited. Leaving its files untouched.");
+                RestartAfterIncompleteUpdate(options, "files-in-use");
+                return FilesInUseExitCode;
+            }
 
             if (string.IsNullOrWhiteSpace(options.InstallerPath) || !File.Exists(options.InstallerPath))
             {
@@ -121,6 +139,22 @@ internal static class Program
             }
 
             return 1;
+        }
+    }
+
+    internal static bool ConfirmHandoff(string id)
+    {
+        if (!Guid.TryParseExact(id, "N", out var nonce)) return false;
+        string prefix = @"Local\DeskBox.Install." + nonce.ToString("N");
+        try
+        {
+            using var ready = EventWaitHandle.OpenExisting(prefix + ".ready");
+            using var proceed = EventWaitHandle.OpenExisting(prefix + ".proceed");
+            return ready.Set() && proceed.WaitOne(TimeSpan.FromSeconds(15));
+        }
+        catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException)
+        {
+            return false;
         }
     }
 
@@ -170,16 +204,23 @@ internal static class Program
                 out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult signatureVerification,
                 out FileStream? lockedInstallerStream))
         {
-            return 6;
+            return VersionMismatchExitCode;
         }
 
         Process? process;
+        Version targetVersion;
         DirectInstallScope installerScopeForCheck;
         string? installerLogPath;
         DateTime? previousLogWriteUtc;
         using (lockedInstallerStream)
         {
             installerHasValidSignature = signatureVerification.HasAnyValidAuthenticodeSignature;
+            // Check the signed file while its handle still prevents replacement.
+            if (!UpdateVersion.TryGetTarget(options.InstallerPath, installDirectory, options.TargetVersion, out targetVersion))
+            {
+                Log($"Rejected update: setup must match the offered version ({options.TargetVersion ?? "legacy"}) and be newer than DeskBox.exe.");
+                return VersionMismatchExitCode;
+            }
 
             DirectInstallScope installScope2 = ResolveInstallScope(installDirectory);
             elevationRequired =
@@ -234,7 +275,7 @@ internal static class Program
 
             Log(
                 $"Starting installer: {options.InstallerPath}; " +
-                $"target directory: {installDirectory}; scope: {installScope2}; " +
+                $"version: {targetVersion}; silent: {options.Silent}; target directory: {installDirectory}; scope: {installScope2}; " +
                 $"language: {(installerLanguage.Length == 0 ? "<installer default>" : installerLanguage)}");
             try
             {
@@ -255,7 +296,7 @@ internal static class Program
             catch (System.ComponentModel.Win32Exception ex)
             {
                 Log($"Installer launch failed with Win32 error {ex.NativeErrorCode}: {ex.Message}");
-                return 3;
+                return GetLaunchFailureExitCode(ex.NativeErrorCode);
             }
         }
         DirectInstallScope installScope = installerScopeForCheck;
@@ -303,10 +344,11 @@ internal static class Program
             }
         }
 
-        if (!IsInstallRegistrationConsistent(installDirectory, installScope))
+        int verification = VerifyInstallation(installDirectory, installScope, targetVersion);
+        if (verification != 0)
         {
-            Log($"Installer reported success, but the registered installation path does not match {installDirectory}.");
-            return InstallRegistrationMismatchExitCode;
+            Log($"Setup reported success but installation verification failed (code {verification}, expected {targetVersion} at {installDirectory}).");
+            return verification;
         }
 
         return 0;
@@ -328,6 +370,9 @@ internal static class Program
 
         if (silent)
         {
+            // New installers enforce in-place upgrade invariants. Older Inno
+            // installers ignore the marker and still receive the original flags.
+            arguments.Add("/DESKBOXUPDATE");
             // Keep Inno's progress window visible while hiding the wizard.
             // Error messages remain enabled so a blocked update is actionable.
             arguments.Add("/SILENT");
@@ -385,9 +430,10 @@ internal static class Program
         return DirectInstallScope.CurrentUser;
     }
 
-    private static bool IsInstallRegistrationConsistent(
+    private static int VerifyInstallation(
         string expectedInstallDirectory,
-        DirectInstallScope installScope)
+        DirectInstallScope installScope,
+        Version targetVersion)
     {
         try
         {
@@ -399,22 +445,23 @@ internal static class Program
             string? registeredScope = key?.GetValue("InstallScope") as string;
             if (string.IsNullOrWhiteSpace(registeredPath))
             {
-                return false;
+                return InstallRegistrationMismatchExitCode;
             }
 
             string expectedScope = installScope == DirectInstallScope.AllUsers
                 ? "all-users"
                 : "current-user";
-            return PathsEqual(registeredPath, expectedInstallDirectory) &&
-                   string.Equals(
-                       registeredScope?.Trim(),
-                       expectedScope,
-                       StringComparison.OrdinalIgnoreCase);
+            if (!PathsEqual(registeredPath, expectedInstallDirectory) ||
+                !string.Equals(registeredScope?.Trim(), expectedScope, StringComparison.OrdinalIgnoreCase))
+                return InstallRegistrationMismatchExitCode;
+
+            return UpdateVersion.MatchesInstallation(expectedInstallDirectory,
+                key?.GetValue("InstallVersion") as string, targetVersion) ? 0 : VersionMismatchExitCode;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
             Log($"Install registration verification failed: {ex.Message}");
-            return false;
+            return InstallRegistrationMismatchExitCode;
         }
     }
 
@@ -565,6 +612,15 @@ internal static class Program
         };
     }
 
+    // Inno uses exit code 5 for cancel. Translate Win32 launch errors before
+    // they reach the setup exit-code classifier.
+    internal static int GetLaunchFailureExitCode(int nativeError) => nativeError switch
+    {
+        5 or 740 => AccessDeniedExitCode,
+        32 or 33 => FilesInUseExitCode,
+        _ => 3
+    };
+
     internal static string GetIncompleteUpdateOutcome(
         int exitCode,
         bool elevationRequired = false,
@@ -598,9 +654,14 @@ internal static class Program
                 : "cancelled";
         }
 
-        return exitCode == InstallRegistrationMismatchExitCode
-            ? "path-mismatch"
-            : "failed";
+        return exitCode switch
+        {
+            InstallRegistrationMismatchExitCode => "path-mismatch",
+            VersionMismatchExitCode or 12 => "verification-failed",
+            AccessDeniedExitCode => "access-denied",
+            FilesInUseExitCode => "files-in-use",
+            _ => "failed"
+        };
     }
 
     private static bool IsProcessStillRunning(int processId)
@@ -946,6 +1007,8 @@ internal static class Program
         public string AppPath { get; private init; } = string.Empty;
         public string InstallDirectory { get; private init; } = string.Empty;
         public string InstallerLanguage { get; private init; } = string.Empty;
+        public string? TargetVersion { get; private init; }
+        public string? Handoff { get; private init; }
         public bool Silent { get; private init; }
         public bool RestartOnly { get; private init; }
 
@@ -957,12 +1020,25 @@ internal static class Program
             string appPath = string.Empty;
             string installDirectory = string.Empty;
             string installerLanguage = string.Empty;
+            string? targetVersion = null;
+            string? handoff = null;
             bool silent = false;
             bool restartOnly = false;
 
             for (int index = 0; index < args.Count; index++)
             {
                 string arg = args[index];
+                if (string.Equals(arg, "--handoff", StringComparison.OrdinalIgnoreCase))
+                {
+                    handoff = index + 1 < args.Count ? args[++index] : string.Empty;
+                    continue;
+                }
+                if (string.Equals(arg, "--target-version", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetVersion = index + 1 < args.Count ? args[++index] : string.Empty;
+                    continue;
+                }
+
                 if (string.Equals(arg, "--silent", StringComparison.OrdinalIgnoreCase))
                 {
                     silent = true;
@@ -1016,7 +1092,9 @@ internal static class Program
                 AppPath = appPath,
                 InstallDirectory = installDirectory,
                 InstallerLanguage = installerLanguage,
-                Silent = silent,
+                TargetVersion = targetVersion,
+                Handoff = handoff,
+                Silent = silent || targetVersion is not null,
                 RestartOnly = restartOnly
             };
         }

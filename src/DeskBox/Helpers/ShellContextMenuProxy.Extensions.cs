@@ -234,16 +234,45 @@ internal static partial class ShellContextMenuProxy
     private static readonly object CatalogLock = new();
     private static string CatalogPath => Path.Combine(DeskBoxDataPathService.Current.RootPath, "cache", "menu-apps-v2.txt");
 
-    internal static Dictionary<string, string> ReadExtensionNames()
+    // Remember only broad selection kinds, never the file names or paths.
+    // Two-field entries from earlier versions are available under File until
+    // the corresponding application is seen in a more specific context.
+    internal static Dictionary<string, string> ReadExtensionNames(FileMenuExample example)
     {
-        var names = new Dictionary<string, string>();
+        if (example == FileMenuExample.RecycleBin) return [];
+        int mask = ContextMask(example);
+        return ReadCatalog().Where(pair => (pair.Value.Mask & mask) != 0)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Name);
+    }
+
+    private static int ContextMask(FileMenuExample example) =>
+        1 << (int)(example == FileMenuExample.StackMember ? FileMenuExample.File : example);
+
+    private static int SelectionMask(string[] paths)
+    {
+        if (paths.Length > 1) return ContextMask(FileMenuExample.Multiple);
+        string path = paths[0];
+        if (Directory.Exists(path)) return ContextMask(FileMenuExample.Folder);
+        if (ArchiveMenuPlan.IsArchive(path)) return ContextMask(FileMenuExample.Archive);
+        return ContextMask(Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            ? FileMenuExample.Application : FileMenuExample.File);
+    }
+
+    private static Dictionary<string, (string Name, int Mask)> ReadCatalog()
+    {
+        var names = new Dictionary<string, (string Name, int Mask)>();
         try
         {
             if (new FileInfo(CatalogPath) is { Exists: true, Length: <= 200000 })
-                foreach (string line in File.ReadLines(CatalogPath).Take(128))
-                    if (line.Split('\t') is [string key, string label] && FileMenuPreferences.IsExtension(key)
-                        && key.Length <= 200 && label.Length is > 0 and <= 180)
-                        names[key] = label;
+            foreach (string line in File.ReadLines(CatalogPath).Take(128))
+            {
+                var fields = line.Split('\t');
+                if (fields.Length is < 2 or > 3 || !FileMenuPreferences.IsExtension(fields[0]) ||
+                    fields[0].Length > 200 || fields[1].Length is 0 or > 180) continue;
+                int mask = fields.Length == 3 && int.TryParse(fields[2], out int parsed) && parsed > 0
+                    ? parsed : ContextMask(FileMenuExample.File);
+                names[fields[0]] = (fields[1], mask);
+            }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -254,23 +283,26 @@ internal static partial class ShellContextMenuProxy
     {
         try
         {
+            int mask = SelectionMask(paths);
             lock (CatalogLock)
             {
-                var names = ReadExtensionNames();
+                var names = ReadCatalog();
                 bool changed = false;
                 foreach (var item in items.Where(i => !i.IsSystem))
                 {
-                    if (names.GetValueOrDefault(item.Id) == item.Label || names.Count >= 128 ||
+                    bool known = names.TryGetValue(item.Id, out var existing);
+                    if ((known && existing.Name == item.Label && (existing.Mask & mask) != 0) ||
+                        (!known && names.Count >= 128) ||
                         item.Label.Contains('\\') || item.Id.Contains('\\') ||
                         paths.Any(path => Path.GetFileNameWithoutExtension(path) is { Length: > 0 } stem &&
                             (item.Label.Contains(stem, StringComparison.OrdinalIgnoreCase) ||
                              item.Id.Contains(stem, StringComparison.OrdinalIgnoreCase)))) continue;
-                    names[item.Id] = item.Label;
+                    names[item.Id] = (item.Label, existing.Mask | mask);
                     changed = true;
                 }
                 if (!changed) return;
                 Directory.CreateDirectory(Path.GetDirectoryName(CatalogPath)!);
-                File.WriteAllLines(CatalogPath, names.Select(pair => pair.Key + "\t" + pair.Value));
+                File.WriteAllLines(CatalogPath, names.Select(pair => pair.Key + "\t" + pair.Value.Name + "\t" + pair.Value.Mask.ToString(CultureInfo.InvariantCulture)));
             }
         }
         catch (Exception ex) { App.Log($"[FileMenu] App list unavailable: {ex.Message}"); }

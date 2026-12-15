@@ -75,6 +75,7 @@ public sealed class SettingsIpcServer : IAsyncDisposable
         SettingsIpcMethods.WidgetApplyLayoutPreferences,
         SettingsIpcMethods.WidgetResetCapsuleOverrides,
         SettingsIpcMethods.AppearanceClearPerWidgetBackgrounds,
+        SettingsIpcMethods.AppearanceResetWidgetBorderOverrides,
         SettingsIpcMethods.AppearanceResetWidgetChromeOverrides,
         SettingsIpcMethods.WidgetSyncFeatureEnabled,
         // Deep review R13-2 (D10 audit): the hotkey enable toggles are

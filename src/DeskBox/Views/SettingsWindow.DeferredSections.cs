@@ -16,10 +16,6 @@ public sealed partial class SettingsWindow
     {
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
-        if (_currentSettingsSection == "General")
-        {
-            RefreshAiSettingsEntrySummary();
-        }
         if (_currentSettingsSection == "AppearanceDetail")
         {
             AppearanceDetailSection.OrganizationSection.Refresh();
@@ -160,13 +156,14 @@ public sealed partial class SettingsWindow
                 fileSettings.Interaction = _interactionSettingsViewModel;
                 fileSettings.ManagedStorage = _managedStorageSettingsViewModel;
                 fileSettings.FileDisplay = _fileDisplaySettingsViewModel;
-                fileSettings.Appearance = _appearanceSettingsViewModel;
                 fileSettings.AppActions = _appActions;
                 fileSettings.OrganizationSection.Configure(_widgetActions, _appActions, _hWnd);
                 break;
             case AppearanceSettingsSection appearanceSettings:
                 appearanceSettings.ViewModel = ViewModel;
-                InitializeThemePicker(appearanceSettings);
+                appearanceSettings.BorderManagementLink.Click += ManageBorderOverrides_Click;
+                _settingsService.SettingsChanged += QueueBorderScopeRefresh;
+                RefreshBorderScope();
                 RefreshSystemAppearanceStates();
                 break;
             case GlanceWidgetSettingsSection glanceSettings:
@@ -183,8 +180,6 @@ public sealed partial class SettingsWindow
                 break;
             case AiSettingsSection aiSettings:
                 aiSettings.Configure(_widgetActions, _hWnd, _localizationService);
-                aiSettings.AiConfigurationChanged -= AiSettingsSection_AiConfigurationChanged;
-                aiSettings.AiConfigurationChanged += AiSettingsSection_AiConfigurationChanged;
                 break;
             case DisplaySettingsSection displaySettings:
                 displaySettings.Configure(_widgetActions, _appActions);
@@ -207,6 +202,8 @@ public sealed partial class SettingsWindow
         if (sectionTag == "Interaction")
         {
             section.DataContext = _interactionSettingsViewModel;
+            if (section.FindName("TitleIconSettingsCard") is FrameworkElement titleIcon)
+                titleIcon.DataContext = _appearanceSettingsViewModel;
             if (CapsuleModeSection is { } capsuleSettings)
             {
                 capsuleSettings.ViewModel = ViewModel;
@@ -275,7 +272,6 @@ public sealed partial class SettingsWindow
             section.DataContext = _groupNavigationSettingsViewModel;
         }
 
-        RegisterSettingsDetails(section);
         section.Loaded += DeferredSettingsSection_Loaded;
         if (sectionTag == "CustomWidgetSettings")
         {
@@ -480,14 +476,6 @@ public sealed partial class SettingsWindow
     {
         _musicSettingsViewModel.LocalLyricsFolder = string.Empty;
         _musicSettingsViewModel.ClearAutoDetectStatus();
-    }
-
-    private void AiSettingsSection_AiConfigurationChanged(object? sender, EventArgs e)
-    {
-        if (!_isClosed)
-        {
-            RefreshAiSettingsEntrySummary();
-        }
     }
 
     private void OnNavigateToAiSettingsRequested(object? sender, bool focusAgentHub)

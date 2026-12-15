@@ -16,7 +16,8 @@ public sealed partial class FileSurfaceContent
     private bool CanPasteFilesIntoFolder() =>
         !_isDisposed && !_isImportBusy && (ShellClipboardHelper.HasFileDropList() ||
             TryGetClipboardContent() is { } package &&
-            (GetPackagePaths(package).Length != 0 || package.Contains(StandardDataFormats.StorageItems)));
+            ClipboardAccess.Inspect(() => GetPackagePaths(package).Length != 0 ||
+                package.Contains(StandardDataFormats.StorageItems), false));
 
     private async Task PasteIntoFolderAsync(WidgetItem folder, string[] paths, bool requestedMove,
         DataPackageView? clipboard)
@@ -40,7 +41,7 @@ public sealed partial class FileSurfaceContent
         if (result.CompletedCount == 0) return;
         if (move && result.CompletedCount == paths.Length && sequence != 0 &&
             ClipboardPlatformInterop.GetClipboardSequenceNumber() == sequence)
-            _ = ShellClipboardHelper.TryClearClipboard();
+            _ = ShellClipboardHelper.TryClearClipboard(sequence);
         if (!result.ShowedDedicatedWarning)
             TryShowSubfolderDropHudReceipt(move ? FileDropIntent.Move : FileDropIntent.Copy, paths, owned, move,
                 result.CompletedCount, result.UndoHistoryId, sourceId, destination,

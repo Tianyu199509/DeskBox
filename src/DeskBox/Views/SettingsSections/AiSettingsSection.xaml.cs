@@ -36,52 +36,9 @@ public sealed partial class AiSettingsSection : UserControl
         RegisterPropertyChangedCallback(VisibilityProperty, OnVisibilityChanged);
     }
 
-    public event EventHandler? AiConfigurationChanged;
-
     private string ActiveCultureName => AiProviderConfigFormController.ResolveCultureName(_localization);
     private string T(string key) => AiProviderConfigFormController.Translate(_localization, key);
     private string Format(string key, params object[] args) => AiProviderConfigFormController.Format(_localization, key, args);
-
-    public static string BuildEntrySummary(LocalizationService localization)
-    {
-        CustomWidgetStudioPreferencesStore prefs = CustomWidgetStudioPreferencesStore.Shared;
-        bool isAgentMcpMode = string.Equals(
-            prefs.PreferredStudioChannel,
-            CustomWidgetStudioPreferencesStore.ChannelAgentMcp,
-            StringComparison.OrdinalIgnoreCase);
-
-        if (!string.IsNullOrWhiteSpace(prefs.PreferredAiProviderId))
-        {
-            CustomWidgetAiProviderPreset selectedPreset = DeskBoxAiService.FindProviderPreset(prefs.PreferredAiProviderId);
-            AiProviderCredentialEntry? entry = CustomWidgetAiCredentialStore.Shared.Get(selectedPreset.Id);
-            if (DeskBoxAiService.IsProviderConfigured(selectedPreset, entry))
-            {
-                ResolvedAiInvocation resolved = DeskBoxAiService.Shared.ResolveEffectiveSettings(selectedPreset.Id);
-                return localization.Format(
-                    "Settings.AiSettings.EntrySummary.Configured",
-                    resolved.Preset.DisplayName,
-                    resolved.Model);
-            }
-
-            return isAgentMcpMode
-                ? localization.T("CustomWidget.Workshop.Onboarding.ModeAgentTitle")
-                : localization.T("CustomWidget.Workshop.Composer.ChannelDirectUnconfigured");
-        }
-
-        string? readyProviderId = DeskBoxAiService.Shared.ResolveActiveProviderId(null);
-        if (!string.IsNullOrWhiteSpace(readyProviderId))
-        {
-            ResolvedAiInvocation resolved = DeskBoxAiService.Shared.ResolveEffectiveSettings(readyProviderId);
-            return localization.Format(
-                "Settings.AiSettings.EntrySummary.Configured",
-                resolved.Preset.DisplayName,
-                resolved.Model);
-        }
-
-        return isAgentMcpMode
-            ? localization.T("CustomWidget.Workshop.Onboarding.ModeAgentTitle")
-            : localization.T("CustomWidget.Workshop.Composer.ChannelDirectUnconfigured");
-    }
 
     public void Configure(ISettingsWidgetActions widgetActions, IntPtr ownerWindow, LocalizationService? localization = null)
     {
@@ -198,8 +155,6 @@ public sealed partial class AiSettingsSection : UserControl
                 {
                     RebuildAgentHubCards();
                 }
-
-                AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
             }
         });
     }
@@ -413,7 +368,6 @@ public sealed partial class AiSettingsSection : UserControl
         UpdateAiKeyCardDescription(DeskBoxAiService.Shared.ResolveActiveProviderId(
             CustomWidgetStudioPreferencesStore.Shared.PreferredAiProviderId));
         _ = AutoFetchMissingModelsForSelectedProviderAsync(providerId);
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void PersistInlineCredentialSnapshot(string providerId)
@@ -436,8 +390,6 @@ public sealed partial class AiSettingsSection : UserControl
         {
             _isSavingInlineCredentials = false;
         }
-
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private async void AiInlineSaveAndTestButton_Click(object sender, RoutedEventArgs e)
@@ -538,7 +490,6 @@ public sealed partial class AiSettingsSection : UserControl
 
         AiInlineApiKeyPasswordBox.Password = string.Empty;
         RefreshAiMethodSettingsUi();
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void AiInlineEndpointTextBox_LostFocus(object sender, RoutedEventArgs e)
@@ -567,7 +518,6 @@ public sealed partial class AiSettingsSection : UserControl
         }
 
         RefreshAiMethodSettingsUi();
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void AiInlineResetEndpointButton_Click(object sender, RoutedEventArgs e)
@@ -610,7 +560,6 @@ public sealed partial class AiSettingsSection : UserControl
         SyncInlineModelAndThinkingFromResolved(providerId);
         UpdateAiKeyCardDescription(DeskBoxAiService.Shared.ResolveActiveProviderId(
             CustomWidgetStudioPreferencesStore.Shared.PreferredAiProviderId));
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void SyncInlineModelAndThinkingFromResolved(string providerId)
@@ -713,7 +662,6 @@ public sealed partial class AiSettingsSection : UserControl
         SyncInlineModelAndThinkingFromResolved(providerId);
         UpdateAiKeyCardDescription(DeskBoxAiService.Shared.ResolveActiveProviderId(
             CustomWidgetStudioPreferencesStore.Shared.PreferredAiProviderId));
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void AiInlineContextWindowComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -734,8 +682,6 @@ public sealed partial class AiSettingsSection : UserControl
         {
             _isSavingInlineCredentials = false;
         }
-
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void AiInlineVisionSupportComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -756,8 +702,6 @@ public sealed partial class AiSettingsSection : UserControl
         {
             _isSavingInlineCredentials = false;
         }
-
-        AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private async void AiInlineFetchModelsButton_Click(object sender, RoutedEventArgs e)
@@ -825,8 +769,6 @@ public sealed partial class AiSettingsSection : UserControl
                     {
                         AiInlineModelComboBox.IsDropDownOpen = true;
                     }
-
-                    AiConfigurationChanged?.Invoke(this, EventArgs.Empty);
                     ShowBanner(InfoBarSeverity.Success, _form.FormatFetchSuccess(res.Models.Count));
                 }
                 else
@@ -897,7 +839,11 @@ public sealed partial class AiSettingsSection : UserControl
         try
         {
             string prompt = CustomWidgetAgentConnectorService.BuildMcpSetupPrompt(ActiveCultureName);
-            McpQuickConnectPanelBuilder.CopyTextToClipboard(prompt);
+            if (!await McpQuickConnectPanelBuilder.CopyTextToClipboardAsync(prompt))
+            {
+                ShowBanner(InfoBarSeverity.Warning, T("Widget.Error.ClipboardWrite"));
+                return;
+            }
             string original = T("CustomWidget.AgentHub.Playbook.CopyCreate");
             await McpQuickConnectPanelBuilder.FlashCopiedButtonAsync(
                 CopyMcpSetupPromptButton,

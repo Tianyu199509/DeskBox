@@ -17,7 +17,7 @@ internal static class SearchCalculatorEvaluator
     private const int MaxExpressionLength = 160;
     private const int MaxNestingDepth = 32;
 
-    public static bool TryEvaluate(string? rawQuery, out SearchCalculationResult result)
+    public static bool TryEvaluate(string? rawQuery, out SearchCalculationResult result, double? answer = null)
     {
         result = default;
         if (string.IsNullOrWhiteSpace(rawQuery))
@@ -46,7 +46,8 @@ internal static class SearchCalculatorEvaluator
             return false;
         }
 
-        if (!hasDigit)
+        bool usesAnswer = normalized.Contains("ans", StringComparison.Ordinal);
+        if (usesAnswer ? answer is null || !double.IsFinite(answer.Value) : !hasDigit)
         {
             return false;
         }
@@ -56,13 +57,13 @@ internal static class SearchCalculatorEvaluator
             return false;
         }
 
-        var parser = new ExpressionParser(normalized);
+        var parser = new ExpressionParser(normalized, answer);
         if (!parser.TryParseComplete(out double value, out int binaryOrPostfixOperatorCount))
         {
             return false;
         }
 
-        if (!hasExplicitEquals && binaryOrPostfixOperatorCount == 0)
+        if (!hasExplicitEquals && !usesAnswer && binaryOrPostfixOperatorCount == 0)
         {
             return false;
         }
@@ -105,6 +106,13 @@ internal static class SearchCalculatorEvaluator
         for (int i = 0; i < input.Length; i++)
         {
             char c = input[i];
+            if (c is 'a' or 'A' && input[i..].StartsWith("ans", StringComparison.OrdinalIgnoreCase))
+            {
+                builder.Append("ans");
+                i += 2;
+                continue;
+            }
+
             if (IsNumberTokenChar(c))
             {
                 int start = i;
@@ -482,8 +490,11 @@ internal static class SearchCalculatorEvaluator
         private int _depth;
         private int _operatorCount;
 
-        public ExpressionParser(string text)
+        private readonly double? _answer;
+
+        public ExpressionParser(string text, double? answer)
         {
+            _answer = answer;
             _text = text.AsSpan();
             _pos = 0;
             _depth = 0;
@@ -709,6 +720,13 @@ internal static class SearchCalculatorEvaluator
                 }
 
                 _pos++;
+                return true;
+            }
+
+            if (_answer is double answer && _text[_pos..].StartsWith("ans", StringComparison.Ordinal))
+            {
+                _pos += 3;
+                value = answer;
                 return true;
             }
 

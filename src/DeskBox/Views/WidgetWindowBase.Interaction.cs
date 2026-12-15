@@ -831,7 +831,8 @@ public abstract partial class WidgetWindowBase
         }
 
         var proposed = new RectInt32(newX, newY, newWidth, newHeight);
-        var snapped = App.Current.ResizeGuideOverlay.UpdateGuidesAndSnap(proposed, ResizeDirection);
+        var snapped = App.Current.ResizeGuideOverlay.UpdateGuidesAndSnap(
+            proposed, ResizeDirection, minimumWidth: minSize.Width, minimumHeight: minSize.Height);
         return AnchorExpandedResizeBounds(snapped);
     }
 

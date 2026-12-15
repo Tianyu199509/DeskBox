@@ -3070,18 +3070,20 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         return k;
     }
 
-    internal static void CopyTextToClipboard(string text)
+    internal static bool CopyTextToClipboard(string text)
     {
         try
         {
             var package = new DataPackage();
             package.SetText(text);
+            if (!Platform.ClipboardAccess.TryWrite(package, flush: false)) return false;
             DeskBoxClipboardWriteScope.MarkText(text);
-            Clipboard.SetContent(package);
+            return true;
         }
         catch (Exception ex)
         {
-            App.Log($"[CustomWidget] Clipboard copy failed: {ex.Message}");
+            App.Log($"[CustomWidget] Clipboard copy failed hr=0x{ex.HResult:X8}");
+            return false;
         }
     }
 

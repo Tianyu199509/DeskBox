@@ -232,7 +232,7 @@ public sealed class WidgetShellSettingsSlice
     public bool ResizeSnapEnabled { get; set; } = true;
 
     /// <summary>
-    /// Desired gap, in effective pixels, between adjacent snapped widgets.
+    /// Desired gap, in effective pixels, between widgets and at work area edges.
     /// </summary>
     public double WidgetSnapSpacing { get; set; } = 5;
 

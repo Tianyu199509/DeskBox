@@ -7454,11 +7454,9 @@ public sealed partial class FileSurfaceContent :
         }
 
         string clipboardText = string.Join(Environment.NewLine, paths);
-        DeskBoxClipboardWriteScope.MarkWrite(
-            text: clipboardText,
-            paths: paths);
+        var request = Platform.ClipboardAccess.BeginWrite();
         bool shellClipboardSet =
-            ShellClipboardHelper.TrySetFileDropList(paths, cut);
+            await ShellClipboardHelper.TrySetFileDropListAsync(paths, cut, request);
         if (!shellClipboardSet)
         {
             var package = new DataPackage
@@ -7478,10 +7476,14 @@ public sealed partial class FileSurfaceContent :
             }
             package.Properties["DeskBoxSourceWidgetId"] = WidgetId;
             package.Properties["DeskBoxSourcePaths"] = paths;
-            Clipboard.SetContent(package);
-            Clipboard.Flush();
+            if (!await Platform.ClipboardAccess.TryWriteAsync(package, request: request))
+            {
+                ShowFeedback(new(T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Error, "file-copy"));
+                return;
+            }
         }
 
+        DeskBoxClipboardWriteScope.MarkWrite(text: clipboardText, paths: paths);
         _cutClipboardPaths = cut ? paths : [];
         ApplyCutState();
         ShowFeedback(new WidgetFeedbackRequest(
@@ -7519,17 +7521,17 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        uint pasteSequence = Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber();
         string[] sourcePaths = clipboard is null
             ? []
             : GetPackagePaths(clipboard);
         bool move = clipboard?.RequestedOperation.HasFlag(
             DataPackageOperation.Move) == true;
 
-        if (includeShellFileDropFallback &&
-            ShellClipboardHelper.TryGetFileDropList(
-                out string[] shellPaths,
-                out bool shellCut))
+        if (includeShellFileDropFallback)
         {
+            var (shellPaths, shellCut) = await ShellClipboardHelper.ReadFileDropListAsync();
+            if (pasteSequence != Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
             if (sourcePaths.Length == 0)
             {
                 sourcePaths = shellPaths;
@@ -7539,10 +7541,11 @@ public sealed partial class FileSurfaceContent :
         }
 
         if (sourcePaths.Length == 0 &&
-            clipboard?.Contains(StandardDataFormats.StorageItems) == true)
+            clipboard is not null && Platform.ClipboardAccess.Contains(clipboard, StandardDataFormats.StorageItems))
         {
             IReadOnlyList<IStorageItem> storageItems =
-                await clipboard.GetStorageItemsAsync();
+                await Platform.ClipboardAccess.ReadFilesAsync(clipboard);
+            if (pasteSequence != Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
             sourcePaths = storageItems
                 .Select(item => item.Path)
                 .Where(path => !string.IsNullOrWhiteSpace(path))
@@ -7714,9 +7717,10 @@ public sealed partial class FileSurfaceContent :
                 completedSourcePaths);
         }
 
-        if (move && completedSourcePaths.Count > 0)
+        if (move && completedSourcePaths.Count > 0 && pasteSequence != 0 &&
+            pasteSequence == Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber())
         {
-            _ = ShellClipboardHelper.TryClearClipboard();
+            _ = ShellClipboardHelper.TryClearClipboard(pasteSequence);
         }
 
         if (!move || completedSourcePaths.Count > 0 || createdNamespaceShortcuts > 0 || createdAliasShortcuts > 0)
@@ -7765,17 +7769,7 @@ public sealed partial class FileSurfaceContent :
         return true;
     }
 
-    private static DataPackageView? TryGetClipboardContent()
-    {
-        try
-        {
-            return Clipboard.GetContent();
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    private static DataPackageView? TryGetClipboardContent() => Platform.ClipboardAccess.TryGetContent();
 
     private bool CanPasteFromClipboard()
     {
@@ -7786,9 +7780,8 @@ public sealed partial class FileSurfaceContent :
         }
 
         DataPackageView? clipboard = TryGetClipboardContent();
-        return clipboard is not null &&
-            (GetPackagePaths(clipboard).Length > 0 ||
-             clipboard.Contains(StandardDataFormats.StorageItems));
+        return clipboard is not null && Platform.ClipboardAccess.Inspect(
+            () => GetPackagePaths(clipboard).Length > 0 || clipboard.Contains(StandardDataFormats.StorageItems), false);
     }
 
     private static string[] GetPackagePaths(DataPackageView package) =>

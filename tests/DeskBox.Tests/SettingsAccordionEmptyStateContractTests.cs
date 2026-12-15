@@ -104,7 +104,7 @@ public sealed class SettingsAccordionEmptyStateContractTests
             xaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.DragBehavior.Group.Title\"");
         Assert.NotNull(expander);
         Assert.Contains(
-            "DescriptionKey=\"Settings.DragBehavior.Group.Description\"",
+            "Description=\"{x:Bind ManagedStorage.DropActionDescription, Mode=OneWay}\"",
             expander.Value,
             StringComparison.Ordinal);
     }

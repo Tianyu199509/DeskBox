@@ -94,7 +94,7 @@ public sealed class ItemHoverActionContractTests
         Assert.DoesNotContain("actions.Background =", code, StringComparison.Ordinal);
         Assert.DoesNotContain("actions.BorderBrush =", code, StringComparison.Ordinal);
         Assert.DoesNotContain("ApplyActionButtonTheme", code, StringComparison.Ordinal);
-        Assert.Contains("CopyTodoItemText(item)", clipboardCode, StringComparison.Ordinal);
+        Assert.Contains("CopyTodoItemTextAsync(item)", clipboardCode, StringComparison.Ordinal);
         Assert.Contains("Todo.Copied", clipboardCode, StringComparison.Ordinal);
     }
 

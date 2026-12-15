@@ -25,7 +25,7 @@ public sealed class SettingsDeferredSectionsTests
         Assert.Equal(expected, SettingsSearchCatalog.Entries);
         Assert.Contains(SettingsSearchCatalog.Entries, entry =>
             entry.SectionTag == "General" &&
-            entry.HeaderKey == "Settings.Performance.IdleWorkingSetTrim.Title");
+            entry.HeaderKey == "Settings.Performance.Mode.Title");
         Assert.Contains(SettingsSearchCatalog.Entries, entry =>
             entry.SectionTag == "AppearanceDetail" &&
             entry.HeaderKey == "Settings.ManagedPath.DesktopShortcut.Title");

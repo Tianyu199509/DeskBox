@@ -471,7 +471,7 @@ public interface IAppearanceSettings
 
     void SetFileNameLineCount(int lineCount);
     void MarkLayoutDensityCustom();
-    void ApplyLayoutDensityPreset(string preset);
+    Action ApplyLayoutDensityPreset(string preset);
 
     AppearanceValueUpdate UpdateDefaultWidgetWidth(double value);
     AppearanceValueUpdate UpdateDefaultWidgetHeight(double value);

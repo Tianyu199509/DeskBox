@@ -14,6 +14,11 @@ internal static class DeskBoxMainProgram
     [STAThread]
     private static int Main(string[] args)
     {
+        // Store packages do not contain DeskBox.Updater. This role must never
+        // activate XAML, signal the tray or take the primary-instance mutex.
+        if (CrashRecovery.TryWatch(args, out int watchResult))
+            return watchResult;
+
         if (DirectShellSparsePackageRegistrar.TryHandleUninstallCli(args, out int sparseUninstallExitCode))
         {
             return sparseUninstallExitCode;

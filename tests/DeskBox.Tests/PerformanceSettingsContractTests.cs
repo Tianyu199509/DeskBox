@@ -3,7 +3,7 @@ namespace DeskBox.Tests;
 public sealed class PerformanceSettingsContractTests
 {
     [Fact]
-    public void GeneralPage_PlacesPerformanceAfterStartupAndMovesAttachmentStorageToMaintenance()
+    public void GeneralPage_PlacesPerformanceAfterStartupAndKeepsAttachmentsWithTheirWidgets()
     {
         string xaml = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsWindow.xaml");
@@ -46,10 +46,6 @@ public sealed class PerformanceSettingsContractTests
             "x:Name=\"PerformanceInlineCard\"",
             general,
             StringComparison.Ordinal);
-        int aiEntry = xaml.IndexOf(
-            "x:Name=\"AiSettingsEntryCard\"",
-            general,
-            StringComparison.Ordinal);
 
         Assert.True(quickCapture >= 0 && quickCaptureAttachment > quickCapture);
         Assert.True(todo >= 0 && todoAttachment > todo);
@@ -57,7 +53,7 @@ public sealed class PerformanceSettingsContractTests
         Assert.True(general >= 0 && autoStart > general);
         Assert.True(silentStartup > autoStart);
         Assert.True(performance > silentStartup);
-        Assert.True(aiEntry > performance);
+        Assert.DoesNotContain("x:Name=\"AiSettingsEntryCard\"", xaml, StringComparison.Ordinal);
         Assert.Contains(
             "ItemsSource=\"{Binding AvailablePerformanceModeOptions}\"",
             xaml,
@@ -69,7 +65,7 @@ public sealed class PerformanceSettingsContractTests
     }
 
     [Fact]
-    public void PerformanceDrillDown_ContainsAllDetailedControlsAndRouteMetadata()
+    public void PerformanceMode_IsOneDirectChoiceWithoutCacheTuningRows()
     {
         string xaml = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsWindow.xaml");
@@ -91,20 +87,13 @@ public sealed class PerformanceSettingsContractTests
             navigation,
             StringComparison.Ordinal);
 
-        int perfExpanderStart = xaml.IndexOf("x:Name=\"PerformanceInlineCard\"", StringComparison.Ordinal);
-        int perfExpanderEnd = xaml.IndexOf("</toolkit:SettingsExpander>", perfExpanderStart, StringComparison.Ordinal);
-        Assert.True(perfExpanderStart >= 0 && perfExpanderEnd > perfExpanderStart);
-        string perfExpanderSlice = xaml[perfExpanderStart..perfExpanderEnd];
-
-        Assert.Contains("SelectedPerformanceMode", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("KeepWarmCacheWhenHidden", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("SelectedPerformanceCacheBudget", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("SelectedVisibleIdleCacheCleanupDelaySeconds", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("SelectedIdleWorkingSetTrimDelaySeconds", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("AllowTextMarquee", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("AllowVinylRotation", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("AllowGlanceRotation", perfExpanderSlice, StringComparison.Ordinal);
-        Assert.Contains("AllowCompactAmbient", perfExpanderSlice, StringComparison.Ordinal);
+        int start = xaml.IndexOf("x:Name=\"PerformanceInlineCard\"", StringComparison.Ordinal);
+        int end = xaml.IndexOf("</toolkit:SettingsCard>", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        Assert.Contains("SelectedPerformanceMode", xaml[start..end], StringComparison.Ordinal);
+        foreach (var name in new[] { "KeepWarmCacheWhenHidden", "SelectedPerformanceCacheBudget",
+            "SelectedVisibleIdleCacheCleanupDelaySeconds", "SelectedIdleWorkingSetTrimDelaySeconds" })
+            Assert.DoesNotContain(name, xaml, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "SelectedTransientWindowReleaseDelaySeconds",
             xaml,

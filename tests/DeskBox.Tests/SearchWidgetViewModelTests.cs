@@ -73,6 +73,18 @@ public sealed class SearchWidgetViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedCalculatorCopyDoesNotAnnounceSuccess()
+    {
+        using var vm = CreateViewModel(copyText: _ => false);
+        WidgetFeedbackRequest? feedback = null;
+        vm.FeedbackRequested += (_, e) => feedback = e.Request;
+        vm.QueryText = "128*3.5";
+        await vm.SubmitAsync();
+        Assert.NotNull(feedback);
+        Assert.Equal(WidgetFeedbackSeverity.Error, feedback.Severity);
+    }
+
+    [Fact]
     public async Task SubmitAsync_RoutesQuickTodoQuickNoteCommandCalcAndRegularQuery()
     {
         string? openedPopupQuery = null;
@@ -89,7 +101,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
                 executedActions.Add(actionId);
                 return Task.CompletedTask;
             },
-            copyText: val => copiedValue = val,
+            copyText: val => { copiedValue = val; return true; },
             isTodoEnabled: () => true,
             isQuickCaptureEnabled: () => true);
 
@@ -285,15 +297,157 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         Assert.Equal("最近打开", zhLocalization.T("Search.Widget.RecentOpened"));
     }
 
+    private static SearchResponse Results(string query, params SearchResultItem[] items) =>
+        new() { Query = query, Groups = [], RankedItems = items, IsComplete = true };
+
+    [Fact]
+    public async Task InlineSearch_DefaultSupportsSavedQueriesKeyboardAndExplicitPopup()
+    {
+        var settings = new SettingsService(_tempRoot);
+        Assert.Equal("inline", settings.Settings.Search.SearchDesktopHandoffMode);
+        var opened = new List<string>();
+        var popups = new List<string>();
+        using var vm = CreateViewModel(settings, openSearchPopupWithQuery: popups.Add,
+            searchInline: (query, ct) => Task.FromResult(Results(query,
+                new() { Kind = SearchResultKind.File, Title = "one" },
+                new() { Kind = SearchResultKind.File, Title = "two" })),
+            openResult: item => { opened.Add(item.Title); return Task.CompletedTask; });
+        vm.RunQuery("  desk  ");
+        Assert.Equal("desk", vm.QueryText);
+        Assert.False(vm.ShouldTriggerInstantHandoff());
+        await vm.SubmitAsync();
+        Assert.Equal(0, vm.InlineSelectedIndex);
+        Assert.True(vm.MoveInlineSelection(1));
+        await vm.SubmitAsync();
+        Assert.Equal(new[] { "one", "two" }, opened);
+        Assert.Empty(popups);
+        vm.OpenFullPopup();
+        Assert.Equal("desk", Assert.Single(popups));
+        Assert.Empty(vm.InlineResults);
+        Assert.False(vm.HasInlineQuery);
+    }
+
+    [Fact]
+    public async Task InlineSearch_IgnoresLateProviderAndPendingEnterAfterQueryChange()
+    {
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var late = new TaskCompletionSource<SearchResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opened = new List<string>();
+        using var vm = CreateViewModel(searchInline: (q, token) =>
+        {
+            if (q == "old") { started.SetResult(token); return late.Task; }
+            return Task.FromResult(Results(q, new SearchResultItem { Kind = SearchResultKind.File, Title = q }));
+        }, openResult: item => { opened.Add(item.Title); return Task.CompletedTask; });
+        vm.QueryText = "old";
+        var pending = vm.SubmitAsync();
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.QueryText = "new";
+        Assert.True(token.IsCancellationRequested);
+        await vm.SubmitAsync();
+        late.SetResult(Results("old", new SearchResultItem { Kind = SearchResultKind.File, Title = "old" }));
+        await pending;
+        Assert.Equal("new", Assert.Single(vm.InlineResults).Title);
+        Assert.Equal("new", Assert.Single(opened));
+        vm.SetInlineSurfaceAvailable(false);
+        Assert.False(vm.HasInlineQuery);
+        vm.SetInlineSurfaceAvailable(true);
+        Assert.True(vm.HasInlineQuery);
+        vm.ClearQueryAndMode();
+        Assert.Empty(vm.InlineResults);
+    }
+
+    [Theory]
+    [InlineData("enter", false)]
+    [InlineData("instant", true)]
+    public async Task InlineSearch_ChangingToExistingHandoffStopsSearch(string mode, bool instant)
+    {
+        var settings = new SettingsService(_tempRoot);
+        var popups = new List<string>();
+        using var vm = CreateViewModel(settings, openSearchPopupWithQuery: popups.Add,
+            searchInline: (q, _) => Task.FromResult(Results(q)));
+        vm.QueryText = "hello";
+        Assert.True(vm.HasInlineQuery);
+        settings.Settings.Search.SearchDesktopHandoffMode = mode;
+        vm.RefreshState();
+        Assert.False(vm.HasInlineQuery);
+        Assert.Equal(instant, vm.ShouldTriggerInstantHandoff());
+        await vm.SubmitAsync();
+        Assert.Equal("hello", Assert.Single(popups));
+    }
+
+    [Fact]
+    public async Task InlineSearch_QuickDraftsAndMathStayLocalAndFallbackNeedsSelection()
+    {
+        var opened = new List<string>();
+        using var vm = CreateViewModel(searchInline: (q, _) => Task.FromResult(Results(q,
+            new SearchResultItem { Kind = SearchResultKind.File, Title = q, IsFallback = true })),
+            openResult: item => { opened.Add(item.Title); return Task.CompletedTask; },
+            isTodoEnabled: () => true, isQuickCaptureEnabled: () => true);
+        foreach (string draft in new[] { "+ task", "; note", "2+3" })
+        {
+            vm.QueryText = draft;
+            Assert.False(vm.HasInlineQuery);
+            vm.ClearQueryAndMode();
+        }
+        vm.QueryText = "no local match";
+        await vm.SubmitAsync();
+        Assert.Empty(opened);
+        await vm.SubmitAsync();
+        Assert.Equal(vm.QueryText, Assert.Single(opened));
+    }
+
+    [Fact]
+    public async Task InlineSearch_LimitsResultsAndHonorsPointerSelection()
+    {
+        var opened = new List<string>();
+        var results = Enumerable.Range(1, 25)
+            .Select(i => new SearchResultItem { Kind = SearchResultKind.File, Title = $"Doc{i}" })
+            .ToArray();
+        using var vm = CreateViewModel(searchInline: (q, _) => Task.FromResult(Results(q, results)),
+            openResult: item => { opened.Add(item.Title); return Task.CompletedTask; });
+        vm.QueryText = "Doc";
+        await vm.SubmitAsync();
+        Assert.Equal(SearchWidgetViewModel.MaxInlineResults, vm.InlineResults.Count);
+        Assert.True(vm.HasMoreInlineResults);
+        vm.SelectInlineResult(4);
+        await vm.SubmitAsync();
+        Assert.Equal("Doc5", opened.Last());
+        vm.ClearQueryAndMode();
+        await vm.ActivateInlineResultAsync(results[1]);
+        Assert.Equal(2, opened.Count);
+    }
+
+    [Fact]
+    public async Task InlineSearch_RetriesFailureAndDoesNotHandOffEmptyResults()
+    {
+        int calls = 0;
+        var popups = new List<string>();
+        using var vm = CreateViewModel(openSearchPopupWithQuery: popups.Add,
+            searchInline: (q, _) => ++calls == 1
+                ? Task.FromException<SearchResponse>(new InvalidOperationException())
+                : Task.FromResult(Results(q)));
+        vm.QueryText = "missing";
+        await vm.SubmitAsync();
+        Assert.Equal(WidgetQueryState.Error, vm.QueryState);
+        await vm.SubmitAsync();
+        await vm.SubmitAsync();
+        Assert.Equal(WidgetQueryState.Ready, vm.QueryState);
+        Assert.Empty(vm.InlineResults);
+        Assert.Empty(popups);
+        Assert.Equal(2, calls);
+    }
+
     private SearchWidgetViewModel CreateViewModel(
         SettingsService? settingsService = null,
         SearchHistoryService? historyService = null,
         Action? openSearchPopup = null,
         Action<string>? openSearchPopupWithQuery = null,
         Func<string, Task>? executeSearchAction = null,
-        Action<string>? copyText = null,
+        Func<string, bool>? copyText = null,
         Func<bool>? isTodoEnabled = null,
-        Func<bool>? isQuickCaptureEnabled = null)
+        Func<bool>? isQuickCaptureEnabled = null,
+        Func<string, CancellationToken, Task<SearchResponse>>? searchInline = null,
+        Func<SearchResultItem, Task>? openResult = null)
     {
         var settings = settingsService ?? new SettingsService(_tempRoot);
         var localization = new LocalizationService(settings);
@@ -315,6 +469,8 @@ public sealed class SearchWidgetViewModelTests : IDisposable
             executeSearchAction: executeSearchAction,
             copyText: copyText,
             isTodoEnabled: isTodoEnabled,
-            isQuickCaptureEnabled: isQuickCaptureEnabled);
+            isQuickCaptureEnabled: isQuickCaptureEnabled,
+            searchInline: searchInline,
+            openResult: openResult);
     }
 }

@@ -49,7 +49,7 @@ public sealed class PerformanceSettingsCoordinator : IPerformanceSettings
                 performance.IdleWorkingSetTrimDelaySeconds));
     }
 
-    public void SetPerformanceMode(string? mode)
+    public Action? SetPerformanceMode(string? mode)
     {
         ThrowIfStopped();
         string normalized = PerformanceSettingsPolicy.NormalizeMode(mode);
@@ -59,15 +59,34 @@ public sealed class PerformanceSettingsCoordinator : IPerformanceSettings
                 normalized,
                 StringComparison.Ordinal))
         {
-            return;
+            return null;
         }
 
-        // The preset write keeps its original shape: the policy writes the
-        // mode and the preset's detail fields onto the settings in place;
-        // the editor re-projects its surface from the read snapshot after
-        // the call (the legacy SynchronizePerformanceDetailSelection).
+        // A mode change touches only these fields. Never roll back unrelated
+        // settings (e.g. decorative animations) when undoing a preset.
+        static (string Mode, int Hidden, int Visible, int Transient, string Budget, string Scope, bool Warm)
+            Capture(PerformanceSettingsSlice s) =>
+            (s.PerformanceMode, s.HiddenCacheCleanupDelaySeconds, s.VisibleIdleCacheCleanupDelaySeconds,
+                s.TransientWindowReleaseDelaySeconds, s.PerformanceCacheBudget, s.HiddenCacheCleanupScope,
+                s.KeepCapsuleContentWarm);
+
+        var previous = Capture(performance);
         PerformanceSettingsPolicy.ApplyPreset(_settings.Settings, normalized);
+        var applied = Capture(performance);
         _settings.SaveDebounced();
+        return () =>
+        {
+            ThrowIfStopped();
+            var target = _settings.Settings.Performance;
+            if (Capture(target) != applied) return;
+            _settings.MutateGraphUnderLock(() =>
+            {
+                (target.PerformanceMode, target.HiddenCacheCleanupDelaySeconds, target.VisibleIdleCacheCleanupDelaySeconds,
+                    target.TransientWindowReleaseDelaySeconds, target.PerformanceCacheBudget, target.HiddenCacheCleanupScope,
+                    target.KeepCapsuleContentWarm) = previous;
+            });
+            _settings.SaveDebounced();
+        };
     }
 
     public void SetHiddenCacheCleanupDelaySeconds(int delaySeconds)

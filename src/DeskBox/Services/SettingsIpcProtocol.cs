@@ -297,6 +297,7 @@ public static class SettingsIpcMethods
     /// appearance page's only valid channel for the batch clear.
     /// </summary>
     public const string AppearanceClearPerWidgetBackgrounds = "appearance.clear-per-widget-backgrounds";
+    public const string AppearanceResetWidgetBorderOverrides = "appearance.reset-widget-border-overrides";
     public const string AppearanceResetWidgetChromeOverrides = "appearance.reset-widget-chrome-overrides";
 
     /// <summary>Reads the authoritative widget-layout slice JSON.</summary>

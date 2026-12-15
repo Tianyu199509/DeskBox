@@ -277,6 +277,25 @@ internal static partial class ClipboardPlatformInterop
     internal static bool TryOpenClipboardOnce() =>
         ClipboardNativeMethods.OpenClipboard(IntPtr.Zero);
 
+    // EmptyClipboard transfers ownership to the HWND passed to OpenClipboard.
+    // Use a message-only window on this thread even before a tray HWND exists.
+    // Only fully materialized formats are published. Never await while open.
+    internal sealed class WriteOwner : IDisposable
+    {
+        private readonly IntPtr _window = CreateWindowEx(0, "STATIC", string.Empty, 0, 0, 0, 0, 0,
+            HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        private bool _opened;
+
+        internal bool TryOpen() =>
+            _window != IntPtr.Zero && (_opened = ClipboardNativeMethods.OpenClipboard(_window));
+
+        public void Dispose()
+        {
+            if (_opened) ClipboardNativeMethods.CloseClipboard();
+            if (_window != IntPtr.Zero) DestroyWindow(_window);
+        }
+    }
+
     /// <summary>
     /// Inspects standard Windows privacy clipboard formats and Explorer move-only drop flags
     /// in a single non-blocking OpenClipboard session, plus extracts UTF-16 text, HTML/RTF,

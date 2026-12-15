@@ -12,7 +12,14 @@ public sealed class SettingsSearchMatcherTests
     [InlineData("收纳路径", "Settings.ManagedPath.Title")]
     [InlineData("原文件别动", "Settings.DragBehavior.Group.Title")]
     [InlineData("拖放行为", "Settings.DragBehavior.Group.Title")]
-    [InlineData("背景透明", "Settings.Personalize.Clear")]
+    [InlineData("背景透明", "Settings.Opacity.Title")]
+    [InlineData("全透明", "Settings.Opacity.Title")]
+    [InlineData("显示密度", "Settings.Density.Title")]
+    [InlineData("颜色模式", "Settings.Theme.Title")]
+    [InlineData("文件右键菜单", "Settings.FileMenu.Title")]
+    [InlineData("拖动按键提示", "Settings.DragOutTips.Group.Title")]
+    [InlineData("默认排序方式", "Settings.Search.ResultsView.Title")]
+    [InlineData("空闲缓存回收", "Settings.Performance.Mode.Title")]
     [InlineData("开机启动", "Settings.AutoStart.Title")]
     public void AliasesMatchOnlyTheirSettingAheadOfPartialText(string query, string key)
     {

@@ -99,7 +99,7 @@ public sealed partial class SettingsWindow : Window
         new Dictionary<string, SettingsSectionRoute>(StringComparer.Ordinal)
         {
             ["General"] = new("General", "Settings.Section.General", null, "General"),
-            ["AiSettings"] = new("AiSettings", "Settings.Nav.AiSettings", "General", "General"),
+            ["AiSettings"] = new("AiSettings", "Settings.Nav.AiSettings", "FeatureWidgets", "FeatureWidgets"),
             ["Appearance"] = new("Appearance", "Settings.Section.Appearance", null, "Appearance"),
             ["Interaction"] = new("Interaction", "Settings.Section.Interaction", null, "Interaction"),
             ["WidgetGroups"] = new("WidgetGroups", "Settings.Section.WidgetGroups", "Interaction", "Interaction"),
@@ -251,22 +251,8 @@ public sealed partial class SettingsWindow : Window
         LogConstructionCheckpoint("section-registry");
 
         SettingsRoot.DataContext = ViewModel;
-        // The General section stays on the shell (language and startup are
-        // host-lifeline surfaces, batch 50 adjudication); its inline
-        // performance preset combo resolves its {Binding} paths against the
-        // performance editor directly (the performance page heads itself
-        // with the same selector — both write the editor, in sync).
         PerformanceInlineCard.DataContext = _performanceSettingsViewModel;
-        PerformanceModeInlineComboBox.DataContext = _performanceSettingsViewModel;
-        foreach (FrameworkElement item in PerformanceInlineCard.Items.OfType<FrameworkElement>())
-        {
-            item.DataContext = _performanceSettingsViewModel;
-        }
-        // The expander's capsule keep-warm row only shows while capsule mode
-        // is active (later changes arrive via CapsuleSettingsViewModel_PropertyChanged).
-        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
         Bindings.Initialize();
-        InitializeSettingsPersonalization();
         SettingsRoot.AddHandler(
             UIElement.PointerPressedEvent,
             _settingsRootPointerPressedHandler,
@@ -275,6 +261,8 @@ public sealed partial class SettingsWindow : Window
             UIElement.PointerReleasedEvent,
             _settingsRootPointerReleasedHandler,
             handledEventsToo: true);
+        SettingsRoot.AddHandler(UIElement.PointerCanceledEvent, _settingsRootPointerReleasedHandler, handledEventsToo: true);
+        SettingsRoot.AddHandler(UIElement.PointerCaptureLostEvent, _settingsRootPointerReleasedHandler, handledEventsToo: true);
         CollectResponsiveRows(SettingsRoot);
         SettingsRoot.Loaded += SettingsRoot_Loaded;
         SettingsRoot.KeyDown += SettingsRoot_KeyDown;
@@ -318,7 +306,6 @@ public sealed partial class SettingsWindow : Window
 
         ApplyTitleBarButtonColors();
         ApplyLocalizedText();
-        RefreshAiSettingsEntrySummary();
         RefreshManagedStoragePathWarning();
         LogConstructionCheckpoint("localized-content");
         SettingsNavigationView.SelectedItem = GeneralNavItem;
@@ -486,7 +473,6 @@ public sealed partial class SettingsWindow : Window
         if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
         {
             CaptureLiveWindowPlacement();
-            QueueWallpaperRefresh(moved: true);
         }
     }
 
@@ -523,7 +509,6 @@ public sealed partial class SettingsWindow : Window
         }
 
         RefreshDisplaysEntrySummary();
-        QueueWallpaperRefresh(invalidate: true);
 
         try
         {
@@ -630,8 +615,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         args.Cancel = true;
-        ClearTemporaryDetail();
-        ReleaseWallpaper();
+        ClearSearchExpansion();
         _appWindow.Hide();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -699,6 +683,8 @@ public sealed partial class SettingsWindow : Window
         MaterialCapabilityAdvisor.SystemEffectsChanged -= OnSystemMaterialEffectsChanged;
         SettingsRoot.RemoveHandler(UIElement.PointerPressedEvent, _settingsRootPointerPressedHandler);
         SettingsRoot.RemoveHandler(UIElement.PointerReleasedEvent, _settingsRootPointerReleasedHandler);
+        SettingsRoot.RemoveHandler(UIElement.PointerCanceledEvent, _settingsRootPointerReleasedHandler);
+        SettingsRoot.RemoveHandler(UIElement.PointerCaptureLostEvent, _settingsRootPointerReleasedHandler);
         if (_cloudBackupCollectionChanged is not null)
             _backupSettingsViewModel.RemoteSnapshotItems.CollectionChanged -= _cloudBackupCollectionChanged;
 
@@ -724,7 +710,6 @@ public sealed partial class SettingsWindow : Window
             AppearanceDetailSection.Interaction = null;
             AppearanceDetailSection.ManagedStorage = null;
             AppearanceDetailSection.FileDisplay = null;
-            AppearanceDetailSection.Appearance = null;
             AppearanceDetailSection.AppActions = null;
         }
         foreach (FrameworkElement section in _settingsSectionElements.Values)
@@ -736,9 +721,9 @@ public sealed partial class SettingsWindow : Window
                 customWidgetSection.SubPageChanged -= OnCustomWidgetSubPageChanged;
                 customWidgetSection.NavigateToAiSettingsRequested -= OnNavigateToAiSettingsRequested;
             }
-            if (section is AiSettingsSection aiSettingsSection)
+            if (section is SearchSettingsSection searchSettingsSection)
             {
-                aiSettingsSection.AiConfigurationChanged -= AiSettingsSection_AiConfigurationChanged;
+                searchSettingsSection.NavigationRequested -= SettingsSection_NavigationRequested;
             }
             if (section is FileWidgetSettingsSection fileWidgetSection)
             {
@@ -749,11 +734,11 @@ public sealed partial class SettingsWindow : Window
                 fileWidgetSection.QuickAccessToggled -= AppearanceDetailSection_QuickAccessToggled;
                 fileWidgetSection.DesktopShortcutToggled -= AppearanceDetailSection_DesktopShortcutToggled;
                 fileWidgetSection.ManageOrphanFoldersRequested -= ManageOrphanFoldersButton_Click;
-                fileWidgetSection.SliderDragStarted -= AppearanceSection_SliderDragStarted;
-                fileWidgetSection.SliderDragCompleted -= AppearanceSection_SliderDragCompleted;
             }
             if (section is AppearanceSettingsSection appearanceSection)
             {
+                appearanceSection.BorderManagementLink.Click -= ManageBorderOverrides_Click;
+                _settingsService.SettingsChanged -= QueueBorderScopeRefresh;
                 appearanceSection.NavigationRequested -= SettingsSection_NavigationRequested;
                 appearanceSection.ChooseBackgroundImageRequested -= AppearanceSection_ChooseBackgroundImageRequested;
                 appearanceSection.ClearPerWidgetBackgroundsRequested -= AppearanceSection_ClearPerWidgetBackgroundsRequested;
@@ -774,7 +759,7 @@ public sealed partial class SettingsWindow : Window
         }
         RemoveMinimumSizeHook();
         _themeService.AppearanceChanged -= OnAppearanceChanged;
-        ReleaseSettingsPersonalization();
+        ReleaseSearchGroups(collapse: false);
         _localizationService.LanguageChanged -= OnLanguageChanged;
         ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _managedStorageSettingsViewModel.PropertyChanged -= ManagedStorageSettingsViewModel_PropertyChanged;
@@ -782,11 +767,6 @@ public sealed partial class SettingsWindow : Window
         _backupSettingsViewModel.PropertyChanged -= BackupSettingsViewModel_PropertyChanged;
         _hotkeyActions.RegistrationChanged -= OnGlobalHotkeyRegistrationChanged;
 
-        foreach (FrameworkElement item in PerformanceInlineCard.Items.OfType<FrameworkElement>())
-        {
-            item.DataContext = null;
-        }
-        PerformanceModeInlineComboBox.DataContext = null;
         PerformanceInlineCard.DataContext = null;
         Bindings?.StopTracking();
         Localized.UntrackTree(SettingsRoot);
@@ -1257,12 +1237,6 @@ public sealed partial class SettingsWindow : Window
     {
         if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
             DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
-
-        if (message is WmThemeChanged or WmSysColorChange ||
-            (message == WmSettingChange && wParam.ToUInt64() is 0 or SpiSetDesktopWallpaper))
-        {
-            QueueWallpaperRefresh(invalidate: true);
-        }
 
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {

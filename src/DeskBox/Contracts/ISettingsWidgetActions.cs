@@ -89,6 +89,9 @@ public interface ISettingsWidgetActions
     /// </summary>
     Task ClearPerWidgetBackgrounds();
 
+    /// <summary>Return only the selected widgets to the global border if their override is unchanged.</summary>
+    Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes);
+
     /// <summary>
     /// Clears per-widget chrome-mode overrides for either interactive or display
     /// widgets on the main process's authoritative layout.

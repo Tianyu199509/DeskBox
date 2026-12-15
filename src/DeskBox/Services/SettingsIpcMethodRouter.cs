@@ -525,6 +525,16 @@ public sealed class SettingsIpcMethodRouter
                 await _widget.ClearPerWidgetBackgrounds();
                 return (true, SerializeLayout(_settings), null);
 
+            case SettingsIpcMethods.AppearanceResetWidgetBorderOverrides:
+                if (_widget is null) return unavailable(method);
+                if (SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.DictionaryStringString)
+                    is not { Count: > 0 } borderOverrides)
+                {
+                    return (false, null, "missing border overrides");
+                }
+                await _widget.ResetWidgetBorderOverrides(borderOverrides);
+                return (true, SerializeLayout(_settings), null);
+
             case SettingsIpcMethods.AppearanceResetWidgetChromeOverrides:
                 if (_widget is null) return unavailable(method);
                 await _widget.ResetWidgetChromeOverrides(SettingsIpcPayload.DecodeBoolean(payload));

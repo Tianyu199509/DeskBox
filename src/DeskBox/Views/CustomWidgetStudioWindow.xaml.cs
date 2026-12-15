@@ -1605,21 +1605,13 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     internal void SetClipboardText(string text)
     {
-        _commitAndWorkspace.LastSelfCopiedText = text;
         try
         {
             var package = new DataPackage();
             package.SetText(text);
+            if (!Platform.ClipboardAccess.TryWrite(package)) return;
             DeskBoxClipboardWriteScope.MarkText(text);
-            Clipboard.SetContent(package);
-            try
-            {
-                Clipboard.Flush();
-            }
-            catch (Exception flushEx)
-            {
-                _hostBridge.Log($"[CustomWidgetStudio] Clipboard content was set but flush failed: {flushEx.Message}");
-            }
+            _commitAndWorkspace.LastSelfCopiedText = text;
         }
         catch (Exception ex)
         {

@@ -602,6 +602,10 @@ public sealed partial class SettingsWindow
                     rows.Length,
                     ViewModel.FormatBytes(snapshots.Sum(snapshot => snapshot.SizeBytes)),
                     snapshots[0].CreatedAtUtc.ToLocalTime().ToString("g"));
+            if (AutomaticBackupEntryCard is { } card)
+            {
+                card.Description = BackupSnapshotSummaryText.Text;
+            }
         }
         catch (Exception ex)
         {

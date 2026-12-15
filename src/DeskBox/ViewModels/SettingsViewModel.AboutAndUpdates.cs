@@ -296,9 +296,14 @@ public partial class SettingsViewModel
 
     // One-click update properties
     public bool HasUpdateAvailable => _availableUpdateManifest is not null;
-    public bool IsUpdateDownloaded =>
-        !string.IsNullOrWhiteSpace(_appUpdateService.LastDownloadedInstallerPath) &&
-        File.Exists(_appUpdateService.LastDownloadedInstallerPath);
+    internal string? DownloadedInstallerPath => _appUpdateService.LastDownloadedInstallerPath;
+    public bool IsUpdateDownloaded => File.Exists(DownloadedInstallerPath);
+    // Only a button explicitly offering to restart DeskBox grants consent.
+    // Checking, retrying, a toast activation and Store updates have other semantics.
+    internal string? DirectUpdateButtonVersion =>
+        IsDirectInstallerUpdateDelivery && (!_lastUpdateDownloadFailed || IsUpdateDownloaded)
+            ? _availableUpdateManifest?.Version
+            : null;
     public Visibility UpdateCardVisibility =>
         _availableUpdateManifest is not null || _showManualUpdateFallback
             ? Visibility.Visible : Visibility.Collapsed;
@@ -312,7 +317,7 @@ public partial class SettingsViewModel
                 return IsStoreUpdateDelivery
                     ? _localizationService.T("Settings.Update.Status.StoreInstalling")
                     : _localizationService.Format("Settings.Update.Status.Downloading", _availableUpdateManifest?.Version ?? "");
-            if (IsUpdateDownloaded)
+            if (DirectUpdateButtonVersion is not null || IsUpdateDownloaded)
                 return _localizationService.T("Settings.Update.OneClick.Install");
             if (_lastUpdateDownloadFailed)
                 return _localizationService.T("Settings.Update.OneClick.Retry");
@@ -321,7 +326,13 @@ public partial class SettingsViewModel
             return _localizationService.T("Settings.Update.Check");
         }
     }
-    public bool IsOneClickActionEnabled => !IsCheckingForUpdates && !IsDownloadingUpdate;
+    private bool _updateActionActive;
+    public bool IsOneClickActionEnabled => !_updateActionActive && !IsCheckingForUpdates && !IsDownloadingUpdate;
+    internal void SetUpdateActionActive(bool active)
+    {
+        _updateActionActive = active;
+        OnPropertyChanged(nameof(IsOneClickActionEnabled));
+    }
 
     private bool IsStoreUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.MicrosoftStore;
     private bool IsDirectInstallerUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.DirectInstaller;
@@ -332,9 +343,7 @@ public partial class SettingsViewModel
     }
 
     /// <summary>
-    /// One-click update action: check → download → ready to install.
-    /// The caller (XAML click handler) is responsible for showing the
-    /// install confirmation dialog when <see cref="IsUpdateDownloaded"/> becomes true.
+    /// Check and download. The caller owns consent to restart DeskBox.
     /// </summary>
     public async Task<AppUpdateDownloadResult?> OneClickUpdateActionAsync()
     {
@@ -588,11 +597,12 @@ public partial class SettingsViewModel
         }
     }
 
-    public AppUpdateInstallResult StartDownloadedUpdateInstall()
+    public AppUpdateInstallResult StartDownloadedUpdateInstall(string confirmedPath)
     {
         (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
         string? installerPath = _appUpdateService.LastDownloadedInstallerPath;
-        if (!CanInstallUpdate || string.IsNullOrWhiteSpace(installerPath))
+        if (!CanInstallUpdate || string.IsNullOrWhiteSpace(installerPath) ||
+            !string.Equals(confirmedPath, installerPath, StringComparison.OrdinalIgnoreCase))
         {
             App.Log(
                 $"[Update] StartDownloadedUpdateInstall blocked: canInstall={CanInstallUpdate} " +
@@ -619,6 +629,7 @@ public partial class SettingsViewModel
         {
             result = _appUpdateService.StartInstallerHelper(
                 installerPath,
+                silent: true,
                 appCultureName: _localizationService.CurrentCultureName);
         }
         catch (Exception ex)

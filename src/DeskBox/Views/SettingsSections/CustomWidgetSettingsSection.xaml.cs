@@ -1847,7 +1847,11 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
                     Localization.CurrentCultureName,
                     widgetId,
                     widgetName);
-                CopyToClipboard(prompt);
+                if (!await McpQuickConnectPanelBuilder.CopyTextToClipboardAsync(prompt))
+                {
+                    ShowErrorBanner(Localization.T("Widget.Error.ClipboardWrite"));
+                    return;
+                }
                 StudioStatusInfoBar.Severity = InfoBarSeverity.Success;
                 StudioStatusInfoBar.Title = string.Empty;
                 StudioStatusInfoBar.ActionButton = null;
@@ -2397,6 +2401,4 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
         return dialog;
     }
 
-    private static void CopyToClipboard(string text) =>
-        McpQuickConnectPanelBuilder.CopyTextToClipboard(text);
 }

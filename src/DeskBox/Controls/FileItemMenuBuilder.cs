@@ -24,7 +24,6 @@ public sealed record OpenWithMenuPayload(
 /// actions and selection state.
 /// </summary>
 public sealed record FileItemMenuActions(
-    Func<string, string, MenuFlyoutItem> CreateMenuItem,
     Func<string, string> Localize,
     Func<WidgetItem, Task> OpenItemAsync,
     Func<bool, Task> CopySelectionToClipboardAsync,
@@ -32,15 +31,15 @@ public sealed record FileItemMenuActions(
     Action CopySelectedPathsToClipboard,
     Action<WidgetItem> ShowInExplorer,
     Action<WidgetItem> ShowProperties,
-    Func<bool> CanMoveItemsBackToDesktop,
-    Func<IReadOnlyList<WidgetItem>, Task> MoveItemsBackToDesktopAsync,
     Func<IReadOnlyList<WidgetItem>, Task> DeleteItemsAsync,
     Func<IReadOnlyList<WidgetItem>> GetSelectedItems,
-    bool CanCreateManualStack,
-    Action<IReadOnlyList<WidgetItem>> CreateManualStack,
-    Func<WidgetItem, bool> CanRemoveFromStack,
-    Action<WidgetItem> RemoveFromStack,
-    Action ClearSelection,
+    Func<bool>? CanMoveItemsBackToDesktop = null,
+    Func<IReadOnlyList<WidgetItem>, Task>? MoveItemsBackToDesktopAsync = null,
+    bool CanCreateManualStack = false,
+    Action<IReadOnlyList<WidgetItem>>? CreateManualStack = null,
+    Func<WidgetItem, bool>? CanRemoveFromStack = null,
+    Action<WidgetItem>? RemoveFromStack = null,
+    Action? ClearSelection = null,
     Func<WidgetItem, Task>? ShowSystemContextMenuAsync = null,
     Func<WidgetItem, bool>? CanRunAsAdministrator = null,
     Func<WidgetItem, Task>? RunAsAdministratorAsync = null,
@@ -60,6 +59,8 @@ public sealed record FileItemMenuActions(
     Action? OnShellFailure = null)
 {
     internal Func<ArchiveMenuPlan, ArchiveAction, IReadOnlyList<WidgetItem>, Task>? RunArchiveCommandAsync { get; init; }
+    internal Func<Task>? OpenSelectionAsync { get; init; }
+    internal IReadOnlyList<MenuFlyoutItemBase> AdditionalCommands { get; init; } = [];
 }
 
 /// <summary>
@@ -160,7 +161,7 @@ public static class FileItemMenuBuilder
         AddDeleteRow(flyout, actions);
         AddRenameRow(flyout, item, actions);
 
-        if (actions.CanRemoveFromStack(item))
+        if (actions.CanRemoveFromStack?.Invoke(item) == true && actions.RemoveFromStack is not null)
         {
             flyout.Items.Add(CreateRow(
                 actions,
@@ -173,7 +174,7 @@ public static class FileItemMenuBuilder
                 }));
         }
 
-        if (actions.CanMoveItemsBackToDesktop())
+        if (actions.CanMoveItemsBackToDesktop?.Invoke() == true && actions.MoveItemsBackToDesktopAsync is not null)
         {
             flyout.Items.Add(CreateRow(
                 actions,
@@ -210,6 +211,12 @@ public static class FileItemMenuBuilder
             null,
             async () =>
             {
+                if (actions.OpenSelectionAsync is not null)
+                {
+                    await actions.OpenSelectionAsync();
+                    return;
+                }
+
                 foreach (WidgetItem item in actions.GetSelectedItems())
                 {
                     await actions.OpenItemAsync(item);
@@ -232,7 +239,7 @@ public static class FileItemMenuBuilder
                 return Task.CompletedTask;
             }));
 
-        if (actions.CanCreateManualStack)
+        if (actions.CanCreateManualStack && actions.CreateManualStack is not null)
         {
             flyout.Items.Add(CreateRow(
                 actions,
@@ -241,12 +248,12 @@ public static class FileItemMenuBuilder
                 () =>
                 {
                     actions.CreateManualStack(actions.GetSelectedItems());
-                    actions.ClearSelection();
+                    actions.ClearSelection?.Invoke();
                     return Task.CompletedTask;
                 }));
         }
 
-        if (actions.CanMoveItemsBackToDesktop())
+        if (actions.CanMoveItemsBackToDesktop?.Invoke() == true && actions.MoveItemsBackToDesktopAsync is not null)
         {
             flyout.Items.Add(CreateRow(
                 actions,

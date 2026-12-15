@@ -134,13 +134,8 @@ public sealed class QuickCaptureMultiDragTests
             "src/DeskBox/Controls/WidgetContents/TodoWidgetContent.ClipboardSelection.cs"))
             .ReplaceLineEndings("\n");
 
-        int setContent = source.IndexOf("Clipboard.SetContent(dataPackage);", StringComparison.Ordinal);
-        int flushTry = source.IndexOf("try\n        {\n            // SetContent", StringComparison.Ordinal);
-        int flush = source.IndexOf("Clipboard.Flush();", StringComparison.Ordinal);
-        int flushCatch = source.IndexOf("Clipboard content was set but flush failed", StringComparison.Ordinal);
-
-        Assert.True(setContent >= 0 && setContent < flushTry);
-        Assert.True(flushTry < flush && flush < flushCatch);
+        Assert.Contains("await Platform.ClipboardAccess.TryWriteAsync(dataPackage)", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Clipboard.Flush()", source, StringComparison.Ordinal);
         Assert.Contains("DeskBoxClipboardWriteScope.MarkWrite(text: text)", source, StringComparison.Ordinal);
     }
 

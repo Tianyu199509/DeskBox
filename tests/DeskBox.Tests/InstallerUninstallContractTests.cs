@@ -748,6 +748,30 @@ public sealed class InstallerUninstallContractTests
     }
 
     [Fact]
+    public void LegacyUpdatesOfferLocalizedRepairWithoutLaunchingArbitraryPaths()
+    {
+        string messages = ReadRepositoryFile("installer/DeskBox.UpdateMessages.iss");
+        foreach (string lang in InstallerLanguages)
+        {
+            Assert.Contains(lang + ".UpdateManualRepair=", messages, StringComparison.Ordinal);
+            string line = Assert.Single(messages.Split('\n').Where(value =>
+                value.StartsWith(lang + ".UpdateArm64Required=", StringComparison.Ordinal)));
+            Assert.Contains("ARM64", line);
+            Assert.Contains("%1", line);
+        }
+        string update = ReadRepositoryFile("installer/DeskBox.Update.iss");
+        Assert.Contains("IsAdmin or IsAdminInstallMode", update);
+        Assert.Contains("not InstallCandidateListContains(Candidate)", update);
+        Assert.Contains("not SameInstallPath(Candidate, ExplicitDirectory)", update);
+        Assert.Contains("ExecAsOriginalUser", update);
+        Assert.Contains("https://deskbox.fun/download/", update);
+        string install = ReadRepositoryFile("installer/DeskBox.Installation.iss");
+        Assert.Contains("not IsX64Compatible", install);
+        Assert.True(install.IndexOf("not IsX64Compatible", StringComparison.Ordinal) <
+                    install.IndexOf("if IsDeskBoxUpdateRun then", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void DirectInstaller_InstallationScript_CompilesAndEvaluatesDiscoveryRules()
     {
         string? isccPath = TryFindInnoSetupCompiler();

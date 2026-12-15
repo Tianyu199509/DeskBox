@@ -76,7 +76,7 @@ public sealed class SearchPopupVisualContractTests
             root,
             "src/DeskBox/Services/SearchEngineService.cs"));
 
-        Assert.Contains("EverythingConsentCheckBox", settings, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"EverythingEnableToggle\"", settings, StringComparison.Ordinal);
         Assert.DoesNotContain("SearchSystemNoiseToggle", settings, StringComparison.Ordinal);
         Assert.DoesNotContain("Settings.Search.Privacy", settings, StringComparison.Ordinal);
         Assert.DoesNotContain("SearchSystemIndexToggle", settings, StringComparison.Ordinal);
@@ -215,14 +215,12 @@ public sealed class SearchPopupVisualContractTests
             "x:Name=\"ManageTabsButton\"",
             popupXaml,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "x:Name=\"ManageTabsFlyout\"",
-            popupXaml,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "MaxHeight=\"264\"",
-            popupXaml,
-            StringComparison.Ordinal);
+        Assert.DoesNotContain("x:Name=\"ManageTabsFlyout\"", popupXaml, StringComparison.Ordinal);
+        Assert.Contains("Click=\"ManageTabsButton_Click\"", popupXaml, StringComparison.Ordinal);
+        string categories = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/SearchPopupWindow.CategoryTabs.cs"));
+        Assert.Contains("new WidgetEditorPopoverWindow(_hwnd", categories, StringComparison.Ordinal);
+        Assert.Contains("WidgetPopoverPlacement.Side", categories, StringComparison.Ordinal);
+        Assert.Contains("panel.Editor.OrderChanged += ManageTabsListView_DragItemsCompleted", categories, StringComparison.Ordinal);
         Assert.Contains(
             "Margin=\"8,8,8,0\"",
             popupXaml,
@@ -343,7 +341,7 @@ public sealed class SearchPopupVisualContractTests
     }
 
     [Fact]
-    public void SortHeaderBar_IsExposedInSettingsAndCtrlKAndAlignedInsideLeftSplitColumn()
+    public void SortHeaderBar_IsExposedInResultsAndCtrlKAndAlignedInsideLeftSplitColumn()
     {
         string root = FindRepositoryRoot();
         string popupXaml = File.ReadAllText(Path.Combine(
@@ -373,10 +371,13 @@ public sealed class SearchPopupVisualContractTests
         Assert.Same(sortHeader!.Parent, resultsPanel!.Parent);
         Assert.Equal("0", (string?)sortHeader.Parent?.Attribute("Grid.Column") ?? "0");
 
-        Assert.Contains("x:Name=\"SearchShowSortHeaderToggle\"", settingsXaml, StringComparison.Ordinal);
-        Assert.Contains("svc:Localized.HeaderKey=\"Settings.Search.ShowSortHeader.Title\"", settingsXaml, StringComparison.Ordinal);
-        Assert.Contains("SearchShowSortHeaderToggle.IsOn = settings.ShowSortHeader;", settingsCode, StringComparison.Ordinal);
-        Assert.Contains("_viewModel?.UpdatePreferences(new(ShowSortHeader: SearchShowSortHeaderToggle.IsOn));", settingsCode, StringComparison.Ordinal);
+        string menu = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SearchPopupWindow.ResultViewMenu.cs"));
+        Assert.DoesNotContain("x:Name=\"SearchShowSortHeaderToggle\"", settingsXaml, StringComparison.Ordinal);
+        Assert.Contains("Settings.Search.ShowSortHeader.Title", menu, StringComparison.Ordinal);
+        Assert.Contains("ToggleSortHeaderPreference()", menu, StringComparison.Ordinal);
+        Assert.Contains("SearchDefaultSortColumn = value", menu, StringComparison.Ordinal);
+        Assert.Contains("SearchCategoryBarMode = value", menu, StringComparison.Ordinal);
+        Assert.Contains("ShowSortHeader: defaults.SearchShowSortHeader", settingsCode, StringComparison.Ordinal);
 
         Assert.Contains("Id: \"toggle-sort-header\"", cmdPaletteCode, StringComparison.Ordinal);
         Assert.Contains("ToggleSortHeaderPreference()", cmdPaletteCode, StringComparison.Ordinal);

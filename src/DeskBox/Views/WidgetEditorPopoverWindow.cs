@@ -190,6 +190,9 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         Closed += OnWindowClosed;
     }
 
+    // A dense table needs a stable contrast even when the desktop behind it is bright.
+    internal bool UseOpaqueSurface { get; init; }
+
     internal event EventHandler? PopoverClosed;
 
     internal IntPtr WindowHandle { get; }
@@ -1939,7 +1942,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
 
         SystemBackdropElement? backdropEl = FindBackdropElement();
         bool materialActive = false;
-        if (transparentHostAttached &&
+        if (!UseOpaqueSurface && transparentHostAttached &&
             backdropEl is not null &&
             WindowsCompatibilityService.SupportsDesktopAcrylic)
         {

@@ -319,6 +319,13 @@ internal static class TransientInputFocusGuard
         }
     }
 
+    // Menus, including search result view options, and IME windows can
+    // temporarily take activation from a popup without dismissing it.
+    internal static bool IsOwnedPopupOrTextInput(IntPtr owner, IntPtr foreground) =>
+        Win32Helper.GetAncestor(foreground, Win32Helper.GA_ROOTOWNER) == owner ||
+        IsCurrentProcessPopupBridge(foreground) ||
+        IsWindowsTextInputExperienceWindow(foreground);
+
     public static bool IsCurrentProcessPopupBridge(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero || !Win32Helper.IsWindow(hwnd))

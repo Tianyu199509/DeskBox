@@ -130,6 +130,9 @@ public sealed class AppUpdateServiceTests : IDisposable
     [InlineData("1.2.1", "v1.2.2", true)]
     [InlineData("1.2.1", "1.2.2-beta.1", true)]
     [InlineData("1.2.1", "1.2.1", false)]
+    [InlineData("1.6.3", "1.6.3.0", false)]
+    [InlineData("1.6.3.1", "1.6.3", false)]
+    [InlineData("1.6.3", "1.6.3.1", true)]
     [InlineData("1.2.1", "1.2.0", false)]
     [InlineData("1.2.1", "not-a-version", false)]
     public void IsRemoteVersionNewer_ComparesSemanticVersionPrefix(string currentVersion, string remoteVersion, bool expected)
@@ -1147,6 +1150,58 @@ public sealed class AppUpdateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RecheckRetainsOnlyTheSameVerifiedPayloadEvenWhenVersionDoesNotChange()
+    {
+        byte[] bytes = "initial payload"u8.ToArray();
+        string hash = Convert.ToHexString(SHA256.HashData(bytes));
+        string url = $"https://deskbox.fun/update/DeskBox_Setup_1.6.4_{AppUpdateService.CurrentInstallerArchitectureSuffix}.exe";
+        using var http = CreateHttpClient(request => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = request.RequestUri!.AbsolutePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? new ByteArrayContent(bytes)
+                : new StringContent($$"""
+                    {"schemaVersion":1, "version":"1.6.4", "downloadUrl":"{{url}}", "sha256":"{{hash}}"}
+                    """, Encoding.UTF8, "application/json")
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier);
+        var offer = await service.CheckForUpdatesAsync("1.6.3");
+        Assert.True(offer.IsUpdateAvailable);
+        var download = await service.DownloadUpdateAsync(offer.Manifest!);
+        Assert.True(download.Success);
+        await service.CheckForUpdatesAsync("1.6.3");
+        Assert.Equal(download.FilePath, service.LastDownloadedInstallerPath);
+        hash = Convert.ToHexString(SHA256.HashData("replacement"u8));
+        await service.CheckForUpdatesAsync("1.6.3");
+        Assert.Null(service.LastDownloadedInstallerPath);
+        Assert.False(File.Exists(download.FilePath));
+    }
+
+    [Fact]
+    public async Task StaleUpdateCannotLaunchAndDoesNotPreventDownloadingAgain()
+    {
+        var bytes = "stale update"u8.ToArray();
+        using var http = CreateHttpClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(bytes)
+        });
+        var service = new AppUpdateService(http, null, _tempRoot, null, TrustedSyntheticSignatureVerifier);
+        var offer = new AppUpdateManifest
+        {
+            SchemaVersion = 1, Version = "1.0.0",
+            DownloadUrl = $"https://deskbox.fun/update/DeskBox_Setup_1.0.0_{AppUpdateService.CurrentInstallerArchitectureSuffix}.exe",
+            Sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+            Size = bytes.Length
+        };
+        var downloaded = await service.DownloadUpdateAsync(offer);
+        Assert.True(downloaded.Success);
+        var launch = service.StartInstallerHelper(downloaded.FilePath!);
+        Assert.False(launch.Success);
+        Assert.Contains("no longer available", launch.ErrorMessage);
+        Assert.Null(service.LastDownloadedInstallerPath);
+        Assert.True((await service.DownloadUpdateAsync(offer)).Success);
+    }
+
+    [Fact]
     public async Task StartInstallerHelper_RefusesUnverifiedSha256OrInvalidSignatureAndPurgesCorruptedCache()
     {
         string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;
@@ -1154,7 +1209,7 @@ public sealed class AppUpdateServiceTests : IDisposable
         string rogueInstaller = Path.Combine(versionDir, $"DeskBox_Setup_1.6.3_{arch}.exe");
         await File.WriteAllBytesAsync(rogueInstaller, "MZ-rogue"u8.ToArray());
 
-        // 1) Refuses an installer placed inside updates/ that has no verified _lastDownloadedSha256:
+        // 1) Refuses an installer placed inside updates/ that has no verified download:
         var unprimedService = new AppUpdateService(updateRootPath: _tempRoot);
         AppUpdateInstallResult missingShaResult = unprimedService.StartInstallerHelper(rogueInstaller);
         Assert.False(missingShaResult.Success);

@@ -483,7 +483,12 @@ internal sealed class CustomWidgetActionDispatcher
                         exportTitle,
                         colName,
                         records);
-                    CustomWidgetViewModel.CopyTextToClipboard(markdown);
+                    if (!CustomWidgetViewModel.CopyTextToClipboard(markdown))
+                    {
+                        _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                        skipThen = true;
+                        break;
+                    }
                     _vm.RaiseFeedback(
                         _vm.LocalizationServiceInternal.T("CustomWidget.Toast.MarkdownCopied"),
                         WidgetFeedbackSeverity.Info);
@@ -509,7 +514,12 @@ internal sealed class CustomWidgetActionDispatcher
                     string text = CustomWidgetExpressionEvaluator.Interpolate(action.Text ?? action.Value, evalContext);
                     if (!string.IsNullOrEmpty(text))
                     {
-                        CustomWidgetViewModel.CopyTextToClipboard(text);
+                        if (!CustomWidgetViewModel.CopyTextToClipboard(text))
+                        {
+                            _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                            skipThen = true;
+                            break;
+                        }
                         if (_vm.ManifestUsesClipboard())
                         {
                             _vm.CapabilityHost.ClipboardSnapshot = CustomWidgetClipboardSnapshot.FromText(text);
@@ -1088,7 +1098,12 @@ internal sealed class CustomWidgetActionDispatcher
                     else if (string.Equals(action.Mode, "copy", StringComparison.OrdinalIgnoreCase) &&
                              !string.IsNullOrEmpty(tr.ResultText))
                     {
-                        CustomWidgetViewModel.CopyTextToClipboard(tr.ResultText);
+                        if (!CustomWidgetViewModel.CopyTextToClipboard(tr.ResultText))
+                        {
+                            _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                            skipThen = true;
+                            break;
+                        }
                         if (_vm.ManifestUsesClipboard())
                         {
                             _vm.CapabilityHost.ClipboardSnapshot = CustomWidgetClipboardSnapshot.FromText(tr.ResultText);

@@ -72,7 +72,7 @@ public static partial class StudioImageAttachmentProcessor
                 return false;
             }
 
-            if (!ClipboardNativeMethods.OpenClipboard(IntPtr.Zero))
+            if (!ClipboardPlatformInterop.TryOpenClipboardOnce())
             {
                 return false;
             }
@@ -134,22 +134,9 @@ public static partial class StudioImageAttachmentProcessor
         byte[]? rawClipboardImageBytes = null;
         string? rawDisplayName = null;
 
-        int[] retryDelays = [0, 15, 35, 75];
-        bool opened = false;
-        for (int attempt = 0; attempt < retryDelays.Length; attempt++)
+        bool opened = await ClipboardAccess.TryOpenAsync(() =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (retryDelays[attempt] > 0)
-            {
-                await Task.Delay(retryDelays[attempt], cancellationToken).ConfigureAwait(false);
-            }
-
-            if (!ClipboardNativeMethods.OpenClipboard(IntPtr.Zero))
-            {
-                continue;
-            }
-
-            opened = true;
+            if (!ClipboardPlatformInterop.TryOpenClipboardOnce()) return false;
             try
             {
                 // Priority 1: Copied image file paths on CF_HDROP (up to remainingSlots)
@@ -235,8 +222,8 @@ public static partial class StudioImageAttachmentProcessor
                 ClipboardNativeMethods.CloseClipboard();
             }
 
-            break;
-        }
+            return true;
+        }, cancellationToken, ClipboardStep.Bitmap).ConfigureAwait(false);
 
         if (!opened)
         {

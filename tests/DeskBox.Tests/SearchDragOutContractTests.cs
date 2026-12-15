@@ -131,7 +131,7 @@ public sealed class SearchDragOutContractTests
             elevatedBody,
             StringComparison.Ordinal);
         Assert.Contains(
-            "ShellClipboardHelper.TrySetFileDropList(",
+            "await ShellClipboardHelper.TrySetFileDropListAsync(",
             elevatedBody,
             StringComparison.Ordinal);
 

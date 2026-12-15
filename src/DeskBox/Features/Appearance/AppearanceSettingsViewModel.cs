@@ -1146,6 +1146,22 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         }
     }
 
+    private Action? _undoDensity;
+    public bool CanUndoDensity => _undoDensity is not null;
+
+    public void UndoDensity()
+    {
+        if (_undoDensity is not { } undo) return;
+        _undoDensity = null;
+        undo();
+        OnPropertyChanged(nameof(CanUndoDensity));
+        SyncPresentation();
+        AppearanceValueCommitted?.Invoke();
+    }
+
+    public string SizeSummaryText =>
+        $"{_localize("Settings.IconSize.Title")} {IconSizeValueText} · {_localize("Settings.TextSize.Title")} {TextSizeValueText}";
+
     public string LayoutDensityText => GetLayoutDensityDisplayName(LayoutDensity);
 
     public IReadOnlyList<SettingsOption> AvailableLayoutDensityOptions
@@ -1234,6 +1250,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _textSize = value;
             OnPropertyChanged(nameof(TextSize));
             OnPropertyChanged(nameof(TextSizeValueText));
+            OnPropertyChanged(nameof(SizeSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -1267,6 +1284,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _iconSize = value;
             OnPropertyChanged(nameof(IconSize));
             OnPropertyChanged(nameof(IconSizeValueText));
+            OnPropertyChanged(nameof(SizeSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -1332,6 +1350,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     public string FileNameWidthValueText =>
         $"{Math.Round(_fileNameWidthScale * 100):0}%";
 
+    public bool ShowFileNameWidth => FileNameLineCount != LayoutDensityKinds.HiddenFileNameLineCount;
+
     public int FileNameLineCount
     {
         get => _fileNameLineCount;
@@ -1342,6 +1362,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             {
                 return;
             }
+            OnPropertyChanged(nameof(ShowFileNameWidth));
 
             if (_isSyncingPresentation)
             {
@@ -1794,7 +1815,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         _isSyncingPresentation = true;
         try
         {
-            _settings.ApplyLayoutDensityPreset(preset);
+            _undoDensity = _settings.ApplyLayoutDensityPreset(preset);
+            OnPropertyChanged(nameof(CanUndoDensity));
             AppearanceDensitySettings snapshot = _settings.ReadDensity();
             IconSize = snapshot.IconSize;
             TextSize = snapshot.TextSize;
@@ -1819,6 +1841,11 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             return;
         }
 
+        if (_undoDensity is not null)
+        {
+            _undoDensity = null;
+            OnPropertyChanged(nameof(CanUndoDensity));
+        }
         _settings.MarkLayoutDensityCustom();
         if (SetProperty(
                 ref _layoutDensity,
@@ -2191,6 +2218,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(CornerPreference));
             OnPropertyChanged(nameof(LayoutDensity));
             OnPropertyChanged(nameof(FileNameLineCount));
+            OnPropertyChanged(nameof(ShowFileNameWidth));
             OnPropertyChanged(nameof(AnimationEffect));
             OnPropertyChanged(nameof(AnimationSpeed));
             OnPropertyChanged(nameof(AnimationSlideDirection));
@@ -2214,6 +2242,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(LayoutDensityText));
         OnPropertyChanged(nameof(AnimationSummaryText));
         OnPropertyChanged(nameof(TitleIconModeText));
+        OnPropertyChanged(nameof(SizeSummaryText));
         OnPropertyChanged(nameof(BackgroundImageDescriptionText));
         OnPropertyChanged(nameof(MaterialSummaryText));
         OnPropertyChanged(nameof(BorderSummaryText));

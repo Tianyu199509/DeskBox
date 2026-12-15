@@ -513,13 +513,32 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
             SettingsService.LayoutDensityCustom;
     }
 
-    public void ApplyLayoutDensityPreset(string preset)
+    public Action ApplyLayoutDensityPreset(string preset)
     {
         ThrowIfStopped();
         // Writes the seven preset fields without scheduling a save; the shell
         // runs its single preview+save pass once the preset application and
         // its slider bindings settle.
+        var previous = ReadDensity();
         SettingsService.ApplyLayoutDensityPreset(_settings.Settings, preset);
+        var applied = ReadDensity();
+        return () =>
+        {
+            ThrowIfStopped();
+            _settings.MutateGraphUnderLock(() =>
+            {
+                var current = ReadDensity();
+                if (current != (applied with { FileNameLineCount = current.FileNameLineCount })) return;
+                var shell = _settings.Settings.WidgetShell;
+                shell.LayoutDensity = previous.LayoutDensity;
+                shell.IconSize = previous.IconSize;
+                shell.TextSize = previous.TextSize;
+                shell.LayoutDensityScale = previous.LayoutDensityScale;
+                shell.HorizontalSpacingScale = previous.HorizontalSpacingScale;
+                shell.VerticalSpacingScale = previous.VerticalSpacingScale;
+                _settings.Settings.FileWidget.FileNameWidthScale = previous.FileNameWidthScale;
+            });
+        };
     }
 
     public AppearanceValueUpdate UpdateDefaultWidgetWidth(double value)

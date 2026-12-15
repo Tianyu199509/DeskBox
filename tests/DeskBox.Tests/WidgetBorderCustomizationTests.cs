@@ -25,6 +25,33 @@ public sealed class WidgetBorderCustomizationTests
     }
 
     [Fact]
+    public void ResetSelected_OnlyChangesCheckedBordersThatStillMatch()
+    {
+        var selected = new WidgetConfig();
+        var uncheckedWidget = new WidgetConfig();
+        var edited = new WidgetConfig();
+        var inherited = new WidgetConfig();
+        WidgetBorderCustomization.SetModeOverride(selected, "None");
+        selected.Metadata["unrelated"] = "keep";
+        WidgetBorderCustomization.SetModeOverride(uncheckedWidget, "None");
+        WidgetBorderCustomization.SetModeOverride(edited, "Accent");
+        var expected = new Dictionary<string, string>
+        {
+            [selected.Id] = "None", [edited.Id] = "Neutral", [inherited.Id] = "None", ["removed"] = "None"
+        };
+        WidgetConfig[] widgets = [selected, uncheckedWidget, edited, inherited];
+        Assert.Equal(1, WidgetBorderCustomization.ResetSelected(widgets, expected));
+        Assert.Equal(0, WidgetBorderCustomization.ResetSelected(widgets, expected));
+        Assert.Equal("keep", selected.Metadata["unrelated"]);
+        Assert.Null(WidgetBorderCustomization.GetModeOverride(selected));
+        Assert.Null(WidgetBorderCustomization.GetModeOverride(inherited));
+        Assert.Equal("None", WidgetBorderCustomization.GetModeOverride(uncheckedWidget));
+        Assert.Equal("Accent", WidgetBorderCustomization.GetModeOverride(edited));
+        Assert.Equal(("Medium", "Accent"), WidgetBorderCustomization.ApplyOverride(
+            WidgetBorderCustomization.GetModeOverride(selected), "Medium", "Accent", false));
+    }
+
+    [Fact]
     public void Normalize_DropsFollowGlobalEntries()
     {
         var config = new WidgetConfig();

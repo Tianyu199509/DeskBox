@@ -66,7 +66,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
     private readonly Func<string, Task>? _executeSearchAction;
     private readonly Func<SearchRecommendationItem, Task>? _openRecommendation;
     private readonly Action<string>? _openSettings;
-    private readonly Action<string>? _copyText;
+    private readonly Func<string, bool>? _copyText;
     private readonly Action<bool>? _setPrivacyMaskPreference;
     private readonly Func<bool>? _isTodoEnabled;
     private readonly Func<bool>? _isQuickCaptureEnabled;
@@ -78,6 +78,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
     private string _calcNormalizedExpression = string.Empty;
     private string _calcResultText = string.Empty;
     private string _calcRawValue = string.Empty;
+    private double _calculationValue;
     private bool _isPointerHovering;
     private int _capsuleRevision;
     private bool _disposed;
@@ -93,11 +94,14 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         Func<string, Task>? executeSearchAction = null,
         Func<SearchRecommendationItem, Task>? openRecommendation = null,
         Action<string>? openSettings = null,
-        Action<string>? copyText = null,
+        Func<string, bool>? copyText = null,
         Action<bool>? setPrivacyMaskPreference = null,
         Func<bool>? isTodoEnabled = null,
         Func<bool>? isQuickCaptureEnabled = null,
-        Action<Action>? uiDispatch = null)
+        Action<Action>? uiDispatch = null,
+        Func<string, CancellationToken, Task<SearchResponse>>? searchInline = null,
+        Func<SearchResultItem, Task>? openResult = null,
+        Func<IReadOnlyList<SearchResultItem>, CancellationToken, Task>? loadResultIcons = null)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _localization = localization ?? throw new ArgumentNullException(nameof(localization));
@@ -114,10 +118,14 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         _isTodoEnabled = isTodoEnabled ?? (() => FeatureWidgetSettings.IsEnabled(_settings.Settings, WidgetKind.Todo));
         _isQuickCaptureEnabled = isQuickCaptureEnabled ?? (() => FeatureWidgetSettings.IsEnabled(_settings.Settings, WidgetKind.QuickCapture));
         _uiDispatch = uiDispatch;
+        _searchInline = searchInline;
+        _openResult = openResult;
+        _loadResultIcons = loadResultIcons;
 
         if (_historyService is not null)
         {
             _historyService.HistoryChanged += OnExternalStateChanged;
+            _historyService.Session.Changed += OnCalculatorSessionChanged;
         }
 
         _settings.SettingsChanged += OnExternalStateChanged;
@@ -181,6 +189,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             }
 
             EvaluateCalculator();
+            RefreshInlineQuery();
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasQueryText));
             OnPropertyChanged(nameof(HasActiveQuickMode));
@@ -202,6 +211,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
 
             _activeQuickMode = value;
             EvaluateCalculator();
+            RefreshInlineQuery();
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasActiveQuickMode));
             OnPropertyChanged(nameof(EffectivePlaceholderText));
@@ -383,7 +393,13 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
 
         if (HasCalcResult && !string.IsNullOrEmpty(_calcRawValue))
         {
-            _copyText?.Invoke(_calcRawValue);
+            if (_copyText?.Invoke(_calcRawValue) != true)
+            {
+                FeedbackRequested?.Invoke(this, new WidgetFeedbackRequestedEventArgs(
+                    new WidgetFeedbackRequest(_localization.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Error)));
+                return;
+            }
+            _historyService?.Session.AcceptCalculation(raw, _calculationValue);
             FeedbackRequested?.Invoke(
                 this,
                 new WidgetFeedbackRequestedEventArgs(
@@ -403,6 +419,12 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         if (_activeQuickMode == SearchQuickMode.Note)
         {
             await ExecuteQuickNoteAsync(trimmed);
+            return;
+        }
+
+        if (UsesInlineResults && HasInlineQuery)
+        {
+            await SubmitInlineAsync();
             return;
         }
 
@@ -445,6 +467,12 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        if (UsesInlineResults)
+        {
+            ClearQuickMode();
+            QueryText = query.Trim();
+            return;
+        }
         _openSearchPopupWithQuery?.Invoke(query.Trim());
     }
 
@@ -560,6 +588,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(ShowRecentOpened));
         OnPropertyChanged(nameof(IsPrivacyMaskEnabled));
         OnPropertyChanged(nameof(EffectivePrivacyMaskActive));
+        RefreshInlineQuery();
         OnPropertyChanged(nameof(IsInstantHandoff));
         OnPropertyChanged(nameof(IsEverythingConnected));
         OnPropertyChanged(nameof(HasHotkey));
@@ -599,9 +628,14 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         }
 
         _disposed = true;
+        CancelInlineRequest();
+        InlineResults = [];
+        InlineResultsChanged = null;
+        InlineIconsChanged = null;
         if (_historyService is not null)
         {
             _historyService.HistoryChanged -= OnExternalStateChanged;
+            _historyService.Session.Changed -= OnCalculatorSessionChanged;
         }
 
         _settings.SettingsChanged -= OnExternalStateChanged;
@@ -666,6 +700,21 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         }
     }
 
+    private void OnCalculatorSessionChanged()
+    {
+        // Do not keep a computed value on the desktop after the answer has
+        // expired or the workstation was locked. Never recalculate on submit.
+        if (_disposed || _historyService?.Session.Answer is not null) return;
+        void ClearExpiredAnswer()
+        {
+            if (!_disposed && _historyService?.Session.Answer is null &&
+                _queryText.Contains("ans", StringComparison.OrdinalIgnoreCase))
+                ClearCalculator();
+        }
+        if (_uiDispatch is not null) _uiDispatch(ClearExpiredAnswer);
+        else ClearExpiredAnswer();
+    }
+
     private void EvaluateCalculator()
     {
         if (_activeQuickMode != SearchQuickMode.None || string.IsNullOrWhiteSpace(_queryText))
@@ -674,8 +723,9 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
 
-        if (SearchCalculatorEvaluator.TryEvaluate(_queryText, out SearchCalculationResult calc))
+        if (SearchCalculatorEvaluator.TryEvaluate(_queryText, out SearchCalculationResult calc, _historyService?.Session.Answer))
         {
+            _calculationValue = calc.NumericValue;
             CalcNormalizedExpression = calc.NormalizedExpression;
             CalcRawValue(calc.FormattedValue);
             CalcResultText = $"= {calc.FormattedValue}";
@@ -827,6 +877,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             SearchResultKind.Todo => _localization.T("Search.Tab.Todo"),
             SearchResultKind.QuickCapture => _localization.T("Search.Tab.Note"),
             SearchResultKind.Folder => _localization.T("Search.Tab.Folder"),
+            SearchResultKind.PackagedApp => _localization.T("Search.Tab.App"),
             SearchResultKind.File when IsAppDetailPath(item.DetailPath) => _localization.T("Search.Tab.App"),
             SearchResultKind.CustomWidget => _localization.T("Search.Tab.Widget"),
             _ => _localization.T("Search.Tab.File")
@@ -861,6 +912,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             SearchResultKind.Todo => "\uE73A",
             SearchResultKind.QuickCapture => "\uE70B",
             SearchResultKind.Folder => "\uE8B7",
+            SearchResultKind.PackagedApp => "\uE71D",
             SearchResultKind.File when IsAppDetailPath(item.DetailPath) => "\uE71D",
             SearchResultKind.CustomWidget => "\uE71D",
             _ => "\uE8A5"

@@ -332,18 +332,21 @@ public sealed class AppUpdateInstallResult
 {
     // JsonConstructor: see AppUpdateDownloadResult (batch 3c-3a).
     [System.Text.Json.Serialization.JsonConstructor]
-    internal AppUpdateInstallResult(bool success, string? errorMessage, bool blockedByPolicy = false)
+    internal AppUpdateInstallResult(bool success, string? errorMessage, bool blockedByPolicy = false, bool shutdownScheduled = false)
     {
         Success = success;
         ErrorMessage = errorMessage;
         BlockedByPolicy = blockedByPolicy;
+        ShutdownScheduled = shutdownScheduled;
     }
 
     public bool Success { get; }
     public string? ErrorMessage { get; }
     public bool BlockedByPolicy { get; }
+    public bool ShutdownScheduled { get; }
 
-    public static AppUpdateInstallResult Started() => new(true, null, false);
+    public static AppUpdateInstallResult Started(bool shutdownScheduled = false) =>
+        new(true, null, false, shutdownScheduled);
 
     public static AppUpdateInstallResult Failed(string errorMessage) => new(false, errorMessage, false);
 

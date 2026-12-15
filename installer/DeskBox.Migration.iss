@@ -342,6 +342,20 @@ var
   StoppedAnyProcess: Boolean;
 begin
   Result := '';
+  // Check the final Inno directory before stopping any process. This also
+  // catches an overridden directory or a concurrent update after discovery.
+  if AutomaticUpdate and (not SameInstallPath(WizardDirValue, ExistingInstallPath)) then
+  begin
+    Result := FmtMessage(ExpandConstant('{cm:UpgradeDirectoryMismatch}'), [ExistingInstallPath, WizardDirValue]);
+    Exit;
+  end;
+  if AutomaticUpdate and (not CanUpgradeDeskBoxInPlace(WizardDirValue)) then
+  begin
+    Log('DeskBox installation changed during automatic update.');
+    Result := SetupMessage(msgSetupAborted);
+    Exit;
+  end;
+
   if (PendingPerUserMigrationSourcePath <> '') and
      IsAdminInstallMode and
      IsPerUserProfileInstallPath(WizardDirValue) then

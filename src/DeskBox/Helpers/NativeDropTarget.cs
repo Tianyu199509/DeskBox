@@ -149,9 +149,6 @@ public sealed partial class NativeDropTarget : IDisposable
     private const uint SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;
     private const uint SIGDN_FILESYSPATH = 0x80058000;
     private const int MaxShellApplicationDropItems = 256;
-    private const string AppsFolderPrefix = "shell:AppsFolder\\";
-    private const string AppsFolderClsidPrefix =
-        "shell:::{4234d49b-0245-4df3-b780-3893943456e1}\\";
 
     // ── P/Invoke ──
     // ole32/user32/kernel32/shell32 entry points live in
@@ -3091,40 +3088,8 @@ public sealed partial class NativeDropTarget : IDisposable
 
     internal static bool TryNormalizePackagedApplicationId(
         string? parsingName,
-        out string appUserModelId)
-    {
-        appUserModelId = string.Empty;
-        string candidate = parsingName?.Trim() ?? string.Empty;
-        foreach (string prefix in new[]
-                 {
-                     AppsFolderPrefix,
-                     AppsFolderClsidPrefix,
-                     "::{4234d49b-0245-4df3-b780-3893943456e1}\\"
-                 })
-        {
-            if (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                candidate = candidate[prefix.Length..];
-                break;
-            }
-        }
-
-        int separatorIndex = candidate.IndexOf('!');
-        if (candidate.Length is 0 or > 1024 ||
-            separatorIndex <= 0 ||
-            separatorIndex >= candidate.Length - 1 ||
-            candidate.Contains('\0') ||
-            candidate.Contains('\\') ||
-            candidate.Contains('/') ||
-            candidate.Contains(':') ||
-            candidate.Any(char.IsWhiteSpace))
-        {
-            return false;
-        }
-
-        appUserModelId = candidate;
-        return true;
-    }
+        out string appUserModelId) =>
+        AppsFolderInterop.TryNormalizePackagedApplicationId(parsingName, out appUserModelId);
 
     /// <summary>
     /// Classifies a non-AppsFolder Shell namespace item by the identity Drop

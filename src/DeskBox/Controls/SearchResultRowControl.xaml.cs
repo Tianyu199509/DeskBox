@@ -169,10 +169,17 @@ public sealed partial class SearchResultRowControl : UserControl
         RefreshQuickActionsVisibility();
     }
 
+    internal void SetUsedRecently(string? label)
+    {
+        UsedRecentlyText.Text = label ?? string.Empty;
+        UsedRecentlyText.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void PrepareItem(SearchResultItem? item)
     {
         ClearTransientPointerStates();
         Item = item;
+        SetUsedRecently(null);
         TitleText.Inlines.Clear();
         Bindings.Update();
         TitleText.Text = GetCleanDisplayTitle(item);
@@ -249,7 +256,7 @@ public sealed partial class SearchResultRowControl : UserControl
         }
     }
 
-    private static string GetCleanDisplayTitle(SearchResultItem? item)
+    internal static string GetCleanDisplayTitle(SearchResultItem? item)
     {
         if (item is null)
         {

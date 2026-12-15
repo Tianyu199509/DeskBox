@@ -141,7 +141,117 @@
                         SelectionChanged="PhotoClockAlignmentComboBox_SelectionChanged" />
                 </toolkit:SettingsCard>
 
-                <!-- Expander 1: Background photos -->
+                <toolkit:SettingsExpander
+                    x:Name="TypographyGroupExpander"
+                    IsExpanded="False"
+                    svc:Localized.DescriptionKey="Settings.Glance.Group.Typography.Description"
+                    svc:Localized.HeaderKey="Settings.Glance.Group.Typography">
+                    <toolkit:SettingsExpander.HeaderIcon>
+                        <FontIcon Glyph="&#xE8D2;" />
+                    </toolkit:SettingsExpander.HeaderIcon>
+                    <toolkit:SettingsExpander.Items>
+                        <toolkit:SettingsCard
+                            x:Name="DisplayContentCard"
+                            ContentAlignment="Vertical"
+                            HorizontalContentAlignment="Stretch"
+                            svc:Localized.DescriptionKey="Glance.Display.Description"
+                            svc:Localized.HeaderKey="Glance.Display.Title">
+                            <controls:WrapFlowPanel
+                                x:Name="DisplayContentCheckBoxesPanel"
+                                Margin="0,4,0,0"
+                                HorizontalSpacing="16"
+                                VerticalSpacing="6">
+                                <CheckBox
+                                    x:Name="ShowTimeCheckBox"
+                                    MinWidth="0"
+                                    Tag="Time"
+                                    Click="DisplayContentCheckBox_Click"
+                                    svc:Localized.AutomationNameKey="Glance.Display.Time">
+                                    <TextBlock svc:Localized.Key="Glance.Display.Time" />
+                                </CheckBox>
+                                <CheckBox
+                                    x:Name="ShowSecondsCheckBox"
+                                    MinWidth="0"
+                                    Tag="Seconds"
+                                    Click="DisplayContentCheckBox_Click"
+                                    svc:Localized.AutomationNameKey="Glance.Display.Seconds">
+                                    <TextBlock svc:Localized.Key="Glance.Display.Seconds" />
+                                </CheckBox>
+                                <CheckBox
+                                    x:Name="ShowDateCheckBox"
+                                    MinWidth="0"
+                                    Tag="Date"
+                                    Click="DisplayContentCheckBox_Click"
+                                    svc:Localized.AutomationNameKey="Glance.Display.Date">
+                                    <TextBlock svc:Localized.Key="Glance.Display.Date" />
+                                </CheckBox>
+                                <CheckBox
+                                    x:Name="ShowYearCheckBox"
+                                    MinWidth="0"
+                                    Tag="Year"
+                                    Click="DisplayContentCheckBox_Click"
+                                    svc:Localized.AutomationNameKey="Glance.Display.Year">
+                                    <TextBlock svc:Localized.Key="Glance.Display.Year" />
+                                </CheckBox>
+                                <CheckBox
+                                    x:Name="ShowWeekdayCheckBox"
+                                    MinWidth="0"
+                                    Tag="Weekday"
+                                    Click="DisplayContentCheckBox_Click"
+                                    svc:Localized.AutomationNameKey="Glance.Display.Weekday">
+                                    <TextBlock svc:Localized.Key="Glance.Display.Weekday" />
+                                </CheckBox>
+                            </controls:WrapFlowPanel>
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Settings.Glance.TimeFormat.Description"
+                            svc:Localized.HeaderKey="Glance.Typography.TimeFormat">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.Typography.TimeFormat"
+                                x:Name="TimeFormatComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                SelectionChanged="TimeFormatComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.HeaderKey="Glance.Typography.Font">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.Typography.Font"
+                                x:Name="FontComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                MaxDropDownHeight="360"
+                                SelectionChanged="FontComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.HeaderKey="Glance.Typography.Title">
+                            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                                <TextBlock
+                                    x:Name="TimeScaleValueText"
+                                    Style="{StaticResource SliderSettingValueTextStyle}" />
+                                <Slider svc:Localized.AutomationNameKey="Glance.Typography.Title"
+                                    x:Name="TimeScaleSlider"
+                                    Style="{StaticResource InlineMetricSliderStyle}"
+                                    Minimum="0.75"
+                                    Maximum="1.35"
+                                    StepFrequency="0.05"
+                                    ValueChanged="TimeScaleSlider_ValueChanged" />
+                            </StackPanel>
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            x:Name="TextColorCard"
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Glance.TextColor.Description"
+                            svc:Localized.HeaderKey="Glance.TextColor.Title">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.TextColor.Title"
+                                x:Name="TextColorComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                SelectionChanged="TextColorComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
+                    </toolkit:SettingsExpander.Items>
+                </toolkit:SettingsExpander>
                 <toolkit:SettingsExpander
                     IsExpanded="False"
                     svc:Localized.DescriptionKey="Settings.Glance.Group.Background.Description"
@@ -186,6 +296,44 @@
                             </StackPanel>
                         </toolkit:SettingsCard>
                         <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Glance.Background.Transparency.Description"
+                            svc:Localized.HeaderKey="Glance.Background.Transparency.Title">
+                            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                                <TextBlock
+                                    x:Name="BackgroundImageTransparencyValue"
+                                    Style="{StaticResource SliderSettingValueTextStyle}" />
+                                <Slider svc:Localized.AutomationNameKey="Glance.Background.Transparency.Title"
+                                    x:Name="BackgroundImageTransparencySlider"
+                                    Style="{StaticResource InlineMetricSliderStyle}"
+                                    Maximum="1"
+                                    Minimum="0"
+                                    StepFrequency="0.02"
+                                    ValueChanged="BackgroundImageTransparencySlider_ValueChanged" />
+                            </StackPanel>
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.DescriptionKey="Settings.Glance.Readability.Description"
+                            svc:Localized.HeaderKey="Glance.Readability.Title"
+                            svc:InfoTip.TitleKey="Settings.Glance.Readability.InfoTip.Title"
+                            svc:InfoTip.BodyKey="Settings.Glance.Readability.InfoTip.Description">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.Readability.Title"
+                                x:Name="ReadabilityComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                SelectionChanged="ReadabilityComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
+                    </toolkit:SettingsExpander.Items>
+                </toolkit:SettingsExpander>
+                <toolkit:SettingsExpander
+                    IsExpanded="False"
+                    svc:Localized.HeaderKey="Settings.Glance.Group.Rotation">
+                    <toolkit:SettingsExpander.HeaderIcon>
+                        <FontIcon Glyph="&#xE7AD;" />
+                    </toolkit:SettingsExpander.HeaderIcon>
+                    <toolkit:SettingsExpander.Items>
+                        <toolkit:SettingsCard
                             x:Name="RotationCard"
                             HorizontalContentAlignment="Right"
                             svc:Localized.HeaderKey="Glance.Rotation.Title">
@@ -217,10 +365,28 @@
                                 OnContent=""
                                 Toggled="ShowPhotoControlsToggle_Toggled" />
                         </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.HeaderKey="Glance.Transition.Title">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.Transition.Title"
+                                x:Name="TransitionComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                SelectionChanged="TransitionComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard
+                            x:Name="TransitionSpeedCard"
+                            HorizontalContentAlignment="Right"
+                            svc:Localized.HeaderKey="Glance.Speed.Title">
+                            <ComboBox svc:Localized.AutomationNameKey="Glance.Speed.Title"
+                                x:Name="SpeedComboBox"
+                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                SelectionChanged="SpeedComboBox_SelectionChanged" />
+                        </toolkit:SettingsCard>
                     </toolkit:SettingsExpander.Items>
                 </toolkit:SettingsExpander>
 
-                <!-- Expander 2: Calendar & schedule (traditional calendar, festivals, holidays, to-dos) -->
                 <toolkit:SettingsExpander
                     x:Name="DayInfoGroupExpander"
                     IsExpanded="False"
@@ -279,148 +445,6 @@
                                 OnContent=""
                                 Toggled="ShowTodoAgendaToggle_Toggled" />
                         </toolkit:SettingsCard>
-                    </toolkit:SettingsExpander.Items>
-                </toolkit:SettingsExpander>
-
-                <!-- Expander 3: Advanced (display items, typography, readability, material, animation) -->
-                <toolkit:SettingsExpander
-                    x:Name="AdvancedGroupExpander"
-                    IsExpanded="False"
-                    svc:Localized.DescriptionKey="Settings.Glance.Group.Advanced.Description"
-                    svc:Localized.HeaderKey="Settings.Glance.Group.Advanced">
-                    <toolkit:SettingsExpander.HeaderIcon>
-                        <FontIcon Glyph="&#xE713;" />
-                    </toolkit:SettingsExpander.HeaderIcon>
-                    <toolkit:SettingsExpander.Items>
-                        <toolkit:SettingsCard
-                            x:Name="DisplayContentCard"
-                            ContentAlignment="Vertical"
-                            HorizontalContentAlignment="Stretch"
-                            svc:Localized.DescriptionKey="Glance.Display.Description"
-                            svc:Localized.HeaderKey="Glance.Display.Title">
-                            <controls:WrapFlowPanel
-                                x:Name="DisplayContentCheckBoxesPanel"
-                                Margin="0,4,0,0"
-                                HorizontalSpacing="16"
-                                VerticalSpacing="6">
-                                <CheckBox
-                                    x:Name="ShowTimeCheckBox"
-                                    MinWidth="0"
-                                    Tag="Time"
-                                    Click="DisplayContentCheckBox_Click"
-                                    svc:Localized.AutomationNameKey="Glance.Display.Time">
-                                    <TextBlock svc:Localized.Key="Glance.Display.Time" />
-                                </CheckBox>
-                                <CheckBox
-                                    x:Name="ShowSecondsCheckBox"
-                                    MinWidth="0"
-                                    Tag="Seconds"
-                                    Click="DisplayContentCheckBox_Click"
-                                    svc:Localized.AutomationNameKey="Glance.Display.Seconds">
-                                    <TextBlock svc:Localized.Key="Glance.Display.Seconds" />
-                                </CheckBox>
-                                <CheckBox
-                                    x:Name="ShowDateCheckBox"
-                                    MinWidth="0"
-                                    Tag="Date"
-                                    Click="DisplayContentCheckBox_Click"
-                                    svc:Localized.AutomationNameKey="Glance.Display.Date">
-                                    <TextBlock svc:Localized.Key="Glance.Display.Date" />
-                                </CheckBox>
-                                <CheckBox
-                                    x:Name="ShowYearCheckBox"
-                                    MinWidth="0"
-                                    Tag="Year"
-                                    Click="DisplayContentCheckBox_Click"
-                                    svc:Localized.AutomationNameKey="Glance.Display.Year">
-                                    <TextBlock svc:Localized.Key="Glance.Display.Year" />
-                                </CheckBox>
-                                <CheckBox
-                                    x:Name="ShowWeekdayCheckBox"
-                                    MinWidth="0"
-                                    Tag="Weekday"
-                                    Click="DisplayContentCheckBox_Click"
-                                    svc:Localized.AutomationNameKey="Glance.Display.Weekday">
-                                    <TextBlock svc:Localized.Key="Glance.Display.Weekday" />
-                                </CheckBox>
-                            </controls:WrapFlowPanel>
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.HeaderKey="Glance.Typography.Font">
-                            <ComboBox svc:Localized.AutomationNameKey="Glance.Typography.Font"
-                                x:Name="FontComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                MaxDropDownHeight="360"
-                                SelectionChanged="FontComboBox_SelectionChanged" />
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            x:Name="TextColorCard"
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.DescriptionKey="Glance.TextColor.Description"
-                            svc:Localized.HeaderKey="Glance.TextColor.Title">
-                            <ComboBox svc:Localized.AutomationNameKey="Glance.TextColor.Title"
-                                x:Name="TextColorComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                SelectionChanged="TextColorComboBox_SelectionChanged" />
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.DescriptionKey="Settings.Glance.TimeFormat.Description"
-                            svc:Localized.HeaderKey="Glance.Typography.TimeFormat">
-                            <ComboBox svc:Localized.AutomationNameKey="Glance.Typography.TimeFormat"
-                                x:Name="TimeFormatComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                SelectionChanged="TimeFormatComboBox_SelectionChanged" />
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.HeaderKey="Glance.Typography.Title">
-                            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                                <TextBlock
-                                    x:Name="TimeScaleValueText"
-                                    Style="{StaticResource SliderSettingValueTextStyle}" />
-                                <Slider svc:Localized.AutomationNameKey="Glance.Typography.Title"
-                                    x:Name="TimeScaleSlider"
-                                    Style="{StaticResource InlineMetricSliderStyle}"
-                                    Minimum="0.75"
-                                    Maximum="1.35"
-                                    StepFrequency="0.05"
-                                    ValueChanged="TimeScaleSlider_ValueChanged" />
-                            </StackPanel>
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.DescriptionKey="Glance.Background.Transparency.Description"
-                            svc:Localized.HeaderKey="Glance.Background.Transparency.Title">
-                            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                                <TextBlock
-                                    x:Name="BackgroundImageTransparencyValue"
-                                    Style="{StaticResource SliderSettingValueTextStyle}" />
-                                <Slider svc:Localized.AutomationNameKey="Glance.Background.Transparency.Title"
-                                    x:Name="BackgroundImageTransparencySlider"
-                                    Style="{StaticResource InlineMetricSliderStyle}"
-                                    Maximum="1"
-                                    Minimum="0"
-                                    StepFrequency="0.02"
-                                    ValueChanged="BackgroundImageTransparencySlider_ValueChanged" />
-                            </StackPanel>
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.DescriptionKey="Settings.Glance.Readability.Description"
-                            svc:Localized.HeaderKey="Glance.Readability.Title"
-                            svc:InfoTip.TitleKey="Settings.Glance.Readability.InfoTip.Title"
-                            svc:InfoTip.BodyKey="Settings.Glance.Readability.InfoTip.Description">
-                            <ComboBox svc:Localized.AutomationNameKey="Glance.Readability.Title"
-                                x:Name="ReadabilityComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                SelectionChanged="ReadabilityComboBox_SelectionChanged" />
-                        </toolkit:SettingsCard>
                         <toolkit:SettingsCard
                             x:Name="CalendarMaterialCard"
                             HorizontalContentAlignment="Right"
@@ -451,25 +475,6 @@
                                     StepFrequency="0.02"
                                     ValueChanged="CalendarImageTransparencySlider_ValueChanged" />
                             </StackPanel>
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.HeaderKey="Glance.Transition.Title">
-                            <ComboBox svc:Localized.AutomationNameKey="Glance.Transition.Title"
-                                x:Name="TransitionComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                SelectionChanged="TransitionComboBox_SelectionChanged" />
-                        </toolkit:SettingsCard>
-                        <toolkit:SettingsCard
-                            x:Name="TransitionSpeedCard"
-                            HorizontalContentAlignment="Right"
-                            svc:Localized.HeaderKey="Glance.Speed.Title">
-                            <ComboBox svc:Localized.AutomationNameKey="Glance.Speed.Title"
-                                x:Name="SpeedComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                SelectionChanged="SpeedComboBox_SelectionChanged" />
                         </toolkit:SettingsCard>
                     </toolkit:SettingsExpander.Items>
                 </toolkit:SettingsExpander>

@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFortyNineFilesAndOneHundredFiftyFiveCalls()
+    public void ProductionInventory_IsFrozenAtFortyEightFilesAndOneHundredFiftyThreeCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -54,7 +54,6 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             // SettingsService.SerializeCurrentSettings under the service
             // lock since batch R9, so it no longer appears here.
             // Local window preferences and the user's saved visual theme (load and save).
-            ["src/DeskBox/Services/Settings/SettingsWindowPreferences.cs"] = 2,
             ["src/DeskBox/Services/SettingsIpcClient.cs"] = 2,
             ["src/DeskBox/Services/SettingsIpcProtocol.cs"] = 3,
             ["src/DeskBox/Services/SettingsIpcServer.cs"] = 2,
@@ -103,8 +102,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(49, actual.Count);
-        Assert.Equal(155, actual.Values.Sum());
+        Assert.Equal(48, actual.Count);
+        Assert.Equal(153, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -132,7 +131,6 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/RecoveryOfferStore.cs",
             "src/DeskBox/Services/SearchHistoryService.cs",
             "src/DeskBox/Services/SearchRecommendationLayoutService.cs",
-            "src/DeskBox/Services/Settings/SettingsWindowPreferences.cs",
             "src/DeskBox/Services/SettingsIpcProtocol.cs",
             "src/DeskBox/Services/SettingsService.cs",
             "src/DeskBox/Services/ShellIntegration/ShellContextMenuJsonContext.cs",
@@ -157,7 +155,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(40, actualContextOwners.Length);
+        Assert.Equal(39, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
 
         // External AOT smoke sources must also stay reflection-free and source-generated.

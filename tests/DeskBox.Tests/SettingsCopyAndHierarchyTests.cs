@@ -252,8 +252,8 @@ public sealed class SettingsCopyAndHierarchyTests
             ["Settings.WidgetLayerMode.Description"] = "设置格子与其他窗口的前后顺序。",
             ["DesktopOrganization.Settings.StartAction"] = "预览整理",
             ["DesktopOrganization.Layout.Execute"] = "移动 {0} 个项目",
-            ["Settings.Personalize.ReplaceAction"] = "替换样式",
-            ["Settings.Material.Title"] = "格子材质与背景",
+            ["Settings.Theme.Title"] = "颜色与图标",
+            ["Settings.Material.Title"] = "格子背景",
             ["Settings.MaterialIntensity.Title"] = "材质强度",
             ["Settings.DragBehavior.Group.Title"] = "默认拖放操作",
             ["Settings.ManagedPath.Title"] = "默认收纳文件夹",
@@ -311,12 +311,12 @@ public sealed class SettingsCopyAndHierarchyTests
     }
 
     [Fact]
-    public void AppearanceSummary_UsesTitleIconSelector()
+    public void WindowInteraction_UsesTitleIconSelector()
     {
         string root = FindRepositoryRoot();
         string appearanceXaml = File.ReadAllText(Path.Combine(
             root,
-            "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml"));
+            "src/DeskBox/Views/SettingsWindow.xaml"));
 
         Assert.DoesNotContain(
             "svc:Localized.HeaderKey=\"Settings.Group.AppVisual.Title\"",
@@ -464,9 +464,9 @@ public sealed class SettingsCopyAndHierarchyTests
             "x:Name=\"DesktopOrganizationPart\"",
             "svc:Localized.HeaderKey=\"Settings.ManagedPath.Title\"",
             "svc:Localized.HeaderKey=\"Settings.DragBehavior.Group.Title\"",
-            "Tag=\"FileStackSettings\"",
+            "svc:Localized.HeaderKey=\"Settings.FileMenu.Title\"",
             "svc:Localized.HeaderKey=\"Settings.AppearanceDetail.Title\"",
-            "svc:Localized.HeaderKey=\"Settings.FileWidget.OpenAndMenu.Title\"",
+            "Tag=\"FileStackSettings\"",
             "svc:Localized.HeaderKey=\"Settings.OpenMethod.Title\"",
             "FeatureWidgets.FolderOpenBehavior",
             "Interaction.FileItemContextMenuEnabled");
@@ -479,14 +479,14 @@ public sealed class SettingsCopyAndHierarchyTests
         AssertInOrder(
             interaction,
             "svc:Localized.HeaderKey=\"Settings.GlobalHotkey.Title\"",
+            "svc:Localized.HeaderKey=\"Settings.DesktopDoubleClick.Title\"",
             "svc:Localized.HeaderKey=\"Settings.WidgetLayerMode.Title\"",
             "svc:Localized.HeaderKey=\"Settings.ShowDesktopBehavior.Title\"",
-            "svc:Localized.HeaderKey=\"Settings.DesktopDoubleClick.Title\"",
             "x:Name=\"CapsuleModeEntryCard\"",
-            "Tag=\"WidgetGroups\"",
-            "Tag=\"Displays\"",
             "svc:Localized.HeaderKey=\"Settings.ResizeSnap.Title\"",
-            "svc:Localized.HeaderKey=\"Settings.Interaction.Hover.Title\"");
+            "svc:Localized.HeaderKey=\"Settings.Interaction.Hover.Title\"",
+            "Tag=\"WidgetGroups\"",
+            "Tag=\"Displays\"");
 
         string maintenance = SliceSection(
             windowXaml,
@@ -520,11 +520,7 @@ public sealed class SettingsCopyAndHierarchyTests
             generalSection,
             StringComparison.Ordinal);
         int performance = windowXaml.IndexOf(
-            "svc:Localized.HeaderKey=\"Settings.Performance.Title\"",
-            generalSection,
-            StringComparison.Ordinal);
-        int aiSettings = windowXaml.IndexOf(
-            "Tag=\"AiSettings\"",
+            "svc:Localized.HeaderKey=\"Settings.Performance.Mode.Title\"",
             generalSection,
             StringComparison.Ordinal);
         int onboarding = windowXaml.IndexOf(
@@ -536,8 +532,9 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.True(generalSection < language);
         Assert.True(language < autoStart);
         Assert.True(autoStart < performance);
-        Assert.True(performance < aiSettings);
-        Assert.True(aiSettings < onboarding);
+        Assert.DoesNotContain("Tag=\"AiSettings\"", SliceSection(windowXaml,
+            "x:Name=\"FeatureWidgetsSection\"", "</DataTemplate>"), StringComparison.Ordinal);
+        Assert.True(performance < onboarding);
         Assert.DoesNotContain("InteractionHotkeySettings", windowXaml, StringComparison.Ordinal);
         // Two occurrences are expected: the expander HeaderKey plus the combo box
         // AutomationNameKey, which deliberately reuses the same header key so

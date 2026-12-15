@@ -529,14 +529,13 @@ public sealed class CustomWidgetAgentStudioTests
             StringComparison.Ordinal);
 
         Assert.Contains(
-            "[\"AiSettings\"] = new(\"AiSettings\", \"Settings.Nav.AiSettings\", \"General\", \"General\")",
+            "[\"AiSettings\"] = new(\"AiSettings\", \"Settings.Nav.AiSettings\", \"FeatureWidgets\", \"FeatureWidgets\")",
             routesSource,
             StringComparison.Ordinal);
 
-        int generalSectionIndex = windowXaml.IndexOf("x:Name=\"GeneralSection\"", StringComparison.Ordinal);
-        int aiEntryCardIndex = windowXaml.IndexOf("x:Name=\"AiSettingsEntryCard\"", generalSectionIndex, StringComparison.Ordinal);
-        Assert.True(generalSectionIndex >= 0 && aiEntryCardIndex > generalSectionIndex);
-        Assert.Contains("Tag=\"AiSettings\"", windowXaml[aiEntryCardIndex..], StringComparison.Ordinal);
+        Assert.DoesNotContain("x:Name=\"AiSettingsEntryCard\"", windowXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Key=\"AiSettingsSectionTemplate\"", windowXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"AiSettingsSection\"", windowXaml, StringComparison.Ordinal);
 
         string aiNavIconSvg = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Assets/SettingsNavIcons/ai-settings.svg"));
         Assert.Contains("ic_fluent_bot_sparkle_20_color", aiNavIconSvg, StringComparison.Ordinal);

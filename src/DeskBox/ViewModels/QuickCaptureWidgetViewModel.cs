@@ -13,8 +13,6 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
 {
     private const int SearchRefreshDebounceMs = 150;
     private const int ViewSwitchRefreshDelayMs = 60;
-    private const int ClipboardCannotOpenHResult = unchecked((int)0x800401D0);
-    private static readonly int[] s_clipboardRetryDelaysMs = [40, 90, 160, 260];
 
     private readonly QuickCaptureService _quickCaptureService;
     private readonly SettingsService _settingsService;

@@ -191,14 +191,6 @@ public sealed partial class SettingsWindow
         }
 
         results.AddRange(CreateSettingItemSearchResults());
-        foreach (var theme in VisualTheme.BuiltIn)
-        {
-            results.Add(new SettingsSearchResult(
-                "Appearance", _localizationService.T(theme.NameKey),
-                $"{_localizationService.T("Settings.Section.Appearance")} / {_localizationService.T("Settings.Personalize.Choose")}",
-                string.Empty,
-                "Appearance", theme.NameKey));
-        }
         if (TryGetSectionRoute("About", out SettingsSectionRoute aboutRoute))
         {
             results.Add(new SettingsSearchResult(
@@ -288,13 +280,25 @@ public sealed partial class SettingsWindow
                 continue;
             }
 
+            // Keep actions searchable after moving them into their parent card.
+            string description = string.IsNullOrWhiteSpace(entry.DescriptionKey)
+                ? string.Empty
+                : _localizationService.T(entry.DescriptionKey);
+            if (entry.HeaderKey == "Settings.DataBackup.Manual.Title")
+            {
+                description += " " + _localizationService.T("Settings.DataBackup.Restore") +
+                    " " + _localizationService.T("Settings.DataBackup.Export");
+            }
+            else if (entry.HeaderKey == "Settings.Interaction.Hover.Title")
+            {
+                description = _localizationService.T("Settings.ShowHoverButtons.Title");
+            }
+
             yield return new SettingsSearchResult(
                 destinationTag,
                 _localizationService.T(entry.HeaderKey),
                 BuildSettingsRouteBreadcrumb(route),
-                string.IsNullOrWhiteSpace(entry.DescriptionKey)
-                    ? string.Empty
-                    : _localizationService.T(entry.DescriptionKey),
+                description,
                 entry.SectionTag,
                 entry.HeaderKey);
         }
@@ -395,7 +399,7 @@ public sealed partial class SettingsWindow
 
     private void ScheduleSettingsSearchTarget(SettingsSearchResult result)
     {
-        ClearTemporaryDetail();
+        ClearSearchExpansion();
         if (result.TargetSectionTag is not string targetSectionTag ||
             result.TargetHeaderKey is not string targetHeaderKey)
         {
@@ -458,7 +462,6 @@ public sealed partial class SettingsWindow
             return;
         }
 
-        RevealSettingsDetail(target);
         RevealContainingSettingsSubPage(targetSectionTag, target);
         ExpandSettingsSearchTargetAncestors(target);
         section.UpdateLayout();
@@ -1103,7 +1106,7 @@ public sealed partial class SettingsWindow
             EnsureSettingsSectionCreated(inlineSectionTag);
         }
         PrepareDeferredNoticeInfoBars();
-        ClearTemporaryDetail();
+        ClearSearchExpansion();
         foreach ((string tag, FrameworkElement sectionElement) in _settingsSectionElements)
         {
             bool isPrimarySection = string.Equals(
@@ -1116,10 +1119,6 @@ public sealed partial class SettingsWindow
         }
 
         SyncFeatureWidgetsHubState(sectionTag);
-        if (sectionTag == "Appearance")
-            QueueWallpaperRefresh();
-        else if (previousSectionTag == "Appearance")
-            ReleaseWallpaper();
 
         // Reset scrolling before the enter transition starts: a page sliding
         // in at a stale scroll offset would visibly jump to the top mid-slide.
@@ -1129,10 +1128,6 @@ public sealed partial class SettingsWindow
 
         PlaySettingsSectionEnterTransition(visibleSectionTag, previousSectionTag, sectionTag, inlineSectionTag);
 
-        if (sectionTag == "General")
-        {
-            RefreshAiSettingsEntrySummary();
-        }
         if (sectionTag == "Interaction")
         {
             RefreshDisplaysEntrySummary();
@@ -1738,6 +1733,9 @@ public sealed partial class SettingsWindow
     {
         switch (rawSectionTag)
         {
+            case "AppearanceDensitySettings":
+                AppearanceSection?.ExpandDensitySection();
+                break;
             case "AppearanceMaterialSettings":
                 if (_settingsSectionElements.TryGetValue("Appearance", out FrameworkElement? appearanceEl) &&
                     appearanceEl is AppearanceSettingsSection appearanceSection)
@@ -1919,12 +1917,6 @@ public sealed partial class SettingsWindow
         }
 
         if (string.IsNullOrEmpty(e.PropertyName) ||
-            e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.IsCapsuleActive))
-        {
-            SyncCapsuleKeepWarmGate();
-        }
-
-        if (string.IsNullOrEmpty(e.PropertyName) ||
             e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.AvailableCollapseBehaviorOptions))
         {
             if (!DispatcherQueue.HasThreadAccess)
@@ -1945,19 +1937,6 @@ public sealed partial class SettingsWindow
             }
             SyncCapsuleModeEntryCard();
         }
-    }
-
-    // The General section's performance expander hosts the capsule keep-warm
-    // switch; the row only shows while capsule mode is active.
-    private void SyncCapsuleKeepWarmGate()
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(() => SyncCapsuleKeepWarmGate());
-            return;
-        }
-
-        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
     }
 
     private void SyncCapsuleModeEntryCard(bool reloadOptions = false)

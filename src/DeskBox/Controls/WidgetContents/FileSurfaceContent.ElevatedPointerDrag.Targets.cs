@@ -140,11 +140,9 @@ public sealed partial class FileSurfaceContent
         }
 
         string clipboardText = string.Join(Environment.NewLine, validPaths);
-        DeskBoxClipboardWriteScope.MarkWrite(
-            text: clipboardText,
-            paths: validPaths);
+        var request = Platform.ClipboardAccess.BeginWrite();
         bool shellClipboardSet =
-            ShellClipboardHelper.TrySetFileDropList(validPaths, cut: false);
+            await ShellClipboardHelper.TrySetFileDropListAsync(validPaths, cut: false, request: request);
         if (!shellClipboardSet)
         {
             var package = new DataPackage
@@ -163,10 +161,14 @@ public sealed partial class FileSurfaceContent
 
             package.Properties["DeskBoxSourceWidgetId"] = WidgetId;
             package.Properties["DeskBoxSourcePaths"] = validPaths;
-            Clipboard.SetContent(package);
-            Clipboard.Flush();
+            if (!await Platform.ClipboardAccess.TryWriteAsync(package, request: request))
+            {
+                ShowFeedback(new(T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Error, "file-drag-copy"));
+                return;
+            }
         }
 
+        DeskBoxClipboardWriteScope.MarkWrite(text: clipboardText, paths: validPaths);
         _cutClipboardPaths = [];
         ApplyCutState();
         ShowFeedback(new WidgetFeedbackRequest(

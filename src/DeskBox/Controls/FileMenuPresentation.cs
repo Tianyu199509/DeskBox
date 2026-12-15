@@ -46,7 +46,7 @@ internal static class FileMenuPresentation
         if (Win32Helper.GetCursorPos(out var pt) &&
             Win32Helper.TryGetMonitorWorkArea(pt.X, pt.Y, out _, out var work))
         {
-            double height = (36 * (main.Count + 1 + (query ? 1 : 0) + (more.Items.Count > 0 ? 1 : 0)) +
+            double height = (36 * (main.Count + actions.AdditionalCommands.Count + 1 + (query ? 1 : 0) + (more.Items.Count > 0 ? 1 : 0)) +
                 (preferences.Layout == List ? 36 * tools.Length : 56) + 40) * Win32Helper.GetDpiScaleForPoint(pt.X, pt.Y);
             below = work.Bottom - pt.Y < height && pt.Y - work.Top > work.Bottom - pt.Y;
         }
@@ -88,6 +88,7 @@ internal static class FileMenuPresentation
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         menu.Items.Add(available["Widget.Open"]);
+        foreach (var row in actions.AdditionalCommands) menu.Items.Add(row);
         bool separated = false;
         foreach (var row in main)
         {

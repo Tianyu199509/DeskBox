@@ -54,6 +54,9 @@ public sealed partial class SearchWidgetContent : UserControl
             _instantHandoffTimer.Tick += InstantHandoffTimer_Tick;
         }
 
+        InlineList.SelectionChanged += InlineList_SelectionChanged;
+        _viewModel.InlineResultsChanged += OnInlineResultsChanged;
+        _viewModel.InlineIconsChanged += RefreshInlineIcons;
         _viewModel.StateRefreshed += ViewModel_StateRefreshed;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.FeedbackRequested += ViewModel_FeedbackRequested;
@@ -100,6 +103,7 @@ public sealed partial class SearchWidgetContent : UserControl
         {
             _instantHandoffTimer?.Stop();
         }
+        UpdateTierVisuals();
     }
 
     public void OnWindowVisibilityChanged(bool visible)
@@ -107,6 +111,8 @@ public sealed partial class SearchWidgetContent : UserControl
         _isWindowVisible = visible;
         if (!visible)
         {
+            // Monitor occlusion is also reported as hidden. Keep results and
+            // selection until the user clears them or the view hibernates.
             _instantHandoffTimer?.Stop();
         }
     }
@@ -127,6 +133,10 @@ public sealed partial class SearchWidgetContent : UserControl
         }
 
         SearchInputBox.TextCompositionEnded -= SearchInputBox_TextCompositionEnded;
+        InlineList.SelectionChanged -= InlineList_SelectionChanged;
+        _viewModel.InlineResultsChanged -= OnInlineResultsChanged;
+        _viewModel.InlineIconsChanged -= RefreshInlineIcons;
+        _viewModel.SetInlineSurfaceAvailable(false);
         _viewModel.StateRefreshed -= ViewModel_StateRefreshed;
         _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _viewModel.FeedbackRequested -= ViewModel_FeedbackRequested;
@@ -223,6 +233,7 @@ public sealed partial class SearchWidgetContent : UserControl
         ImeCompositionGuard.AttachAncestors(SearchInputBox);
         HideNativeTextBoxDeleteButton();
         SearchInputFocusUnderline.Visibility = Visibility.Visible;
+        if (_viewModel.HasInlineQuery) UpdateTierVisuals();
         UpdateCompactHoverQuickVisibility();
     }
 
@@ -240,6 +251,7 @@ public sealed partial class SearchWidgetContent : UserControl
     private void SearchInputBox_LostFocus(object sender, RoutedEventArgs e)
     {
         SearchInputFocusUnderline.Visibility = Visibility.Collapsed;
+        if (_viewModel.HasInlineQuery) UpdateTierVisuals();
         UpdateCompactHoverQuickVisibility();
     }
 
@@ -252,11 +264,14 @@ public sealed partial class SearchWidgetContent : UserControl
 
         if (ImeCompositionGuard.IsActivelyComposing(SearchInputBox))
         {
+            _composing = true;
+            _viewModel.SetInlineSurfaceAvailable(false);
             _instantHandoffTimer?.Stop();
             return;
         }
 
         _viewModel.QueryText = SearchInputBox.Text ?? string.Empty;
+        EndCompositionIfNeeded();
         UpdateCompactHoverQuickVisibility();
         ScheduleInstantHandoffIfNeeded();
     }
@@ -276,6 +291,7 @@ public sealed partial class SearchWidgetContent : UserControl
             }
 
             _viewModel.QueryText = SearchInputBox.Text ?? string.Empty;
+            EndCompositionIfNeeded();
             UpdateCompactHoverQuickVisibility();
             ScheduleInstantHandoffIfNeeded();
         });
@@ -288,8 +304,24 @@ public sealed partial class SearchWidgetContent : UserControl
             return;
         }
 
+        if (_viewModel.HasInlineQuery && e.Key is VirtualKey.Down or VirtualKey.Up &&
+            _viewModel.MoveInlineSelection(e.Key == VirtualKey.Down ? 1 : -1))
+        {
+            e.Handled = true;
+            SyncInlineSelection();
+            return;
+        }
+
         if (e.Key == VirtualKey.Enter)
         {
+            if (_viewModel.HasInlineQuery &&
+                (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) &
+                 Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+            {
+                e.Handled = true;
+                _viewModel.OpenFullPopup();
+                return;
+            }
             e.Handled = true;
             _instantHandoffTimer?.Stop();
             await _viewModel.SubmitAsync();
@@ -651,6 +683,10 @@ public sealed partial class SearchWidgetContent : UserControl
         bool isMicroTile = _currentTier == SearchWidgetLayoutTier.MicroTile;
         MicroTileButton.Visibility = isMicroTile ? Visibility.Visible : Visibility.Collapsed;
         ExpandedRootGrid.Visibility = isMicroTile ? Visibility.Collapsed : Visibility.Visible;
+        _viewModel.SetInlineSurfaceAvailable(!_disposed && !_isCompactCollapsed &&
+            !_composing && !isMicroTile && _currentTier != SearchWidgetLayoutTier.CompactBar);
+        if (UpdateInlineSurface(width, height)) return;
+
         if (isMicroTile)
         {
             MicroHotkeyBadge.Visibility = _viewModel.HasHotkey && height >= 95 ? Visibility.Visible : Visibility.Collapsed;
@@ -848,7 +884,7 @@ public sealed partial class SearchWidgetContent : UserControl
             VerticalAlignment = VerticalAlignment.Center
         });
         runButton.Content = runContent;
-        runButton.Click += (_, _) => _viewModel.RunQuery(rawQuery);
+        runButton.Click += (_, _) => RunSavedQuery(rawQuery);
         ToolTipService.SetToolTip(runButton, _localization.T("Search.Widget.SearchNow"));
         AutomationProperties.SetName(runButton, $"{_localization.T("Search.Widget.SearchNow")}: {item.DisplayText}");
 
@@ -885,7 +921,7 @@ public sealed partial class SearchWidgetContent : UserControl
             Text = _localization.T("Search.Widget.SearchNow"),
             Icon = new FontIcon { FontFamily = ResolveSymbolFontFamily(), Glyph = "\uE721" }
         };
-        searchMenuItem.Click += (_, _) => _viewModel.RunQuery(rawQuery);
+        searchMenuItem.Click += (_, _) => RunSavedQuery(rawQuery);
 
         var unpinMenuItem = new MenuFlyoutItem
         {
@@ -980,7 +1016,7 @@ public sealed partial class SearchWidgetContent : UserControl
         rowContent.Children.Add(queryText);
 
         searchButton.Content = rowContent;
-        searchButton.Click += (_, _) => _viewModel.RunQuery(rawQuery);
+        searchButton.Click += (_, _) => RunSavedQuery(rawQuery);
         ToolTipService.SetToolTip(
             searchButton,
             _viewModel.EffectivePrivacyMaskActive ? _localization.T("Search.Widget.SearchNow") : item.DisplayText);
@@ -1099,7 +1135,7 @@ public sealed partial class SearchWidgetContent : UserControl
                     MaxWidth = 140
                 }
             };
-            button.Click += (_, _) => _viewModel.RunQuery(rawQuery);
+            button.Click += (_, _) => RunSavedQuery(rawQuery);
             WideStripChipsPanel.Children.Add(button);
         }
     }

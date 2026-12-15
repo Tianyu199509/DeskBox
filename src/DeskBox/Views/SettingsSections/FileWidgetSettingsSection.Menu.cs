@@ -17,6 +17,9 @@ public sealed partial class FileWidgetSettingsSection
     private bool _buildingMenu;
     private CancellationTokenSource? _discovery;
     private string MenuText(string key) => Interaction?.LocalizeMenu(key) ?? key;
+    private FileMenuExample CurrentExample => MenuExample.SelectedIndex >= 0
+        ? (FileMenuExample)MenuExample.SelectedIndex : FileMenuExample.Folder;
+
     private bool ShowingApps => MenuCategory.SelectedIndex == 1;
     private string[] _archiveToolIds = [];
 
@@ -51,7 +54,8 @@ public sealed partial class FileWidgetSettingsSection
             if (!IsFileMenuSubPageOpen) return;
             _buildingMenu = true;
             PopulateArchiveTools();
-            RenderPreview();
+            if (CurrentExample == FileMenuExample.Archive) BuildMenuRows();
+            else RenderPreview();
         }
         catch (Exception ex) { App.Log($"[FileMenu] Archive discovery failed: {ex.Message}"); }
         finally { _buildingMenu = false; }
@@ -61,7 +65,9 @@ public sealed partial class FileWidgetSettingsSection
     {
         if (_buildingMenu || (uint)MenuArchiveTool.SelectedIndex >= (uint)_archiveToolIds.Length) return;
         string id = _archiveToolIds[MenuArchiveTool.SelectedIndex];
-        if (id != _menu.ArchiveTool) SaveMenu(_menu with { ArchiveTool = id });
+        if (id == _menu.ArchiveTool) return;
+        SaveMenu(_menu with { ArchiveTool = id });
+        if (CurrentExample == FileMenuExample.Archive) BuildMenuRows();
     }
 
     private void FileMenuEntryCard_Click(object sender, RoutedEventArgs e) => OpenFileMenuSubPage();
@@ -75,7 +81,7 @@ public sealed partial class FileWidgetSettingsSection
         FileMenuSubPagePanel.Visibility = Visibility.Visible;
         SyncSubPageVisibility();
         _menu = Interaction.ReadFileMenu();
-        _menuApps = ShellContextMenuProxy.ReadExtensionNames();
+        MenuArchiveIcon.Glyph = FileItemMenuBuilder.ArchiveGlyph;
         _buildingMenu = true;
         MenuLayout.ItemsSource = new[] { MenuText("Settings.FileMenu.Labels"), MenuText("Settings.FileMenu.Icons"),
             MenuText("Settings.FileMenu.List") };
@@ -83,9 +89,10 @@ public sealed partial class FileWidgetSettingsSection
         PopulateArchiveTools();
         MenuCategory.ItemsSource = new[] { MenuText("Settings.FileMenu.BuiltIn"), MenuText("Widget.Menu.Apps") };
         MenuCategory.SelectedIndex = 0;
-        MenuExample.ItemsSource = new[] { MenuText("FileInfo.File"), MenuText("FileInfo.Folder"),
-            MenuText("Settings.FileMenu.Multiple") };
-        MenuExample.SelectedIndex = 1;
+        MenuExample.ItemsSource = Enum.GetValues<FileMenuExample>()
+            .Select(example => MenuText(FileMenuExamples.LabelKey(example))).ToArray();
+        MenuExample.SelectedIndex = (int)FileMenuExample.Folder;
+        _menuApps = ShellContextMenuProxy.ReadExtensionNames(CurrentExample);
         _buildingMenu = false;
         _ = RefreshArchiveToolsAsync();
         BuildMenuRows();
@@ -119,50 +126,57 @@ public sealed partial class FileWidgetSettingsSection
         SaveMenu(_menu with { Layout = Layouts[MenuLayout.SelectedIndex] });
     }
 
-    private void MenuExample_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_buildingMenu) RenderPreview();
-    }
+    private void MenuExample_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshMenuExample();
 
-    private async void MenuCategory_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void MenuCategory_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshMenuExample();
+
+    private async void RefreshMenuExample()
     {
-        if (_buildingMenu) return;
+        if (_buildingMenu || !IsFileMenuSubPageOpen || MenuExample.SelectedIndex < 0) return;
         _discovery?.Cancel();
+        var example = CurrentExample;
+        _menuApps = ShellContextMenuProxy.ReadExtensionNames(example);
         BuildMenuRows();
         if (!ShowingApps) return;
 
-        // Discover common registrations even before the first right-click.
-        // File type specific extensions are added by actual item menus.
+        // Only probe app-owned samples. Other types populate when the user
+        // actually opens a context menu for that kind of item.
+        string directory = AppContext.BaseDirectory;
+        string file = Path.Combine(directory, "Strings", "en-US.json");
+        string[] samples = example switch
+        {
+            FileMenuExample.Folder => [Path.TrimEndingDirectorySeparator(directory)],
+            FileMenuExample.File or FileMenuExample.StackMember => [file],
+            FileMenuExample.Multiple => [file, Path.Combine(directory, "Strings", "zh-CN.json")],
+            FileMenuExample.Application => [Path.Combine(directory, "DeskBox.exe")],
+            _ => []
+        };
+        if (samples.Length == 0) return;
         using var discovery = new CancellationTokenSource();
         _discovery = discovery;
         try
         {
-            foreach (string sample in new[] { Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),
-                         Path.Combine(AppContext.BaseDirectory, "Strings", "en-US.json") })
-            {
-                using var session = await ShellContextMenuProxy.QueryExtensionsAsync([sample], discovery.Token);
-                if (discovery.IsCancellationRequested) return;
-            }
-            var names = ShellContextMenuProxy.ReadExtensionNames();
-            if (names.Keys.Except(_menuApps.Keys).Any())
-            {
-                _menuApps = names;
-                BuildMenuRows();
-            }
+            using var session = await ShellContextMenuProxy.QueryExtensionsAsync(samples, discovery.Token);
+            if (discovery.IsCancellationRequested || !IsFileMenuSubPageOpen || example != CurrentExample) return;
+            _menuApps = ShellContextMenuProxy.ReadExtensionNames(example);
+            BuildMenuRows();
         }
+        catch (OperationCanceledException) when (discovery.IsCancellationRequested) { }
         catch (Exception ex) { App.Log($"[FileMenu] Discovery failed: {ex.Message}"); }
         finally { if (_discovery == discovery) _discovery = null; }
+    }
+
+    private IEnumerable<string> ApplicableCommands()
+    {
+        bool external = ArchiveToolCatalog.Resolve(_menu.ArchiveTool, ArchiveToolCatalog.Installed) is not null;
+        return _menu.Entries.Select(e => e.Id).Where(id => FileMenuExamples.Includes(CurrentExample, id, external));
     }
 
     private void MenuReset_Click(object sender, RoutedEventArgs e)
     {
         if (Interaction is null) return;
-        Interaction.FileItemContextMenuEnabled = false;
-        _buildingMenu = true;
-        MenuLayout.SelectedIndex = 0;
-        MenuArchiveTool.SelectedIndex = 0;
-        _buildingMenu = false;
-        SaveMenu(Normalize(null, null));
+        var ids = ShowingApps ? _menuApps.Keys.ToArray() : Commands.Intersect(ApplicableCommands()).ToArray();
+        SaveMenu(_menu.UpdateRows(ids, reset: true));
         BuildMenuRows();
     }
 
@@ -176,6 +190,10 @@ public sealed partial class FileWidgetSettingsSection
     private IEnumerable<string> OrderedApps() => _menu.Entries.Select(e => e.Id).Where(_menuApps.ContainsKey)
         .Concat(_menuApps.Keys).Distinct();
 
+    private string CommandName(string id) => MenuText(id == "Widget.ExtractAll" &&
+        ArchiveToolCatalog.Resolve(_menu.ArchiveTool, ArchiveToolCatalog.Installed) is not null
+            ? "Widget.Archive.ExtractTo" : id);
+
     private void BuildMenuRows()
     {
         MenuRows.Items.Clear();
@@ -184,10 +202,11 @@ public sealed partial class FileWidgetSettingsSection
         var positions = new[] { Main, apps ? Apps : More, Hidden };
         var options = new[] { MenuText("Settings.FileMenu.Main"),
             MenuText(apps ? "Widget.Menu.Apps" : "Widget.MoreSystemOperations"), MenuText("Settings.FileMenu.Hidden") };
-        string[] keys = (apps ? OrderedApps() : _menu.Entries.Select(e => e.Id).Where(id => !IsExtension(id))).ToArray();
+        string[] keys = (apps ? OrderedApps() : ApplicableCommands()).ToArray();
+        MenuReset.IsEnabled = keys.Length > 0;
         foreach (string id in keys)
         {
-            string label = apps ? _menuApps[id] : MenuText(id == "Widget.ExtractAll" ? "Widget.Archive.ExtractTo" : id);
+            string label = apps ? _menuApps[id] : CommandName(id);
             var row = new Grid { Tag = id, ColumnSpacing = 4, MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Stretch };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -200,19 +219,19 @@ public sealed partial class FileWidgetSettingsSection
             ToolTipService.SetToolTip(title, label);
             Grid.SetColumn(title, 1);
             row.Children.Add(title);
-            var select = new ComboBox { ItemsSource = options, MinWidth = 112, MaxWidth = 170,
+            var select = new ComboBox { ItemsSource = options, Width = 138, MinWidth = 0,
                 SelectedIndex = Array.IndexOf(positions, _menu.PlacementOf(id)), VerticalAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(select, label);
             select.SelectionChanged += (_, _) =>
             {
                 if (select.SelectedIndex < 0) return;
-                SaveOrder(id, positions[select.SelectedIndex]);
+                if (MenuRows.Items.Contains(row)) SaveOrder(id, positions[select.SelectedIndex]);
             };
             Grid.SetColumn(select, 2);
             row.Children.Add(select);
             foreach (int delta in new[] { -1, 1 })
             {
-                var button = new Button { Content = new FontIcon { Glyph = delta < 0 ? "\uE70E" : "\uE70D", FontSize = 12 },
+                var button = new Button { Width = 30, Height = 32, MinWidth = 0, Content = new FontIcon { Glyph = delta < 0 ? "\uE70E" : "\uE70D", FontSize = 12 },
                     Padding = new Thickness(6), Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
                 string name = MenuText(delta < 0 ? "Settings.FileMenu.Up" : "Settings.FileMenu.Down") + " " + label;
                 AutomationProperties.SetName(button, name);
@@ -241,15 +260,14 @@ public sealed partial class FileWidgetSettingsSection
     {
         var ids = MenuRows.Items.OfType<Grid>().Select(row => (string)row.Tag).ToArray();
         if (ids.Length == 0) return;
-        var updated = ids.Select(id => new FileMenuEntrySetting { Id = id,
-            Placement = id == changed ? placement! : _menu.PlacementOf(id) });
-        SaveMenu(_menu with { Entries = updated.Concat(_menu.Entries.Where(e => !ids.Contains(e.Id))).ToArray() });
+        SaveMenu(_menu.UpdateRows(ids, changed, placement));
     }
 
     private void RenderPreview()
     {
         if (!IsFileMenuSubPageOpen) return;
-        bool folder = MenuExample.SelectedIndex == 1, multiple = MenuExample.SelectedIndex == 2;
+        bool folder = CurrentExample == FileMenuExample.Folder;
+        bool multiple = CurrentExample == FileMenuExample.Multiple;
         var panel = MenuPreview;
         panel.Children.Clear();
         void Line() => panel.Children.Add(new Border { Height = 1, Margin = new Thickness(4),
@@ -269,7 +287,9 @@ public sealed partial class FileWidgetSettingsSection
                 }
                 children = [.. choices];
             }
-            string name = _menuApps.GetValueOrDefault(id) ?? MenuText(id);
+            if (id == "Widget.ExtractAll" && previewTool is not null)
+                children = ["Widget.Archive.Here", "Widget.Archive.Choose"];
+            string name = _menuApps.GetValueOrDefault(id) ?? CommandName(id);
             var line = new Grid { Padding = new Thickness(8, 6, 8, 6) };
             var glyph = FileItemMenuBuilder.GlyphFor(id, folder);
             line.Children.Add(new FontIcon { Glyph = glyph, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Left });
@@ -299,10 +319,7 @@ public sealed partial class FileWidgetSettingsSection
             panel.Children.Add(details);
         }
 
-        string[] tools = Toolbar.Where(id => id switch
-        {
-            "Common.Rename" => !multiple, "Common.Paste" => folder, "Widget.Menu.Share" => !folder, _ => true
-        }).ToArray();
+        string[] tools = Toolbar.Where(id => FileMenuExamples.Includes(CurrentExample, id, previewTool is not null)).ToArray();
         if (_menu.Layout == FileMenuPreferences.List)
         {
             foreach (var tool in tools) Add(tool);
@@ -319,12 +336,7 @@ public sealed partial class FileWidgetSettingsSection
         }
         Line();
         Add("Widget.Open");
-        var applicable = _menu.Entries.Select(e => e.Id).Where(id => id switch
-        {
-            "Widget.OpenWith" => !multiple && !folder, "Widget.Stack.Start" => multiple,
-            "Widget.ShowInExplorer" or "Widget.CreateShortcut" or "Common.Properties" => !multiple,
-            "Widget.CompressTo" or "Widget.CopyPath" or "Widget.MoveBackToDesktop" => true, _ => false
-        }).ToList();
+        var applicable = ApplicableCommands().ToArray();
         bool separated = false;
         foreach (string id in _menu.Ordered(applicable, id => id, Main))
         {

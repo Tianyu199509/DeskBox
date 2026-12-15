@@ -1189,8 +1189,9 @@ public sealed class CustomWidgetStudioCoCreationTests
         string mcpPanelHelperSrc = File.ReadAllText(mcpPanelHelperPath);
         string dialogHelperSrc = File.ReadAllText(dialogHelperPath);
 
-        // Cross-process clipboard writes in DeskBox.Settings.exe must isolate Clipboard.Flush() inside try/catch.
-        Assert.Contains("Clipboard.Flush();\r\n            }\r\n            catch", mcpPanelHelperSrc.Replace("\n", "\r\n").Replace("\r\r\n", "\r\n"));
+        // Settings and Studio must share the same non-fatal Flush policy.
+        Assert.Contains("await Platform.ClipboardAccess.TryWriteAsync(package)", mcpPanelHelperSrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("Clipboard.Flush()", mcpPanelHelperSrc, StringComparison.Ordinal);
 
         // Post-await ComboBox dropdown opening must verify visual-tree residency & XamlRoot.
         Assert.Contains("AiKeyExpander.IsExpanded", aiSectionSrc);

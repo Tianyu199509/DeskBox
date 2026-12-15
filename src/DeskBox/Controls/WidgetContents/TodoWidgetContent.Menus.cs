@@ -178,11 +178,11 @@ public sealed partial class TodoWidgetContent
             flyout.Hide();
             if (selectedItems.Count > 1 && item.IsCopySelected)
             {
-                CopySelectedTodoItems(selectedItems);
+                _ = CopySelectedTodoItemsAsync(selectedItems);
             }
             else
             {
-                CopyTodoItemText(item);
+                _ = CopyTodoItemTextAsync(item);
             }
         };
         flyout.Items.Add(copyItem);
@@ -356,7 +356,7 @@ public sealed partial class TodoWidgetContent
         copyItem.Click += (_, _) =>
         {
             flyout.Hide();
-            CopySelectedTodoItems(selectedItems);
+            _ = CopySelectedTodoItemsAsync(selectedItems);
         };
         flyout.Items.Add(copyItem);
 

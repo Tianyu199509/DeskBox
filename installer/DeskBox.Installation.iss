@@ -24,6 +24,7 @@ var
   InstalledProxyCheckFailed: Boolean;
   InstalledProxyFailure: string;
   DirectInstallUpgrade: Boolean;
+  AutomaticUpdate: Boolean;
   ExistingInstallPath: string;
   ExistingInstallCount: Integer;
   ExistingInstallCandidates: string;
@@ -1549,6 +1550,8 @@ begin
   end;
 end;
 
+#include "DeskBox.Update.iss"
+
 function PrepareDirectInstallPlan: Boolean;
 var
   ExplicitDirectory: string;
@@ -1561,6 +1564,7 @@ var
 begin
   Result := False;
   DirectInstallUpgrade := False;
+  AutomaticUpdate := False;
   PendingPerUserMigrationSourcePath := '';
   PendingPerUserMigrationAutoStart := False;
   CollectDirectInstallCandidates;
@@ -1568,6 +1572,23 @@ begin
   ExplicitDirectory := '';
   if TryReadExplicitDirectory(ExplicitDirectory) and IsDeskBoxInstallPath(ExplicitDirectory) then
     AddInstallCandidate(ExplicitDirectory, 'explicit /DIR path', True);
+
+  // x64 Setup can start on ARM64 to guide old clients that picked the
+  // primary feed URL. Block an incompatible payload before ANY install.
+  if (ExpectedInstallerPeMachine <> DESKBOX_PE_MACHINE_ARM64) and (not IsX64Compatible) then
+  begin
+    Log('DeskBox update rejected: system cannot run x64.');
+    ExplainUpdateRejection(ExplicitDirectory, True);
+    Exit;
+  end;
+
+  if IsDeskBoxUpdateRun then
+  begin
+    Result := PrepareAutomaticUpdate(ExplicitDirectory);
+    if not Result then
+      ExplainUpdateRejection(ExplicitDirectory, False);
+    Exit;
+  end;
 
   if ExistingInstallCount > 1 then
   begin

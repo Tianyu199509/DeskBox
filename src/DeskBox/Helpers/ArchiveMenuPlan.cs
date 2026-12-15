@@ -45,7 +45,7 @@ internal sealed record ArchiveMenuPlan(
         return string.IsNullOrWhiteSpace(value) ? "archive" : value;
     }
 
-    private static bool IsArchive(string path) => Path.GetExtension(path).ToLowerInvariant() is
+    internal static bool IsArchive(string path) => Path.GetExtension(path).ToLowerInvariant() is
         ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".bz2" or ".tbz2" or
         ".xz" or ".txz" or ".cab" or ".iso";
 

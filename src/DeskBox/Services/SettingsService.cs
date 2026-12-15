@@ -728,6 +728,7 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.Search.SearchFileIndexProvider = SearchSettingsSlice.DefaultFileIndexProvider;
         settings.SearchEverythingAdvancedSyntaxEnabled = false;
         settings.SearchShowRecommendations = true;
+        settings.Search.SearchShowResumeBubble = true;
         settings.SearchMaxResults = DefaultSearchMaxResults;
         settings.SearchDefaultTab = "all";
         settings.SearchSaveHistory = true;

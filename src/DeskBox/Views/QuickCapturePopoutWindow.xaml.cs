@@ -829,10 +829,10 @@ public sealed partial class QuickCapturePopoutWindow : Window
         try
         {
             var pkg = new DataPackage();
-            DeskBoxClipboardWriteScope.MarkWrite(text: text);
             pkg.SetText(text);
-            Clipboard.SetContent(pkg);
-            Clipboard.Flush();
+            if (!await Platform.ClipboardAccess.TryWriteAsync(pkg)) return;
+            DeskBoxClipboardWriteScope.MarkWrite(text: text);
+            if (_isClosed) return;
         }
         catch (Exception ex)
         {

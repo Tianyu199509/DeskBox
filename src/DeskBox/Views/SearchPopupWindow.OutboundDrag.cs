@@ -136,7 +136,9 @@ public sealed partial class SearchPopupWindow
                                       await DesktopOutboundDropCoordinator.HasLocalSourceDisappearedAsync(draggedPaths);
                 shouldSuppressDesktop = dropResult != DataPackageOperation.None ||
                                         droppedOnShellSurface;
-                shouldAutoHide = (dropResult != DataPackageOperation.None || sourceMovedOut) && !keepOpen;
+                bool completed = dropResult != DataPackageOperation.None || sourceMovedOut;
+                if (completed && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
+                shouldAutoHide = completed && !keepOpen;
             }
         }
         catch (Exception ex)
@@ -269,6 +271,7 @@ public sealed partial class SearchPopupWindow
                 forceCopyOnly,
                 originTag: "search-results",
                 useSecondaryDragButton: candidate.IsRightButtonDrag);
+            if (dropSucceeded && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
             shouldAutoHide = dropSucceeded &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         }
@@ -1157,7 +1160,7 @@ public sealed partial class SearchPopupWindow
 
             if (resolvedTarget.Kind == ElevatedOutboundTargetKind.ForeignWindow)
             {
-                bool staged = ShellClipboardHelper.TrySetFileDropList(draggedPaths, cut: false);
+                bool staged = await ShellClipboardHelper.TrySetFileDropListAsync(draggedPaths, cut: false);
                 DesktopToastHudService.Shared.TryShow(
                     new DesktopToastRequest(
                         HintId: "search-elevated-uipi-tip",

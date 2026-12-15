@@ -21,7 +21,8 @@ public enum SearchResultKind
     History,
     Favorite,
     Clipboard,
-    CustomWidget
+    CustomWidget,
+    PackagedApp
 }
 
 /// <summary>
@@ -143,6 +144,10 @@ public static class FileCategoryHelper
     private static readonly System.Collections.Frozen.FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> s_archiveExtensionsLookup =
         s_archiveExtensions.GetAlternateLookup<ReadOnlySpan<char>>();
 
+    internal static bool IsApplication(SearchResultKind kind, string title) =>
+        kind == SearchResultKind.PackagedApp ||
+        (kind == SearchResultKind.File && Categorize(title) == FileCategory.App);
+
     public static FileCategory Categorize(string fileName)
     {
         ReadOnlySpan<char> extension = Path.GetExtension(fileName.AsSpan());
@@ -170,6 +175,8 @@ public sealed class SearchResultItem
     public required string Title { get; init; }
     public string? Subtitle { get; init; }
     public string? DetailPath { get; init; }
+    public string? AppUserModelId { get; init; }
+    public bool IsApplication => FileCategoryHelper.IsApplication(Kind, Title);
     public string? Glyph { get; init; }
     public string DisplayGlyph => !string.IsNullOrWhiteSpace(Glyph)
         ? Glyph
@@ -196,7 +203,15 @@ public sealed class SearchResultItem
     public bool IconResolved { get; set; }
 
     /// <summary>Application name without the shortcut/executable extension.</summary>
-    public string AppDisplayName => Path.GetFileNameWithoutExtension(Title);
+    public string AppDisplayName => Kind == SearchResultKind.PackagedApp
+        ? Title
+        : Path.GetFileNameWithoutExtension(Title);
+
+    internal bool IsIndexedAppNameMatch { get; init; }
+    internal double? CalculationValue { get; init; }
+    internal string? LaunchTarget => Kind == SearchResultKind.PackagedApp
+        ? Platform.AppsFolderInterop.GetLaunchTarget(AppUserModelId)
+        : DetailPath;
 
     /// <summary>Human-readable file size for display.</summary>
     public string? SizeDisplay { get; set; }
@@ -307,6 +322,8 @@ public sealed class SearchRecommendationItem
     public string? Subtitle { get; init; }
     public string? Glyph { get; init; }
     public string? DetailPath { get; init; }
+    public string? AppUserModelId { get; init; }
+    public bool IsApplication => FileCategoryHelper.IsApplication(Kind, Title);
     public string? ActionId { get; init; }
     public string? TodoWidgetId { get; init; }
     public string? TodoItemId { get; init; }

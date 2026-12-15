@@ -441,10 +441,10 @@ public sealed partial class SearchPopupWindow
 
             UpdateSelectionHighlight();
 
-            // SelectionChanged runs inside ListView pointer handling. Restoring
-            // focus synchronously can be overwritten when that pointer route
-            // finishes, so perform it on the next low-priority dispatcher pass.
-            SearchTextBox.Focus(FocusState.Programmatic);
+            // Rebuilding the tabs while editing scope can also change SelectedTab.
+            // Only a selection in the active search window should take input focus.
+            if (!IsCategoryWindowOpen && _isPopupInputActive)
+                SearchTextBox.Focus(FocusState.Programmatic);
         });
     }
 
@@ -626,6 +626,7 @@ public sealed partial class SearchPopupWindow
 
         row.DataContext = preparedItem;
         row.PrepareItem(preparedItem);
+        RefreshRecentUse(row);
         row.ConfigureRowPresentation(_viewModel.EffectiveHighlightQuery);
 
         // Lazy shell icon: show the real icon once resolved, otherwise the glyph block.
@@ -755,7 +756,7 @@ public sealed partial class SearchPopupWindow
         SelectResultItem(item, row);
         _selectionAnchorIndex = _viewModel.CurrentResults.IndexOf(item);
         var anchor = (UIElement?)row ?? ResultsPanel;
-        ShowResultFlyout(item, anchor, e.GetPosition(anchor));
+        ShowResultFlyout([item], anchor, e.GetPosition(anchor));
         e.Handled = true;
     }
 
@@ -1061,77 +1062,24 @@ public sealed partial class SearchPopupWindow
 
     private void ShowBatchResultFlyout(UIElement anchor, Point point)
     {
-        var flyout = BuildBatchContextMenu();
-        if (flyout.Items.Count == 0)
+        var selection = _viewModel.CurrentResults.Where(_multiSelectedItems.Contains).ToArray();
+        if (selection.Length > 0)
         {
-            return;
+            ShowResultFlyout(selection, anchor, point);
         }
-        _restoreResultFocusAfterFlyout = true;
-        flyout.Closed += (_, _) =>
-        {
-            ClearAllResultRowTransientStates();
-            _restoreResultFocusAfterFlyout = false;
-        };
-        flyout.ShowAt(anchor, point);
     }
 
-    private MenuFlyout BuildBatchContextMenu()
+    private MenuFlyout BuildMixedSelectionMenu(SearchResultItem[] selection)
     {
         var flyout = new MenuFlyout();
-        int count = _multiSelectedItems.Count;
-        bool allFileSystem = count > 0 && _multiSelectedItems.All(i =>
-            i.Kind is SearchResultKind.File or SearchResultKind.Folder &&
-            !string.IsNullOrWhiteSpace(i.DetailPath) &&
-            (File.Exists(i.DetailPath) || Directory.Exists(i.DetailPath)));
-
-        if (!allFileSystem)
+        var openAll = new MenuFlyoutItem
         {
-            var openAll = new MenuFlyoutItem
-            {
-                Text = string.Format(_localizationService.T("Search.Batch.OpenAll"), count),
-                Icon = new FontIcon { Glyph = "\uE8E5" }
-            };
-            openAll.Click += (_, _) => _ = OpenSelectedItemsWithGuardAsync();
-            flyout.Items.Add(openAll);
-            return flyout;
-        }
-
-        var copyItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Common.Copy"),
-            Icon = new FontIcon { Glyph = "\uE8C8" }
+            Text = _localizationService.Format("Search.Batch.OpenAll", selection.Length),
+            Icon = new FontIcon { Glyph = "\uE8E5" }
         };
-        copyItem.Click += async (_, _) => await CopySelectedItemsAsync(DataPackageOperation.Copy);
-        flyout.Items.Add(copyItem);
-
-        var cutItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Common.Cut"),
-            Icon = new FontIcon { Glyph = "\uE8C6" }
-        };
-        cutItem.Click += async (_, _) => await CopySelectedItemsAsync(DataPackageOperation.Move);
-        flyout.Items.Add(cutItem);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var deleteItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Search.Delete.Action"),
-            Icon = new FontIcon { Glyph = "\uE74D" }
-        };
-        deleteItem.Click += async (_, _) => await DeleteSelectedItemsAsync();
-        flyout.Items.Add(deleteItem);
-
+        openAll.Click += async (_, _) => await OpenSelectedItemsWithGuardAsync(selection);
+        flyout.Items.Add(openAll);
         return flyout;
-    }
-
-    private void OpenSelectedItems()
-    {
-        foreach (var item in _multiSelectedItems.ToList())
-        {
-            _viewModel.ExecuteItem(item);
-        }
-        ClearMultiSelection();
     }
 
     private void ApplyWin10SafeSearchGlyphs()
@@ -1148,13 +1096,9 @@ public sealed partial class SearchPopupWindow
         }
     }
 
-    private async Task OpenSelectedItemsWithGuardAsync()
+    private async Task OpenSelectedItemsWithGuardAsync(IReadOnlyList<SearchResultItem> items)
     {
-        // Deep review R18 (item C): the batch menu only appears for mixed
-        // selections, where "open all" launches N Shell operations one by
-        // one with no ceiling — a wide query's Ctrl+A could reach hundreds
-        // of items. Explorer confirms past 15; match that precedent.
-        var items = _multiSelectedItems.ToList();
+        // Guard the frozen selection for both file-only and mixed result menus.
         const int OpenAllConfirmationThreshold = 15;
         if (items.Count > OpenAllConfirmationThreshold)
         {
@@ -1174,16 +1118,21 @@ public sealed partial class SearchPopupWindow
             }
         }
 
-        OpenSelectedItems();
+        foreach (var item in items)
+        {
+            _viewModel.ExecuteItem(item, batch: true);
+        }
+        ClearMultiSelection();
     }
 
-    private async Task CopySelectedItemsAsync(DataPackageOperation operation)
+    private Task CopySelectedItemsAsync(DataPackageOperation operation) =>
+        CopyResultFilesAsync(_multiSelectedItems
+            .Where(i => i.Kind is SearchResultKind.File or SearchResultKind.Folder && !string.IsNullOrWhiteSpace(i.DetailPath))
+            .Select(i => i.DetailPath!).ToArray(), operation);
+
+    private async Task CopyResultFilesAsync(string[] paths, DataPackageOperation operation)
     {
-        var paths = _multiSelectedItems
-            .Where(i => !string.IsNullOrWhiteSpace(i.DetailPath))
-            .Select(i => i.DetailPath!)
-            .ToList();
-        if (paths.Count == 0)
+        if (paths.Length == 0)
         {
             return;
         }
@@ -1193,17 +1142,22 @@ public sealed partial class SearchPopupWindow
             bool cut = operation == DataPackageOperation.Move &&
                 !Platform.DriveMediaInterop.IsProtectedDragOutSource(paths) &&
                 !Services.DragDrop.StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(paths);
-            if (!ShellClipboardHelper.TrySetFileDropList(paths, cut))
+            var request = Platform.ClipboardAccess.BeginWrite();
+            if (!await ShellClipboardHelper.TrySetFileDropListAsync(paths, cut, request))
             {
                 var data = new DataPackage
                 {
                     RequestedOperation = cut ? DataPackageOperation.Move : DataPackageOperation.Copy
                 };
                 await SetDragPayloadAsync(data, paths);
-                Clipboard.SetContent(data);
-                Clipboard.Flush();
+                if (!await Platform.ClipboardAccess.TryWriteAsync(data, request: request))
+                {
+                    ShowTransientStatus(_localizationService.T("Widget.Error.ClipboardWrite"));
+                    return;
+                }
             }
 
+            Services.DeskBoxClipboardWriteScope.MarkWrite(paths: paths);
             ShowTransientStatus(_localizationService.T(
                 cut
                     ? "Search.Action.CutReady"
@@ -1219,7 +1173,7 @@ public sealed partial class SearchPopupWindow
     private async Task DeleteSelectedItemsAsync()
     {
         var items = _multiSelectedItems
-            .Where(i => !string.IsNullOrWhiteSpace(i.DetailPath))
+            .Where(i => i.Kind is SearchResultKind.File or SearchResultKind.Folder && !string.IsNullOrWhiteSpace(i.DetailPath))
             .ToList();
         if (items.Count == 0)
         {
@@ -1288,9 +1242,29 @@ public sealed partial class SearchPopupWindow
         await DeleteSelectedItemsAsync();
     }
 
-    private void ShowResultFlyout(SearchResultItem item, UIElement anchor, Windows.Foundation.Point point)
+    private void ShowResultFlyout(SearchResultItem[] items, UIElement anchor, Point point)
     {
-        var flyout = BuildResultContextMenu(item);
+        var files = SearchFileMenuSelection.Create(items);
+        MenuFlyout flyout;
+        if (files is not null)
+        {
+            var settings = _settingsService.Settings.FileWidget;
+            Win32Helper.GetCursorPos(out var cursor);
+            if (files.UseSystemMenu(settings, Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift)))
+            {
+                _ = ShowResultSystemMenuAsync(items[0], cursor);
+                return;
+            }
+
+            var actions = CreateResultFileMenuActions(files, FileMenuPreferences.Read(settings), cursor);
+            flyout = files.Files.Length == 1
+                ? FileItemMenuBuilder.CreateItemFlyout(files.Files[0], actions)
+                : FileItemMenuBuilder.CreateMultiSelectionFlyout(actions);
+        }
+        else
+        {
+            flyout = items.Length == 1 ? BuildResultContextMenu(items[0]) : BuildMixedSelectionMenu(items);
+        }
         if (flyout.Items.Count == 0)
         {
             return;
@@ -1300,9 +1274,14 @@ public sealed partial class SearchPopupWindow
         flyout.Closed += (_, _) =>
         {
             ClearAllResultRowTransientStates();
-            if (_restoreResultFocusAfterFlyout && IsPopupVisible && _viewModel.SelectedItem is not null)
+            if (_restoreResultFocusAfterFlyout && items.Length == 1 && IsPopupVisible)
             {
-                DispatcherQueue.TryEnqueue(() => FocusSelectedResult());
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (IsPopupVisible && _isPopupInputActive && !HasOpenModalOrContextPopup() &&
+                        ReferenceEquals(_viewModel.SelectedItem, items[0]))
+                        FocusSelectedResult();
+                });
             }
 
             _restoreResultFocusAfterFlyout = false;
@@ -1369,166 +1348,41 @@ public sealed partial class SearchPopupWindow
             return flyout;
         }
 
-        bool isFileSystemItem = item.Kind is SearchResultKind.File or SearchResultKind.Folder &&
-                                !string.IsNullOrWhiteSpace(item.DetailPath) &&
-                                (File.Exists(item.DetailPath) || Directory.Exists(item.DetailPath));
-        if (!isFileSystemItem)
-        {
-            return flyout;
-        }
-
-        if (CanAttachItem(item) || CanSaveItem(item))
-        {
-            flyout.Items.Add(new MenuFlyoutSeparator());
-            if (CanAttachItem(item))
-            {
-                var attachTodoItem = new MenuFlyoutItem
-                {
-                    Text = _localizationService.T("Search.Menu.AttachToTodo"),
-                    Icon = new ImageIcon { Source = Controls.SearchResultRowControl.GetTodoSvgIcon() }
-                };
-                attachTodoItem.Click += async (_, _) => await AttachItemToTodoAsync(item);
-                flyout.Items.Add(attachTodoItem);
-            }
-
-            if (CanSaveItem(item))
-            {
-                var saveNoteItem = new MenuFlyoutItem
-                {
-                    Text = _localizationService.T("Search.Menu.SaveToNote"),
-                    Icon = new ImageIcon { Source = Controls.SearchResultRowControl.GetQuickCaptureSvgIcon() }
-                };
-                saveNoteItem.Click += async (_, _) => await SaveItemToNoteAsync(item);
-                flyout.Items.Add(saveNoteItem);
-            }
-        }
-
-        // Executables and administrator-requiring shortcuts keep the same
-        // entry point here as the grid items menu (#381, #228).
-        if (ElevatedFileLauncher.CanRunAsAdministrator(item.DetailPath!))
-        {
-            var runAsAdminItem = new MenuFlyoutItem
-            {
-                Text = _localizationService.T("Widget.RunAsAdministrator"),
-                Icon = new FontIcon { Glyph = "\uE7EF" }
-            };
-            runAsAdminItem.Click += (_, _) =>
-                QueueRunItemAsAdministrator(item, hideOnLaunch: true);
-            flyout.Items.Add(runAsAdminItem);
-        }
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var cutItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Common.Cut"),
-            Icon = new FontIcon { Glyph = "\uE8C6" }
-        };
-        cutItem.Click += async (_, _) => await CopyFileSystemItemAsync(item, DataPackageOperation.Move);
-        flyout.Items.Add(cutItem);
-
-        var copyItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Common.Copy"),
-            Icon = new FontIcon { Glyph = "\uE8C8" }
-        };
-        copyItem.Click += async (_, _) => await CopyFileSystemItemAsync(item, DataPackageOperation.Copy);
-        flyout.Items.Add(copyItem);
-
-        var renameItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Common.Rename"),
-            Icon = new FontIcon { Glyph = "\uE8AC" }
-        };
-        renameItem.Click += async (_, _) =>
-        {
-            _restoreResultFocusAfterFlyout = false;
-            await RenameFileSystemItemAsync(item);
-        };
-        flyout.Items.Add(renameItem);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var copyPathItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Search.Menu.CopyPath"),
-            Icon = new FontIcon { Glyph = "\uE8C8" }
-        };
-        copyPathItem.Click += (_, _) => CopyPathToClipboard(item);
-        flyout.Items.Add(copyPathItem);
-
-        var openLocationItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Search.Menu.OpenLocation"),
-            Icon = new FontIcon { Glyph = "\uE838" }
-        };
-        openLocationItem.Click += (_, _) =>
-            Services.ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath!);
-        flyout.Items.Add(openLocationItem);
-
-        var propertiesItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Common.Properties"),
-            Icon = new FontIcon { Glyph = "\uE946" }
-        };
-        propertiesItem.Click += (_, _) =>
-        {
-            _restoreResultFocusAfterFlyout = false;
-            ShowFileSystemItemProperties(item);
-        };
-        flyout.Items.Add(propertiesItem);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var deleteItem = new MenuFlyoutItem
-        {
-            Text = _localizationService.T("Search.Delete.Action"),
-            Icon = new FontIcon { Glyph = "\uE74D" }
-        };
-        deleteItem.Click += async (_, _) =>
-        {
-            _restoreResultFocusAfterFlyout = false;
-            await DeleteFileSystemItemAsync(item);
-        };
-        flyout.Items.Add(deleteItem);
-
         return flyout;
     }
 
-    private async Task CopyFileSystemItemAsync(SearchResultItem item, DataPackageOperation operation)
+    private IReadOnlyList<MenuFlyoutItemBase> GetResultFileCommands(SearchResultItem item)
     {
-        if (string.IsNullOrWhiteSpace(item.DetailPath))
+        var rows = new List<MenuFlyoutItemBase>(2);
+        if (CanAttachItem(item))
         {
-            return;
-        }
-
-        try
-        {
-            bool cut = operation == DataPackageOperation.Move &&
-                !Platform.DriveMediaInterop.IsProtectedDragOutSource([item.DetailPath]) &&
-                !Services.DragDrop.StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource([item.DetailPath]);
-            if (!ShellClipboardHelper.TrySetFileDropList([item.DetailPath], cut))
+            var attachTodoItem = new MenuFlyoutItem
             {
-                var data = new DataPackage
-                {
-                    RequestedOperation = cut ? DataPackageOperation.Move : DataPackageOperation.Copy
-                };
-                await SetDragPayloadAsync(data, item.DetailPath);
-                Clipboard.SetContent(data);
-                Clipboard.Flush();
-            }
+                Text = _localizationService.T("Search.Menu.AttachToTodo"),
+                Icon = new ImageIcon { Source = Controls.SearchResultRowControl.GetTodoSvgIcon() }
+            };
+            attachTodoItem.Click += async (_, _) => await AttachItemToTodoAsync(item);
+            rows.Add(attachTodoItem);
+        }
 
-            ShowTransientStatus(_localizationService.T(
-                cut
-                    ? "Search.Action.CutReady"
-                    : "Search.Action.CopyReady"));
-        }
-        catch (Exception ex)
+        if (CanSaveItem(item))
         {
-            App.Log($"[SearchPopup] Clipboard operation failed: {ex.Message}");
-            ShowTransientStatus(_localizationService.T("Search.Action.FileOperationFailed"));
+            var saveNoteItem = new MenuFlyoutItem
+            {
+                Text = _localizationService.T("Search.Menu.SaveToNote"),
+                Icon = new ImageIcon { Source = Controls.SearchResultRowControl.GetQuickCaptureSvgIcon() }
+            };
+            saveNoteItem.Click += async (_, _) => await SaveItemToNoteAsync(item);
+            rows.Add(saveNoteItem);
         }
+
+        return rows;
     }
+
+    private Task CopyFileSystemItemAsync(SearchResultItem item, DataPackageOperation operation) =>
+        string.IsNullOrWhiteSpace(item.DetailPath)
+            ? Task.CompletedTask
+            : CopyResultFilesAsync([item.DetailPath], operation);
 
     private async Task RenameFileSystemItemAsync(SearchResultItem item)
     {
@@ -1755,11 +1609,22 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        CopyResultPathsToClipboard([item.DetailPath]);
+    }
+
+    private void CopyResultPathsToClipboard(string[] paths)
+    {
         try
         {
             var dataPackage = new DataPackage();
-            dataPackage.SetText(item.DetailPath);
-            Clipboard.SetContent(dataPackage);
+            string text = string.Join(Environment.NewLine, paths);
+            dataPackage.SetText(text);
+            if (!Platform.ClipboardAccess.TryWrite(dataPackage, flush: false))
+            {
+                ShowTransientStatus(_localizationService.T("Widget.Error.ClipboardWrite"));
+                return;
+            }
+            Services.DeskBoxClipboardWriteScope.MarkText(text);
             ShowTransientStatus(_localizationService.T("Search.Action.PathCopied"));
         }
         catch (Exception ex)
@@ -1823,35 +1688,7 @@ public sealed partial class SearchPopupWindow
     /// Populates the drag payload with the result's file or folder, falling back to
     /// the raw path as text when the item cannot be resolved.
     /// </summary>
-    private static async Task SetDragPayloadAsync(DataPackage data, string path)
-    {
-        string resolved = Services.DragDrop.StoreVirtualizedPathPolicy.ResolveOutboundShellSourcePath(path);
-        string targetPath = !string.IsNullOrWhiteSpace(resolved) ? resolved : path;
-        try
-        {
-            if (Directory.Exists(targetPath))
-            {
-                var folder = await StorageFolder.GetFolderFromPathAsync(targetPath);
-                data.SetStorageItems(new IStorageItem[] { folder });
-                return;
-            }
-
-            if (File.Exists(targetPath))
-            {
-                var file = await StorageFile.GetFileFromPathAsync(targetPath);
-                data.SetStorageItems(new IStorageItem[] { file });
-                return;
-            }
-        }
-        catch
-        {
-            // Fall through to a plain-text path payload.
-        }
-
-        data.SetText(targetPath);
-    }
-
-    private static async Task SetDragPayloadAsync(DataPackage data, List<string> paths)
+    private static async Task SetDragPayloadAsync(DataPackage data, IReadOnlyList<string> paths)
     {
         var items = new List<IStorageItem>();
         var fallbackText = new StringBuilder();
@@ -1950,7 +1787,7 @@ public sealed partial class SearchPopupWindow
     {
         bool showSortHeader = ResultsPanel.Visibility == Visibility.Visible &&
                               _viewModel.SelectedTab?.SupportsFileSort == true &&
-                              _settingsService.Settings.Search.SearchShowSortHeader;
+                              ShowSearchSortHeader;
         bool detailsVisible = DetailsPaneCard.Visibility == Visibility.Visible;
         return SearchPopupSurfacePolicy.ShouldShowFullFileColumns(
             showSortHeader,
@@ -1988,6 +1825,7 @@ public sealed partial class SearchPopupWindow
             var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index);
             if (child is SearchResultRowControl row)
             {
+                RefreshRecentUse(row);
                 row.SetFileColumnsVisible(AreFileColumnsVisible());
                 row.ApplyQueryHighlight(_viewModel.EffectiveHighlightQuery);
             }
@@ -2006,11 +1844,10 @@ public sealed partial class SearchPopupWindow
 
         bool showEmptyOrNoResults = EmptyTabHintPanel.Visibility == Visibility.Visible ||
                                     NoResultsPanel.Visibility == Visibility.Visible;
-        bool showSingleResultCmdBar = !showBatchBar &&
-                                      StatusBar.Visibility != Visibility.Visible &&
-                                      ((ResultsPanel.Visibility == Visibility.Visible &&
-                                        _viewModel.SelectedItem is not null) ||
-                                       showEmptyOrNoResults);
+        bool showSingleResultCmdBar = IsQuickCreating ||
+            (!showBatchBar && StatusBar.Visibility != Visibility.Visible &&
+             ((ResultsPanel.Visibility == Visibility.Visible && _viewModel.SelectedItem is not null) ||
+              showEmptyOrNoResults));
         CmdPalResultFooterGrid.Visibility = showSingleResultCmdBar
             ? Visibility.Visible
             : Visibility.Collapsed;

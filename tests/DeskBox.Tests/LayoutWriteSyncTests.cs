@@ -125,6 +125,26 @@ public sealed class LayoutWriteSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task BorderOverrideReset_RejectsEmptyRequestsAndReturnsTheAuthoritativeLayout()
+    {
+        var main = new SettingsService(_tempRoot);
+        await main.LoadAsync();
+        var widget = new FakeWidgetFacade();
+        var router = new SettingsIpcMethodRouter(main, null, null, restore: null, widget: widget);
+        var (emptyOk, _, _) = await router.DispatchAsync(
+            SettingsIpcMethods.AppearanceResetWidgetBorderOverrides, "{}", CancellationToken.None);
+        Assert.False(emptyOk);
+        Assert.Null(widget.BorderResets);
+        var (ok, layout, _) = await router.DispatchAsync(
+            SettingsIpcMethods.AppearanceResetWidgetBorderOverrides,
+            SettingsIpcPayload.Encode(new Dictionary<string, string> { ["a"] = "None" },
+                SettingsIpcJsonContext.Default.DictionaryStringString), CancellationToken.None);
+        Assert.True(ok);
+        Assert.False(string.IsNullOrEmpty(layout));
+        Assert.Equal("None", widget.BorderResets!["a"]);
+    }
+
+    [Fact]
     public async Task AdoptExternalSnapshot_MirrorsTheMainGraphWithoutADiskLoad()
     {
         var main = new SettingsService(_tempRoot);
@@ -177,6 +197,13 @@ public sealed class LayoutWriteSyncTests : IDisposable
         public Task ResetCapsuleOverrides(CapsuleOverrideReset reset)
         {
             Resets.Add(reset);
+            return Task.CompletedTask;
+        }
+
+        public Dictionary<string, string>? BorderResets { get; private set; }
+        public Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes)
+        {
+            BorderResets = expectedModes;
             return Task.CompletedTask;
         }
 

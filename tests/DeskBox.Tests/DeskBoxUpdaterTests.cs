@@ -16,6 +16,7 @@ public sealed class DeskBoxUpdaterTests
         Assert.Contains("/CURRENTUSER", arguments);
         Assert.DoesNotContain("/ALLUSERS", arguments);
         Assert.Contains("/SILENT", arguments);
+        Assert.Contains("/DESKBOXUPDATE", arguments);
         Assert.Contains("/SP-", arguments);
         Assert.Contains("/NORESTART", arguments);
         Assert.Contains("/FORCECLOSEAPPLICATIONS", arguments);
@@ -75,6 +76,7 @@ public sealed class DeskBoxUpdaterTests
             installerLanguage: "english");
 
         Assert.DoesNotContain("/SILENT", arguments);
+        Assert.DoesNotContain("/DESKBOXUPDATE", arguments);
         Assert.DoesNotContain(arguments, argument =>
             argument.StartsWith("/LANG=", StringComparison.OrdinalIgnoreCase));
     }
@@ -392,6 +394,65 @@ public sealed class DeskBoxUpdaterTests
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    [Theory]
+    [InlineData(null, "1.6.4", false)] // check-only button or external activation
+    [InlineData("", "", false)]
+    [InlineData("1.6.4", null, false)]
+    [InlineData("1.6.4", "1.6.5", false)]
+    [InlineData("1.6.4", "1.6.4", true)]
+    public void RestartConsentAppliesOnlyToTheSelectedVersion(string? approved, string? offered, bool expected)
+    {
+        Assert.Equal(expected, DeskBox.Views.SettingsWindow.HasUpdateRestartConsent(approved, offered));
+    }
+
+    [Theory]
+    [InlineData(5, "access-denied", "Settings.Update.InstallAccessDeniedBody")]
+    [InlineData(740, "access-denied", "Settings.Update.InstallAccessDeniedBody")]
+    [InlineData(32, "files-in-use", "Settings.Update.InstallFilesInUseBody")]
+    [InlineData(33, "files-in-use", "Settings.Update.InstallFilesInUseBody")]
+    public void LaunchErrorsRemainDistinctFromSetupCancellation(int win32, string expected, string key)
+    {
+        int code = DeskBox.Updater.Program.GetLaunchFailureExitCode(win32);
+        string outcome = DeskBox.Updater.Program.GetIncompleteUpdateOutcome(code);
+        Assert.Equal(expected, DeskBox.App.NormalizeUpdateInstallOutcome(outcome));
+        Assert.Equal(key, DeskBox.Views.SettingsWindow.ResolveUpdateInstallResultDialog(outcome).BodyKey);
+        Assert.Equal("cancelled", DeskBox.Updater.Program.GetIncompleteUpdateOutcome(5));
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(DeskBox.Updater.Program.VersionMismatchExitCode)]
+    public void VerificationFailuresSurviveSettingsHostRelaunch(int code)
+    {
+        string outcome = DeskBox.Updater.Program.GetIncompleteUpdateOutcome(code);
+        Assert.Equal("verification-failed", DeskBox.App.SettingsHostLaunch.TryGetInstallResultArgument(
+            ["DeskBox.exe", "--settings", "1234", "--settings-install-result", outcome]));
+        Assert.Equal("Settings.Update.InstallVerificationFailedBody",
+            DeskBox.Views.SettingsWindow.ResolveUpdateInstallResultDialog(outcome).BodyKey);
+    }
+
+    [Fact]
+    public void AppToHelperPinsTargetAndRetainsLegacySilentFlag()
+    {
+        var request = new DeskBox.Services.SettingsIpcStartInstaller(@"D:\My Downloads\setup.exe", true, "zh-CN");
+        var info = DeskBox.Services.SettingsIpcJsonContext.Default.SettingsIpcStartInstaller;
+        string? payload = DeskBox.Services.SettingsIpcPayload.Encode(request, info);
+        var command = DeskBox.Services.SettingsIpcPayload.Decode(payload, info);
+        Assert.NotNull(command);
+        Assert.True(command.Silent);
+        var start = new System.Diagnostics.ProcessStartInfo();
+        DeskBox.Services.AppUpdateService.AddAutomaticInstallArguments(start, "v1.6.4", command.AppCultureName);
+        Assert.Contains("--silent", start.ArgumentList);
+        var parsed = DeskBox.Updater.Program.UpdateOptions.Parse(start.ArgumentList);
+        Assert.True(parsed.Silent);
+        Assert.Equal("1.6.4", parsed.TargetVersion);
+        Assert.Equal("chinesesimplified", parsed.InstallerLanguage);
+        var legacy = DeskBox.Updater.Program.UpdateOptions.Parse(["--silent"]);
+        Assert.True(legacy.Silent);
+        Assert.Null(legacy.TargetVersion);
+        Assert.True(DeskBox.Updater.Program.UpdateOptions.Parse(["--target-version", "1.6.4"]).Silent);
     }
 
     [Fact]

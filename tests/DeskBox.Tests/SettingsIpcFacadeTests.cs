@@ -799,6 +799,13 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public Task<DesktopOrganizationUndoResult> AbandonDesktopOrganizationUndoAsync(string historyId) =>
             Task.FromResult(new DesktopOrganizationUndoResult(DesktopOrganizationUndoOutcome.Completed));
 
+        public Dictionary<string, string>? LastBorderReset { get; private set; }
+        public Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes)
+        {
+            LastBorderReset = expectedModes;
+            return Task.CompletedTask;
+        }
+
         public bool? LastResetChromeInteractiveArg { get; private set; }
 
         public Task ResetWidgetChromeOverrides(bool interactive)
@@ -1773,6 +1780,9 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             await remote.ApplyGroupPresentation(renameChange);
             Assert.Single(loop.Widget.GroupPresentations);
             Assert.Equal("Workstation", loop.Widget.GroupPresentations[0].Name);
+
+            await remote.ResetWidgetBorderOverrides(new() { ["widget-1"] = "None" });
+            Assert.Equal("None", loop.Widget.LastBorderReset!["widget-1"]);
 
             await remote.ResetWidgetChromeOverrides(interactive: true);
             Assert.True(loop.Widget.LastResetChromeInteractiveArg);

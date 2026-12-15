@@ -479,7 +479,11 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                     {
                         if (allowCopy && !string.IsNullOrEmpty(op.Text))
                         {
-                            CustomWidgetViewModel.CopyTextToClipboard(op.Text);
+                            if (!CustomWidgetViewModel.CopyTextToClipboard(op.Text))
+                            {
+                                _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                                return false;
+                            }
                         }
                         break;
                     }

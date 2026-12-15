@@ -347,17 +347,14 @@ public sealed class ContextMenuWin11AlignmentContractTests
     [Fact]
     public void SearchResultsMenu_KeepsRunAsAdministratorEntry()
     {
-        string searchWindow = ReadRepositoryFile(
-            "src/DeskBox/Views/SearchPopupWindow.ResultsAndPreview.cs");
+        string results = ReadRepositoryFile("src/DeskBox/Views/SearchPopupWindow.ResultsAndPreview.cs");
+        string actions = ReadRepositoryFile("src/DeskBox/Views/SearchPopupWindow.FileMenu.cs");
+        string builder = ReadRepositoryFile("src/DeskBox/Controls/FileItemMenuBuilder.cs");
 
-        Assert.Contains(
-            "ElevatedFileLauncher.CanRunAsAdministrator(item.DetailPath",
-            searchWindow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Widget.RunAsAdministrator",
-            searchWindow,
-            StringComparison.Ordinal);
+        Assert.Contains("FileItemMenuBuilder.CreateItemFlyout(", results, StringComparison.Ordinal);
+        Assert.Contains("ElevatedFileLauncher.CanRunAsAdministrator(item.DetailPath", actions, StringComparison.Ordinal);
+        Assert.Contains("QueueRunItemAsAdministrator(item, hideOnLaunch: true)", actions, StringComparison.Ordinal);
+        Assert.Contains("Widget.RunAsAdministrator", builder, StringComparison.Ordinal);
     }
 
     [Fact]

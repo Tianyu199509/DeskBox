@@ -60,7 +60,10 @@ public partial class App
                 ClipboardRuntimePolicy.IsHistoryInUse(SettingsService.Settings)
                     ? EnsureClipboardHistoryService().ResolveThumbnailPath(clip)
                     : null,
-            clipboardProgressiveOcrTrigger: TriggerClipboardSearchOcrAsync);
+            clipboardProgressiveOcrTrigger: TriggerClipboardSearchOcrAsync)
+        {
+            History = _searchHistoryService
+        };
     }
 
     private CancellationTokenSource? _globalSearchClipboardOcrCts;
@@ -228,7 +231,7 @@ public partial class App
             string calcText = actionId[copyCalcPrefix.Length..];
             if (!string.IsNullOrEmpty(calcText))
             {
-                CopyPlainTextToSystemClipboard(calcText);
+                await CopyPlainTextToSystemClipboardAsync(calcText);
             }
             return;
         }
@@ -296,14 +299,16 @@ public partial class App
         }
     }
 
-    private static void CopyPlainTextToSystemClipboard(string value)
+    private static async Task CopyPlainTextToSystemClipboardAsync(string value)
     {
         try
         {
             var dataPackage = new Windows.ApplicationModel.DataTransfer.DataPackage();
             dataPackage.SetText(value);
-            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dataPackage);
-            Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+            if (await Platform.ClipboardAccess.TryWriteAsync(dataPackage))
+                DeskBoxClipboardWriteScope.MarkText(value);
+            else
+                Log("[Search] Clipboard unavailable.");
         }
         catch (Exception ex)
         {

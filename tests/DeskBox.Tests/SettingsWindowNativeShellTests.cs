@@ -260,15 +260,15 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
         string fileWidgetXaml = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml"));
 
-        // 1. General -> PerformanceInlineCard is a progressive SettingsExpander; AiSettingsEntryCard drills into AiSettings
+        // The performance preset is inline. The AI configuration page remains
+        // routable without a provider selector below the widget list.
         int generalStart = settingsWindowXaml.IndexOf("x:Name=\"GeneralSection\"", StringComparison.Ordinal);
         string generalSlice = settingsWindowXaml[generalStart..settingsWindowXaml.IndexOf("<ContentDialog", generalStart, StringComparison.Ordinal)];
         Assert.Matches(
-            new Regex("<toolkit:SettingsExpander(?:(?!>).)*?x:Name=\"PerformanceInlineCard\"(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Performance\\.Title\"", RegexOptions.Singleline),
+            new Regex("<toolkit:SettingsCard(?:(?!>).)*?x:Name=\"PerformanceInlineCard\"(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Performance\\.Mode\\.Title\"", RegexOptions.Singleline),
             generalSlice);
-        Assert.Matches(
-            new Regex("<toolkit:SettingsCard(?:(?!>).)*?Tag=\"AiSettings\"(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Nav\\.AiSettings\"", RegexOptions.Singleline),
-            generalSlice);
+        Assert.DoesNotContain("Tag=\"AiSettings\"", settingsWindowXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Key=\"AiSettingsSectionTemplate\"", settingsWindowXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("Settings.Performance.MoreSettings", generalSlice, StringComparison.Ordinal);
 
         // 2. Appearance -> Theme, Material, CornerAndBorder, Density, and Animation are all
@@ -278,7 +278,7 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
         Assert.DoesNotContain("x:Name=\"MaterialSubPagePanel\"", appearanceXaml, StringComparison.Ordinal);
         Assert.Matches(
             new Regex("<toolkit:SettingsCard(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.WidgetTitleIcon\\.Title\"", RegexOptions.Singleline),
-            appearanceXaml);
+            settingsWindowXaml);
         Assert.Matches(
             new Regex("<toolkit:SettingsCard(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Accent\\.Title\"", RegexOptions.Singleline),
             appearanceXaml);

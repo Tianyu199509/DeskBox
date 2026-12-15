@@ -367,39 +367,15 @@ public sealed partial class QuickCaptureWidgetViewModel
         return WriteItemToClipboardWithRetryAsync(item, recordText: null);
     }
 
-    private async Task WriteItemToClipboardWithRetryAsync(
+    private static async Task WriteItemToClipboardWithRetryAsync(
         QuickCaptureItemViewModel item,
         string? recordText)
     {
-        Exception? lastException = null;
-        for (int attempt = 0; attempt <= s_clipboardRetryDelaysMs.Length; attempt++)
-        {
-            try
-            {
-                await WriteItemToClipboardOnceAsync(item, recordText);
-                return;
-            }
-            catch (COMException ex) when (IsRetryableClipboardException(ex) && attempt < s_clipboardRetryDelaysMs.Length)
-            {
-                lastException = ex;
-                await Task.Delay(s_clipboardRetryDelaysMs[attempt]);
-            }
-        }
-
-        if (lastException is not null)
-        {
-            throw lastException;
-        }
-    }
-
-    private static async Task WriteItemToClipboardOnceAsync(
-        QuickCaptureItemViewModel item,
-        string? recordText)
-    {
+        var request = Platform.ClipboardAccess.BeginWrite();
         var dataPackage = new DataPackage();
+        bool image = string.IsNullOrWhiteSpace(recordText) && item.Type == QuickCaptureItemType.Image;
         if (!string.IsNullOrWhiteSpace(recordText))
         {
-            DeskBoxClipboardWriteScope.MarkWrite(text: recordText);
             dataPackage.SetText(recordText);
         }
         else if (item.Type == QuickCaptureItemType.Image)
@@ -411,23 +387,17 @@ public sealed partial class QuickCaptureWidgetViewModel
                     item.ImagePath);
             }
 
-            DeskBoxClipboardWriteScope.MarkWrite(hasImage: true);
             dataPackage.SetBitmap(await DeskBox.Platform.ClipboardStorageFileOps.CreateInMemoryBitmapStreamRefAsync(item.ImagePath));
         }
         else
         {
             string text = recordText ?? item.CopyText;
-            DeskBoxClipboardWriteScope.MarkWrite(text: text);
             dataPackage.SetText(text);
         }
 
-        Clipboard.SetContent(dataPackage);
-        Clipboard.Flush();
-    }
-
-    private static bool IsRetryableClipboardException(COMException ex)
-    {
-        return ex.HResult == ClipboardCannotOpenHResult;
+        if (!await Platform.ClipboardAccess.TryWriteAsync(dataPackage, request: request))
+            throw new InvalidOperationException("Clipboard write failed.");
+        DeskBoxClipboardWriteScope.MarkWrite(text: image ? null : recordText ?? item.CopyText, hasImage: image);
     }
 
     private static QuickCaptureViewMode MapDefaultView(string? defaultView)

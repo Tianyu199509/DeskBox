@@ -1,0 +1,33 @@
+<UserControl
+    x:Class="DeskBox.Controls.Search.SearchCategoryPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:searchControls="using:DeskBox.Controls.Search"
+    xmlns:svc="using:DeskBox.Services">
+    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
+            <TextBlock svc:Localized.Key="Search.Tab.ManageTitle"
+                       Style="{StaticResource BodyStrongTextBlockStyle}" FontSize="16"
+                       AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap"
+                       VerticalAlignment="Center" Margin="4,0,6,0"/>
+            <Button x:Name="ResetButton" Grid.Column="1"
+                    Style="{StaticResource SubtleButtonStyle}" Padding="10,4"
+                    svc:Localized.AutomationNameKey="Settings.Clipboard.TabLayout.Reset">
+                <TextBlock svc:Localized.Key="Settings.Clipboard.TabLayout.Reset"/>
+            </Button>
+            <Button x:Name="OpenSettingsButton" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}"
+                    MinWidth="32" Height="32" Padding="6"
+                    svc:Localized.AutomationNameKey="Search.Action.OpenSettings"
+                    svc:Localized.ToolTipKey="Search.Action.OpenSettings">
+                <FontIcon Glyph="&#xE713;" FontSize="16"/>
+            </Button>
+            <Button x:Name="DismissButton" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}"
+                    MinWidth="32" Height="32" Padding="6"
+                    svc:Localized.AutomationNameKey="Common.Close" svc:Localized.ToolTipKey="Common.Close">
+                <FontIcon Glyph="&#xE711;" FontSize="14"/>
+            </Button>
+        </Grid>
+        <Border Grid.Row="1" Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+        <searchControls:SearchCategoryEditor x:Name="ScopeList" Grid.Row="2"/>
+    </Grid>
+</UserControl>

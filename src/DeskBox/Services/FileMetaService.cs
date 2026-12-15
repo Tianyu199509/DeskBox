@@ -40,6 +40,12 @@ public sealed class FileMetaService : IDisposable
 
     public int CachedIconCount => _iconCache.Count;
 
+    internal static bool CanEnrich(SearchResultItem item) =>
+        item.Kind == SearchResultKind.PackagedApp
+            ? !string.IsNullOrWhiteSpace(item.AppUserModelId)
+            : item.Kind is SearchResultKind.File or SearchResultKind.Folder &&
+              !string.IsNullOrWhiteSpace(item.DetailPath);
+
 
     /// <summary>
     /// Enriches file/folder results with icon, size, and creation time.
@@ -54,8 +60,7 @@ public sealed class FileMetaService : IDisposable
         ObjectDisposedException.ThrowIf(_isDisposed, this);
 
         var targets = items
-            .Where(i => (i.Kind == SearchResultKind.File || i.Kind == SearchResultKind.Folder)
-                        && !string.IsNullOrWhiteSpace(i.DetailPath))
+            .Where(CanEnrich)
             .ToList();
 
         if (targets.Count == 0)
@@ -75,7 +80,10 @@ public sealed class FileMetaService : IDisposable
                         return;
                     }
 
-                    FillStats(item);
+                    if (item.Kind != SearchResultKind.PackagedApp)
+                    {
+                        FillStats(item);
+                    }
                 }
             }, token).ConfigureAwait(false);
         }
@@ -119,8 +127,7 @@ public sealed class FileMetaService : IDisposable
         var seen = new HashSet<SearchResultItem>(ReferenceEqualityComparer.Instance);
         foreach (SearchResultItem item in items)
         {
-            if ((item.Kind == SearchResultKind.File || item.Kind == SearchResultKind.Folder) &&
-                !string.IsNullOrWhiteSpace(item.DetailPath) &&
+            if (CanEnrich(item) &&
                 !item.IconResolved &&
                 seen.Add(item))
             {
@@ -221,9 +228,8 @@ public sealed class FileMetaService : IDisposable
 
         try
         {
-            string path = item.DetailPath!;
-            if (ShortcutHelper.IsShortcutPath(path) ||
-                path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            if (item.DetailPath is { } path && (ShortcutHelper.IsShortcutPath(path) ||
+                path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
             {
                 item.Icon = await IconHelper.GetIconAsync(
                     path,
@@ -285,7 +291,7 @@ public sealed class FileMetaService : IDisposable
                 cacheScope: SearchIconCacheScope);
         }
 
-        if (IconHelper.IsImageFile(item.DetailPath!))
+        if (item.DetailPath is not null && IconHelper.IsImageFile(item.DetailPath))
         {
             return await IconHelper.GetIconAsync(
                 item.DetailPath!,
@@ -297,7 +303,11 @@ public sealed class FileMetaService : IDisposable
 
         // Fallback: use extension-cached ShellIconNativeMethods.SHGetFileInfo path.
         string key;
-        if (item.Kind == SearchResultKind.Folder)
+        if (item.Kind == SearchResultKind.PackagedApp)
+        {
+            key = SearchResultRanker.GetIdentityKey(item);
+        }
+        else if (item.Kind == SearchResultKind.Folder)
         {
             key = FolderCacheKey;
         }
@@ -307,7 +317,7 @@ public sealed class FileMetaService : IDisposable
         }
 
         Task<ImageSource?> iconTask =
-            _iconCache.GetOrAdd(key, k => LoadIconAsync(k));
+            _iconCache.GetOrAdd(key, k => LoadIconAsync(k, item.AppUserModelId));
         TouchIconCacheEntry(key);
         try
         {
@@ -411,14 +421,17 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
-    private async Task<ImageSource?> LoadIconAsync(string cacheKey)
+    private async Task<ImageSource?> LoadIconAsync(string cacheKey, string? appUserModelId)
     {
-        byte[]? bytes = await Task.Run(() => LoadIconBytes(cacheKey)).ConfigureAwait(false);
+        byte[]? bytes = !string.IsNullOrWhiteSpace(appUserModelId)
+            ? await Task.Run(() => IconHelper.LoadPackagedAppLogoAsync(appUserModelId, fitSearchIcon: true)).ConfigureAwait(false)
+            : await Task.Run(() => LoadIconBytes(cacheKey)).ConfigureAwait(false);
         if (bytes is null)
         {
             return null;
         }
 
+        int decodeWidth = string.IsNullOrWhiteSpace(appUserModelId) ? 32 : 48;
         var dispatcher = App.UiDispatcherQueue;
         if (dispatcher is null)
         {
@@ -427,7 +440,7 @@ public sealed class FileMetaService : IDisposable
 
         if (dispatcher.HasThreadAccess)
         {
-            return await CreateBitmapImageAsync(bytes).ConfigureAwait(false);
+            return await CreateBitmapImageAsync(bytes, decodeWidth).ConfigureAwait(false);
         }
 
         var tcs = new TaskCompletionSource<ImageSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -435,7 +448,7 @@ public sealed class FileMetaService : IDisposable
         {
             try
             {
-                tcs.SetResult(await CreateBitmapImageAsync(bytes));
+                tcs.SetResult(await CreateBitmapImageAsync(bytes, decodeWidth));
             }
             catch (Exception ex)
             {
@@ -450,12 +463,12 @@ public sealed class FileMetaService : IDisposable
         return await tcs.Task.ConfigureAwait(false);
     }
 
-    private static async Task<ImageSource?> CreateBitmapImageAsync(byte[] bytes)
+    private static async Task<ImageSource?> CreateBitmapImageAsync(byte[] bytes, int decodeWidth)
     {
         var bmp = new BitmapImage
         {
             DecodePixelType = DecodePixelType.Logical,
-            DecodePixelWidth = 32
+            DecodePixelWidth = decodeWidth
         };
         using var winrtStream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
         using var writer = new Windows.Storage.Streams.DataWriter(winrtStream);

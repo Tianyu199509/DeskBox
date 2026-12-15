@@ -327,6 +327,8 @@ public partial class App : Application
             if (_appUpdateService is null)
             {
                 _appUpdateService = Services.AppUpdateService;
+                if (_appUpdateService is AppUpdateServiceStatic direct)
+                    direct.QueueInstallShutdown = QueueInstallShutdown;
             }
 
             if (!_appUpdateCheckSubscribed && _appUpdateService is not null)
@@ -340,6 +342,8 @@ public partial class App : Application
         private set
         {
             _appUpdateService = value;
+            if (value is AppUpdateServiceStatic direct)
+                direct.QueueInstallShutdown = QueueInstallShutdown;
             _appUpdateCheckSubscribed = false;
             if (value is not null)
             {
@@ -1339,12 +1343,11 @@ public partial class App : Application
 
     internal static string? NormalizeUpdateInstallOutcome(string? outcome)
     {
-        return outcome?.Trim().Trim('"').ToLowerInvariant() switch
+        string? normalized = outcome?.Trim().Trim('"').ToLowerInvariant();
+        return normalized switch
         {
-            "cancelled" => "cancelled",
-            "path-mismatch" => "path-mismatch",
-            "blocked-by-policy" => "blocked-by-policy",
-            "failed" => "failed",
+            "cancelled" or "path-mismatch" or "blocked-by-policy" or "failed" or
+            "files-in-use" or "access-denied" or "verification-failed" => normalized,
             _ => null
         };
     }
@@ -2199,6 +2202,7 @@ public partial class App : Application
             RunOptionalStartupStep("elevation-notice", ShowElevationNoticeIfNeeded);
 
             CompleteStartupTracking();
+            RunOptionalStartupStep("crash-recovery", StartCrashRecovery);
             EnsureStartupPipeline().WriteSummary();
             Log("OnLaunched completed successfully");
 #if DEBUG
@@ -2640,6 +2644,12 @@ public partial class App : Application
     /// </summary>
     private void OnLifecycleGateEvent(string eventName)
     {
+        if (eventName == "session-locked")
+        {
+            try { _searchPopupWindow?.HideForSessionLock(); }
+            finally { _searchHistoryService?.Session.Clear(); }
+        }
+
         var gate = _displayTopologyTransitionCoordinator?.Gate;
         if (gate is null)
         {
@@ -7159,6 +7169,12 @@ public partial class App : Application
         }
     }
 
+    private bool QueueInstallShutdown(Func<bool> commit) =>
+        !IsShuttingDown && UiDispatcherQueue.TryEnqueue(() =>
+        {
+            if (!IsShuttingDown && commit()) SafeFireAndForget(ShutdownForUpdateAsync, "update-shutdown");
+        });
+
     public async Task ShutdownForUpdateAsync()
     {
         Log("ShutdownForUpdateAsync invoked");
@@ -7220,6 +7236,7 @@ public partial class App : Application
 
     private async Task ShutdownApplicationAsync()
     {
+        Platform.CrashRecovery.Stop();
         // Recorded first so a death anywhere inside teardown still reads as
         // an intentional exit on the next launch (storm-guard semantics).
         StartupHealth.Cancel();
@@ -7522,6 +7539,7 @@ public partial class App : Application
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
+        Platform.CrashRecovery.Record(Platform.ClipboardStep.UiException, e.Exception?.HResult ?? 0);
         Log($"Unhandled exception: {e.Exception}");
         if (e.Exception is { } unhandled)
         {

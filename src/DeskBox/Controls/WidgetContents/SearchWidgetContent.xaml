@@ -758,6 +758,37 @@
                 </Border>
             </Grid>
 
+            <Grid
+                x:Name="InlineResultsHost"
+                Grid.Row="1"
+                Grid.RowSpan="2"
+                Visibility="Collapsed">
+                <ListView
+                    x:Name="InlineList"
+                    SelectionMode="Single"
+                    IsItemClickEnabled="True"
+                    AllowFocusOnInteraction="False"
+                    ItemClick="InlineList_ItemClick"
+                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="10,0" />
+                            <Setter Property="MinHeight" Value="32" />
+                            <Setter Property="Margin" Value="0" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
+                <TextBlock
+                    x:Name="InlineStatus"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    AutomationProperties.LiveSetting="Polite"
+                    FontSize="13"
+                    TextTrimming="CharacterEllipsis" />
+            </Grid>
+
             <!-- Row 3: 1-line Minimal Footer (L3 & L4 only) -->
             <Grid
                 x:Name="FooterGrid"
@@ -768,7 +799,15 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
+                <TextBlock
+                    x:Name="InlineCount"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextTrimming="CharacterEllipsis"
+                    Visibility="Collapsed" />
                 <StackPanel
+                    x:Name="ConnectionStatus"
                     Grid.Column="0"
                     Orientation="Horizontal"
                     Spacing="6"

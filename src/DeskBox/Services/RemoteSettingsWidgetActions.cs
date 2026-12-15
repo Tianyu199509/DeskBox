@@ -70,6 +70,11 @@ public sealed class RemoteSettingsWidgetActions : ISettingsWidgetActions
             SettingsIpcMethods.AppearanceClearPerWidgetBackgrounds,
             string.Empty);
 
+    public Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes) =>
+        SendLayoutWrite(
+            SettingsIpcMethods.AppearanceResetWidgetBorderOverrides,
+            SettingsIpcPayload.Encode(expectedModes, SettingsIpcJsonContext.Default.DictionaryStringString));
+
     public Task ResetWidgetChromeOverrides(bool interactive) =>
         SendLayoutWrite(
             SettingsIpcMethods.AppearanceResetWidgetChromeOverrides,

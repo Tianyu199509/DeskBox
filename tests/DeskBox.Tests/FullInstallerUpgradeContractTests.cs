@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace DeskBox.Tests;
 
-public sealed class FullInstallerUpgradeContractTests : IDisposable
+public sealed partial class FullInstallerUpgradeContractTests : IDisposable
 {
     private static readonly Lazy<InnoCleanupProbe?> s_innoProbe = new(CreateInnoCleanupProbe);
 

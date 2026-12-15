@@ -21,9 +21,7 @@ public sealed partial class SettingsWindow
 
         ViewModel.RefreshAutoStartState();
         RefreshSystemAppearanceStates();
-        QueueWallpaperRefresh();
         CustomWidgetAiCredentialStore.Shared.CheckForExternalChangesAndNotify();
-        RefreshAiSettingsEntrySummary();
     }
 
     private void RefreshStartupStatus_Click(object sender, RoutedEventArgs e) =>

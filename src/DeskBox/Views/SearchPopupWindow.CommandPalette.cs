@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using DeskBox.Features.Search;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
@@ -49,12 +50,13 @@ public sealed partial class SearchPopupWindow
         Func<Task<bool>> ExecuteAsync,
         ImageSource? CustomIcon = null);
 
-    private bool HasActiveSearchOrScope =>
-        !string.IsNullOrWhiteSpace(SearchTextBox.Text) ||
-        _latchedInlineScope != SearchInlineScope.None;
+    private bool IsQuickCreating => _viewModel.QuickCreateKind.HasValue;
+    private bool HasInputPrefix => IsQuickCreating || _latchedInlineScope != SearchInlineScope.None;
+    private bool HasActiveSearchOrScope => HasInputPrefix || !string.IsNullOrWhiteSpace(SearchTextBox.Text);
 
     private string GetEffectivePopupQuery()
     {
+        if (IsQuickCreating) return string.Empty;
         string raw = SearchTextBox.Text ?? string.Empty;
         if (_latchedInlineScope == SearchInlineScope.None)
         {
@@ -86,6 +88,7 @@ public sealed partial class SearchPopupWindow
 
     private void ResetLatchedScopeState()
     {
+        _viewModel.EndQuickCreate();
         _latchedInlineScope = SearchInlineScope.None;
         SyncScopeHeaderVisuals(SearchTextBox?.Text);
     }
@@ -101,21 +104,32 @@ public sealed partial class SearchPopupWindow
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (SearchTextBox is not null && !DeskBox.Helpers.ImeCompositionGuard.IsActivelyComposing(SearchTextBox))
+                    if (IsPopupVisible && !_isWindowClosed && SearchTextBox is not null &&
+                        TryLatchInlineScopeFromInput(SearchTextBox.Text))
                     {
-                        _ = TryLatchInlineScopeFromInput(SearchTextBox.Text);
+                        // The final IME commit can follow the last TextChanged.
+                        ApplySearchInput();
                     }
                 });
             };
         }
 
         if (_suppressScopeLatchTextChange ||
-            _latchedInlineScope != SearchInlineScope.None ||
+            HasInputPrefix ||
             string.IsNullOrEmpty(rawInput) ||
             SearchTextBox is null ||
             DeskBox.Helpers.ImeCompositionGuard.IsActivelyComposing(SearchTextBox))
         {
             return false;
+        }
+
+        if (_viewModel.TryBeginQuickCreate(rawInput, out string body))
+        {
+            _searchDebounceTimer?.Stop();
+            RecommendedAppsGrid.CancelSkeletonDelayAndHide();
+            ResetSearchSessionVisualFlags();
+            SetInputAfterPrefix(body);
+            return true;
         }
 
         ParsedSearchQuery parsed = SearchQuerySyntaxParser.Parse(rawInput);
@@ -135,12 +149,18 @@ public sealed partial class SearchPopupWindow
         }
 
         _latchedInlineScope = parsed.Scope;
+        SetInputAfterPrefix(parsed.EffectiveQuery);
+        return true;
+    }
+
+    private void SetInputAfterPrefix(string remainder)
+    {
         _suppressScopeLatchTextChange = true;
         try
         {
-            string remainder = parsed.EffectiveQuery ?? string.Empty;
             SearchTextBox.Text = remainder;
             SearchTextBox.SelectionStart = remainder.Length;
+            SearchTextBox.SelectionLength = 0;
         }
         finally
         {
@@ -148,22 +168,21 @@ public sealed partial class SearchPopupWindow
         }
 
         SyncScopeHeaderVisuals(SearchTextBox.Text);
-        return true;
     }
 
     private void ExitLatchedScope()
     {
-        if (_latchedInlineScope == SearchInlineScope.None)
-        {
-            return;
-        }
+        if (!HasInputPrefix) return;
 
-        _latchedInlineScope = SearchInlineScope.None;
-        SyncScopeHeaderVisuals(SearchTextBox.Text);
+        _viewModel.RememberDraft(SearchTextBox.Text, SearchTextBox.SelectionStart);
+        _enterRequest++;
         _searchDebounceTimer?.Stop();
-        _viewModel.Query = GetEffectivePopupQuery();
-        UpdatePanelVisibility();
-        SearchTextBox.Focus(FocusState.Programmatic);
+        ResetLatchedScopeState();
+        ApplySearchInput();
+        if (!HasActiveSearchOrScope && !_viewModel.HasRecommendationCache)
+            _ = _viewModel.LoadRecommendationsAsync();
+        if (_isPopupInputActive)
+            SearchTextBox.Focus(FocusState.Programmatic);
     }
 
     private void ScopeBackButton_Click(object sender, RoutedEventArgs e)
@@ -175,6 +194,24 @@ public sealed partial class SearchPopupWindow
     {
         if (SearchTextBox is null)
         {
+            return;
+        }
+
+        // The back arrow and title replace both the magnifier and the small
+        // colored widget icon. Only the draft itself lives in the TextBox.
+        bool creating = IsQuickCreating;
+        QuickCreateTitle.Visibility = QuickCreateDivider.Visibility = creating ? Visibility.Visible : Visibility.Collapsed;
+        ScopeHeaderSymbol.Visibility = creating ? Visibility.Collapsed : Visibility.Visible;
+        UpdateQuickCreateInputState();
+        if (creating)
+        {
+            bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
+            DefaultSearchIconGrid.Visibility = ScopePrefixBadge.Visibility = Visibility.Collapsed;
+            ScopeHeaderCluster.Visibility = Visibility.Visible;
+            QuickCreateTitle.Text = _localizationService.T(todo
+                ? "Search.QuickCreate.BadgeTodo" : "Search.QuickCreate.BadgeNote");
+            SearchTextBox.PlaceholderText = _localizationService.T(todo
+                ? "Search.Widget.TodoPlaceholder" : "Search.Widget.NotePlaceholder");
             return;
         }
 
@@ -220,7 +257,8 @@ public sealed partial class SearchPopupWindow
             : _viewModel.ActiveScopeBadgeText;
 
         ImageSource? badgeSvg = null;
-        if (parsed.IsQuickTodoIntent || parsed.Scope == SearchInlineScope.Todos)
+        if ((parsed.IsQuickTodoIntent && _viewModel.CanBeginQuickCreate(WidgetKind.Todo)) ||
+            parsed.Scope == SearchInlineScope.Todos)
         {
             badgeSvg = Controls.SearchResultRowControl.GetTodoSvgIcon();
             if (parsed.IsQuickTodoIntent)
@@ -228,7 +266,8 @@ public sealed partial class SearchPopupWindow
                 badge = _localizationService.T("Search.QuickCreate.BadgeTodo");
             }
         }
-        else if (parsed.IsQuickNoteIntent || parsed.Scope == SearchInlineScope.Notes)
+        else if ((parsed.IsQuickNoteIntent && _viewModel.CanBeginQuickCreate(WidgetKind.QuickCapture)) ||
+                 parsed.Scope == SearchInlineScope.Notes)
         {
             badgeSvg = Controls.SearchResultRowControl.GetQuickCaptureSvgIcon();
             if (parsed.IsQuickNoteIntent)
@@ -348,7 +387,7 @@ public sealed partial class SearchPopupWindow
 
     private void SyncDetailsToggleTooltip()
     {
-        bool detailsEnabled = _settingsService.Settings.Search.SearchShowDetailsPane;
+        bool detailsEnabled = ShowSearchDetails;
         bool widthAllowsDetails = SearchPopupSurfacePolicy.ShouldShowDetailsPaneForWidth(
             userPrefersDetailsPane: true,
             GetCurrentPopupLogicalWidth());
@@ -388,7 +427,8 @@ public sealed partial class SearchPopupWindow
 
     private void ToggleDetailsPanePreference()
     {
-        bool next = !_settingsService.Settings.Search.SearchShowDetailsPane;
+        bool next = !ShowSearchDetails;
+        _restoredDetails = null;
         _settingsService.Settings.Search.SearchShowDetailsPane = next;
         _settingsService.SaveDebounced(notifySubscribers: false);
         if (next)
@@ -401,7 +441,8 @@ public sealed partial class SearchPopupWindow
 
     private void ToggleSortHeaderPreference()
     {
-        bool next = !_settingsService.Settings.Search.SearchShowSortHeader;
+        bool next = !ShowSearchSortHeader;
+        _restoredSortHeader = null;
         _settingsService.Settings.Search.SearchShowSortHeader = next;
         _settingsService.SaveDebounced(notifySubscribers: false);
         if (!next)
@@ -424,7 +465,7 @@ public sealed partial class SearchPopupWindow
         ResultsSplitGrid.Visibility = showResults ? Visibility.Visible : Visibility.Collapsed;
         bool showDetails = showResults &&
                            SearchPopupSurfacePolicy.ShouldShowDetailsPaneForWidth(
-                               _settingsService.Settings.Search.SearchShowDetailsPane,
+                               ShowSearchDetails,
                                GetCurrentPopupLogicalWidth()) &&
                            _viewModel.SelectedItem is not null;
 
@@ -533,7 +574,7 @@ public sealed partial class SearchPopupWindow
         {
             if (ResultsPanel.Visibility == Visibility.Visible &&
                 SearchPopupSurfacePolicy.ShouldShowDetailsPaneForWidth(
-                    _settingsService.Settings.Search.SearchShowDetailsPane,
+                    ShowSearchDetails,
                     GetCurrentPopupLogicalWidth()) &&
                 _viewModel.SelectedItem is not null)
             {
@@ -612,7 +653,7 @@ public sealed partial class SearchPopupWindow
         }
 
         // Kick off lazy shell metadata enrichment if needed for file/folder items.
-        if (item.Kind is SearchResultKind.File or SearchResultKind.Folder && !item.IconResolved)
+        if (item.Kind is SearchResultKind.File or SearchResultKind.Folder or SearchResultKind.PackagedApp && !item.IconResolved)
         {
             _ = EnsureSelectedDetailsMetadataAsync(item);
         }
@@ -862,7 +903,8 @@ public sealed partial class SearchPopupWindow
         return item.Kind switch
         {
             SearchResultKind.Folder => _localizationService.T("Search.Type.Folder"),
-            SearchResultKind.File => FileCategoryHelper.Categorize(item.Title) == FileCategory.App
+            SearchResultKind.PackagedApp => _localizationService.T("Search.Type.App"),
+            SearchResultKind.File => item.IsApplication
                 ? _localizationService.T("Search.Type.App")
                 : (!string.IsNullOrWhiteSpace(Path.GetExtension(item.Title))
                     ? Path.GetExtension(item.Title).TrimStart('.').ToUpperInvariant()
@@ -939,6 +981,15 @@ public sealed partial class SearchPopupWindow
         return (null, null, null, null);
     }
 
+    private void UpdateQuickCreateInputState()
+    {
+        bool canClear = IsQuickCreating && !string.IsNullOrEmpty(SearchTextBox.Text);
+        ClearQuickCreateButton.Visibility = canClear ? Visibility.Visible : Visibility.Collapsed;
+        ClosePopupButton.Visibility = canClear ? Visibility.Collapsed : Visibility.Visible;
+        CmdBarPrimaryButton.IsEnabled = CmdBarSecondaryButton.IsEnabled =
+            !IsQuickCreating || _viewModel.CanSubmitQuickCreate(SearchTextBox.Text);
+    }
+
     private void UpdateCommandBarForSelectedItem()
     {
         if (CmdPalResultFooterGrid is null)
@@ -946,6 +997,28 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        bool creating = IsQuickCreating;
+        Visibility resultTools = creating ? Visibility.Collapsed : Visibility.Visible;
+        CmdBarMoreButton.Visibility = ResultViewDivider.Visibility = ResultViewMenuButton.Visibility =
+            ToggleDetailsPaneButton.Visibility = resultTools;
+        QuickCreateEscapeKey.Visibility = creating ? Visibility.Visible : Visibility.Collapsed;
+        if (creating)
+        {
+            bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
+            CmdBarContextTitle.Text = _localizationService.T("Search.Scope.Back");
+            string saveKey = todo ? "Search.QuickCreate.CmdSaveTodo" : "Search.QuickCreate.CmdSaveNote";
+            string viewKey = todo ? "Search.QuickCreate.CmdSaveAndOpenTodo" : "Search.QuickCreate.CmdSaveAndOpenNote";
+            CmdBarPrimaryLabel.Text = _localizationService.T(saveKey);
+            CmdBarSecondaryLabel.Text = _localizationService.T(viewKey);
+            Localized.SetAutomationNameKey(CmdBarPrimaryButton, saveKey);
+            Localized.SetAutomationNameKey(CmdBarSecondaryButton, viewKey);
+            CmdBarPrimaryButton.Visibility = CmdBarSecondaryButton.Visibility =
+                CmdBarPrimaryDivider.Visibility = Visibility.Visible;
+            return;
+        }
+
+        Localized.SetAutomationNameKey(CmdBarPrimaryButton, "Search.Menu.Open");
+        Localized.SetAutomationNameKey(CmdBarSecondaryButton, "Search.Menu.OpenLocation");
         SearchInlineScope effectiveScope = _latchedInlineScope != SearchInlineScope.None
             ? _latchedInlineScope
             : SearchQuerySyntaxParser.Parse(SearchTextBox?.Text).Scope;
@@ -1026,8 +1099,7 @@ public sealed partial class SearchPopupWindow
             return _localizationService.T("Search.CmdBar.SearchWeb");
         }
 
-        if (item.Kind == SearchResultKind.File &&
-            FileCategoryHelper.Categorize(item.Title) == FileCategory.App)
+        if (item.IsApplication)
         {
             return _localizationService.T("Search.CmdBar.Run");
         }
@@ -1073,6 +1145,7 @@ public sealed partial class SearchPopupWindow
             return string.Empty;
         }
 
+        if (IsQuickCreating) return raw;
         ParsedSearchQuery parsed = SearchQuerySyntaxParser.Parse(raw);
         return (parsed.EffectiveQuery ?? string.Empty).Trim();
     }
@@ -1197,8 +1270,22 @@ public sealed partial class SearchPopupWindow
         });
     }
 
+    private void SubmitQuickCreate(bool openAfterSave)
+    {
+        if (IsPopupVisible && !_isWindowClosed && !ImeCompositionGuard.IsActivelyComposing(SearchTextBox) &&
+            _viewModel.TrySubmitQuickCreate(SearchTextBox.Text, openAfterSave))
+        {
+            HidePopup();
+        }
+    }
+
     private void CmdBarPrimaryButton_Click(object sender, RoutedEventArgs e)
     {
+        if (IsQuickCreating)
+        {
+            SubmitQuickCreate(openAfterSave: false);
+            return;
+        }
         if (_viewModel.ExecuteSelectedItem())
         {
             HidePopup();
@@ -1207,6 +1294,11 @@ public sealed partial class SearchPopupWindow
 
     private void CmdBarSecondaryButton_Click(object sender, RoutedEventArgs e)
     {
+        if (IsQuickCreating)
+        {
+            SubmitQuickCreate(openAfterSave: true);
+            return;
+        }
         if (ExecuteSecondaryCommandForSelectedItem())
         {
             HidePopup();
@@ -1219,11 +1311,13 @@ public sealed partial class SearchPopupWindow
         bool shift = Win32Helper.IsKeyPressed(VirtualKey.Shift);
         bool alt = Win32Helper.IsKeyPressed(VirtualKey.Menu);
 
-        // Backspace on empty SearchTextBox exits latched inline scope back to Global Search.
-        if (e.Key == VirtualKey.Back &&
-            !ctrl && !shift && !alt &&
-            _latchedInlineScope != SearchInlineScope.None &&
-            string.IsNullOrEmpty(SearchTextBox.Text))
+        // Key repeat is intentional. The TextBox consumes each character first,
+        // then the next Backspace (including a held key) removes the prefix.
+        if (!ctrl && !shift && !alt &&
+            (IsQuickCreating
+                ? SearchPopupSurfacePolicy.ShouldExitQuickCreate(e.Key, SearchTextBox.Text)
+                : _latchedInlineScope != SearchInlineScope.None &&
+                  e.Key == VirtualKey.Back && string.IsNullOrEmpty(SearchTextBox.Text)))
         {
             ExitLatchedScope();
             return true;
@@ -1246,6 +1340,9 @@ public sealed partial class SearchPopupWindow
                 return true;
             }
         }
+
+        // No hidden result, preview or command palette can act on the draft.
+        if (IsQuickCreating) return false;
 
         // Ctrl+D toggles the right-side Details sidebar live.
         if (ctrl && !shift && !alt && e.Key == VirtualKey.D)
@@ -1277,7 +1374,16 @@ public sealed partial class SearchPopupWindow
             _viewModel.SelectedItem is { } selectedForPath &&
             !string.IsNullOrWhiteSpace(selectedForPath.DetailPath))
         {
-            CopyPathToClipboard(selectedForPath);
+            if (_multiSelectedItems.Count > 1)
+            {
+                if (SearchFileMenuSelection.Create(_viewModel.CurrentResults.Where(_multiSelectedItems.Contains)) is not { } files)
+                    return false;
+                CopyResultPathsToClipboard(files.Paths);
+            }
+            else
+            {
+                CopyPathToClipboard(selectedForPath);
+            }
             return true;
         }
 
@@ -1563,7 +1669,7 @@ public sealed partial class SearchPopupWindow
                 }));
         }
 
-        bool detailsVisible = _settingsService.Settings.Search.SearchShowDetailsPane;
+        bool detailsVisible = ShowSearchDetails;
         _allCmdBarActions.Add(new CommandPaletteActionEntry(
             Id: "toggle-details",
             Title: _localizationService.T(
@@ -1579,7 +1685,7 @@ public sealed partial class SearchPopupWindow
 
         if (_viewModel.SelectedTab?.SupportsFileSort == true)
         {
-            bool sortHeaderVisible = _settingsService.Settings.Search.SearchShowSortHeader;
+            bool sortHeaderVisible = ShowSearchSortHeader;
             _allCmdBarActions.Add(new CommandPaletteActionEntry(
                 Id: "toggle-sort-header",
                 Title: _localizationService.T(

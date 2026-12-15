@@ -229,7 +229,6 @@ public sealed partial class SearchSettingsSection : UserControl
             EverythingAdvancedSyntaxToggle.IsOn = settings.AdvancedSyntax;
             bool syntaxEnabled = featureEnabled && settings.EverythingEnabled;
             EverythingAdvancedSyntaxToggle.IsEnabled = syntaxEnabled;
-            EverythingAdvancedSyntaxCard.IsEnabled = syntaxEnabled;
 
             SearchCalculatorToggle.IsOn = settings.IncludeCalculator;
             SearchLocalScopeExpander.IsEnabled = featureEnabled;
@@ -253,35 +252,6 @@ public sealed partial class SearchSettingsSection : UserControl
                 ? Localization.T("Settings.Search.QuickCreate.Note.Description")
                 : Localization.T("Settings.Search.QuickCreate.Note.DisabledByFeature");
 
-            bool anyQuickCreateEnabled = featureEnabled &&
-                ((todoFeatureEnabled && settings.QuickCreateTodoEnabled) ||
-                 (noteFeatureEnabled && settings.QuickCreateNoteEnabled));
-            SearchQuickCreateDisplayModeCard.IsEnabled = anyQuickCreateEnabled;
-            SearchQuickCreateDisplayModeComboBox.IsEnabled = anyQuickCreateEnabled;
-            SearchQuickCreateDisplayModeComboBox.SelectedItem = SearchQuickCreateDisplayModeComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(
-                    item.Tag as string,
-                    settings.QuickCreateDisplayMode,
-                    StringComparison.OrdinalIgnoreCase))
-                ?? SearchQuickCreateDisplayModeComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
-
-            bool bothQuickCreateEnabled = featureEnabled &&
-                todoFeatureEnabled && settings.QuickCreateTodoEnabled &&
-                noteFeatureEnabled && settings.QuickCreateNoteEnabled;
-            SearchQuickCreateDefaultTargetCard.IsEnabled = bothQuickCreateEnabled;
-            SearchQuickCreateDefaultTargetComboBox.IsEnabled = bothQuickCreateEnabled;
-            SearchQuickCreateDefaultTargetComboBox.SelectedItem = SearchQuickCreateDefaultTargetComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(
-                    item.Tag as string,
-                    settings.QuickCreateDefaultTarget,
-                    StringComparison.OrdinalIgnoreCase))
-                ?? SearchQuickCreateDefaultTargetComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
-
-            SearchQuickCreateHudCard.IsEnabled = anyQuickCreateEnabled;
-            SearchQuickCreateHudToggle.IsEnabled = anyQuickCreateEnabled;
-            SearchQuickCreateHudToggle.IsOn = settings.QuickCreateShowHud;
             UpdateQuickCreateSummary(settings, todoFeatureEnabled, noteFeatureEnabled);
 
             SearchWebFallbackToggle.IsOn = settings.IncludeWebFallback;
@@ -299,7 +269,7 @@ public sealed partial class SearchSettingsSection : UserControl
             SearchCustomWebUrlTextBox.Text = settings.CustomWebUrl ?? string.Empty;
             SearchCustomWebUrlCard.IsEnabled = webEnabled;
             SearchCustomWebUrlTextBox.IsEnabled = webEnabled;
-            SearchCustomWebUrlCard.Visibility = string.Equals(
+            SearchCustomWebUrlCard.Visibility = webEnabled && string.Equals(
                     settings.DefaultWebEngine,
                     "custom",
                     StringComparison.OrdinalIgnoreCase)
@@ -307,36 +277,10 @@ public sealed partial class SearchSettingsSection : UserControl
                 : Visibility.Collapsed;
 
             SearchRecommendationsToggle.IsOn = settings.ShowRecommendations;
+            SearchResumeBubbleToggle.IsOn = settings.ShowResumeBubble;
             SearchRecommendationsCard.IsEnabled = featureEnabled;
-            bool recommendationsEnabled = featureEnabled && settings.ShowRecommendations;
-            SearchIconAnimationCard.IsEnabled = recommendationsEnabled;
-            SearchIconAnimationComboBox.IsEnabled = recommendationsEnabled;
-            SearchIconAnimationComboBox.SelectedItem = SearchIconAnimationComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(
-                    item.Tag as string,
-                    settings.IconAnimation.ToString(),
-                    StringComparison.Ordinal));
-
-            SearchResultsViewExpander.IsEnabled = featureEnabled;
+            SearchResumeBubbleCard.IsEnabled = featureEnabled;
             RebuildDefaultTabComboBox(_viewModel.State);
-            SearchCategoryBarModeComboBox.SelectedItem = SearchCategoryBarModeComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(
-                    item.Tag as string,
-                    settings.CategoryBarMode,
-                    StringComparison.OrdinalIgnoreCase))
-                ?? SearchCategoryBarModeComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
-            SearchShowDetailsPaneToggle.IsOn = settings.ShowDetailsPane;
-            SearchShowSortHeaderToggle.IsOn = settings.ShowSortHeader;
-            SearchDefaultSortComboBox.SelectedItem = SearchDefaultSortComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(
-                    item.Tag as string,
-                    settings.DefaultSortColumn,
-                    StringComparison.OrdinalIgnoreCase))
-                ?? SearchDefaultSortComboBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
-
             RefreshSearchHotkeyControls();
             UpdateEverythingDashboard(_viewModel.Connection);
 
@@ -381,9 +325,9 @@ public sealed partial class SearchSettingsSection : UserControl
         bool subEnabled = (_viewModel?.State.FeatureEnabled ?? false) && desktopEnabled;
         SearchDesktopHandoffCard.IsEnabled = subEnabled;
         SearchDesktopHandoffComboBox.IsEnabled = subEnabled;
-        SearchDesktopShowHistoryCard.IsEnabled = subEnabled;
+        SearchDesktopShowHistoryCard.Visibility = subEnabled ? Visibility.Visible : Visibility.Collapsed;
         SearchDesktopShowHistoryToggle.IsEnabled = subEnabled;
-        SearchDesktopShowRecentOpenedCard.IsEnabled = subEnabled;
+        SearchDesktopShowRecentOpenedCard.Visibility = subEnabled ? Visibility.Visible : Visibility.Collapsed;
         SearchDesktopShowRecentOpenedToggle.IsEnabled = subEnabled;
         SearchDesktopPrivacyMaskCard.IsEnabled = subEnabled;
         SearchDesktopPrivacyMaskToggle.IsEnabled = subEnabled;
@@ -565,310 +509,18 @@ public sealed partial class SearchSettingsSection : UserControl
             ActualTheme,
             allowDragReorder);
         if (string.Equals(_renderedCategoryLayoutSignature, renderSignature, StringComparison.Ordinal) &&
-            SearchCategoryLayoutListView.Items.Count == entries.Count)
+            CategoryEditor.Count == entries.Count)
         {
             return;
         }
-        SearchCategoryLayoutListView.AllowDrop = allowDragReorder;
-        SearchCategoryLayoutListView.CanDragItems = allowDragReorder;
-        SearchCategoryLayoutListView.CanReorderItems = allowDragReorder;
-        SearchCategoryLayoutListView.ReorderMode = allowDragReorder
-            ? ListViewReorderMode.Enabled
-            : ListViewReorderMode.Disabled;
-
-        var itemContainerStyle = new Style(typeof(ListViewItem));
-        if (Application.Current?.Resources is { } appRes &&
-            appRes.TryGetValue("DefaultListViewItemStyle", out object? baseObj) &&
-            baseObj is Style baseItemStyle)
-        {
-            itemContainerStyle.BasedOn = baseItemStyle;
-        }
-        itemContainerStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
-        itemContainerStyle.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
-        itemContainerStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 34d));
-        itemContainerStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(6, 1, 6, 1)));
-        itemContainerStyle.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 1)));
-        SearchCategoryLayoutListView.ItemContainerStyle = itemContainerStyle;
-
-        string scopeChipLabel = Localization.T("Search.Tab.ScopeChip");
-        string tabChipLabel = Localization.T("Search.Tab.TabChip");
-        string featureOffLabel = Localization.T("Search.Tab.FeatureDisabled");
-        string moveUpText = Localization.T("Settings.Clipboard.TabLayout.MoveUp");
-        string moveDownText = Localization.T("Settings.Clipboard.TabLayout.MoveDown");
-
-        var transparentBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        Microsoft.UI.Xaml.Media.Brush primaryText = NeutralInteractionBrush.ResolveThemedResource("TextFillColorPrimaryBrush", this) ?? transparentBrush;
-        Microsoft.UI.Xaml.Media.Brush secondaryText = NeutralInteractionBrush.ResolveThemedResource("TextFillColorSecondaryBrush", this) ?? transparentBrush;
-        Microsoft.UI.Xaml.Media.Brush tertiaryText = NeutralInteractionBrush.ResolveThemedResource("TextFillColorTertiaryBrush", this) ?? transparentBrush;
-        Microsoft.UI.Xaml.Media.Brush onAccentText = NeutralInteractionBrush.ResolveThemedResource("TextOnAccentFillColorPrimaryBrush", this) ?? transparentBrush;
-        Microsoft.UI.Xaml.Media.Brush accentFill = NeutralInteractionBrush.ResolveThemedResource("AccentFillColorDefaultBrush", this) ?? transparentBrush;
-        Microsoft.UI.Xaml.Media.Brush activeSearchFill = NeutralInteractionBrush.ResolveThemedResource("ControlFillColorSecondaryBrush", this) ?? transparentBrush;
-        Microsoft.UI.Xaml.Media.Brush subtleStroke = NeutralInteractionBrush.ResolveThemedResource("ControlStrokeColorDefaultBrush", this) ?? transparentBrush;
-
-        SearchCategoryLayoutListView.Items.Clear();
-
-        for (int index = 0; index < entries.Count; index++)
-        {
-            SearchCategoryEntry entry = entries[index];
-            string categoryId = entry.Id;
-            string categoryLabel = Localization.T(SearchSettingsSlice.GetCategoryNameKey(categoryId));
-            bool widgetEnabled = IsCategoryFeatureEnabled(categoryId, state);
-            bool rowInteractive = state.FeatureEnabled && widgetEnabled;
-            bool effectiveSearchOn = widgetEnabled && entry.SearchEnabled;
-            bool effectiveTabOn = widgetEnabled && entry.SearchEnabled && entry.TabShown;
-
-            var rowGrid = new Grid
+        CategoryEditor.Render(entries, Localization, state.FeatureEnabled, allowDragReorder,
+            id => IsCategoryFeatureEnabled(id, state),
+            () => _viewModel!.State.Preferences.CategoryLayout,
+            (layout, _) =>
             {
-                ColumnSpacing = 8,
-                MinHeight = 32,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var gripIcon = new FontIcon
-            {
-                Glyph = "\uE784",
-                FontSize = 13,
-                Opacity = 0.45,
-                VerticalAlignment = VerticalAlignment.Center,
-                Visibility = allowDragReorder ? Visibility.Visible : Visibility.Collapsed
-            };
-            ToolTipService.SetToolTip(gripIcon, Localization.T("CustomWidget.Module.DragHint"));
-            Grid.SetColumn(gripIcon, 0);
-            rowGrid.Children.Add(gripIcon);
-
-            FrameworkElement iconElement = CreateSettingsCategoryIconElement(categoryId, effectiveSearchOn ? 0.92 : 0.42);
-            Grid.SetColumn(iconElement, 1);
-            rowGrid.Children.Add(iconElement);
-
-            var titleStack = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = categoryLabel,
-                FontSize = 13,
-                Foreground = effectiveSearchOn ? primaryText : secondaryText,
-                Opacity = widgetEnabled ? 1.0 : 0.52,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                if (!_isLoading) _viewModel?.UpdatePreferences(new(CategoryLayout: layout));
             });
-            if (!widgetEnabled)
-            {
-                titleStack.Children.Add(new TextBlock
-                {
-                    Text = featureOffLabel,
-                    FontSize = 11.5,
-                    Foreground = tertiaryText,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-            Grid.SetColumn(titleStack, 2);
-            rowGrid.Children.Add(titleStack);
-
-            var moveButtonsPanel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 2,
-                Opacity = allowDragReorder ? 0.55 : 0.90,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            moveButtonsPanel.Children.Add(CreateSettingsMoveCategoryButton(categoryId, -1, "\uE70E", state.FeatureEnabled && index > 0, $"{categoryLabel} - {moveUpText}"));
-            moveButtonsPanel.Children.Add(CreateSettingsMoveCategoryButton(categoryId, +1, "\uE70D", state.FeatureEnabled && index < entries.Count - 1, $"{categoryLabel} - {moveDownText}"));
-            rowGrid.PointerEntered += (_, _) =>
-            {
-                gripIcon.Opacity = 0.88;
-                moveButtonsPanel.Opacity = 1.0;
-            };
-            rowGrid.PointerExited += (_, _) =>
-            {
-                gripIcon.Opacity = 0.45;
-                moveButtonsPanel.Opacity = allowDragReorder ? 0.55 : 0.90;
-            };
-            Grid.SetColumn(moveButtonsPanel, 3);
-            rowGrid.Children.Add(moveButtonsPanel);
-
-            var chipsPanel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-
-            var searchChip = CreateSettingsStateChipButton(
-                glyph: "\uE721",
-                text: scopeChipLabel,
-                isActive: effectiveSearchOn,
-                isEnabled: rowInteractive,
-                activeBackground: activeSearchFill,
-                activeBorder: subtleStroke,
-                activeForeground: primaryText,
-                inactiveBorder: subtleStroke,
-                inactiveForeground: tertiaryText,
-                transparentBrush: transparentBrush,
-                automationName: $"{categoryLabel} - {scopeChipLabel}");
-            searchChip.Click += (_, _) =>
-            {
-                if (_isLoading || _viewModel is null) return;
-                string latest = _viewModel.State.Preferences.CategoryLayout;
-                string next = SearchSettingsSlice.SetCategorySearchEnabled(latest, categoryId, !effectiveSearchOn);
-                _viewModel.UpdatePreferences(new(CategoryLayout: next));
-            };
-
-            var tabChip = CreateSettingsStateChipButton(
-                glyph: "\uE8EC",
-                text: tabChipLabel,
-                isActive: effectiveTabOn,
-                isEnabled: rowInteractive,
-                activeBackground: accentFill,
-                activeBorder: accentFill,
-                activeForeground: onAccentText,
-                inactiveBorder: subtleStroke,
-                inactiveForeground: tertiaryText,
-                transparentBrush: transparentBrush,
-                automationName: $"{categoryLabel} - {tabChipLabel}");
-            tabChip.Click += (_, _) =>
-            {
-                if (_isLoading || _viewModel is null) return;
-                string latest = _viewModel.State.Preferences.CategoryLayout;
-                string next = SearchSettingsSlice.SetCategoryTabShown(latest, categoryId, !effectiveTabOn);
-                _viewModel.UpdatePreferences(new(CategoryLayout: next));
-            };
-
-            chipsPanel.Children.Add(searchChip);
-            chipsPanel.Children.Add(tabChip);
-            Grid.SetColumn(chipsPanel, 4);
-            rowGrid.Children.Add(chipsPanel);
-
-            SearchCategoryLayoutListView.Items.Add(new ListViewItem
-            {
-                Tag = categoryId,
-                Content = rowGrid,
-                IsTabStop = false
-            });
-        }
-
         _renderedCategoryLayoutSignature = renderSignature;
-    }
-
-    private static FrameworkElement CreateSettingsCategoryIconElement(string categoryId, double opacity)
-    {
-        Microsoft.UI.Xaml.Media.ImageSource? svgSource = categoryId switch
-        {
-            SearchSettingsSlice.CategoryTodo => SearchResultRowControl.GetTodoSvgIcon(),
-            SearchSettingsSlice.CategoryNote => SearchResultRowControl.GetQuickCaptureSvgIcon(),
-            _ => null
-        };
-        if (svgSource is not null)
-        {
-            return new Image
-            {
-                Source = svgSource,
-                Width = 15,
-                Height = 15,
-                Opacity = opacity,
-                Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-        }
-
-        return new FontIcon
-        {
-            Glyph = SearchSettingsSlice.GetCategoryGlyph(categoryId),
-            FontSize = 13.5,
-            Opacity = opacity,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-    }
-
-    private Button CreateSettingsMoveCategoryButton(string categoryId, int delta, string glyph, bool isEnabled, string automationName)
-    {
-        var btn = new Button
-        {
-            Width = 24,
-            Height = 24,
-            MinWidth = 0,
-            MinHeight = 0,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(5),
-            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            IsEnabled = isEnabled,
-            Opacity = isEnabled ? 0.85 : 0.28,
-            Content = new FontIcon { Glyph = glyph, FontSize = 10 }
-        };
-        AutomationProperties.SetName(btn, automationName);
-        ToolTipService.SetToolTip(btn, automationName);
-        btn.Click += (_, _) =>
-        {
-            if (_isLoading || _viewModel is null) return;
-            string latest = _viewModel.State.Preferences.CategoryLayout;
-            string next = SearchSettingsSlice.MoveCategory(latest, categoryId, delta);
-            _viewModel.UpdatePreferences(new(CategoryLayout: next));
-        };
-        return btn;
-    }
-
-    private static Button CreateSettingsStateChipButton(
-        string glyph,
-        string text,
-        bool isActive,
-        bool isEnabled,
-        Microsoft.UI.Xaml.Media.Brush activeBackground,
-        Microsoft.UI.Xaml.Media.Brush activeBorder,
-        Microsoft.UI.Xaml.Media.Brush activeForeground,
-        Microsoft.UI.Xaml.Media.Brush inactiveBorder,
-        Microsoft.UI.Xaml.Media.Brush inactiveForeground,
-        Microsoft.UI.Xaml.Media.Brush transparentBrush,
-        string automationName)
-    {
-        var content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        content.Children.Add(new FontIcon
-        {
-            Glyph = glyph,
-            FontSize = 10.5,
-            Foreground = isActive ? activeForeground : inactiveForeground,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        content.Children.Add(new TextBlock
-        {
-            Text = text,
-            FontSize = 11.5,
-            FontWeight = isActive ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-            Foreground = isActive ? activeForeground : inactiveForeground,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-
-        var btn = new Button
-        {
-            Height = 26,
-            MinHeight = 26,
-            MinWidth = 0,
-            Padding = new Thickness(8, 0, 8, 0),
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(1),
-            Background = isActive ? activeBackground : transparentBrush,
-            BorderBrush = isActive ? activeBorder : inactiveBorder,
-            IsEnabled = isEnabled,
-            Opacity = isEnabled ? 1.0 : 0.42,
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = content
-        };
-        AutomationProperties.SetName(btn, automationName);
-        ToolTipService.SetToolTip(btn, automationName);
-        return btn;
     }
 
     private void ResetSearchCategoryLayoutButton_Click(object sender, RoutedEventArgs e)
@@ -888,7 +540,7 @@ public sealed partial class SearchSettingsSection : UserControl
             return;
         }
 
-        var orderedIds = SearchCategoryLayoutListView.Items
+        var orderedIds = sender.Items
             .OfType<ListViewItem>()
             .Select(static item => item.Tag as string)
             .Where(static id => !string.IsNullOrWhiteSpace(id))
@@ -917,34 +569,8 @@ public sealed partial class SearchSettingsSection : UserControl
         _viewModel.UpdatePreferences(new(CategoryLayout: next));
     }
 
-    private void RefreshSearchCategoryMoveButtonsInPlace(bool featureEnabled)
-    {
-        int count = SearchCategoryLayoutListView.Items.Count;
-        for (int index = 0; index < count; index++)
-        {
-            if (SearchCategoryLayoutListView.Items[index] is not ListViewItem { Content: Grid rowGrid } ||
-                rowGrid.Children.Count <= 3 ||
-                rowGrid.Children[3] is not StackPanel moveButtonsPanel ||
-                moveButtonsPanel.Children.Count < 2)
-            {
-                continue;
-            }
-
-            if (moveButtonsPanel.Children[0] is Button upBtn)
-            {
-                bool canMoveUp = featureEnabled && index > 0;
-                upBtn.IsEnabled = canMoveUp;
-                upBtn.Opacity = canMoveUp ? 0.85 : 0.28;
-            }
-
-            if (moveButtonsPanel.Children[1] is Button downBtn)
-            {
-                bool canMoveDown = featureEnabled && index < count - 1;
-                downBtn.IsEnabled = canMoveDown;
-                downBtn.Opacity = canMoveDown ? 0.85 : 0.28;
-            }
-        }
-    }
+    private void RefreshSearchCategoryMoveButtonsInPlace(bool featureEnabled) =>
+        CategoryEditor.RefreshMoveButtons(featureEnabled);
 
     private void UpdateQuickCreateSummary(
         SearchPreferences settings,
@@ -985,36 +611,6 @@ public sealed partial class SearchSettingsSection : UserControl
         }
 
         _viewModel?.UpdatePreferences(new(QuickCreateNoteEnabled: SearchQuickCreateNoteToggle.IsOn));
-    }
-
-    private void SearchQuickCreateDisplayModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isLoading || SearchQuickCreateDisplayModeComboBox.SelectedItem is not ComboBoxItem { Tag: string mode })
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(QuickCreateDisplayMode: mode));
-    }
-
-    private void SearchQuickCreateDefaultTargetComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isLoading || SearchQuickCreateDefaultTargetComboBox.SelectedItem is not ComboBoxItem { Tag: string target })
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(QuickCreateDefaultTarget: target));
-    }
-
-    private void SearchQuickCreateHudToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_isLoading)
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(QuickCreateShowHud: SearchQuickCreateHudToggle.IsOn));
     }
 
     private async void SearchDesktopEntryToggle_Toggled(object sender, RoutedEventArgs e)
@@ -1098,6 +694,12 @@ public sealed partial class SearchSettingsSection : UserControl
         _viewModel?.UpdatePreferences(new(ShowRecommendations: SearchRecommendationsToggle.IsOn));
     }
 
+    private void SearchResumeBubbleToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_isLoading)
+            _viewModel?.UpdatePreferences(new(ShowResumeBubble: SearchResumeBubbleToggle.IsOn));
+    }
+
     private void SearchDefaultTabComboBox_DropDownClosed(object sender, object e)
     {
         if (!_pendingDefaultTabComboRebuild)
@@ -1146,7 +748,7 @@ public sealed partial class SearchSettingsSection : UserControl
             return;
         }
 
-        SearchCustomWebUrlCard.Visibility = string.Equals(engineId, "custom", StringComparison.OrdinalIgnoreCase)
+        SearchCustomWebUrlCard.Visibility = SearchWebFallbackToggle.IsOn && string.Equals(engineId, "custom", StringComparison.OrdinalIgnoreCase)
             ? Visibility.Visible
             : Visibility.Collapsed;
         _viewModel?.UpdatePreferences(new(DefaultWebEngine: engineId));
@@ -1181,55 +783,20 @@ public sealed partial class SearchSettingsSection : UserControl
         _viewModel?.UpdatePreferences(new(CustomWebUrl: SearchCustomWebUrlTextBox.Text ?? string.Empty));
     }
 
-    private void SearchCategoryBarModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    public event EventHandler<SettingsSectionNavigationRequestedEventArgs>? NavigationRequested;
+
+    private void SearchResultMenuCard_Click(object sender, RoutedEventArgs e) =>
+        NavigationRequested?.Invoke(this, new SettingsSectionNavigationRequestedEventArgs("FileMenuSettings"));
+
+    private void ResetResultsView_Click(object sender, RoutedEventArgs e)
     {
-        if (_isLoading || SearchCategoryBarModeComboBox.SelectedItem is not ComboBoxItem { Tag: string mode })
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(CategoryBarMode: mode));
-    }
-
-    private void SearchShowDetailsPaneToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_isLoading)
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(ShowDetailsPane: SearchShowDetailsPaneToggle.IsOn));
-    }
-
-    private void SearchShowSortHeaderToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_isLoading)
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(ShowSortHeader: SearchShowSortHeaderToggle.IsOn));
-    }
-
-    private void SearchDefaultSortComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isLoading || SearchDefaultSortComboBox.SelectedItem is not ComboBoxItem { Tag: string sortCol })
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(DefaultSortColumn: sortCol));
-    }
-
-    private void SearchIconAnimationComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isLoading || SearchIconAnimationComboBox.SelectedItem is not ComboBoxItem { Tag: string value } ||
-            !int.TryParse(value, out int style))
-        {
-            return;
-        }
-
-        _viewModel?.UpdatePreferences(new(IconAnimation: style));
+        var defaults = new SearchSettingsSlice();
+        _viewModel?.UpdatePreferences(new(
+            DefaultTab: defaults.SearchDefaultTab,
+            ShowDetailsPane: defaults.SearchShowDetailsPane,
+            CategoryBarMode: defaults.SearchCategoryBarMode,
+            ShowSortHeader: defaults.SearchShowSortHeader,
+            DefaultSortColumn: defaults.SearchDefaultSortColumn));
     }
 
     internal static string ResolveEffectiveProviderForDisplay(
@@ -1267,6 +834,8 @@ public sealed partial class SearchSettingsSection : UserControl
             SearchSettingsSlice.FileIndexProviderLertaro,
             StringComparison.Ordinal);
 
+        EverythingAdvancedSyntaxCard.Visibility = featureEnabled && enabled && !isLertaro
+            ? Visibility.Visible : Visibility.Collapsed;
         EverythingLaunchButtonText.Text = Localization.T(
             isLertaro
                 ? "Settings.Search.Everything.LaunchLertaro"

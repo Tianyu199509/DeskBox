@@ -87,12 +87,12 @@ public sealed record CustomWidgetClipboardSnapshot
             int width = 0;
             int height = 0;
 
-            DataPackageView? dataView = Clipboard.GetContent();
-            if (dataView is not null && dataView.Contains(StandardDataFormats.Bitmap))
+            DataPackageView? dataView = Platform.ClipboardAccess.TryGetContent();
+            if (dataView is not null && Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Bitmap))
             {
                 try
                 {
-                    IRandomAccessStreamReference bmpRef = await dataView.GetBitmapAsync().AsTask().ConfigureAwait(true);
+                    IRandomAccessStreamReference bmpRef = await Platform.ClipboardAccess.ReadBitmapAsync(dataView).ConfigureAwait(true);
                     using IRandomAccessStreamWithContentType stream = await bmpRef.OpenReadAsync().AsTask().ConfigureAwait(true);
                     if (stream.Size > 0 && (long)stream.Size <= MaxClipboardImageBytes * 4)
                     {
@@ -106,8 +106,7 @@ public sealed record CustomWidgetClipboardSnapshot
 
             if (pngBytes is null || pngBytes.Length == 0)
             {
-                if (ClipboardPlatformInterop.TryReadClipboardDibAsBmpOnce(MaxClipboardImageBytes, out byte[]? dibBmpBytes) &&
-                    dibBmpBytes is { Length: > 0 })
+                if (await Platform.ClipboardAccess.ReadDibAsync(MaxClipboardImageBytes) is { Length: > 0 } dibBmpBytes)
                 {
                     using var ms = new MemoryStream(dibBmpBytes, writable: false);
                     using IRandomAccessStream winrtStream = ms.AsRandomAccessStream();
