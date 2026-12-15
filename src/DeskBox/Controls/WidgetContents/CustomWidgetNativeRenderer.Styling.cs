@@ -344,47 +344,6 @@ public sealed partial class CustomWidgetNativeRenderer
         return btn;
     }
 
-    private Button CreateElevatedTransportButton(UIElement content, double size = 36)
-    {
-        Brush restBg = GetBrush(
-            "ControlFillColorDefaultBrush",
-            IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(182, 255, 255, 255));
-        Brush hoverBg = GetBrush(
-            "ControlFillColorSecondaryBrush",
-            IsDark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(215, 255, 255, 255));
-        Brush pressedBg = GetBrush(
-            "ControlFillColorTertiaryBrush",
-            IsDark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(150, 255, 255, 255));
-        Brush restBorder = GetBrush(
-            "ControlElevationBorderBrush",
-            IsDark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0));
-        Brush hoverBorder = GetBrush(
-            "ControlStrokeColorSecondaryBrush",
-            IsDark ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(32, 0, 0, 0));
-
-        var btn = new Button
-        {
-            Width = size,
-            Height = size,
-            MinWidth = 30,
-            MinHeight = 30,
-            Padding = new Thickness(0),
-            CornerRadius = CornerLarge,
-            BorderThickness = new Thickness(1),
-            BorderBrush = restBorder,
-            Background = restBg,
-            Foreground = ResolveForegroundBrush("default"),
-            UseSystemFocusVisuals = true,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Content = content
-        };
-        ApplyButtonStateOverrides(btn, hoverBg, pressedBg, hoverBorder, restBorder);
-        return btn;
-    }
-
     private void ApplySegmentedItemState(Button btn, bool active)
     {
         Brush transparent = GetOrCreateSolidBrush(Colors.Transparent);

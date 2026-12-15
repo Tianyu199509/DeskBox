@@ -1518,17 +1518,6 @@ public sealed class DesktopAutoOrganizationWatcher : IDisposable
         }
     }
 
-    private static FileIdentity? TryGetFileIdentity(SafeFileHandle handle)
-    {
-        return Kernel32NativeMethods.GetFileInformationByHandle(
-            handle,
-            out Kernel32NativeMethods.ByHandleFileInformation information)
-            ? new FileIdentity(
-                information.VolumeSerialNumber,
-                ((ulong)information.FileIndexHigh << 32) | information.FileIndexLow)
-            : null;
-    }
-
     private void MarkIgnored(DesktopAutoOrganizationWorkItem workItem)
     {
         if (_states.MarkTerminal(workItem, DesktopAutoOrganizationItemState.Ignored))

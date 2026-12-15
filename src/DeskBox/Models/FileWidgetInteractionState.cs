@@ -31,32 +31,3 @@ public enum FileDropVisualState
     Accept,
     Reject
 }
-
-public sealed record FileDropPresentation(
-    FileDropVisualState State,
-    bool DimContent,
-    bool ShowAccentBorder,
-    bool ShowWarning);
-
-public static class FileDropVisualPolicy
-{
-    public static FileDropPresentation Resolve(
-        bool isDragging,
-        bool containsStorageItems,
-        bool canAccept)
-    {
-        if (!isDragging)
-        {
-            return new(FileDropVisualState.None, false, false, false);
-        }
-
-        if (!containsStorageItems)
-        {
-            return new(FileDropVisualState.Reject, true, false, true);
-        }
-
-        return canAccept
-            ? new(FileDropVisualState.Accept, true, true, false)
-            : new(FileDropVisualState.Reject, true, false, true);
-    }
-}

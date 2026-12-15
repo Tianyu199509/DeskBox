@@ -201,13 +201,6 @@ public sealed class StoreAppUpdateService : IAppUpdateService
         return result;
     }
 
-    private static StoreContext GetStoreContext()
-    {
-        var storeContext = StoreContext.GetDefault();
-        EnsureStoreContextOwnerInitialized(storeContext);
-        return storeContext;
-    }
-
     private static void EnsureStoreContextOwnerInitialized(StoreContext storeContext, IntPtr windowHandle = default)
     {
         if (windowHandle == IntPtr.Zero)

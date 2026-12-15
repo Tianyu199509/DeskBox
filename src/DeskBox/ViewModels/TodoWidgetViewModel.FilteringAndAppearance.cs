@@ -55,12 +55,6 @@ public sealed partial class TodoWidgetViewModel
 
     private static double Lerp(double min, double max, double t) => min + ((max - min) * t);
 
-    private static Thickness UniformThickness(double value)
-    {
-        double rounded = Math.Round(value);
-        return new Thickness(rounded);
-    }
-
     private TodoItemViewModel? FindGeneratedOccurrence(TodoItemViewModel item)
     {
         return string.IsNullOrWhiteSpace(item.Item.GeneratedNextItemId)
@@ -750,18 +744,6 @@ public sealed partial class TodoWidgetViewModel
         TodoFilter.Completed => _showCompletedTab,
         _ => _showAllTab
     };
-
-    private static DateTimeOffset WithEndOfDay(DateTimeOffset date)
-    {
-        return new DateTimeOffset(
-            date.Year,
-            date.Month,
-            date.Day,
-            23,
-            59,
-            0,
-            date.Offset);
-    }
 
     private int CompareVisibleItemsForFilter(
         TodoItemViewModel? left,

@@ -47,15 +47,6 @@ public sealed record StudioWorkspaceOpResult(
     string? DiagnosticSnippet = null,
     IReadOnlyList<string>? TouchedPaths = null);
 
-public sealed record StudioWorkspaceValidationOutcome(
-    bool IsValid,
-    string? ManifestJson,
-    string? LogicJs,
-    CustomWidgetLocaleCatalog? Locales,
-    CustomWidgetWorkspaceValidationResult Validation,
-    string? PreFlightFeedback = null,
-    string? LocalizedRepairPrompt = null);
-
 /// <summary>
 /// Stateful Flat Element Graph + script workspace manager for Custom Widget Studio authoring.
 /// Provides Context Folding over large manifests/scripts, element-ID flat graph editing (<c>edit_manifest</c>),

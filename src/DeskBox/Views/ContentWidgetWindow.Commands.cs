@@ -1562,18 +1562,6 @@ public sealed partial class ContentWidgetWindow
         ApplyAppearancePreview();
     }
 
-    private static ToggleMenuFlyoutItem CreateToggleMenuItem(string text, string glyph, bool isChecked, Action<bool> applyValue)
-    {
-        var item = new ToggleMenuFlyoutItem
-        {
-            Text = text,
-            Icon = new FontIcon { Glyph = glyph },
-            IsChecked = isChecked
-        };
-        item.Click += (_, _) => applyValue(item.IsChecked);
-        return item;
-    }
-
     private void SetPositionLocked(bool value)
     {
         if (_config.IsPositionLocked == value)

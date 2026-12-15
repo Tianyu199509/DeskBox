@@ -2125,11 +2125,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _ => _loc.T("CustomWidget.Workshop.Direct.Title")
     };
 
-    private static string FormatDirectStageWithDetectedName(string stageTitle, string? detectedWidgetName) =>
-        string.IsNullOrWhiteSpace(detectedWidgetName)
-            ? stageTitle
-            : $"{stageTitle} · {detectedWidgetName.Trim()}";
-
     private void QueueStickyScrollToBottomChat()
     {
         if (_pendingChatStickyScrollQueued || !_chatStickToBottom)

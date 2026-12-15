@@ -2150,14 +2150,6 @@ public sealed partial class WidgetManager
         return changed;
     }
 
-    private void MarkNeedsInitialPlacementIfDisplayUnusable(WidgetConfig config)
-    {
-        if (!HasUsableWorkArea())
-        {
-            config.NeedsInitialPlacement = true;
-        }
-    }
-
     /// <summary>
     /// Re-places widgets that were created while no usable display work area
     /// existed. Consumes the <see cref="WidgetConfig.NeedsInitialPlacement"/>

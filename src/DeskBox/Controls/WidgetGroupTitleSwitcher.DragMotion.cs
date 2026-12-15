@@ -150,19 +150,6 @@ public sealed partial class WidgetGroupTitleSwitcher
         settled?.TrySetResult(true);
     }
 
-    private bool IsAnyTabSlideActive()
-    {
-        foreach (GroupTab row in _tabs.Values)
-        {
-            if (row.Slide.Active)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     /// <summary>
     /// Slides a tab's horizontal offset to <paramref name="targetX"/> on the
     /// shared frame loop. Retargeting starts from the current on-screen value.
@@ -524,14 +511,6 @@ public sealed partial class WidgetGroupTitleSwitcher
         motion.Y = WidgetGroupTabMotion.Follow(motion.Y, motion.TargetY, deltaMs, motion.TauY);
         ApplyDragProxyPosition();
         return motion.X != motion.TargetX || motion.Y != motion.TargetY;
-    }
-
-    private void SetDragProxyFaded(bool faded)
-    {
-        if (_dragProxy is not null)
-        {
-            _dragProxy.Opacity = faded ? 0 : 1;
-        }
     }
 
     private void SetDragProxyMorphHidden(bool hidden)

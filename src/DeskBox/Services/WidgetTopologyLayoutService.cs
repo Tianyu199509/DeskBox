@@ -2513,16 +2513,6 @@ internal sealed partial class WidgetTopologyLayoutService
         return string.Equals(normalizedLeft, normalizedRight, StringComparison.Ordinal);
     }
 
-    private static bool MonitorPlacementEquals(
-        WidgetTopologyMonitorProfile left,
-        WidgetTopologyMonitorProfile right) =>
-        left.IsPrimary == right.IsPrimary &&
-        left.MonitorX == right.MonitorX &&
-        left.MonitorY == right.MonitorY &&
-        left.MonitorWidth == right.MonitorWidth &&
-        left.MonitorHeight == right.MonitorHeight &&
-        Math.Abs(NormalizeScale(left.DpiScale) - NormalizeScale(right.DpiScale)) < 0.001;
-
     /// <summary>
     /// Provisional (first-seen) profile bookkeeping (spec 5.6): keys that
     /// have neither survived the 10-second window nor received a user

@@ -617,18 +617,6 @@ public partial class App
         };
     }
 
-    private DrawingPoint GetTrayContextMenuAnchorPoint(DrawingPoint fallbackPoint)
-    {
-        if (TryGetTrayIconIdentity(out var trayIconWindowHandle, out var trayIconId, out uint trayNumericId) &&
-            Win32Helper.TryGetNotifyIconRect(trayIconWindowHandle, trayIconId, out var iconRect, trayNumericId) &&
-            IsUsableTrayIconRect(iconRect))
-        {
-            return GetTrayContextMenuAnchorPointFromIconRect(iconRect, fallbackPoint);
-        }
-
-        return GetFallbackTrayContextMenuAnchorPoint(fallbackPoint);
-    }
-
     private bool TryGetTrayIconIdentity(out IntPtr windowHandle, out Guid id, out uint numericId)
     {
         windowHandle = IntPtr.Zero;
@@ -644,32 +632,6 @@ public partial class App
         id = trayHost.IconId;
         numericId = trayHost.NumericId;
         return windowHandle != IntPtr.Zero && (id != Guid.Empty || numericId != 0);
-    }
-
-    private static DrawingPoint GetTrayContextMenuAnchorPointFromIconRect(
-        Win32Helper.RECT iconRect,
-        DrawingPoint fallbackPoint)
-    {
-        int centerX = iconRect.Left + ((iconRect.Right - iconRect.Left) / 2);
-        int centerY = iconRect.Top + ((iconRect.Bottom - iconRect.Top) / 2);
-        var anchor = new DrawingPoint(centerX - (TrayContextMenuEstimatedWidth / 2), centerY);
-
-        if (!Win32Helper.TryGetMonitorWorkArea(centerX, centerY, out var monitor, out var workArea))
-        {
-            return anchor;
-        }
-
-        var edge = GetNearestTaskbarEdge(iconRect, monitor, workArea);
-        anchor = edge switch
-        {
-            TaskbarEdge.Bottom => new DrawingPoint(anchor.X, workArea.Bottom - 1),
-            TaskbarEdge.Top => new DrawingPoint(anchor.X, workArea.Top),
-            TaskbarEdge.Right => new DrawingPoint(workArea.Right - 1, centerY),
-            TaskbarEdge.Left => new DrawingPoint(workArea.Left, centerY),
-            _ => GetFallbackTrayContextMenuAnchorPoint(fallbackPoint)
-        };
-
-        return ClampPointToRect(anchor, monitor);
     }
 
     private static DrawingPoint GetFallbackTrayContextMenuAnchorPoint(DrawingPoint point)

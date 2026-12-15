@@ -344,15 +344,6 @@ public sealed class SearchRecommendationItem
 }
 
 /// <summary>
-/// Display model for one manageable query in the desktop search widget.
-/// </summary>
-public sealed class SearchHistoryEntry
-{
-    public required string Query { get; init; }
-    public required string DeleteLabel { get; init; }
-}
-
-/// <summary>
 /// A dynamic tab in the search popup. Tabs are generated from the current result set:
 /// extension-semantic tabs (Apps/Documents/...) when a query is active, Kind-semantic
 /// tabs (Todo/Note/File/Folder) plus recent-content tabs in the empty state.

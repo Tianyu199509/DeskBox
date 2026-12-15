@@ -1177,22 +1177,6 @@ public sealed partial class FileService
             .Count(ShouldDisplayEntry);
     }
 
-    private static void TryApplyFolderLastModified(WidgetItem item, string path)
-    {
-        try
-        {
-            string accessPath = TryResolveExistingPathForTraversal(
-                    path,
-                    out string resolvedPath)
-                ? resolvedPath
-                : path;
-            item.LastModified = Directory.GetLastWriteTime(accessPath);
-        }
-        catch
-        {
-        }
-    }
-
     public async Task<IReadOnlyList<IStorageItem>> GetStorageItemsAsync(
         IEnumerable<string> sourcePaths, CancellationToken cancellationToken = default)
     {
