@@ -453,10 +453,12 @@ public partial class WidgetViewModel
     }
 
     private bool TryResolveMappedFolderTraversalPath(
-        out string traversalPath)
+        out string traversalPath) => TryResolveTraversalPath(MappedFolderPath, out traversalPath);
+
+    private static bool TryResolveTraversalPath(string? mappedPath, out string traversalPath)
     {
         traversalPath = string.Empty;
-        if (string.IsNullOrWhiteSpace(MappedFolderPath))
+        if (string.IsNullOrWhiteSpace(mappedPath))
         {
             return false;
         }
@@ -464,7 +466,7 @@ public partial class WidgetViewModel
         try
         {
             return FileService.TryResolveExistingPathForTraversal(
-                Path.GetFullPath(MappedFolderPath),
+                Path.GetFullPath(mappedPath),
                 out traversalPath);
         }
         catch
@@ -492,7 +494,14 @@ public partial class WidgetViewModel
             return CurrentFolderPath;
         }
 
-        if (!TryResolveMappedFolderTraversalPath(out string refreshedRoot))
+        string previousTraversalPath = CurrentFolderPath;
+        string? mapping = MappedFolderPath;
+        string? refreshedRoot = await Task.Run(
+            () => TryResolveTraversalPath(mapping, out string path) ? path : null, cancellationToken)
+            .WaitAsync(cancellationToken);
+        if (_isDisposed || previousTraversalPath != CurrentFolderPath || mapping != MappedFolderPath)
+            return null;
+        if (refreshedRoot is null)
         {
             // A transient ACL/offline failure must not replace a still usable
             // physical target with the logical junction path and reintroduce
@@ -502,7 +511,6 @@ public partial class WidgetViewModel
             return CurrentFolderPath;
         }
 
-        string previousTraversalPath = CurrentFolderPath;
         _mappedFolderTraversalPath = refreshedRoot;
         if (!PathsEqual(previousTraversalPath, refreshedRoot))
         {
@@ -526,7 +534,7 @@ public partial class WidgetViewModel
             UpdateFolderNavigationPresentation();
         }
 
-        return CurrentFolderPath;
+        return !_isDisposed && PathsEqual(CurrentFolderPath, refreshedRoot) ? CurrentFolderPath : null;
     }
 
     private void SetCurrentFolderPath(string? folderPath)

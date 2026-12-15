@@ -104,44 +104,6 @@ public partial class WidgetViewModel
             : localizationService.T("Widget.Empty.FolderEmpty");
     }
 
-    private bool ShouldMoveManagedItems(
-        IEnumerable<string>? sourcePaths = null,
-        string? destinationFolderPath = null)
-    {
-        string[]? materializedSources = sourcePaths?.ToArray();
-        if (materializedSources is { Length: > 0 } &&
-            Platform.PathOriginClassifier.ClassifySources(materializedSources).IsProtectedCopyByDefault)
-        {
-            return false;
-        }
-
-        string action = _settingsService.Settings.FileWidget.ManagedDropAction;
-        if (string.Equals(
-                action,
-                SettingsService.ManagedDropActionMove,
-                StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (!string.Equals(
-                action,
-                SettingsService.ManagedDropActionFollowWindows,
-                StringComparison.Ordinal) ||
-            materializedSources is null ||
-            string.IsNullOrWhiteSpace(destinationFolderPath))
-        {
-            return false;
-        }
-
-        // Explorer moves within one volume and copies across volumes. If a
-        // provider exposes an unknown root, AreAllOnSameVolume deliberately
-        // returns false so the safer copy path is selected.
-        return Platform.PathOriginClassifier.AreAllOnSameVolume(
-            materializedSources,
-            destinationFolderPath);
-    }
-
     private void ApplyLayoutSettings()
     {
         var settings = _settingsService.Settings;

@@ -7,8 +7,10 @@ internal sealed record ImportSourceSelection(DroppedFilePath[] Files, int Skippe
 internal sealed class ImportSourceProbe(Func<string, ImportSourceStatus> read, int timeoutMs = 10000)
 {
     internal static ImportSourceProbe Shared { get; } = new(ReadStatus);
+    private const int WorkersPerPass = 4;
     // A timed-out filesystem call retains its slot until Windows returns.
-    private readonly SemaphoreSlim _slots = new(8, 8);
+    // Reserve capacity for one more pass over paths that have not been attempted.
+    private readonly SemaphoreSlim _slots = new(WorkersPerPass * 2, WorkersPerPass * 2);
 
     internal static ImportSourceStatus ReadStatus(string path)
     {
@@ -50,7 +52,9 @@ internal sealed class ImportSourceProbe(Func<string, ImportSourceStatus> read, i
             }
 
             var states = new ImportSourceStatus[paths.Count];
-            await ProbeAsync(paths, states, cancellation).ConfigureAwait(false);
+            int firstUnclaimed = await ProbeAsync(paths, states, 0, cancellation).ConfigureAwait(false);
+            if (firstUnclaimed < paths.Count)
+                await ProbeAsync(paths, states, firstUnclaimed, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
             var files = new List<DroppedFilePath>(paths.Count);
             for (int i = 0; i < paths.Count; i++)
@@ -61,9 +65,10 @@ internal sealed class ImportSourceProbe(Func<string, ImportSourceStatus> read, i
 
     // One task per worker, not per file. The deadline applies to a stalled
     // batch, so a large selection that keeps making progress is never cut off.
-    private async Task ProbeAsync(List<string> paths, ImportSourceStatus[] states, CancellationToken cancellation)
+    private async Task<int> ProbeAsync(
+        List<string> paths, ImportSourceStatus[] states, int start, CancellationToken cancellation)
     {
-        int next = -1;
+        int next = start - 1;
         int completed = 0;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var token = stop.Token;
@@ -85,7 +90,7 @@ internal sealed class ImportSourceProbe(Func<string, ImportSourceStatus> read, i
             finally { _slots.Release(); }
         }
 
-        var workers = new Task[Math.Min(4, paths.Count)];
+        var workers = new Task[Math.Min(WorkersPerPass, paths.Count - start)];
         for (int i = 0; i < workers.Length; i++)
             workers[i] = Task.Run(Worker, token);
         var pending = Task.WhenAll(workers);
@@ -94,17 +99,24 @@ internal sealed class ImportSourceProbe(Func<string, ImportSourceStatus> read, i
         {
             try
             {
-                await pending.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), cancellation).ConfigureAwait(false);
-                return;
+                await pending.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), token).ConfigureAwait(false);
+                return paths.Count;
             }
             catch (TimeoutException)
             {
-                if (pending.IsCompleted) { await pending.ConfigureAwait(false); return; }
+                if (pending.IsCompleted)
+                {
+                    await pending.ConfigureAwait(false);
+                    return paths.Count;
+                }
                 int count = Volatile.Read(ref completed);
                 if (count == last)
                 {
+                    // Seal the index range before stopping the workers. Never
+                    // retry a blocked path or let two passes claim the same item.
+                    int claimed = Interlocked.Exchange(ref next, paths.Count);
                     stop.Cancel();
-                    return;
+                    return Math.Min(paths.Count, claimed + 1);
                 }
                 last = count;
             }

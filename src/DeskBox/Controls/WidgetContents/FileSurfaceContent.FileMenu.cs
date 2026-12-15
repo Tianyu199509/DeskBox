@@ -20,11 +20,10 @@ public sealed partial class FileSurfaceContent
                 package.Contains(StandardDataFormats.StorageItems), false));
 
     private async Task PasteIntoFolderAsync(WidgetItem folder, string[] paths, bool requestedMove,
-        DataPackageView? clipboard)
+        DataPackageView? clipboard, FileImportTarget target, uint sequence)
     {
         if (_isDisposed || _isImportBusy || paths.Length == 0 || !folder.IsFolder || folder.IsShortcut ||
             TryBlockTransferMutation(folder) || TryBlockStoreVirtualizedDestination(folder.Path)) return;
-        uint sequence = ClipboardPlatformInterop.GetClipboardSequenceNumber();
         string? sourceId = clipboard is null ? null : TryGetString(clipboard.Properties, "DeskBoxSourceWidgetId");
         bool owned = !string.IsNullOrWhiteSpace(sourceId);
         string destination = folder.Path;
@@ -35,7 +34,7 @@ public sealed partial class FileSurfaceContent
         }
         var origin = await Task.Run(() => PathOriginClassifier.ClassifySources(paths));
         bool move = ResolveSafePasteMoveFlag(requestedMove, owned, origin);
-        if (_isDisposed || _isImportBusy || folder.Path != destination) return;
+        if (_isImportBusy || folder.Path != destination || !IsCurrentImportTarget(target, sequence)) return;
         var files = paths.Select(path => new DroppedFilePath(path, Path.GetFileName(path), false)).ToArray();
         var result = await ImportNativeDroppedFilesIntoFolderAsync(files, folder, move, sourceWidgetIdOverride: sourceId);
         if (result.CompletedCount == 0) return;

@@ -7514,6 +7514,8 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        var target = CaptureImportTarget();
+        string? childFolder = targetFolder?.Path;
         uint pasteSequence = Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber();
         string[] sourcePaths = clipboard is null
             ? []
@@ -7546,10 +7548,12 @@ public sealed partial class FileSurfaceContent :
                 .ToArray();
         }
 
+        if (!IsCurrentImportTarget(target, pasteSequence) || _isImportBusy) return;
         if (targetFolder is not null)
         {
             // Never fall through to the current surface or its virtual shortcut importer.
-            await PasteIntoFolderAsync(targetFolder, sourcePaths, move, clipboard);
+            if (targetFolder.Path == childFolder)
+                await PasteIntoFolderAsync(targetFolder, sourcePaths, move, clipboard, target, pasteSequence);
             return;
         }
 
@@ -7591,151 +7595,109 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        // Paste shares the drop channels' transfer guards: a source that is
-        // itself mid-transfer, an all-sources-already-in-destination no-op,
-        // and an unsafe directory move each get their dedicated feedback.
-        // Without these, the plan-layer same-directory filter made the
-        // cut-then-paste-in-place case a silent no-op with no UI response.
-        if (HasTransferConflict(sourcePaths, ViewModel.CurrentFolderPath))
+        string? sourceWidgetId = clipboard is null ? null :
+            TryGetString(clipboard.Properties, "DeskBoxSourceWidgetId");
+        await ImportPathsWithTrackedProgressAsync(sourcePaths, target, move, pasteSequence,
+            sourceWidgetId, createdNamespaceShortcuts);
+    }
+
+    private async Task PastePreparedFilesAsync(
+        ImportSourceSelection selection, FileImportTarget target, bool move, uint sequence,
+        string? sourceWidgetId, int namespaceCount, CancellationToken token)
+    {
+        string[] paths = selection.Files.Select(file => file.Path).ToArray();
+        if (HasTransferConflict(paths, target.Folder))
         {
             ShowTransferBlockedFeedback(
-                _fileService.TransferSessions.GetState(
-                    sourcePaths[0]) is { IsActive: true } sourceState
-                    ? sourceState
-                    : _fileService.TransferSessions.GetState(
-                        ViewModel.CurrentFolderPath));
+                _fileService.TransferSessions.GetState(paths[0]) is { IsActive: true } sourceState
+                    ? sourceState : _fileService.TransferSessions.GetState(target.Folder));
             return;
         }
-        if (await AreAllSourcesAlreadyInDestinationResolvedAsync(
-                sourcePaths,
-                ViewModel.CurrentFolderPath))
+        if (await AreAllSourcesAlreadyInDestinationResolvedAsync(paths, target.Folder).WaitAsync(token))
         {
             ShowSameDirectoryDropFeedback();
             return;
         }
-        if (TryBlockStoreVirtualizedDestination(ViewModel.CurrentFolderPath)) { return; }
-        if (await Task.Run(() => FileService.IsUnsafeDirectoryTransfer(
-                sourcePaths,
-                ViewModel.CurrentFolderPath)))
+        if (TryBlockStoreVirtualizedDestination(target.Folder)) return;
+        if (await Task.Run(() => FileService.IsUnsafeDirectoryTransfer(paths, target.Folder), token).WaitAsync(token))
         {
             ShowUnsafeDirectoryDropFeedback();
             return;
         }
 
-        bool isDeskBoxInternalCut = clipboard is not null &&
-            !string.IsNullOrWhiteSpace(TryGetString(clipboard.Properties, "DeskBoxSourceWidgetId"));
-        if (move && !isDeskBoxInternalCut)
+        bool internalCut = !string.IsNullOrWhiteSpace(sourceWidgetId);
+        if (move && !internalCut)
         {
-            SourceOriginSnapshot pasteOrigin = await Task.Run(
-                () => PathOriginClassifier.ClassifySources(sourcePaths));
-            move = ResolveSafePasteMoveFlag(move, isDeskBoxInternalCut, pasteOrigin);
+            var origin = await Task.Run(() => PathOriginClassifier.ClassifySources(paths), token).WaitAsync(token);
+            move = ResolveSafePasteMoveFlag(move, internalCut, origin);
         }
 
-        string? openManualStackKey = _stackPopoverPopupOpen &&
-            _stackPopoverKey is { Length: > 0 } popoverStackKey &&
-            ViewModel.FindStackByKey(popoverStackKey) is { IsManual: true }
-                ? popoverStackKey
-                : null;
-        HashSet<string>? existingPathsBeforePaste = openManualStackKey is not null
-            ? ViewModel.Items
-                .Where(static i => i is not WidgetStackItem && !string.IsNullOrWhiteSpace(i.Path))
-                .Select(static i => i.Path)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : null;
+        var (aliases, regular) = await Task.Run(
+            () => FileImportPolicy.SplitAliases(selection.Files, token), token).WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        if (_isImportCancellationPending || !IsCurrentImportTarget(target, sequence)) return;
 
-        (string[] aliasPaths, string[] regularPaths) = await Task.Run(() =>
+        string? stack = _stackPopoverPopupOpen && _stackPopoverKey is { Length: > 0 } key &&
+            ViewModel.FindStackByKey(key) is { IsManual: true } ? key : null;
+        HashSet<string>? added = stack is null ? null : new(StringComparer.OrdinalIgnoreCase);
+
+        int count = namespaceCount;
+        bool warned = false;
+        if (aliases.Length > 0)
         {
-            var aliases = new List<string>();
-            var regular = new List<string>(sourcePaths.Length);
-            foreach (string candidatePath in sourcePaths)
-            {
-                if (StorageMigrationNativeMethods.IsAppExecutionAliasReparsePoint(candidatePath))
-                {
-                    aliases.Add(candidatePath);
-                }
-                else
-                {
-                    regular.Add(candidatePath);
-                }
-            }
-
-            return (aliases.ToArray(), regular.ToArray());
-        });
-
-        int createdAliasShortcuts = 0;
-        if (aliasPaths.Length > 0)
-        {
-            await ImportPathsWithTrackedProgressAsync(
-                aliasPaths,
-                moveWhenMapped: HasShortcutDropDestination() ? false : null,
-                intentOverride: ResolveShortcutIntentOverride(FileDropIntent.Shortcut),
-                pasteSequence: pasteSequence);
-            createdAliasShortcuts = _lastImportCompletedItemCount;
+            await ImportDroppedFilesAsync(aliases, HasShortcutDropDestination() ? false : null,
+                intentOverride: ResolveShortcutIntentOverride(FileDropIntent.Shortcut));
+            count += _lastImportCompletedItemCount;
+            warned = _lastImportShowedDedicatedWarning || _lastImportSkippedUndisplayableCount > 0;
+            added?.UnionWith(_lastImportDestinationPaths);
         }
 
-        IReadOnlyList<string> completedSourcePaths = [];
-        int regularImportedCount = 0;
-        if (regularPaths.Length > 0)
+        IReadOnlyList<string> moved = [];
+        if (regular.Length > 0)
         {
-            completedSourcePaths = await ImportPathsWithTrackedProgressAsync(
-                regularPaths,
-                moveWhenMapped: move, pasteSequence: pasteSequence);
-            regularImportedCount = move && !string.IsNullOrWhiteSpace(ViewModel.MappedFolderPath)
-                ? completedSourcePaths.Count
-                : _lastImportCompletedItemCount;
+            // Completing the alias leg releases its progress card and linked token.
+            if (aliases.Length > 0 && (_isImportBusy || !IsCurrentImportTarget(target, sequence))) return;
+            moved = await ImportDroppedFilesAsync(regular, move);
+            count += _lastImportCompletedItemCount;
+            warned |= _lastImportShowedDedicatedWarning || _lastImportSkippedUndisplayableCount > 0;
+            added?.UnionWith(_lastImportDestinationPaths);
         }
-        if (openManualStackKey is not null && existingPathsBeforePaste is not null)
-        {
-            WidgetItem[] newlyPastedItems = ViewModel.Items
-                .Where(i =>
-                    i is not WidgetStackItem &&
-                    !string.IsNullOrWhiteSpace(i.Path) &&
-                    !existingPathsBeforePaste.Contains(i.Path))
-                .ToArray();
-            if (newlyPastedItems.Length > 0)
-            {
-                ApplyStackProjectionChange(() =>
-                    _ = ViewModel.AddItemsToStack(openManualStackKey, newlyPastedItems));
-            }
-        }
-        if (move &&
-            completedSourcePaths.Count > 0 &&
-            clipboard is not null &&
-            TryGetString(clipboard.Properties, "DeskBoxSourceWidgetId")
-                is { Length: > 0 } sourceWidgetId &&
+
+        if (move && moved.Count > 0 && sourceWidgetId is { Length: > 0 } &&
             App.Current?.WidgetManager is { } manager)
-        {
-            await manager.NotifyItemsMovedOutAsync(
-                sourceWidgetId,
-                completedSourcePaths);
-        }
+            await manager.NotifyItemsMovedOutAsync(sourceWidgetId, moved);
 
-        if (move && completedSourcePaths.Count > 0 && pasteSequence != 0 &&
-            pasteSequence == Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber())
+        // A short move receipt must not discard the user's remaining cut selection.
+        bool allMoved = move && selection.SkippedCount == 0 && namespaceCount == 0 &&
+            FileImportPolicy.AllMoved(paths, moved);
+        bool clipboardCurrent = sequence == ClipboardPlatformInterop.GetClipboardSequenceNumber();
+        if (allMoved && clipboardCurrent && sequence != 0)
+            _ = ShellClipboardHelper.TryClearClipboard(sequence);
+        if (_isDisposed || !target.Matches(WidgetId, ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath)) return;
+        if (clipboardCurrent && (!move || allMoved || moved.Count > 0))
         {
-            _ = ShellClipboardHelper.TryClearClipboard(pasteSequence);
-        }
-
-        if (!move || completedSourcePaths.Count > 0 || createdNamespaceShortcuts > 0 || createdAliasShortcuts > 0)
-        {
-            _cutClipboardPaths = [];
+            _cutClipboardPaths = move && !allMoved
+                ? _cutClipboardPaths.Except(moved, StringComparer.OrdinalIgnoreCase).ToArray()
+                : [];
             ApplyCutState();
         }
 
-        int totalCompletedCount = regularImportedCount + createdNamespaceShortcuts + createdAliasShortcuts;
-        if (totalCompletedCount > 0 &&
-            (createdNamespaceShortcuts > 0 ||
-             createdAliasShortcuts > 0 ||
-             (_lastImportSkippedUndisplayableCount == 0 &&
-              !_lastImportShowedDedicatedWarning)))
+        if (stack is not null && added is { Count: > 0 } &&
+            ViewModel.FindStackByKey(stack) is { IsManual: true })
         {
-            ShowFeedback(new WidgetFeedbackRequest(
-                _localizationService.Format(
-                    move ? "Widget.MovedCount" : "Widget.PastedCount",
-                    totalCompletedCount),
-                WidgetFeedbackSeverity.Success,
-                move ? "file-move" : "file-paste"));
+            var imported = ViewModel.Items.Where(i => i is not WidgetStackItem && added.Contains(i.Path)).ToArray();
+            if (imported.Length > 0)
+                ApplyStackProjectionChange(() => _ = ViewModel.AddItemsToStack(stack, imported));
         }
+        if (count <= 0 || warned) return;
+        if (selection.SkippedCount > 0)
+        {
+            ShowMaterializationSkippedWarning(selection.SkippedCount);
+            return;
+        }
+        ShowFeedback(new WidgetFeedbackRequest(
+            _localizationService.Format(move ? "Widget.MovedCount" : "Widget.PastedCount", count),
+            WidgetFeedbackSeverity.Success, move ? "file-move" : "file-paste"));
     }
 
     internal static bool ResolveSafePasteMoveFlag(
@@ -7899,74 +7861,66 @@ public sealed partial class FileSurfaceContent :
     private async Task<IReadOnlyList<string>> PickAndImportFilesAsync(
         string? suggestedFolder)
     {
+        var target = CaptureImportTarget();
         IReadOnlyList<string> paths =
             await FileOpenPickerService.PickFilesAsync(
                 _hostWindowHandle,
                 suggestedFolder);
         if (paths.Count > 0)
         {
-            await ImportPathsWithTrackedProgressAsync(
-                paths,
-                moveWhenMapped: null);
+            await ImportPathsWithTrackedProgressAsync(paths, target);
         }
 
         return paths;
     }
 
-    private async Task<IReadOnlyList<string>>
-        ImportPathsWithTrackedProgressAsync(
-            IEnumerable<string> paths,
-            bool? moveWhenMapped,
-            FileDropIntent? intentOverride = null,
-            uint pasteSequence = 0)
+    private FileImportTarget CaptureImportTarget() =>
+        new(WidgetId, ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath);
+
+    private bool IsCurrentImportTarget(FileImportTarget target, uint? sequence) =>
+        !_isDisposed && target.Matches(WidgetId, ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath) &&
+        (!sequence.HasValue || sequence.Value == ClipboardPlatformInterop.GetClipboardSequenceNumber());
+
+    private async Task ImportPathsWithTrackedProgressAsync(
+        IReadOnlyList<string> paths, FileImportTarget target, bool move = false, uint? pasteSequence = null,
+        string? sourceWidgetId = null, int namespaceCount = 0)
     {
-        if (_isDisposed || _isImportBusy)
-        {
-            return [];
-        }
+        if (_isImportBusy || !IsCurrentImportTarget(target, pasteSequence)) return;
 
         string[] snapshot = paths.ToArray();
-        string? destination = ViewModel.CurrentFolderPath;
-        string widgetId = WidgetId;
         _lastImportCompletedItemCount = 0;
         BeginTrackedImport();
         var operation = _activeImportCancellation;
         CancellationToken token = ActiveImportCancellationToken;
         try
         {
-            ImportSourceSelection selection;
-            try
-            {
-                selection = await ImportSourceProbe.Shared.SelectAsync(snapshot, token);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                if (!_isDisposed && ReferenceEquals(operation, _activeImportCancellation))
-                    await CompleteTrackedImportAsync(ImportCompletionState.Canceled);
-                throw;
-            }
-
-            if (_isDisposed || token.IsCancellationRequested || _isImportCancellationPending ||
-                !ReferenceEquals(operation, _activeImportCancellation) ||
-                (pasteSequence != 0 && pasteSequence != Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber()) ||
-                widgetId != WidgetId || !string.Equals(destination, ViewModel.CurrentFolderPath, StringComparison.OrdinalIgnoreCase))
-                throw new OperationCanceledException(token);
+            var selection = await ImportSourceProbe.Shared.SelectAsync(snapshot, token);
+            if (token.IsCancellationRequested || _isImportCancellationPending ||
+                !ReferenceEquals(operation, _activeImportCancellation) || !IsCurrentImportTarget(target, pasteSequence))
+                return;
 
             if (selection.Files.Length == 0)
             {
                 if (selection.SkippedCount > 0)
                     ShowFeedback(new(T("Widget.FileActionFailed"), WidgetFeedbackSeverity.Warning, "file-import-unavailable"));
-                return [];
+                return;
             }
-            IReadOnlyList<string> completed = await ImportDroppedFilesAsync(
-                selection.Files, moveWhenMapped, intentOverride: intentOverride);
+            if (pasteSequence.HasValue)
+            {
+                await PastePreparedFilesAsync(selection, target, move, pasteSequence.Value,
+                    sourceWidgetId, namespaceCount, token);
+                return;
+            }
+            await ImportDroppedFilesAsync(selection.Files, moveWhenMapped: null);
             if (!_isDisposed && selection.SkippedCount > 0 && _lastImportCompletedItemCount > 0 &&
                 !_lastImportShowedDedicatedWarning)
-            {
-                _lastImportShowedDedicatedWarning = true;
                 ShowMaterializationSkippedWarning(selection.SkippedCount);
-            }
-            return completed;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (!_isDisposed && ReferenceEquals(operation, _activeImportCancellation))
+                await CompleteTrackedImportAsync(ImportCompletionState.Canceled);
+            throw;
         }
         finally
         {

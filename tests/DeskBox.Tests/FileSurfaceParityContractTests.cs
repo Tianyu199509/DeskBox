@@ -521,9 +521,9 @@ public sealed class FileSurfaceParityContractTests
         string source = File.ReadAllText(Path.Combine(
             FindRepositoryRoot(),
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs"));
-        string paste = ReadPrivateMethod(
-            source,
-            "private async Task PasteDataPackageAsync");
+        string tracked = ReadPrivateMethod(source, "private async Task ImportPathsWithTrackedProgressAsync");
+        Assert.Contains("PastePreparedFilesAsync(", tracked, StringComparison.Ordinal);
+        string paste = ReadPrivateMethod(source, "private async Task PastePreparedFilesAsync");
 
         // Paste used to skip the drop channels' three guards entirely: a
         // source mid-transfer, an all-sources-already-in-destination no-op

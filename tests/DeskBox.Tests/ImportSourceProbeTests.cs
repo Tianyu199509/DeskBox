@@ -6,6 +6,66 @@ namespace DeskBox.Tests;
 public sealed class ImportSourceProbeTests
 {
     [Fact]
+    public void DelayedInput_CannotRetargetAnotherWidgetFolderOrMapping()
+    {
+        var target = new FileImportTarget("one", @"C:\box\sub", @"C:\box");
+        Assert.True(target.Matches("one", @"C:\box\sub", @"C:\box"));
+        Assert.False(target.Matches("two", @"C:\box\sub", @"C:\box"));
+        Assert.False(target.Matches("one", @"C:\box\other", @"C:\box"));
+        Assert.False(target.Matches("one", @"C:\box\sub", @"D:\box"));
+    }
+
+    [Fact]
+    public void CutReceipts_RequireEveryOriginalExactlyOnceBeforeClearing()
+    {
+        string[] requested = ["a", "b"];
+        Assert.False(FileImportPolicy.AllMoved(requested, ["a"]));
+        Assert.False(FileImportPolicy.AllMoved(requested, ["a", "a"]));
+        Assert.False(FileImportPolicy.AllMoved(requested, ["a", "c"]));
+        Assert.False(FileImportPolicy.AllMoved([], []));
+        Assert.True(FileImportPolicy.AllMoved(requested, ["B", "a"]));
+    }
+
+    [Fact]
+    public void CanceledImport_DoesNotContinueDisplayChecks()
+    {
+        Assert.Throws<OperationCanceledException>(() =>
+            FileImportPolicy.PartitionDisplayableImportPaths(["unavailable"], new CancellationToken(true)));
+    }
+
+    [Fact]
+    public async Task StalledFirstWave_DoesNotDiscardUnprobedHealthyTail()
+    {
+        using var release = new ManualResetEventSlim();
+        using var blocked = new CountdownEvent(4);
+        using var finished = new CountdownEvent(4);
+        var checks = new ImportSourceProbe(path =>
+        {
+            if (Path.GetFileName(path).StartsWith("slow", StringComparison.Ordinal))
+            {
+                blocked.Signal();
+                release.Wait(TimeSpan.FromSeconds(15));
+                finished.Signal();
+            }
+            return ImportSourceStatus.Available;
+        }, timeoutMs: 800);
+
+        try
+        {
+            var pending = checks.SelectAsync(["slow1", "slow2", "slow3", "slow4", "ready"], default);
+            Assert.True(blocked.Wait(TimeSpan.FromSeconds(6)));
+            var selection = await pending.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.Equal("ready", Assert.Single(selection.Files).DisplayName);
+            Assert.Equal(4, selection.SkippedCount);
+        }
+        finally
+        {
+            release.Set();
+            finished.Wait(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
     public async Task RealPaths_KeepFilesAndDirectoriesAndReportMissingAndInvalid()
     {
         var root = Directory.CreateTempSubdirectory("DeskBox-probe-");

@@ -101,6 +101,8 @@ public partial class WidgetViewModel
         bool activateManualSortOnSuccess = false,
         WidgetVisibleInsertionAnchor? preferredStackAnchor = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var requested = new FileImportTarget(Config.Id, CurrentFolderPath, Config.MappedFolderPath);
         LastImportSkippedConflictCount = 0;
         LastImportUndoHistoryId = null;
         LastImportDestinationPaths = [];
@@ -120,7 +122,10 @@ public partial class WidgetViewModel
         // invisible file no tile can show. The probe does filesystem I/O, so
         // partition off the dispatcher thread.
         (List<string> displayablePaths, int skippedUndisplayableCount) =
-            await Task.Run(() => PartitionDisplayableImportPaths(normalizedPaths));
+            await Task.Run(() => FileImportPolicy.PartitionDisplayableImportPaths(normalizedPaths, cancellationToken),
+                cancellationToken).WaitAsync(cancellationToken);
+        if (_isDisposed || !requested.Matches(Config.Id, CurrentFolderPath, Config.MappedFolderPath))
+            throw new OperationCanceledException(cancellationToken);
         LastImportSkippedUndisplayableCount = skippedUndisplayableCount;
         if (skippedUndisplayableCount > 0)
         {
@@ -144,14 +149,17 @@ public partial class WidgetViewModel
         }
         else
         {
-            await RefreshMappedRootTraversalPathAsync(cancellationToken);
+            if (await RefreshMappedRootTraversalPathAsync(cancellationToken) is null)
+                throw new OperationCanceledException(cancellationToken);
         }
 
         string destinationFolderPath = CurrentFolderPath!;
         string? previousMappedPath = Config.MappedFolderPath ?? MappedFolderPath;
-        if (!Directory.Exists(destinationFolderPath) &&
-            !string.IsNullOrWhiteSpace(previousMappedPath) &&
+        if (!string.IsNullOrWhiteSpace(previousMappedPath) &&
             ExternalRootFolderSignalHandler is { } healHandler &&
+            !await Task.Run(() => Directory.Exists(destinationFolderPath), cancellationToken).WaitAsync(cancellationToken) &&
+            !_isDisposed && destinationFolderPath == CurrentFolderPath &&
+            previousMappedPath == Config.MappedFolderPath &&
             await healHandler(previousMappedPath, null))
         {
             if (!string.IsNullOrWhiteSpace(Config.MappedFolderPath) &&
@@ -163,9 +171,16 @@ public partial class WidgetViewModel
             destinationFolderPath = CurrentFolderPath ?? Config.MappedFolderPath ?? destinationFolderPath;
         }
 
-        bool shouldMove = moveWhenMapped ?? ShouldMoveManagedItems(
-            displayablePaths,
-            destinationFolderPath);
+        // A confirmed root rename may legitimately change the path above.
+        // A user navigation while checking the sources must never retarget a move.
+        string? expectedMapping = Config.MappedFolderPath;
+        string dropAction = _settingsService.Settings.FileWidget.ManagedDropAction;
+        bool shouldMove = moveWhenMapped ?? await Task.Run(() =>
+            FileImportPolicy.ShouldMoveManagedItems(dropAction, displayablePaths.ToArray(), destinationFolderPath),
+            cancellationToken).WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_isDisposed || destinationFolderPath != CurrentFolderPath || expectedMapping != Config.MappedFolderPath)
+            throw new OperationCanceledException(cancellationToken);
         OrganizerOperationResult operation;
         try
         {
@@ -254,26 +269,6 @@ public partial class WidgetViewModel
     /// difference against pre-drop items.
     /// </summary>
     internal IReadOnlyList<string> LastImportDestinationPaths { get; private set; } = [];
-
-    private static (List<string> DisplayablePaths, int SkippedUndisplayableCount)
-        PartitionDisplayableImportPaths(IReadOnlyList<string> paths)
-    {
-        var displayablePaths = new List<string>(paths.Count);
-        int skippedCount = 0;
-        foreach (string path in paths)
-        {
-            if (FileService.IsFilteredFromWidgetDisplay(path))
-            {
-                skippedCount++;
-            }
-            else
-            {
-                displayablePaths.Add(path);
-            }
-        }
-
-        return (displayablePaths, skippedCount);
-    }
 
     private async Task ApplyImportedTransferResultsAsync(
         IEnumerable<FileService.FileTransferResult> results,
