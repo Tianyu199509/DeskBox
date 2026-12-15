@@ -9,6 +9,7 @@ namespace DeskBox.Services;
 /// </summary>
 public sealed class SearchResultActionService
 {
+    private static readonly Helpers.BoundedPathProbe<bool> FileChecks = new();
     private readonly SettingsService _settingsService;
     private readonly QuickCaptureService? _quickCaptureService;
     private readonly Func<string, Task>? _refreshTodoWidgetAsync;
@@ -29,7 +30,7 @@ public sealed class SearchResultActionService
     public async Task<(bool Succeeded, string? WidgetId, string? ItemId, string FileName)> AttachFileToTodoWithResultAsync(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) ||
-            !File.Exists(path) ||
+            !await FileChecks.RunAsync(path, () => File.Exists(path), false, 3000) ||
             !SearchSettingsSlice.IsCategoryFeatureEnabled(_settingsService.Settings, SearchSettingsSlice.CategoryTodo))
         {
             return (false, null, null, string.Empty);
@@ -130,7 +131,7 @@ public sealed class SearchResultActionService
     public async Task<(bool Succeeded, string? ItemId, string FileName)> SaveFileToNoteWithResultAsync(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) ||
-            !File.Exists(path) ||
+            !await FileChecks.RunAsync(path, () => File.Exists(path), false, 3000) ||
             !SearchSettingsSlice.IsCategoryFeatureEnabled(_settingsService.Settings, SearchSettingsSlice.CategoryNote))
         {
             return (false, null, string.Empty);

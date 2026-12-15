@@ -19,7 +19,7 @@ public sealed partial class SearchPopupWindow
     private bool _resultShellMenuOpen;
 
     private FileItemMenuActions CreateResultFileMenuActions(
-        SearchFileMenuSelection selection, FileMenuPreferences preferences, Win32Helper.POINT cursor)
+        SearchFileMenuSelection selection, FileMenuPreferences preferences, Win32Helper.POINT cursor, bool canElevate)
     {
         SearchResultItem item = selection.Results[0];
         bool single = selection.Files.Length == 1;
@@ -50,7 +50,7 @@ public sealed partial class SearchPopupWindow
             },
             GetSelectedItems: () => selection.Files,
             ShowSystemContextMenuAsync: _ => ShowResultSystemMenuAsync(item, cursor),
-            CanRunAsAdministrator: _ => ElevatedFileLauncher.CanRunAsAdministrator(item.DetailPath!),
+            CanRunAsAdministrator: _ => canElevate,
             RunAsAdministratorAsync: _ =>
             {
                 QueueRunItemAsAdministrator(item, hideOnLaunch: true);

@@ -1410,12 +1410,39 @@ public sealed partial class SearchPopupWindow
         return false;
     }
 
-    private void CmdBarActionsFlyout_Opening(object sender, object e)
+    private int _actionMenuGeneration;
+
+    private async void CmdBarActionsFlyout_Opening(object sender, object e)
     {
         _isCmdBarFlyoutOpen = true;
-        BuildCmdBarActionEntries(_viewModel.SelectedItem);
+        int generation = ++_actionMenuGeneration;
+        int session = _resumeGeneration;
+        var item = _viewModel.SelectedItem;
+        BuildCmdBarActionEntries(item);
         CmdBarActionsFilterBox.Text = string.Empty;
         ApplyCmdBarActionsFilter(string.Empty);
+        if (item?.Kind != SearchResultKind.File) return;
+
+        try
+        {
+            if (await SearchFileMenuSelection.CreateAsync([item]) is null) return;
+            bool canElevate = await SearchFileMenuSelection.CanElevateAsync(item);
+            if (!_isCmdBarFlyoutOpen || _isWindowClosed || session != _resumeGeneration ||
+                generation != _actionMenuGeneration || !ReferenceEquals(item, _viewModel.SelectedItem))
+                return;
+            if (!canElevate && !CanAttachItem(item) && !CanSaveItem(item)) return;
+
+            string? selectedId = (CmdBarActionsListView.SelectedItem as FrameworkElement)?.Tag
+                is CommandPaletteActionEntry entry ? entry.Id : null;
+            BuildCmdBarActionEntries(item, fileAvailable: true, canElevate: canElevate);
+            ApplyCmdBarActionsFilter(CmdBarActionsFilterBox.Text);
+            int index = _filteredCmdBarActions.FindIndex(row => row.Id == selectedId);
+            if (index >= 0) CmdBarActionsListView.SelectedIndex = index;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[SearchPopup] File actions unavailable: {ex.Message}");
+        }
     }
 
     private void CmdBarActionsFlyout_Opened(object sender, object e)
@@ -1432,7 +1459,7 @@ public sealed partial class SearchPopupWindow
         }
     }
 
-    private void BuildCmdBarActionEntries(SearchResultItem? item)
+    private void BuildCmdBarActionEntries(SearchResultItem? item, bool fileAvailable = false, bool canElevate = false)
     {
         _allCmdBarActions.Clear();
 
@@ -1488,7 +1515,7 @@ public sealed partial class SearchPopupWindow
                     CustomIcon: Controls.SearchResultRowControl.GetQuickCaptureSvgIcon()));
             }
 
-            if (CanRunItemAsAdmin(item))
+            if (canElevate)
             {
                 _allCmdBarActions.Add(new CommandPaletteActionEntry(
                     Id: "run-admin",
@@ -1505,7 +1532,7 @@ public sealed partial class SearchPopupWindow
 
             if (CanOpenItemLocation(item))
             {
-                string locShortcut = CanRunItemAsAdmin(item) ? "Ctrl+Shift+E" : "Ctrl+↵";
+                string locShortcut = canElevate ? "Ctrl+Shift+E" : "Ctrl+↵";
                 _allCmdBarActions.Add(new CommandPaletteActionEntry(
                     Id: "open-location",
                     Title: _localizationService.T("Search.Menu.OpenLocation"),
@@ -1537,7 +1564,7 @@ public sealed partial class SearchPopupWindow
 
             if (CanOpenItemLocation(item))
             {
-                if (CanAttachItem(item))
+                if (fileAvailable && CanAttachItem(item))
                 {
                     _allCmdBarActions.Add(new CommandPaletteActionEntry(
                         Id: "attach-todo",
@@ -1553,7 +1580,7 @@ public sealed partial class SearchPopupWindow
                         CustomIcon: Controls.SearchResultRowControl.GetTodoSvgIcon()));
                 }
 
-                if (CanSaveItem(item))
+                if (fileAvailable && CanSaveItem(item))
                 {
                     _allCmdBarActions.Add(new CommandPaletteActionEntry(
                         Id: "save-note",

@@ -7566,7 +7566,6 @@ public sealed partial class FileSurfaceContent :
             sourcePaths = namespaceItems
                 .Where(item => !string.IsNullOrWhiteSpace(item.FileSystemPath))
                 .Select(item => item.FileSystemPath)
-                .Where(path => File.Exists(path) || Directory.Exists(path))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             createdNamespaceShortcuts = await CreateShortcutsForPastedNamespaceItemsAsync(
@@ -7669,7 +7668,8 @@ public sealed partial class FileSurfaceContent :
             await ImportPathsWithTrackedProgressAsync(
                 aliasPaths,
                 moveWhenMapped: HasShortcutDropDestination() ? false : null,
-                intentOverride: ResolveShortcutIntentOverride(FileDropIntent.Shortcut));
+                intentOverride: ResolveShortcutIntentOverride(FileDropIntent.Shortcut),
+                pasteSequence: pasteSequence);
             createdAliasShortcuts = _lastImportCompletedItemCount;
         }
 
@@ -7679,7 +7679,7 @@ public sealed partial class FileSurfaceContent :
         {
             completedSourcePaths = await ImportPathsWithTrackedProgressAsync(
                 regularPaths,
-                moveWhenMapped: move);
+                moveWhenMapped: move, pasteSequence: pasteSequence);
             regularImportedCount = move && !string.IsNullOrWhiteSpace(ViewModel.MappedFolderPath)
                 ? completedSourcePaths.Count
                 : _lastImportCompletedItemCount;
@@ -7917,52 +7917,62 @@ public sealed partial class FileSurfaceContent :
         ImportPathsWithTrackedProgressAsync(
             IEnumerable<string> paths,
             bool? moveWhenMapped,
-            FileDropIntent? intentOverride = null)
+            FileDropIntent? intentOverride = null,
+            uint pasteSequence = 0)
     {
         if (_isDisposed || _isImportBusy)
         {
             return [];
         }
 
-        DroppedFilePath[] droppedFiles = paths
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path =>
-            {
-                try
-                {
-                    return Path.GetFullPath(path);
-                }
-                catch
-                {
-                    return string.Empty;
-                }
-            })
-            .Where(path => File.Exists(path) || Directory.Exists(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(path => new DroppedFilePath(
-                path,
-                Path.GetFileName(path),
-                ForceManagedCopy: false))
-            .ToArray();
-        if (droppedFiles.Length == 0)
-        {
-            return [];
-        }
-
+        string[] snapshot = paths.ToArray();
+        string? destination = ViewModel.CurrentFolderPath;
+        string widgetId = WidgetId;
+        _lastImportCompletedItemCount = 0;
         BeginTrackedImport();
+        var operation = _activeImportCancellation;
+        CancellationToken token = ActiveImportCancellationToken;
         try
         {
-            return await ImportDroppedFilesAsync(
-                droppedFiles,
-                moveWhenMapped,
-                intentOverride: intentOverride);
+            ImportSourceSelection selection;
+            try
+            {
+                selection = await ImportSourceProbe.Shared.SelectAsync(snapshot, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                if (!_isDisposed && ReferenceEquals(operation, _activeImportCancellation))
+                    await CompleteTrackedImportAsync(ImportCompletionState.Canceled);
+                throw;
+            }
+
+            if (_isDisposed || token.IsCancellationRequested || _isImportCancellationPending ||
+                !ReferenceEquals(operation, _activeImportCancellation) ||
+                (pasteSequence != 0 && pasteSequence != Platform.ClipboardPlatformInterop.GetClipboardSequenceNumber()) ||
+                widgetId != WidgetId || !string.Equals(destination, ViewModel.CurrentFolderPath, StringComparison.OrdinalIgnoreCase))
+                throw new OperationCanceledException(token);
+
+            if (selection.Files.Length == 0)
+            {
+                if (selection.SkippedCount > 0)
+                    ShowFeedback(new(T("Widget.FileActionFailed"), WidgetFeedbackSeverity.Warning, "file-import-unavailable"));
+                return [];
+            }
+            IReadOnlyList<string> completed = await ImportDroppedFilesAsync(
+                selection.Files, moveWhenMapped, intentOverride: intentOverride);
+            if (!_isDisposed && selection.SkippedCount > 0)
+            {
+                _lastImportShowedDedicatedWarning = true;
+                ShowFeedback(new(
+                    _localizationService.Format("Widget.ImportPartialMaterializationSkipped", selection.SkippedCount),
+                    WidgetFeedbackSeverity.Warning, "file-import-partial"));
+            }
+            return completed;
         }
         finally
         {
-            if (_activeImportCancellation is not null)
-            {
+            if (operation is not null && ReferenceEquals(operation, _activeImportCancellation))
                 CancelAndResetTrackedImport();
-            }
         }
     }
 

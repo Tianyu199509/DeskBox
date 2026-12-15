@@ -1242,21 +1242,55 @@ public sealed partial class SearchPopupWindow
         await DeleteSelectedItemsAsync();
     }
 
-    private void ShowResultFlyout(SearchResultItem[] items, UIElement anchor, Point point)
+    private int _resultMenuGeneration;
+
+    private async void ShowResultFlyout(SearchResultItem[] items, UIElement anchor, Point point)
     {
-        var files = SearchFileMenuSelection.Create(items);
+        int generation = ++_resultMenuGeneration;
+        int session = _resumeGeneration;
+        bool multi = _multiSelectedItems.Count > 0;
+        bool shift = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
+        Win32Helper.GetCursorPos(out var cursor);
+        bool IsCurrent() =>
+            generation == _resultMenuGeneration && session == _resumeGeneration &&
+            !_isWindowClosed && IsPopupVisible && anchor.XamlRoot is not null &&
+            (multi ? _multiSelectedItems.SetEquals(items) :
+                _multiSelectedItems.Count == 0 && ReferenceEquals(_viewModel.SelectedItem, items[0]));
+
+        try
+        {
+            var files = await SearchFileMenuSelection.CreateAsync(items);
+            if (!IsCurrent()) return;
+            bool canElevate = false;
+            if (files is not null)
+            {
+                if (files.UseSystemMenu(_settingsService.Settings.FileWidget, shift))
+                {
+                    await ShowResultSystemMenuAsync(items[0], cursor);
+                    return;
+                }
+
+                if (items.Length == 1)
+                    canElevate = await SearchFileMenuSelection.CanElevateAsync(items[0]);
+                if (!IsCurrent()) return;
+            }
+            ShowPreparedResultFlyout(items, files, anchor, point, cursor, canElevate);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[SearchPopup] Result menu failed: {ex.Message}");
+            if (IsCurrent()) ShowResultMenuFailure();
+        }
+    }
+
+    private void ShowPreparedResultFlyout(SearchResultItem[] items, SearchFileMenuSelection? files,
+        UIElement anchor, Point point, Win32Helper.POINT cursor, bool canElevate)
+    {
         MenuFlyout flyout;
         if (files is not null)
         {
             var settings = _settingsService.Settings.FileWidget;
-            Win32Helper.GetCursorPos(out var cursor);
-            if (files.UseSystemMenu(settings, Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift)))
-            {
-                _ = ShowResultSystemMenuAsync(items[0], cursor);
-                return;
-            }
-
-            var actions = CreateResultFileMenuActions(files, FileMenuPreferences.Read(settings), cursor);
+            var actions = CreateResultFileMenuActions(files, FileMenuPreferences.Read(settings), cursor, canElevate);
             flyout = files.Files.Length == 1
                 ? FileItemMenuBuilder.CreateItemFlyout(files.Files[0], actions)
                 : FileItemMenuBuilder.CreateMultiSelectionFlyout(actions);
@@ -1529,14 +1563,12 @@ public sealed partial class SearchPopupWindow
     private bool CanAttachItem(SearchResultItem item) =>
         FeatureWidgetSettings.IsEnabled(_settingsService.Settings, WidgetKind.Todo) &&
         item.Kind == SearchResultKind.File &&
-        !string.IsNullOrWhiteSpace(item.DetailPath) &&
-        File.Exists(item.DetailPath);
+        !string.IsNullOrWhiteSpace(item.DetailPath);
 
     private bool CanSaveItem(SearchResultItem item) =>
         FeatureWidgetSettings.IsEnabled(_settingsService.Settings, WidgetKind.QuickCapture) &&
         item.Kind == SearchResultKind.File &&
-        !string.IsNullOrWhiteSpace(item.DetailPath) &&
-        File.Exists(item.DetailPath);
+        !string.IsNullOrWhiteSpace(item.DetailPath);
 
     private void TryPreviewSelectedItem()
     {

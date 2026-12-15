@@ -11,6 +11,23 @@ public sealed class SearchFileMenuTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("DeskBox-SearchMenu-");
 
     [Fact]
+    public async Task MenuProbe_FreezesSelectionAndRechecksExistenceOnEachOpen()
+    {
+        var file = MakeFile("menu.txt");
+        var folder = new SearchResultItem { Kind = SearchResultKind.Folder, Title = "Folder", DetailPath = _root.FullName };
+        var input = new List<SearchResultItem> { file, folder };
+        var pending = SearchFileMenuSelection.CreateAsync(input);
+        input.Clear();
+        var menu = await pending;
+        Assert.NotNull(menu);
+        Assert.Equal(new[] { file.DetailPath, folder.DetailPath }, menu.Paths);
+        File.Delete(file.DetailPath!);
+        Assert.Null(await SearchFileMenuSelection.CreateAsync([file, folder]));
+        Assert.Null(await SearchFileMenuSelection.CreateAsync([new SearchResultItem
+            { Kind = SearchResultKind.File, Title = "Wrong kind", DetailPath = folder.DetailPath }]));
+    }
+
+    [Fact]
     public void SameSelectionReadsLiveWidgetPreferencesAndShiftOnlyOverridesSingleItem()
     {
         var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
