@@ -174,15 +174,74 @@ public static partial class Win32Helper
         }
     }
 
+    private const uint TokenQuery = 0x0008;
+    private const int SecurityMandatoryLowRid = 0x1000;
+    private const int SecurityMandatoryMediumRid = 0x2000;
+    private const int SecurityMandatoryHighRid = 0x3000;
+    private const int SecurityMandatorySystemRid = 0x4000;
+    private const int SecurityMandatoryProtectedProcessRid = 0x5000;
+
+    // Diagnostics can report either field independently. Access decisions
+    // still require a successful elevation query and preserve the Win32 error.
+    internal static (bool? IsElevated, string Integrity) ReadProcessTokenDiagnostics(IntPtr processHandle)
+    {
+        var elevated = ReadProcessToken(processHandle, out int? rid, out _);
+        return (elevated, rid.HasValue ? FormatIntegrityLevel(rid.Value) : "unknown");
+    }
+
+    private static bool TryReadProcessElevationSnapshot(
+        IntPtr processHandle, out bool isElevated, out int integrityRid, out int win32Error)
+    {
+        bool? elevated = ReadProcessToken(processHandle, out int? rid, out win32Error);
+        isElevated = elevated.GetValueOrDefault();
+        integrityRid = rid.GetValueOrDefault();
+        return elevated.HasValue;
+    }
+
+    private static unsafe bool? ReadProcessToken(IntPtr processHandle, out int? rid, out int elevationError)
+    {
+        rid = null;
+        if (!DragDropPermissionNativeMethods.OpenProcessToken(processHandle, TokenQuery, out IntPtr token))
+        {
+            elevationError = Marshal.GetLastPInvokeError();
+            return null;
+        }
+
+        try
+        {
+            DragDropPermissionNativeMethods.TokenElevation elevation = default;
+            bool ok = DragDropPermissionNativeMethods.GetTokenInformation(
+                token, DragDropPermissionNativeMethods.TokenInformationClass.TokenElevation,
+                (IntPtr)(&elevation), sizeof(DragDropPermissionNativeMethods.TokenElevation), out _);
+            elevationError = ok ? 0 : Marshal.GetLastPInvokeError();
+            if (TryReadTokenIntegrityRid(token, out int value, out _))
+                rid = value;
+            return ok ? elevation.TokenIsElevated != 0 : null;
+        }
+        finally
+        {
+            _ = DragDropPermissionNativeMethods.CloseHandle(token);
+        }
+    }
+
+    private static string FormatIntegrityLevel(int integrityRid)
+    {
+        return integrityRid switch
+        {
+            < SecurityMandatoryLowRid => $"Untrusted(0x{integrityRid:X})",
+            < SecurityMandatoryMediumRid => $"Low(0x{integrityRid:X})",
+            < SecurityMandatoryHighRid => $"Medium(0x{integrityRid:X})",
+            < SecurityMandatorySystemRid => $"High(0x{integrityRid:X})",
+            < SecurityMandatoryProtectedProcessRid => $"System(0x{integrityRid:X})",
+            _ => $"Protected(0x{integrityRid:X})"
+        };
+    }
+
     internal static bool TryReadProcessIntegrityRid(
-        IntPtr processHandle,
-        out int integrityRid,
-        out int win32Error)
+        IntPtr processHandle, out int integrityRid, out int win32Error)
     {
         integrityRid = 0;
-        win32Error = 0;
-        const uint TokenQuery = 0x0008;
-        if (!DragDropPermissionNativeMethods.OpenProcessToken(processHandle, TokenQuery, out IntPtr tokenHandle))
+        if (!DragDropPermissionNativeMethods.OpenProcessToken(processHandle, TokenQuery, out IntPtr token))
         {
             win32Error = Marshal.GetLastPInvokeError();
             return false;
@@ -190,57 +249,65 @@ public static partial class Win32Helper
 
         try
         {
-            _ = DragDropPermissionNativeMethods.GetTokenInformation(
-                tokenHandle,
-                DragDropPermissionNativeMethods.TokenInformationClass.TokenIntegrityLevel,
-                IntPtr.Zero,
-                0,
-                out int length);
-            if (length <= 0)
+            return TryReadTokenIntegrityRid(token, out integrityRid, out win32Error);
+        }
+        finally
+        {
+            _ = DragDropPermissionNativeMethods.CloseHandle(token);
+        }
+    }
+
+    private static bool TryReadTokenIntegrityRid(IntPtr tokenHandle, out int integrityRid, out int win32Error)
+    {
+        integrityRid = 0;
+        win32Error = 0;
+        _ = DragDropPermissionNativeMethods.GetTokenInformation(
+            tokenHandle,
+            DragDropPermissionNativeMethods.TokenInformationClass.TokenIntegrityLevel,
+            IntPtr.Zero,
+            0,
+            out int length);
+        if (length <= 0)
+        {
+            win32Error = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            if (!DragDropPermissionNativeMethods.GetTokenInformation(
+                    tokenHandle,
+                    DragDropPermissionNativeMethods.TokenInformationClass.TokenIntegrityLevel,
+                    buffer,
+                    length,
+                    out _))
             {
                 win32Error = Marshal.GetLastPInvokeError();
                 return false;
             }
 
-            IntPtr buffer = Marshal.AllocHGlobal(length);
-            try
+            var label = Marshal.PtrToStructure<DragDropPermissionNativeMethods.TokenMandatoryLabel>(buffer);
+            IntPtr subAuthorityCountPtr = DragDropPermissionNativeMethods.GetSidSubAuthorityCount(label.Label.Sid);
+            if (subAuthorityCountPtr == IntPtr.Zero)
             {
-                if (!DragDropPermissionNativeMethods.GetTokenInformation(
-                        tokenHandle,
-                        DragDropPermissionNativeMethods.TokenInformationClass.TokenIntegrityLevel,
-                        buffer,
-                        length,
-                        out _))
-                {
-                    win32Error = Marshal.GetLastPInvokeError();
-                    return false;
-                }
-
-                var label = Marshal.PtrToStructure<DragDropPermissionNativeMethods.TokenMandatoryLabel>(buffer);
-                IntPtr subAuthorityCountPtr = DragDropPermissionNativeMethods.GetSidSubAuthorityCount(label.Label.Sid);
-                if (subAuthorityCountPtr == IntPtr.Zero)
-                {
-                    return false;
-                }
-
-                byte count = Marshal.ReadByte(subAuthorityCountPtr);
-                if (count == 0)
-                {
-                    return false;
-                }
-
-                IntPtr ridPtr = DragDropPermissionNativeMethods.GetSidSubAuthority(label.Label.Sid, (uint)(count - 1));
-                integrityRid = Marshal.ReadInt32(ridPtr);
-                return true;
+                return false;
             }
-            finally
+
+            byte count = Marshal.ReadByte(subAuthorityCountPtr);
+            if (count == 0)
             {
-                Marshal.FreeHGlobal(buffer);
+                return false;
             }
+
+            IntPtr ridPtr = DragDropPermissionNativeMethods.GetSidSubAuthority(label.Label.Sid, (uint)(count - 1));
+            if (ridPtr == IntPtr.Zero) return false;
+            integrityRid = Marshal.ReadInt32(ridPtr);
+            return true;
         }
         finally
         {
-            _ = DragDropPermissionNativeMethods.CloseHandle(tokenHandle);
+            Marshal.FreeHGlobal(buffer);
         }
     }
 

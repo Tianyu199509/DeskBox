@@ -775,13 +775,8 @@ public partial class App : Application
 
     private static string GetProcessTokenReport(IntPtr processHandle)
     {
-        string tokenElevated = TryGetTokenElevation(processHandle, out bool isTokenElevated)
-            ? isTokenElevated.ToString()
-            : "unknown";
-        string integrityLevel = TryGetIntegrityLevel(processHandle, out string level)
-            ? level
-            : "unknown";
-
+        var (elevation, integrityLevel) = Win32Helper.ReadProcessTokenDiagnostics(processHandle);
+        string tokenElevated = elevation?.ToString() ?? "unknown";
         return $"tokenElevated={tokenElevated} integrity={integrityLevel}";
     }
 
@@ -826,116 +821,7 @@ public partial class App : Application
         }
     }
 
-    private static bool TryGetTokenElevation(IntPtr processHandle, out bool isElevated)
-    {
-        isElevated = false;
-        if (!ProcessDiagnosticsNativeMethods.OpenProcessToken(processHandle, TokenQuery, out IntPtr tokenHandle))
-        {
-            return false;
-        }
-
-        try
-        {
-            int length = Marshal.SizeOf<ProcessDiagnosticsNativeMethods.TokenElevation>();
-            IntPtr buffer = Marshal.AllocHGlobal(length);
-            try
-            {
-                if (!ProcessDiagnosticsNativeMethods.GetTokenInformation(tokenHandle, ProcessDiagnosticsNativeMethods.TokenInformationClass.TokenElevation, buffer, length, out _))
-                {
-                    return false;
-                }
-
-                var elevation = Marshal.PtrToStructure<ProcessDiagnosticsNativeMethods.TokenElevation>(buffer);
-                isElevated = elevation.TokenIsElevated != 0;
-                return true;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buffer);
-            }
-        }
-        finally
-        {
-            ProcessDiagnosticsNativeMethods.CloseHandle(tokenHandle);
-        }
-    }
-
-    private static bool TryGetIntegrityLevel(IntPtr processHandle, out string level)
-    {
-        level = string.Empty;
-        if (!ProcessDiagnosticsNativeMethods.OpenProcessToken(processHandle, TokenQuery, out IntPtr tokenHandle))
-        {
-            return false;
-        }
-
-        try
-        {
-            _ = ProcessDiagnosticsNativeMethods.GetTokenInformation(tokenHandle, ProcessDiagnosticsNativeMethods.TokenInformationClass.TokenIntegrityLevel, IntPtr.Zero, 0, out int length);
-            if (length <= 0)
-            {
-                return false;
-            }
-
-            IntPtr buffer = Marshal.AllocHGlobal(length);
-            try
-            {
-                if (!ProcessDiagnosticsNativeMethods.GetTokenInformation(tokenHandle, ProcessDiagnosticsNativeMethods.TokenInformationClass.TokenIntegrityLevel, buffer, length, out _))
-                {
-                    return false;
-                }
-
-                var label = Marshal.PtrToStructure<ProcessDiagnosticsNativeMethods.TokenMandatoryLabel>(buffer);
-                IntPtr subAuthorityCount = ProcessDiagnosticsNativeMethods.GetSidSubAuthorityCount(label.Label.Sid);
-                if (subAuthorityCount == IntPtr.Zero)
-                {
-                    return false;
-                }
-
-                byte count = Marshal.ReadByte(subAuthorityCount);
-                if (count == 0)
-                {
-                    return false;
-                }
-
-                IntPtr integrityRidPointer = ProcessDiagnosticsNativeMethods.GetSidSubAuthority(label.Label.Sid, (uint)(count - 1));
-                int integrityRid = Marshal.ReadInt32(integrityRidPointer);
-                level = FormatIntegrityLevel(integrityRid);
-                return true;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buffer);
-            }
-        }
-        finally
-        {
-            ProcessDiagnosticsNativeMethods.CloseHandle(tokenHandle);
-        }
-    }
-
-    private static string FormatIntegrityLevel(int integrityRid)
-    {
-        return integrityRid switch
-        {
-            < SecurityMandatoryLowRid => $"Untrusted(0x{integrityRid:X})",
-            < SecurityMandatoryMediumRid => $"Low(0x{integrityRid:X})",
-            < SecurityMandatoryHighRid => $"Medium(0x{integrityRid:X})",
-            < SecurityMandatorySystemRid => $"High(0x{integrityRid:X})",
-            < SecurityMandatoryProtectedProcessRid => $"System(0x{integrityRid:X})",
-            _ => $"Protected(0x{integrityRid:X})"
-        };
-    }
-
-    private const uint TokenQuery = 0x0008;
     private const uint ProcessQueryLimitedInformation = 0x1000;
-    private const int SecurityMandatoryLowRid = 0x1000;
-    private const int SecurityMandatoryMediumRid = 0x2000;
-    private const int SecurityMandatoryHighRid = 0x3000;
-    private const int SecurityMandatorySystemRid = 0x4000;
-    private const int SecurityMandatoryProtectedProcessRid = 0x5000;
-
-    // Process/token diagnostics entry points and their marshaling
-    // structures live in DeskBox.Platform.ProcessDiagnosticsNativeMethods.
 
     public bool IsDeskBoxWindow(IntPtr hwnd)
     {

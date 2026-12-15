@@ -1357,7 +1357,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
 
         double accentMix = 0.07 * materialIntensity;
-        return BlendColors(baseColor, accentColor, accentMix);
+        return DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(baseColor, accentColor, accentMix);
     }
 
     private bool ApplyMicaController(bool isDark, Windows.UI.Color tintColor, bool useAlt)
@@ -1614,17 +1614,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         // Blend accent color into the base according to intensity.
         double accentMix = 0.05 * materialIntensity;
-        return BlendColors(baseColor, accentColor, accentMix);
-    }
-
-    private static Windows.UI.Color BlendColors(Windows.UI.Color from, Windows.UI.Color to, double amount)
-    {
-        amount = Math.Clamp(amount, 0.0, 1.0);
-        return Windows.UI.Color.FromArgb(
-            0xFF,
-            (byte)Math.Round(from.R + ((to.R - from.R) * amount)),
-            (byte)Math.Round(from.G + ((to.G - from.G) * amount)),
-            (byte)Math.Round(from.B + ((to.B - from.B) * amount)));
+        return DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(baseColor, accentColor, accentMix);
     }
 
     private void SetupBindings()

@@ -5,6 +5,26 @@ namespace DeskBox.Services;
 
 public static class AttachmentStorageService
 {
+    internal static void NormalizeAttachments(List<TodoAttachment> attachments, string? currentDataDirectory)
+    {
+        foreach (TodoAttachment attachment in attachments.Where(attachment => attachment is not null))
+        {
+            attachment.Id = string.IsNullOrWhiteSpace(attachment.Id)
+                ? Guid.NewGuid().ToString("N")
+                : attachment.Id.Trim();
+            attachment.FilePath = attachment.FilePath?.Trim() ?? string.Empty;
+            attachment.DisplayName = string.IsNullOrWhiteSpace(attachment.DisplayName)
+                ? Path.GetFileName(attachment.FilePath)
+                : attachment.DisplayName.Trim();
+            attachment.Type = string.IsNullOrWhiteSpace(attachment.Type) ? "file" : attachment.Type.Trim();
+            attachment.StorageMode = TodoAttachment.NormalizeStorageMode(attachment.StorageMode);
+            attachment.AddedAt = attachment.AddedAt == default ? DateTimeOffset.UtcNow : attachment.AddedAt;
+            AttachmentStorageService.HealManagedAttachment(attachment, currentDataDirectory);
+        }
+
+        attachments.RemoveAll(attachment => attachment is null || string.IsNullOrWhiteSpace(attachment.FilePath));
+    }
+
     public static async Task<TodoAttachment?> ImportPathAsync(
         string sourcePath,
         string managedDirectory,

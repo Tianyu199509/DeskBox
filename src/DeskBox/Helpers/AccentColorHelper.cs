@@ -106,7 +106,7 @@ public static class AccentColorHelper
         Color surfaceAnchor = isDark
             ? Color.FromArgb(0xFF, 0x22, 0x26, 0x2E)
             : Color.FromArgb(0xFF, 0xF1, 0xF5, 0xF9);
-        fill = Blend(fill, surfaceAnchor, isDark ? 0.12 : 0.06);
+        fill = BlendOpaqueRgb(fill, surfaceAnchor, isDark ? 0.12 : 0.06);
 
         // Strict WCAG relative-luminance ceiling so a bright theme color is
         // guaranteed to be toned down and the crisp white vector checkmark
@@ -117,7 +117,7 @@ public static class AccentColorHelper
         int guardIterations = 0;
         while (GetRelativeLuminance(fill) > maxLuminance && guardIterations++ < 16)
         {
-            fill = Blend(fill, darkAnchor, 0.14);
+            fill = BlendOpaqueRgb(fill, darkAnchor, 0.14);
         }
 
         // Minimum luminance floor in dark mode so ultra-dark accents stay
@@ -127,15 +127,15 @@ public static class AccentColorHelper
             Color lightAnchor = HslToRgb(conditionedH, Math.Max(conditionedS, 0.28), 0.52);
             while (GetRelativeLuminance(fill) < 0.085 && guardIterations++ < 28)
             {
-                fill = Blend(fill, lightAnchor, 0.15);
+                fill = BlendOpaqueRgb(fill, lightAnchor, 0.15);
             }
         }
 
-        Color fillHover = Blend(
+        Color fillHover = BlendOpaqueRgb(
             fill,
             Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF),
             isDark ? 0.12 : 0.10);
-        Color fillPressed = Blend(
+        Color fillPressed = BlendOpaqueRgb(
             fill,
             Color.FromArgb(0xFF, 0x10, 0x13, 0x18),
             isDark ? 0.16 : 0.14);
@@ -143,7 +143,7 @@ public static class AccentColorHelper
         Color neutralBorder = isDark
             ? Color.FromArgb(0xFF, 0x8A, 0x94, 0xA6)
             : Color.FromArgb(0xFF, 0x64, 0x74, 0x8B);
-        Color strokeHover = Blend(fillHover, neutralBorder, 0.35);
+        Color strokeHover = BlendOpaqueRgb(fillHover, neutralBorder, 0.35);
         strokeHover = Color.FromArgb(isDark ? (byte)0xCC : (byte)0xB8, strokeHover.R, strokeHover.G, strokeHover.B);
 
         Color glyph = GetRelativeLuminance(fill) > 0.42
@@ -191,7 +191,7 @@ public static class AccentColorHelper
             : (205.0 - hueDegrees) / 40.0;
     }
 
-    private static Color Blend(Color from, Color to, double amount)
+    internal static Color BlendOpaqueRgb(Color from, Color to, double amount)
     {
         double t = Math.Clamp(amount, 0.0, 1.0);
         return Color.FromArgb(

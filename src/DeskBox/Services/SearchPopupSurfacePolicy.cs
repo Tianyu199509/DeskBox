@@ -618,7 +618,7 @@ internal static class SearchPopupSurfacePolicy
         var baseColor = isDark
             ? Windows.UI.Color.FromArgb(0xFF, 0x1D, 0x20, 0x26)
             : Windows.UI.Color.FromArgb(0xFF, 0xF9, 0xFA, 0xFD);
-        return BlendRgb(baseColor, accentColor, (isDark ? 0.06 : 0.05) * intensity);
+        return DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(baseColor, accentColor, (isDark ? 0.06 : 0.05) * intensity);
     }
 
     private static Windows.UI.Color BuildTranslucentUnderlayPlate(
@@ -629,19 +629,6 @@ internal static class SearchPopupSurfacePolicy
         Windows.UI.Color rgb = BuildThemeBaseColor(isDark, accentColor, intensity);
         byte alpha = isDark ? (byte)0x5C : (byte)0x68;
         return Windows.UI.Color.FromArgb(alpha, rgb.R, rgb.G, rgb.B);
-    }
-
-    private static Windows.UI.Color BlendRgb(
-        Windows.UI.Color from,
-        Windows.UI.Color to,
-        double amount)
-    {
-        amount = Math.Clamp(amount, 0.0, 1.0);
-        return Windows.UI.Color.FromArgb(
-            0xFF,
-            (byte)Math.Round(from.R + ((to.R - from.R) * amount)),
-            (byte)Math.Round(from.G + ((to.G - from.G) * amount)),
-            (byte)Math.Round(from.B + ((to.B - from.B) * amount)));
     }
 
     private static double Lerp(double start, double end, double progress) =>
