@@ -352,7 +352,9 @@ public sealed class ContextMenuWin11AlignmentContractTests
         string builder = ReadRepositoryFile("src/DeskBox/Controls/FileItemMenuBuilder.cs");
 
         Assert.Contains("FileItemMenuBuilder.CreateItemFlyout(", results, StringComparison.Ordinal);
-        Assert.Contains("ElevatedFileLauncher.CanRunAsAdministrator(item.DetailPath", actions, StringComparison.Ordinal);
+        Assert.Contains("await SearchFileMenuSelection.CanElevateAsync(items[0])", results, StringComparison.Ordinal);
+        Assert.Contains("CanRunAsAdministrator: _ => canElevate", actions, StringComparison.Ordinal);
+        Assert.DoesNotContain("ElevatedFileLauncher.CanRunAsAdministrator(", actions, StringComparison.Ordinal);
         Assert.Contains("QueueRunItemAsAdministrator(item, hideOnLaunch: true)", actions, StringComparison.Ordinal);
         Assert.Contains("Widget.RunAsAdministrator", builder, StringComparison.Ordinal);
     }

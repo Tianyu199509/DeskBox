@@ -11,6 +11,16 @@ public sealed class SearchFileMenuTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("DeskBox-SearchMenu-");
 
     [Fact]
+    public async Task AdminMenuCapability_UsesTheCapturedExecutableAndRejectsMissingOrNonExecutableFiles()
+    {
+        var executable = MakeFile("menu.exe");
+        Assert.True(await SearchFileMenuSelection.CanElevateAsync(executable));
+        Assert.False(await SearchFileMenuSelection.CanElevateAsync(MakeFile("menu.txt")));
+        File.Delete(executable.DetailPath!);
+        Assert.False(await SearchFileMenuSelection.CanElevateAsync(executable));
+    }
+
+    [Fact]
     public void ReopenedPaletteRejectsPreviousAsyncMenuResults()
     {
         var palette = new DeskBox.Views.SearchCommandPalette();
