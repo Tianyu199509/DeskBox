@@ -98,6 +98,22 @@ static void SelfTest()
         next.Candidates().Any(x => x.Contains("Launch") || x.Contains("OnClick")) ||
         !next.Candidates().Any(x => x.Contains("_newField")) || old.ChangesFrom(old).Any())
         throw new InvalidOperationException("Code health regression check failed.");
+    // By-value and by-reference overloads can coexist. A later declaration
+    // must never mask the growth of an earlier overload with the same name.
+    var baseline = new Inventory();
+    var proposed = new Inventory();
+    static string Overloads(int lines) =>
+        "class Reader { void Read(ref int x) {" + new string('\n', lines) +
+        "} void Read(int x) {" + new string('\n', 220) + "} }";
+    baseline.Add("reader.cs", Overloads(210));
+    proposed.Add("reader.cs", Overloads(1000));
+    if (proposed.ChangesFrom(baseline).Count(change => change.Block) != 1)
+        throw new InvalidOperationException("Missed growth in a by-reference overload.");
+    var distinctTypes = new Inventory();
+    distinctTypes.Add("a.cs", "class View_1 {} class View<T> {} file class Helper {}");
+    distinctTypes.Add("b.cs", "file class Helper {}");
+    if (distinctTypes.Types.Count != 4)
+        throw new InvalidOperationException("Merged distinct generic or file-local types.");
     Console.WriteLine("Code health self-test passed.");
 }
 
@@ -132,7 +148,8 @@ sealed class Inventory
             var parents = type.AncestorsAndSelf().Reverse().Select(n => n switch
             {
                 BaseNamespaceDeclarationSyntax ns => ns.Name.ToString(),
-                TypeDeclarationSyntax t => t.Identifier.ValueText + (t.Arity > 0 ? $"_{t.Arity}" : ""),
+                TypeDeclarationSyntax t => (t.Modifiers.Any(SyntaxKind.FileKeyword) ? $"[{file}]" : "") +
+                    t.Identifier.ValueText + Arity(t.Arity),
                 _ => null
             });
             string id = string.Join(".", parents.OfType<string>());
@@ -158,8 +175,9 @@ sealed class Inventory
                 int lines = Lines(method);
                 if (lines > 200)
                 {
-                    var parameters = method.ParameterList.Parameters.Select(p => p.Type?.WithoutTrivia().ToString());
-                    string key = $"{id}.{name}_{method.Arity}({string.Join(",", parameters)})";
+                    var parameters = method.ParameterList.Parameters.Select(ParameterType);
+                    string qualifier = Tokens(method.ExplicitInterfaceSpecifier);
+                    string key = $"{id}.{qualifier}{name}{Arity(method.Arity)}({string.Join(",", parameters)})";
                     _methods[key] = (lines, location);
                 }
                 var tokens = body.DescendantTokens().ToArray();
@@ -192,6 +210,21 @@ sealed class Inventory
         foreach (var (hash, group) in _copies)
             if (group.Count > 1 && group.Count > (old._copies.GetValueOrDefault(hash)?.Count ?? 0))
                 yield return (false, "Repeated body in " + string.Join(", ", group));
+    }
+
+    private static string Arity(int count) => count > 0 ? $"`{count}" : "";
+
+    // Keep signature keys independent of parameter names, default values,
+    // trivia and wrapping. Include the explicit interface and passing mode.
+    private static string Tokens(SyntaxNode? node) =>
+        node is null ? "" : string.Concat(node.DescendantTokens().Select(t => t.Text));
+
+    private static string ParameterType(ParameterSyntax parameter)
+    {
+        string mode = parameter.Modifiers.FirstOrDefault(token =>
+            token.IsKind(SyntaxKind.RefKeyword) || token.IsKind(SyntaxKind.InKeyword) ||
+            token.IsKind(SyntaxKind.OutKeyword)).Text;
+        return (string.IsNullOrEmpty(mode) ? "" : mode + " ") + Tokens(parameter.Type);
     }
 
     private static string Location(string file, SyntaxNode node) =>
