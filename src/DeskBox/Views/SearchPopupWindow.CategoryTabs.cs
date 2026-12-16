@@ -22,6 +22,7 @@ public sealed partial class SearchPopupWindow
     private bool _manageTabsRebuildQueued;
 
     private bool IsAnyPopupFlyoutOpen =>
+        (TodoScheduleHost is not null && Controls.Todo.TodoSchedulePresenter.IsEditing(TodoScheduleHost)) ||
         _commandPalette.IsOpen || IsCategoryWindowOpen || _resultViewMenu is not null || _resumeMenu is not null || _resultShellMenuOpen;
 
     private void ScheduleRebuildManageTabsFlyoutList()

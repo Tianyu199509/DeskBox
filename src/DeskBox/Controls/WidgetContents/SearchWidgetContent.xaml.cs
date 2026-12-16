@@ -159,15 +159,15 @@ public sealed partial class SearchWidgetContent : UserControl
     private void UpdateTodoSchedule(bool compact)
     {
         var draft = _viewModel.ActiveQuickMode == SearchQuickMode.Todo ? _viewModel.ScheduleDraft : null;
-        bool showButton = compact && draft?.Current.Visible == true;
+        bool showButton = compact && draft is not null && (draft.Current.Visible || draft.CanChooseDate);
         CompactScheduleButton.Visibility = showButton ? Visibility.Visible : Visibility.Collapsed;
         if (showButton)
         {
             var current = draft!.Current;
-            bool choose = current.Issue != ScheduleIssue.None;
+            bool choose = current.Issue != ScheduleIssue.None || !current.Due.HasValue;
             string label = choose ? _localization.T("Todo.Schedule.Choose")
                 : current.Due!.Value.ToString(current.Timed ? "g" : "d");
-            CompactScheduleIcon.Glyph = choose ? "\uE7BA" : "\uE823";
+            CompactScheduleIcon.Glyph = current.Issue != ScheduleIssue.None ? "\uE7BA" : "\uE823";
             AutomationProperties.SetName(CompactScheduleButton, label);
             ToolTipService.SetToolTip(CompactScheduleButton, label);
         }

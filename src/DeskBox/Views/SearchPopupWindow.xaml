@@ -553,7 +553,8 @@
                     Visibility="Collapsed" IsHitTestVisible="False"/>
         </Grid>
 
-        <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="28" Margin="14,8,14,8"
+        <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="36" Margin="14,4,14,4"
+                    VerticalContentAlignment="Center"
                     Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
                     VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
 

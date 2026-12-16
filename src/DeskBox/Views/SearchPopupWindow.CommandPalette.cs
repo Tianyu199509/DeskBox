@@ -995,9 +995,16 @@ public sealed partial class SearchPopupWindow
             {
                 UpdateQuickCreateInputState();
                 SearchTextBox.Focus(FocusState.Programmatic);
-            });
+            }, editorChanged: UpdateQuickCreateEscapeHint);
         if (IsPopupVisible && wasVisible != (TodoScheduleHost.Visibility == Visibility.Visible))
             UpdatePopupDynamicBounds();
+    }
+
+    private void UpdateQuickCreateEscapeHint()
+    {
+        if (IsQuickCreating)
+            CmdBarContextTitle.Text = _localizationService.T(
+                Controls.Todo.TodoSchedulePresenter.IsEditing(TodoScheduleHost) ? "Common.Cancel" : "Search.Scope.Back");
     }
 
     private void UpdateCommandBarForSelectedItem()
@@ -1015,7 +1022,7 @@ public sealed partial class SearchPopupWindow
         if (creating)
         {
             bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
-            CmdBarContextTitle.Text = _localizationService.T("Search.Scope.Back");
+            UpdateQuickCreateEscapeHint();
             string saveKey = todo ? "Search.QuickCreate.CmdSaveTodo" : "Search.QuickCreate.CmdSaveNote";
             string viewKey = todo ? "Search.QuickCreate.CmdSaveAndOpenTodo" : "Search.QuickCreate.CmdSaveAndOpenNote";
             CmdBarPrimaryLabel.Text = _localizationService.T(saveKey);
@@ -1313,6 +1320,7 @@ public sealed partial class SearchPopupWindow
     private void SubmitQuickCreate(bool openAfterSave)
     {
         if (!IsPopupVisible || _isWindowClosed || ImeCompositionGuard.IsActivelyComposing(SearchTextBox)) return;
+        if (!Controls.Todo.TodoSchedulePresenter.TryCommit(TodoScheduleHost)) return;
         if (_viewModel.TrySubmitQuickCreate(SearchTextBox.Text, openAfterSave))
         {
             HidePopup();
@@ -1354,6 +1362,9 @@ public sealed partial class SearchPopupWindow
         bool ctrl = Win32Helper.IsKeyPressed(VirtualKey.Control);
         bool shift = Win32Helper.IsKeyPressed(VirtualKey.Shift);
         bool alt = Win32Helper.IsKeyPressed(VirtualKey.Menu);
+
+        if (e.Key == VirtualKey.Escape && Controls.Todo.TodoSchedulePresenter.CancelEdit(TodoScheduleHost))
+            return true;
 
         // Key repeat is intentional. The TextBox consumes each character first,
         // then the next Backspace (including a held key) removes the prefix.

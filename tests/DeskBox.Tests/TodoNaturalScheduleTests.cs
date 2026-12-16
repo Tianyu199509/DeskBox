@@ -1,4 +1,5 @@
 using System.Globalization;
+using DeskBox.Controls.Todo;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -219,6 +220,162 @@ public sealed class TodoNaturalScheduleTests
         Assert.Equal(45, submitted.Offset);
         Assert.Equal(SearchQuickMode.None, vm.ActiveQuickMode);
         Assert.Empty(vm.QueryText);
+    }
+
+    [Fact]
+    public void DismissingOneChipKeepsOtherFieldsAndSurvivesEditingAndResume()
+    {
+        var draft = new TodoScheduleDraft();
+        const string text = "每周一三五下午3点提醒我开会";
+        draft.Update(text, Now);
+        DateTimeOffset? due = draft.Current.Due;
+        Assert.NotNull(due);
+        Assert.Equal(42, draft.Current.Mask);
+        draft.SetReminder(TodoReminderOptions.ReminderOff);
+        var resumed = draft.Snapshot();
+        resumed.Update(text + "，sallo周会", Now.AddMinutes(5));
+        Assert.Equal(due, resumed.Current.Due);
+        Assert.Equal(42, resumed.Current.Mask);
+        var item = new TodoItem();
+        resumed.Current.ApplyTo(item);
+        Assert.Null(TodoReminderService.FindEarliestNextWakeup("test", [item], Now, 5));
+        resumed.SetReminder(25);
+        resumed.SetRecurrence(TodoRecurrenceMode.None);
+        resumed.Update(text + "，研发周会", Now);
+        Assert.Null(resumed.Current.Recurrence);
+        Assert.Equal(due, resumed.Current.Due);
+        Assert.Equal(25, resumed.Current.Offset);
+        resumed.Current.ApplyTo(item);
+        Assert.Equal(due!.Value.AddMinutes(-25), TodoReminderService.FindEarliestNextWakeup("test", [item], Now, 5));
+        Assert.Null(item.RecurrenceSeriesId);
+    }
+
+    [Fact]
+    public void ClearTimeKeepsSourceAndAllowsReaddingWithoutRearmingOldReminderOrSeries()
+    {
+        var draft = new TodoScheduleDraft();
+        const string source = "每天早上9点提醒我开会";
+        draft.Update(source, Now);
+        draft.SetDue(null, false);
+        draft.Update(source + "，sallo周会", Now.AddMinutes(5));
+        Assert.True(draft.CanChooseDate);
+        Assert.True(draft.Current.CanSave);
+        Assert.Null(draft.Current.Due);
+        Assert.Null(draft.Current.Recurrence);
+        Assert.Null(draft.Current.Offset);
+        Assert.Equal(draft.Current.Source, draft.Current.Title);
+        draft.SetDue(Now.AddDays(2), true);
+        Assert.False(draft.CanChooseDate);
+        Assert.Equal(Now.AddDays(2), draft.Current.Due);
+        Assert.Null(draft.Current.Recurrence);
+        Assert.Equal(TodoReminderOptions.ReminderOff, draft.Current.Offset);
+        draft.SetDue(null, false);
+        draft.Update("", Now);
+        Assert.False(draft.CanChooseDate);
+        draft.Update(source, Now);
+        Assert.Equal(0, draft.Current.Offset);
+        Assert.Equal(TodoRecurrenceMode.Daily, draft.Current.Mode);
+    }
+
+    [Fact]
+    public void InlineRecurrenceSwitchesBetweenWeekdaySetAndInterval()
+    {
+        var draft = new TodoScheduleDraft();
+        draft.Update("明天下午3点提醒我开会", Now);
+        draft.SetRecurrence(TodoRecurrenceMode.Weekly, mask: 42);
+        Assert.Equal(DayOfWeek.Friday, draft.Current.Due!.Value.DayOfWeek);
+        Assert.Equal(15, draft.Current.Due.Value.Hour);
+        Assert.Equal(42, draft.Current.Recurrence!.WeekdayMask);
+        draft.SetRecurrence(TodoRecurrenceMode.Daily, interval: 3);
+        draft.Update("明天下午3点提醒我开会，sallo周会", Now);
+        Assert.Equal(3, draft.Current.Recurrence!.IntervalDays);
+        Assert.Equal(0, draft.Current.Recurrence.WeekdayMask);
+        Assert.Equal(0, draft.Current.Offset);
+    }
+
+    [Fact]
+    public void WeekdaysMoveWeekendStartForwardAndRetainTheAlarm()
+    {
+        var draft = new TodoScheduleDraft();
+        draft.Update("周六下午三点提醒我开会", Now);
+        Assert.Equal(DayOfWeek.Saturday, draft.Current.Due!.Value.DayOfWeek);
+        draft.SetRecurrence(TodoRecurrenceMode.Weekdays);
+        Assert.Equal(DayOfWeek.Monday, draft.Current.Due!.Value.DayOfWeek);
+        Assert.Equal(15, draft.Current.Due!.Value.Hour);
+        Assert.Equal(0, draft.Current.Offset);
+        Assert.Equal(TodoRecurrenceMode.Weekdays, draft.Current.Mode);
+    }
+
+    [Theory]
+    [InlineData("09:30", 570)]
+    [InlineData("915", 555)]
+    [InlineData("０９：３５", 575)]
+    [InlineData("١٦٣٠", 990)]
+    [InlineData("0", 0)]
+    [InlineData("23", 1380)]
+    [InlineData("24:00", -1)]
+    [InlineData("23:60", -1)]
+    [InlineData("15:", -1)]
+    [InlineData("", -1)]
+    public void InlineTimeValidatesBeforeMutatingDraft(string input, int minutes)
+    {
+        Assert.Equal(minutes >= 0, TodoScheduleInput.TryTime(input, out var time));
+        if (minutes >= 0) Assert.Equal(TimeSpan.FromMinutes(minutes), time);
+    }
+
+    [Theory]
+    [InlineData("０", true)]
+    [InlineData("10080", true)]
+    [InlineData("10081", false)]
+    [InlineData("3.5", false)]
+    [InlineData("-1", false)]
+    [InlineData("abc", false)]
+    public void InlineLeadDoesNotSilentlyClampOrDisable(string input, bool valid) =>
+        Assert.Equal(valid, TodoScheduleInput.TryNumber(input, 0, TodoReminderOptions.MaximumLeadMinutes, out _));
+
+    [Fact]
+    public void OnlyTomorrowShowsTheScheduledClockWithoutLoadingSettingsPageStrings()
+    {
+        var plan = TodoNaturalDateParser.Parse("明天", Now);
+        Assert.True(plan.Due.HasValue);
+        Assert.False(plan.Timed);
+        var prefs = new TodoSettingsSlice();
+        Assert.False(LocalizationService.IsPureSettingsUiKey("Todo.Reminder.AtClock"));
+        Assert.Equal("09:00 提醒", TodoSchedulePresenter.ReminderLabel(plan, prefs, "zh-CN"));
+        prefs.TodoAllDayReminderTimeMinutes = 585;
+        Assert.Equal("09:45 提醒", TodoSchedulePresenter.ReminderLabel(plan, prefs, "zh-CN"));
+        Assert.Equal("09:15 提醒", TodoSchedulePresenter.ReminderLabel(plan with { Offset = 30 }, prefs, "zh-CN"));
+        var previousDay = TodoSchedulePresenter.ReminderLabel(plan with { Offset = 1440 }, prefs, "zh-CN");
+        Assert.Contains("09:45", previousDay);
+        Assert.NotEqual("09:45 提醒", previousDay);
+        prefs.TodoAllDayReminderEnabled = false;
+        Assert.Equal("提醒已关闭", TodoSchedulePresenter.ReminderLabel(plan, prefs, "zh-CN"));
+        Assert.Equal("不提醒", TodoSchedulePresenter.ReminderLabel(plan with { Offset = -1 }, prefs, "zh-CN"));
+    }
+
+    [Theory]
+    [InlineData("zh-CN")]
+    [InlineData("zh-TW")]
+    [InlineData("en-US")]
+    [InlineData("ja-JP")]
+    [InlineData("ko-KR")]
+    [InlineData("fr-FR")]
+    [InlineData("de-DE")]
+    [InlineData("es-ES")]
+    [InlineData("pt-BR")]
+    [InlineData("ar-SA")]
+    [InlineData("ru-RU")]
+    [InlineData("tr-TR")]
+    [InlineData("hi-IN")]
+    [InlineData("bn-BD")]
+    public void AllDayChipIsLocalizedInEveryLanguage(string culture)
+    {
+        var plan = TodoNaturalDateParser.Parse("明天", Now);
+        string label = TodoSchedulePresenter.ReminderLabel(plan, new TodoSettingsSlice(), culture);
+        Assert.DoesNotContain("Settings.", label);
+        Assert.DoesNotContain("Todo.", label);
+        Assert.DoesNotContain("{0}", label);
+        Assert.Contains("9", label);
     }
 
     private sealed class Scratch : IDisposable

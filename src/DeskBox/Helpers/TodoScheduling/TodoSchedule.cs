@@ -34,7 +34,7 @@ internal sealed record TodoSchedule(string Source, string Title)
             if (Offset == TodoReminderOptions.ReminderOff || prefs?.TodoAllDayReminderEnabled == false)
                 return date.Date < now.Date;
             int minute = Math.Clamp(prefs?.TodoAllDayReminderTimeMinutes ?? 540, 0, 1439);
-            return date.Date.AddMinutes(minute - Math.Max(0, Offset ?? 0)) <= now.DateTime;
+            return TodoReminderService.ComputeAllDayReminderAt(date, minute, Offset, out _) <= now;
         }
         int lead = Offset ?? prefs?.TodoDefaultReminderOffsetMinutes ?? 0;
         return date.AddMinutes(-Math.Max(0, lead)) <= now;
@@ -65,8 +65,12 @@ internal sealed class TodoScheduleDraft
     private bool _timed;
     private int? _offset;
     private string _mode = TodoRecurrenceMode.None;
+    private int _interval;
+    private int _mask;
     private DateTimeOffset _anchor;
     internal TodoSchedule Current { get; private set; } = new("", "");
+
+    internal bool CanChooseDate => _manualDue && !_due.HasValue && Current.Source.Length > 0;
 
     internal TodoScheduleDraft Snapshot() => (TodoScheduleDraft)MemberwiseClone();
 
@@ -96,6 +100,14 @@ internal sealed class TodoScheduleDraft
         _manualDue = true;
         _due = due;
         _timed = timed && due.HasValue;
+        if (!due.HasValue)
+        {
+            // A removed date must not re-arm an old alarm or series when a new date is added.
+            _manualReminder = _manualRecurrence = true;
+            _offset = TodoReminderOptions.ReminderOff;
+            _mode = TodoRecurrenceMode.None;
+            _interval = _mask = 0;
+        }
         Refresh();
     }
 
@@ -106,10 +118,22 @@ internal sealed class TodoScheduleDraft
         Refresh();
     }
 
-    internal void SetRecurrence(string? mode)
+    internal void SetRecurrence(string? mode, int interval = 0, int mask = 0)
     {
         _manualRecurrence = true;
         _mode = TodoRecurrenceMode.Normalize(mode);
+        _interval = _mode == TodoRecurrenceMode.Daily && interval is >= 2 and <= 365 ? interval : 0;
+        _mask = _mode == TodoRecurrenceMode.Weekly ? mask & 127 : 0;
+        int allowedDays = _mode == TodoRecurrenceMode.Weekdays ? 0b0111110 : _mask;
+        if (allowedDays != 0 && Current.Due is { } date && (allowedDays & (1 << (int)date.DayOfWeek)) == 0)
+        {
+            // Start a newly chosen series on its first selected local weekday.
+            DateTime first = date.LocalDateTime;
+            do { first = first.AddDays(1); }
+            while ((allowedDays & (1 << (int)first.DayOfWeek)) == 0);
+            SetDue(new DateTimeOffset(first), Current.Timed);
+            return;
+        }
         Refresh();
     }
 
@@ -124,7 +148,7 @@ internal sealed class TodoScheduleDraft
             };
         }
         if (_manualReminder) result = result with { Offset = _offset };
-        if (_manualRecurrence) result = result with { Mode = _mode, Mask = 0, Interval = 0 };
+        if (_manualRecurrence) result = result with { Mode = _mode, Mask = _mask, Interval = _interval };
         Current = result.Due is null && result.Issue == ScheduleIssue.None
             ? new(result.Source, result.Source) : result;
     }

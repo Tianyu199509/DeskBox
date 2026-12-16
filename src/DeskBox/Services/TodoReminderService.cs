@@ -1163,7 +1163,7 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
             TimeSpan.FromMinutes(Math.Max(0, effectiveOffsetMinutes.Value)));
     }
 
-    private static DateTimeOffset ComputeAllDayReminderAt(
+    internal static DateTimeOffset ComputeAllDayReminderAt(
         DateTimeOffset dueDate,
         int normalizedAllDayReminderTimeMinutes,
         int? itemReminderOffsetMinutes,
