@@ -6,6 +6,7 @@ namespace DeskBox.ViewModels;
 public sealed partial class SearchPopupViewModel
 {
     private SearchPosition? _pendingRestore;
+    private bool _tabFromResume;
     private bool _completedAction;
 
     internal SearchSessionMemory Session => _historyService.Session;
@@ -79,9 +80,10 @@ public sealed partial class SearchPopupViewModel
 
     private void RestoreResultSelection(SearchPosition position)
     {
-        var tab = Tabs.FirstOrDefault(tab => tab.Id == position.TabId);
+        var tab = ResolveQueryTab(position.TabId);
         if (tab is null) return;
         SelectedTab = tab;
+        _tabFromResume = tab.Id != SearchSettingsSlice.CategoryAll;
         ResultFilter = position.Filter;
         SortColumn = position.Sort;
         SortAscending = position.Ascending;

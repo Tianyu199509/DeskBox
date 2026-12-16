@@ -280,6 +280,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedTabChanged(SearchTabItem? value)
     {
+        _tabFromResume = false;
         UpdateTabSelectionState(value);
         RebuildCurrentResults();
     }
@@ -1345,7 +1346,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             TotalResultCount = response.TotalResultCount;
             _nextFileResultOffset = response.NextFileResultOffset;
             StatusText = GetSearchStatusText(response);
-            RebuildTabs();
+            RebuildTabs(newQueryResults: refreshKind == SearchRefreshKind.UserQuery && _appliedQuery is null);
             RebuildCurrentResults(preserveSelection: refreshKind != SearchRefreshKind.UserQuery);
         }
         finally
@@ -1649,26 +1650,28 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         return true;
     }
 
+    private SearchTabItem? ResolveQueryTab(string requestedId)
+    {
+        // The engine already applied the inline scope. A second category can hide every hit.
+        if (IsQueryActive && Services.SearchQuerySyntaxParser.Parse(Query).HasScopeFilter)
+            requestedId = SearchSettingsSlice.CategoryAll;
+        return Tabs.FirstOrDefault(tab => tab.Id == requestedId);
+    }
+
     /// <summary>
     /// Rebuilds top-level category pills according to <see cref="SearchSettingsSlice.SearchCategoryBarMode"/>
     /// and the user's ordered <see cref="SearchSettingsSlice.SearchCategoryLayout"/>:
     /// - Enabled category tabs stay visible in their configured order while results are shown.
     /// - "hidden": hides the category bar completely and keeps the unified "all" pool active.
     /// </summary>
-    private void RebuildTabs()
+    private void RebuildTabs(bool newQueryResults = false)
     {
         string? previousTabId = SelectedTab?.Id;
         string categoryMode = NormalizeCategoryBarMode(
             _settingsService.Settings.Search.SearchCategoryBarMode);
-        bool hasInlineScope = IsQueryActive &&
-                              Services.SearchQuerySyntaxParser.Parse(Query).HasScopeFilter;
         string preferredTabId = IsQueryActive && previousTabId is null or "home"
             ? NormalizeDefaultTab(_settingsService.Settings.Search.SearchDefaultTab)
             : previousTabId ?? string.Empty;
-        if (categoryMode == "hidden" || hasInlineScope)
-        {
-            preferredTabId = SearchSettingsSlice.CategoryAll;
-        }
 
         List<TabSpec> desiredSpecs = [];
         if (IsQueryActive)
@@ -1716,28 +1719,22 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             {
                 tab.Count = ActivePool.Count(tab.Predicate);
             }
-
-            if (SelectedTab is null || !Tabs.Contains(SelectedTab))
-            {
-                SelectedTab = Tabs.FirstOrDefault(t => t.Id == preferredTabId) ?? Tabs.FirstOrDefault();
-            }
-            else
-            {
-                UpdateTabSelectionState(SelectedTab);
-            }
-
-            UpdateShouldShowCategoryBar(categoryMode);
-            return;
         }
-
-        // Full rebuild (structure changed or first build).
-        Tabs.Clear();
-        foreach (TabSpec spec in desiredSpecs)
+        else
         {
-            AddTab(spec.Id, spec.NameKey, spec.Glyph, spec.Predicate, spec.SupportsFileSort);
+            Tabs.Clear();
+            foreach (TabSpec spec in desiredSpecs)
+            {
+                AddTab(spec.Id, spec.NameKey, spec.Glyph, spec.Predicate, spec.SupportsFileSort);
+            }
         }
 
-        SelectedTab = Tabs.FirstOrDefault(t => t.Id == preferredTabId) ?? Tabs.FirstOrDefault();
+        var selected = ResolveQueryTab(preferredTabId) ?? Tabs.FirstOrDefault();
+        // An inherited category may narrow a new query only while it still has matches.
+        // Keep explicit selections and background refreshes stable.
+        if (newQueryResults && _tabFromResume && selected is { Count: 0 } && ActivePool.Count > 0)
+            selected = Tabs[0];
+        SelectedTab = selected;
         UpdateTabSelectionState(SelectedTab);
         UpdateShouldShowCategoryBar(categoryMode);
         if (SelectedTab is null)

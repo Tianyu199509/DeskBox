@@ -152,8 +152,7 @@ public sealed class SearchSessionMemoryTests : IDisposable
         var gui = Launcher("Git GUI");
         using var engine = Engine(settings, history);
         using var meta = new FileMetaService();
-        using var vm = new SearchPopupViewModel(engine, settings, new LocalizationService(settings),
-            history, meta, new SearchRecommendationLayoutService(Path.Combine(_root.FullName, "layout.json")));
+        using var vm = Popup(engine, settings, history, meta);
         Assert.True(await vm.EnsureQueryResultsAsync("git"));
         vm.SelectedTab = vm.Tabs.Single(t => t.Id == SearchSettingsSlice.CategoryFile);
         vm.RememberTab(vm.SelectedTab.Id);
@@ -187,8 +186,7 @@ public sealed class SearchSessionMemoryTests : IDisposable
         var history = new SearchHistoryService(Store);
         using var engine = Engine(settings, history);
         using var meta = new FileMetaService();
-        using var vm = new SearchPopupViewModel(engine, settings, new LocalizationService(settings),
-            history, meta, new SearchRecommendationLayoutService(Path.Combine(_root.FullName, "layout.json")));
+        using var vm = Popup(engine, settings, history, meta);
         Assert.True(vm.TryBeginQuickCreate("待办 你好", out var body));
         vm.RememberOnHide("", body, 1, 0, false, false);
         vm.OnPopupHidden();
@@ -265,18 +263,87 @@ public sealed class SearchSessionMemoryTests : IDisposable
     {
         var history = new SearchHistoryService(Store);
         var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
-        using var engine = Engine(settings, history);
+        using var gate = new ManualResetEventSlim();
+        using var engine = Engine(settings, history, gate);
         using var meta = new FileMetaService();
-        using var vm = new SearchPopupViewModel(engine, settings, new LocalizationService(settings),
-            history, meta, new SearchRecommendationLayoutService(Path.Combine(_root.FullName, "layout.json")));
+        using var vm = Popup(engine, settings, history, meta);
         history.Session.RememberPosition(Position("git"));
         var restore = vm.ResumeSearchAsync(history.Session.Position!);
-        Assert.True(await vm.EnsureQueryResultsAsync("app:bash"));
+        Assert.False(restore.IsCompleted);
+        var current = vm.EnsureQueryResultsAsync("app:bash");
+        gate.Set();
+        Assert.True(await current);
         await restore;
         Assert.Equal("app:bash", vm.Query);
         Assert.Equal("Git Bash.lnk", vm.SelectedItem!.Title);
         Assert.Equal(SearchSettingsSlice.CategoryAll, vm.SelectedTab!.Id);
     }
+
+    [Theory]
+    [InlineData("app:bash")]
+    [InlineData("应用：bash")]
+    [InlineData("bash")]
+    public async Task CompletedImageResumeDoesNotHideNewApplicationResults(string query)
+    {
+        var history = new SearchHistoryService(Store);
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        history.Session.RememberPosition(Position("git"));
+        await vm.ResumeSearchAsync(history.Session.Position!);
+        var image = vm.SelectedTab!;
+        Assert.Equal(SearchSettingsSlice.CategoryImage, image.Id);
+        Assert.Empty(vm.CurrentResults);
+        await vm.RefreshSearchAsync();
+        Assert.Same(image, vm.SelectedTab);
+
+        Assert.True(await vm.EnsureQueryResultsAsync(query));
+        Assert.Same(image, vm.Tabs.Single(tab => tab.Id == image.Id));
+        Assert.False(image.IsSelected);
+        Assert.Equal(SearchSettingsSlice.CategoryAll, Assert.Single(vm.Tabs, tab => tab.IsSelected).Id);
+        Assert.Equal("Git Bash.lnk", vm.SelectedItem!.Title);
+        Assert.Contains(vm.SelectedItem, vm.CurrentResults);
+    }
+
+    [Fact]
+    public async Task UserSelectionSurvivesPlainSearchButYieldsToAnExplicitScope()
+    {
+        var history = new SearchHistoryService(Store);
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        history.Session.RememberPosition(Position("git") with { TabId = SearchSettingsSlice.CategoryFile });
+        await vm.ResumeSearchAsync(history.Session.Position!);
+        Assert.True(await vm.EnsureQueryResultsAsync("bash"));
+        Assert.Equal(SearchSettingsSlice.CategoryFile, vm.SelectedTab!.Id);
+        vm.SelectedTab = vm.Tabs.Single(tab => tab.Id == SearchSettingsSlice.CategoryImage);
+        Assert.False(await vm.EnsureQueryResultsAsync("git"));
+        Assert.Equal(SearchSettingsSlice.CategoryImage, vm.SelectedTab.Id);
+        await vm.EnsureQueryResultsAsync("doc:missing");
+        Assert.Equal(SearchSettingsSlice.CategoryAll, vm.SelectedTab!.Id);
+        Assert.Null(vm.SelectedItem);
+    }
+
+    [Fact]
+    public async Task RestoringScopedQueryDoesNotReapplyAnIncompatibleSavedTab()
+    {
+        var history = new SearchHistoryService(Store);
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        history.Session.RememberPosition(Position("app:bash") with { SelectedIdentity = null });
+        await vm.ResumeSearchAsync(history.Session.Position!);
+        Assert.Equal(SearchSettingsSlice.CategoryAll, vm.SelectedTab!.Id);
+        Assert.Equal("Git Bash.lnk", Assert.Single(vm.CurrentResults).Title);
+    }
+
+    private SearchPopupViewModel Popup(SearchEngineService engine, SettingsService settings,
+        SearchHistoryService history, FileMetaService meta) =>
+        new(engine, settings, new LocalizationService(settings), history, meta,
+            new SearchRecommendationLayoutService(Path.Combine(_root.FullName, "layout.json")));
 
     private SearchResultItem Launcher(string stem)
     {
@@ -285,14 +352,18 @@ public sealed class SearchSessionMemoryTests : IDisposable
         return new SearchResultItem { Title = Path.GetFileName(path), Kind = SearchResultKind.File, DetailPath = path };
     }
 
-    private SearchEngineService Engine(SettingsService settings, SearchHistoryService history)
+    private SearchEngineService Engine(SettingsService settings, SearchHistoryService history, ManualResetEventSlim? gate = null)
     {
         Launcher("Git Bash");
         settings.Settings.Search.SearchEverythingEnabled = false;
         return new SearchEngineService(settings, new LocalizationService(settings), new EverythingSearchService(settings),
             new QuickCaptureService(new QuickCaptureStore(Path.Combine(_root.FullName, "notes"))))
         {
-            ApplicationCatalog = new SearchApplicationCatalog([_root.FullName], [], () => []),
+            ApplicationCatalog = new SearchApplicationCatalog([_root.FullName], [], () =>
+            {
+                gate?.Wait(TimeSpan.FromSeconds(2));
+                return [];
+            }),
             History = history
         };
     }
