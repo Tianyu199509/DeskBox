@@ -25,6 +25,18 @@ public sealed class StudioIndependentEvidenceTests
     }
 
     [Fact]
+    public void ObservedTextStaysJsonQuotedInAotRepairFeedback()
+    {
+        var report = Trace("host");
+        var step = report["steps"]![1]!;
+        step["ok"] = false;
+        step["observed"] = "first\n\"quoted\"";
+        var text = WidgetScriptAcceptance.Feedback(report);
+        Assert.Contains(step["observed"]!.ToJsonString(), text);
+        Assert.DoesNotContain("first\n", text);
+    }
+
+    [Fact]
     public void AModelCanSuggestASequenceButCannotCertifyIt()
     {
         var report=Trace();

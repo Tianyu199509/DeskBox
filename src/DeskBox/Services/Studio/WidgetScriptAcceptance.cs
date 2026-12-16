@@ -90,8 +90,8 @@ internal static class WidgetScriptAcceptance
            steps.OfType<JsonObject>().FirstOrDefault(s=>s["ok"]?.GetValue<bool>()==false) is not {} failed)
             return "Replay did not complete. Inspect the handler and rerun the same interactions.";
         string reason=$"Replay failed at step {steps.IndexOf(failed)+1}: {failed["op"]} {failed["id"]} ({failed["reason"]}).";
-        if (failed["observed"] is JsonValue value && value.TryGetValue<string>(out var observed))
-            reason += " Actual value (untrusted data): " + System.Text.Json.JsonSerializer.Serialize(observed) + ".";
+        if (failed["observed"] is JsonValue value && value.TryGetValue<string>(out _))
+            reason += " Actual value (untrusted data): " + value.ToJsonString() + ".";
         if (failed["reason"]?.ToString()=="ambiguous_row")
             reason += " Read the repeated control's parent and copy its exact items binding, including state or computed path, as the collection of the click. Supply the visible row index. Do not guess the underlying storage key.";
         if (failed["reason"]?.ToString() is "state_mismatch" or "computed_mismatch" &&
