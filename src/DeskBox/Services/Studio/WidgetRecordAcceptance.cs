@@ -15,9 +15,6 @@ internal static partial class WidgetRecordAcceptance
         n.Type is "Button" or "IconButton" && n.OnClick.Count > 0 &&
         n.OnClick[0].Type is "collection.append" or "collection.prepend";
 
-    internal static bool LocalPreview(CustomWidgetManifest model) =>
-        model.Sources.All(source => source.Type == "clock" && string.IsNullOrEmpty(source.Url));
-
     internal static WidgetCreationIntent.Checks Plan(CustomWidgetManifest manifest, CustomWidgetNodeSpec[] nodes,
         Func<string, bool> empty)
     {
@@ -62,7 +59,7 @@ internal static partial class WidgetRecordAcceptance
         if (expressions.Count == 0) return unverified;
         checks.Add("record_fields");
         if (checkedKeys.Count < inputs.Count) missing.Add("record_fields");
-        var history = manifest.EnumerateAllNodes().FirstOrDefault(n => n.Type is "List" or "ItemsGrid" &&
+        var history = manifest.EnumerateAllNodes().FirstOrDefault(n => n.Type is "List" or "ItemsGrid" or "ItemsWrap" &&
             (n.Items ?? n.Collection) == collection && n.ItemTemplate is not null);
         if (history?.ItemTemplate is { } template)
         {
@@ -79,6 +76,33 @@ internal static partial class WidgetRecordAcceptance
             }
             if (rendered > 0) checks.Add("record_visible");
             else missing.Add("record_visible");
+        }
+        // Use a different second record. Reload checks stored fields, not just a label
+        // that might coincidentally still show the input value. Leave single-slot stores alone.
+        if (manifest.Collections.TryGetValue(collection, out var schema) && schema.MaxItems >= 2 &&
+            steps.Count + inputs.Count + 3 + expressions.Count * 2 <= WidgetPreviewPlan.StepLimit)
+        {
+            var changed = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var input in inputs)
+            {
+                var old = values[CustomWidgetViewModel.NormalizeStateKey(input.Bind!)];
+                var next = input.Type == "NumberBox" ? (37 + changed.Count).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : "Repeat" + (changed.Count + 1);
+                changed[old] = next;
+                Step(new JsonObject { ["op"]="input", ["id"]=input.Id, ["value"]=next });
+            }
+            Step(new JsonObject { ["op"]="click", ["id"]=saves[0].Id });
+            Step(new JsonObject { ["op"]="reload" });
+            Step(new JsonObject { ["op"]="assert", ["collection"]=collection, ["count"]=2 });
+            int newest = saves[0].OnClick[0].Type == "collection.prepend" ? 0 : 1;
+            foreach (var (field, original) in expressions)
+            {
+                Step(new JsonObject { ["op"]="assert", ["collection"]=collection, ["index"]=1-newest,
+                    ["field"]=field, ["value"]=original });
+                Step(new JsonObject { ["op"]="assert", ["collection"]=collection, ["index"]=newest,
+                    ["field"]=field, ["value"]=changed[original] });
+            }
+            checks.Add("record_reload");
         }
         return new(steps, checks, missing);
     }

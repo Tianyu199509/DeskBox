@@ -1265,6 +1265,22 @@
                                             Padding="12,0"
                                             CornerRadius="6"
                                             VerticalAlignment="Center"
+                                            Click="CustomWidgetsApiConfigButton_Click"
+                                            svc:Localized.AutomationNameKey="CustomWidget.Settings.ApiConfig">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon FontSize="13" Glyph="&#xE8D7;" />
+                                                <TextBlock
+                                                    VerticalAlignment="Center"
+                                                    svc:Localized.Key="CustomWidget.Settings.ApiConfig" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            Height="34"
+                                            MinHeight="34"
+                                            Padding="12,0"
+                                            CornerRadius="6"
+                                            VerticalAlignment="Center"
                                             Click="CustomWidgetsImportButton_Click"
                                             svc:Localized.AutomationNameKey="CustomWidget.Settings.ImportPackageShort">
                                             <StackPanel Orientation="Horizontal" Spacing="6">

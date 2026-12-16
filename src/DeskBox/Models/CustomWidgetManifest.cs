@@ -72,7 +72,12 @@ public sealed record CustomWidgetSettingDefinition(
     IReadOnlyList<CustomWidgetOptionSpec> Options,
     string? Accept = null,
     string? Placeholder = null,
-    string Description = "");
+    string Description = "")
+{
+    public double? Minimum { get; init; }
+    public double? Maximum { get; init; }
+    public double? Step { get; init; }
+}
 
 public sealed record CustomWidgetGradientStopSpec(
     double Offset,
@@ -255,7 +260,12 @@ public sealed record CustomWidgetActionSpec(
 
 public sealed record CustomWidgetScriptSpec(
     string Entry = "logic.js",
-    int TickIntervalMs = 0);
+    int TickIntervalMs = 0)
+{
+    // Opt-in for newly authored widgets. Existing packages keep string-valued events.
+    public bool TypedEvents { get; init; }
+    public bool VisualTick { get; init; }
+}
 
 public sealed record CustomWidgetCapsuleActionSpec(
     string Icon = "\uE710",
@@ -294,6 +304,7 @@ public sealed record CustomWidgetNodeSpec
     public string Orientation { get; init; } = "vertical";
     /// <summary>Opt-in breakpoint in container DIPs. Zero leaves the original layout intact.</summary>
     public double CollapseBelow { get; init; }
+    internal bool MeasureIntrinsicRow { get; init; }
     public double? Flex { get; init; }
     public double Spacing { get; init; } = 8;
     public bool HasExplicitSpacing { get; init; }
@@ -346,6 +357,7 @@ public sealed record CustomWidgetNodeSpec
     public string? Placeholder { get; init; }
     public string? Value { get; init; }
     public string? Bind { get; init; }
+    public string? BindEnd { get; init; }
     public string? Icon { get; init; }
     public string? Tooltip { get; init; }
     public string Style { get; init; } = "body";

@@ -477,11 +477,11 @@ public sealed class CustomWidgetAgentStudioTests
 
         Assert.Equal(2, CustomWidgetWorkshopFlow.ResolveGalleryColumnCount(720));
         Assert.Equal(3, CustomWidgetWorkshopFlow.ResolveGalleryColumnCount(960));
-        Assert.Equal(340, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(800, 320));
-        Assert.Equal(380, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 320));
-        Assert.Equal(380, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 260));
-        Assert.Equal(440, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 420));
-        Assert.Equal(449, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1360, 400));
+        Assert.Equal(300, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(800, 320));
+        Assert.Equal(385, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 320));
+        Assert.Equal(385, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 260));
+        Assert.Equal(385, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1100, 420));
+        Assert.Equal(476, CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(1360, 400));
     }
 
     [Fact]
@@ -549,7 +549,8 @@ public sealed class CustomWidgetAgentStudioTests
         Assert.DoesNotContain("Click=\"CustomWidgetsApiDocsButton_Click\"", windowXaml, StringComparison.Ordinal);
         int importBtnIndex = windowXaml.IndexOf("Click=\"CustomWidgetsImportButton_Click\"", StringComparison.Ordinal);
         int quickCreateBtnIndex = windowXaml.IndexOf("Click=\"CustomWidgetsQuickCreateButton_Click\"", StringComparison.Ordinal);
-        Assert.True(importBtnIndex > 0 && quickCreateBtnIndex > importBtnIndex);
+        int apiConfigIndex = windowXaml.IndexOf("Click=\"CustomWidgetsApiConfigButton_Click\"", StringComparison.Ordinal);
+        Assert.True(apiConfigIndex > 0 && importBtnIndex > apiConfigIndex && quickCreateBtnIndex > importBtnIndex);
 
         // The count belongs to the tab. Both galleries share one page heading and no extra list heading.
         Assert.DoesNotContain("x:Name=\"StudioTabSegmented\"", sectionXaml, StringComparison.Ordinal);
@@ -3136,14 +3137,21 @@ public sealed class CustomWidgetAgentStudioTests
             Directory.GetFiles(TestPaths.FromRepository("src/DeskBox/Controls/Studio"), "*.cs")
                 .OrderBy(static path => path, StringComparer.Ordinal)
                 .Select(File.ReadAllText));
-        Assert.Contains("stageBottomBar.Children.Add(viewportModeSegmented);", studioPagesSource, StringComparison.Ordinal);
-        Assert.Contains("stageBottomBar.Children.Add(_popoverPreviewButton);", studioPagesSource, StringComparison.Ordinal);
-        Assert.Contains("rightTools.Children.Add(_stageAppearanceButton);", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("var selector = BuildStageViewportModeSegmented(hasLiveManifest);", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("contextTools.Children.Add(_popoverPreviewButton);", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("bottom.Children.Add(_stageAppearanceButton!);", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("BuildStageAppearanceFlyout()", studioPagesSource, StringComparison.Ordinal);
-        Assert.Contains("Grid.SetRow(stageBottomBar, 3);", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetRow(stageBottomBar, 2);", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetRow(stageScroll, 1);", studioPagesSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenVisualEditor(", studioPagesSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("BuildPlanChecklistSection(", studioPagesSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("CustomWidget.CapabilityPicker.", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("RevisionsMenuButton.Flyout = BuildRevisionFlyout();", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("bar.Children.Add(selector);", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("ShowPickedEdit(button, edit)", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("CreateCapsuleViewportIcon()", studioPagesSource, StringComparison.Ordinal);
         Assert.DoesNotContain("\\uE91D", studioPagesSource, StringComparison.Ordinal);
-        Assert.Contains("_shell.StageViewport.StageGeneratingProgressRing.IsActive = _session.IsInPlaceGenerating;", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("_shell.StageViewport.StageGeneratingProgressRing.IsActive = _session.IsGenerationRunning;", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("NeutralInteractionBrush.IsDarkTheme(shell.ShellRootGrid)", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("BindFlyoutToStudioTheme(flyout, hostScroll);", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("private void BindFlyoutToStudioTheme(Flyout flyout, FrameworkElement? contentRoot = null)", studioPagesSource, StringComparison.Ordinal);

@@ -28,6 +28,8 @@ public sealed partial class WidgetAgentLiveBenchmark
         public string? Finish { get; private set; }
         public string? ResponseModel { get; private set; }
         public int CompletionTokens { get; private set; }
+        // Transport diagnostics for manual evaluation. Never log the messages or credentials.
+        internal List<string> RequestTrace { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Method != HttpMethod.Post || request.RequestUri != endpoint ||
@@ -40,6 +42,14 @@ public sealed partial class WidgetAgentLiveBenchmark
             CompletionTokens = 0;
             request.Content = new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
             Sends++;
+            if (payload["messages"] is JsonArray messages)
+            {
+                var last = messages.LastOrDefault();
+                string previous = string.Join(",", messages.OfType<JsonObject>()
+                    .Where(m => m["role"]?.ToString() == "assistant" && m["tool_calls"] is JsonArray)
+                    .SelectMany(m => m["tool_calls"]!.AsArray()).Select(call => call?["function"]?["name"]?.ToString()));
+                RequestTrace.Add($"{messages.Count} messages, {messages.FirstOrDefault()?["content"]?.ToString().Length} system chars, {last?["role"]} {last?["content"]?.ToString().Length} chars, calls {previous}");
+            }
             var response = await base.SendAsync(request,ct);
             LastStatus = (int)response.StatusCode;
             if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType == "application/json")

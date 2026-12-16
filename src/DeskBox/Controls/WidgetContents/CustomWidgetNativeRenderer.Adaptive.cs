@@ -38,11 +38,15 @@ internal sealed partial class CustomWidgetBreakpointPanel : Panel
 {
     private readonly double _threshold;
     private readonly Action<bool> _change;
+    private readonly StackPanel? _naturalRow;
+    private readonly double _horizontalSpacing;
     private bool _narrow;
 
-    internal CustomWidgetBreakpointPanel(FrameworkElement child, double threshold, Action<bool> change)
+    internal CustomWidgetBreakpointPanel(FrameworkElement child, double threshold, Action<bool> change, StackPanel? naturalRow = null)
     {
         _threshold = threshold;
+        _naturalRow = naturalRow;
+        _horizontalSpacing = naturalRow?.Spacing ?? 0;
         _change = change;
         Children.Add(child);
     }
@@ -51,6 +55,24 @@ internal sealed partial class CustomWidgetBreakpointPanel : Panel
     {
         if (Children.Count == 0) return default;
         bool narrow = availableSize.Width < _threshold;
+        // Natural-width controls can outgrow a declared breakpoint when their labels
+        // change or are translated. Measure the same instances without changing orientation.
+        if (!narrow && _naturalRow is { } row && double.IsFinite(availableSize.Width))
+        {
+            double required = row.Padding.Left + row.Padding.Right;
+            int count = 0;
+            foreach (var control in row.Children)
+            {
+                if (control.Visibility == Visibility.Collapsed) continue;
+                control.Measure(new Windows.Foundation.Size(double.PositiveInfinity, availableSize.Height));
+                required += control.DesiredSize.Width + (count++ == 0 ? 0 : _horizontalSpacing);
+                if (required > availableSize.Width + .5)
+                {
+                    narrow = true;
+                    break;
+                }
+            }
+        }
         if (_narrow != narrow)
         {
             _narrow = narrow;

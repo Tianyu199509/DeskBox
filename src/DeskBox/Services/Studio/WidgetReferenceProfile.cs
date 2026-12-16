@@ -95,6 +95,25 @@ internal sealed class WidgetReferenceProfile
         Gap = gaps.Count == 0 ? "sm" : gaps.Order().ElementAt(gaps.Count/2) switch { <=1 => "xs", <=2 => "sm", <=4 => "md", _ => "lg" };
     }
 
+    internal string InkMap()
+    {
+        // Each cell summarizes 4x4 measured pixels. Never include source image bytes.
+        var result = new System.Text.StringBuilder();
+        const string ramp = ".:-+=*#";
+        for (int y=0; y<Side; y+=4)
+        {
+            if (y>0) result.Append('/');
+            for (int x=0; x<Side; x+=4)
+            {
+                double sum=0;
+                for (int j=0;j<4;j++)
+                    for (int i=0;i<4;i++) sum+=_ink[(y+j)*Side+x+i];
+                result.Append(ramp[Math.Clamp((int)Math.Round(sum*1.35),0,ramp.Length-1)]);
+            }
+        }
+        return result.ToString();
+    }
+
     internal JsonObject Describe()
     {
         var bands = new JsonArray();

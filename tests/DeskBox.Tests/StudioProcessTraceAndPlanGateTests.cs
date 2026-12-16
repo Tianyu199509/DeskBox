@@ -34,18 +34,19 @@ public sealed class StudioProcessTraceAndPlanGateTests
     }
 
     [Fact]
-    public void VisiblePhases_OnlyObservedActivityInFirstSeenOrder()
+    public void PreferencesAndDescriptionsDoNotTriggerExtraGeneration()
     {
-        StudioStreamStepItem[] steps = [
-            new("script", StudioStreamStepState.Completed, "Script", Phase: StudioProcessPhase.Script),
-            new("edit", StudioStreamStepState.Running, "Edit", Phase: StudioProcessPhase.Assemble)];
-        foreach (bool live in new[] { true, false })
-        {
-            var groups = StudioProcessTracePlanner.BuildPhaseGroups(steps, live, AiGenerationStage.PatchingWorkspace,
-                null, "edit", k => k, (k, _) => k);
-            Assert.Equal([StudioProcessPhase.Script, StudioProcessPhase.Assemble],
-                DeskBox.Controls.Studio.StudioProcessTraceView.VisiblePhaseGroups(groups, steps).Select(g => g.Phase));
-        }
+        Assert.True(StudioToolTransport.TryParseFinishTurnArgs(
+            """{"kind":"clarify","reply":"请确认","briefUpdates":{"addConfirmed":["A","B"],"addStylePreferences":["warm"]}}""",
+            out var turn, out _));
+        Assert.Null(turn!.PlanChecklist);
+        Assert.Equal(["A","B"], turn.BriefUpdates!.AddConfirmed);
+        Assert.Empty(StudioProcessTracePlanner.NormalizeChecklistItems(null));
+        var request = new string('长', 150) + "保留数据";
+        Assert.Equal(["新建", request], StudioProcessTracePlanner.NormalizeChecklistItems(["- 新建", request]));
+        Assert.Empty(StudioProcessTracePlanner.NormalizeChecklistItems(["新建", new string('长', 601)]));
+        Assert.Empty(StudioProcessTracePlanner.NormalizeChecklistItems(
+            Enumerable.Range(1, StudioWorkPlan.Limit + 1).Select(i => "edit " + i).ToArray()));
     }
 
     [Fact]
@@ -108,89 +109,6 @@ public sealed class StudioProcessTraceAndPlanGateTests
     }
 
     [Fact]
-    public void BuildPhaseGroups_ProjectsFixedFourPhases_AutoCollapsesCompleted_AndMarksSkippedPhases()
-    {
-        static string T(string k) => k switch
-        {
-            "CustomWidget.Workshop.Process.PhasePending" => "待开始",
-            "CustomWidget.Workshop.Process.SkipAssemble" => "无需改动界面结构",
-            "CustomWidget.Workshop.Process.SkipScript" => "无需改动计算脚本",
-            "CustomWidget.Workshop.Process.SkipValidate" => "仅文本回复，无需结构校验",
-            "CustomWidget.Workshop.Process.AwaitingConfirmSummary" => "请确认制作方案",
-            "CustomWidget.Workshop.Process.PhaseCompleted" => "已完成",
-            _ => k
-        };
-        static string F(string k, object[] args) =>
-            k == "CustomWidget.Workshop.Process.PhaseSummaryWithCount"
-                ? $"{args[0]}（共 {args[1]} 步）"
-                : string.Join("|", args);
-
-        // Case A: In-flight Phase 2 running -> Phase 1 auto-collapses, Phase 2 expands, Phases 3-4 stay Pending
-        StudioStreamStepItem[] liveSteps =
-        [
-            new("r1-think", StudioStreamStepState.Completed, "梳理习惯卡片与统计布局", StudioProcessPhase.Understand, StudioProcessStepKind.Thinking),
-            new("r1-inspect_capabilities", StudioStreamStepState.Completed, "查阅组件规范 (layout)", StudioProcessPhase.Understand, StudioProcessStepKind.ToolCall, DurationMs: 320),
-            new("r2-edit_manifest", StudioStreamStepState.Running, "正在生成局部布局补丁…", StudioProcessPhase.Assemble, StudioProcessStepKind.ToolCall)
-        ];
-
-        IReadOnlyList<StudioProcessPhaseGroup> inFlightGroups = StudioProcessTracePlanner.BuildPhaseGroups(
-            liveSteps,
-            isInFlight: true,
-            currentStage: AiGenerationStage.PatchingWorkspace,
-            activeToolName: "edit_manifest",
-            turnKind: null,
-            translate: T,
-            format: F);
-
-        Assert.Equal(4, inFlightGroups.Count);
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, inFlightGroups[0].VisualState);
-        Assert.False(inFlightGroups[0].DefaultExpanded);
-        Assert.Equal(StudioProcessPhaseVisualState.Running, inFlightGroups[1].VisualState);
-        Assert.True(inFlightGroups[1].DefaultExpanded);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, inFlightGroups[2].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, inFlightGroups[3].VisualState);
-
-        // Case B: Completed manifest-only edit -> Phase 3 (Script) is marked Skipped with clear reason
-        StudioStreamStepItem[] completedNoScriptSteps =
-        [
-            new("r1-think", StudioStreamStepState.Completed, "微调按钮配色与字号", StudioProcessPhase.Understand, StudioProcessStepKind.Thinking),
-            new("r1-edit_manifest", StudioStreamStepState.Completed, "应用布局补丁 (2 处)", StudioProcessPhase.Assemble, StudioProcessStepKind.ToolCall, TargetNodes: ["#btn_0", "#title"]),
-            new("validate", StudioStreamStepState.Completed, "结构与脚本预检通过", StudioProcessPhase.Validate, StudioProcessStepKind.Validation)
-        ];
-
-        IReadOnlyList<StudioProcessPhaseGroup> completedGroups = StudioProcessTracePlanner.BuildPhaseGroups(
-            completedNoScriptSteps,
-            isInFlight: false,
-            currentStage: AiGenerationStage.Validating,
-            activeToolName: null,
-            turnKind: "edit",
-            translate: T,
-            format: F);
-
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, completedGroups[0].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, completedGroups[1].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Skipped, completedGroups[2].VisualState);
-        Assert.Equal("无需改动计算脚本", completedGroups[2].Summary);
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, completedGroups[3].VisualState);
-
-        // Case C: Clarify turn pauses at Phase 1 AwaitingConfirmation with Phases 2-4 Pending
-        IReadOnlyList<StudioProcessPhaseGroup> clarifyGroups = StudioProcessTracePlanner.BuildPhaseGroups(
-            [new("r1-inspect", StudioStreamStepState.Completed, "查阅组件规范", StudioProcessPhase.Understand)],
-            isInFlight: false,
-            currentStage: AiGenerationStage.Thinking,
-            activeToolName: null,
-            turnKind: "clarify",
-            translate: T,
-            format: F);
-
-        Assert.Equal(StudioProcessPhaseVisualState.AwaitingConfirmation, clarifyGroups[0].VisualState);
-        Assert.True(clarifyGroups[0].DefaultExpanded);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, clarifyGroups[1].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, clarifyGroups[2].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, clarifyGroups[3].VisualState);
-    }
-
-    [Fact]
     public void StreamingThoughtTitle_ClarifyPromptComposition_And_SessionStoreRoundTrip_PreserveAllMetadata()
     {
         // 1. StreamingTurnAccumulator latches thoughtTitle across fragmented SSE tool-call deltas
@@ -211,7 +129,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
             isChinese: true);
         Assert.DoesNotContain("static Grid", fallbackZh, StringComparison.OrdinalIgnoreCase);
 
-        // 3. ComposeConfirmedPlanPrompt merges checked PlanChecklist + selected options + supplementary note
+        // 3. Only actual selections and the note are included as user confirmation.
         var qStyle = new StudioClarifyQuestionSpec(
             "density",
             "布局密度",
@@ -221,15 +139,14 @@ public sealed class StudioProcessTraceAndPlanGateTests
 
         (string prompt, string receipt) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt(
             [state],
-            checkedChecklistItems: ["2×3 六张习惯卡片点击切换打卡", "底部 28 天打卡热力格与连续天数"],
             supplementaryNote: "配色偏暖米色",
             cultureName: "zh-CN",
             loc: null);
 
-        Assert.Contains("- [x] 2×3 六张习惯卡片点击切换打卡", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("- [x]", prompt, StringComparison.Ordinal);
         Assert.Contains("舒展卡片", prompt, StringComparison.Ordinal);
         Assert.Contains("配色偏暖米色", prompt, StringComparison.Ordinal);
-        Assert.Contains("2", receipt, StringComparison.Ordinal);
+        Assert.Contains("配色偏暖米色", receipt, StringComparison.Ordinal);
         Assert.Contains("舒展卡片", receipt, StringComparison.Ordinal);
 
         // 4. CustomWidgetStudioSessionStore persists extended ExecutionSteps and PlanChecklist cleanly
@@ -431,7 +348,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
 
             // All 4 phases (Understand, Assemble, Script, Validate) have concrete steps!
             var phasesRepresented = buildRes.ExecutionSteps!
-                .Select(StudioProcessTracePlanner.ClassifyStepPhase)
+                .Select(static step => step.Phase)
                 .ToHashSet();
             Assert.Contains(StudioProcessPhase.Understand, phasesRepresented);
             Assert.Contains(StudioProcessPhase.Assemble, phasesRepresented);
@@ -475,7 +392,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
                 new("保存摘录和页码", "记书摘"), new("显示当前书名和进度，点击更新页码", "追踪阅读")])
         };
         choice.SelectedOptionIndices.Add(1);
-        var (prompt, _) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt([choice], null, null,
+        var (prompt, _) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt([choice], null,
             "zh-CN", loc: null, includeOptionValues: true);
         Assert.Contains("显示当前书名和进度，点击更新页码", prompt);
         Assert.DoesNotContain("保存摘录和页码", prompt);
@@ -620,31 +537,6 @@ public sealed class StudioProcessTraceAndPlanGateTests
     }
 
     [Fact]
-    public void BuildPhaseGroups_ActiveRunningStepWinsOverEarlierValidationWarning()
-    {
-        StudioStreamStepItem[] steps =
-        [
-            new("r0-write", StudioStreamStepState.Completed, "Assemble", Phase: StudioProcessPhase.Assemble),
-            new("r0-validate", StudioStreamStepState.Warning, "Validate warn", Phase: StudioProcessPhase.Validate),
-            new("r1-write", StudioStreamStepState.Running, "Re-assembling", Phase: StudioProcessPhase.Assemble)
-        ];
-
-        IReadOnlyList<StudioProcessPhaseGroup> groups = StudioProcessTracePlanner.BuildPhaseGroups(
-            steps,
-            isInFlight: true,
-            currentStage: AiGenerationStage.PatchingWorkspace,
-            activeToolName: StudioToolTransport.ToolEditManifest,
-            turnKind: null,
-            translate: static k => k,
-            format: static (k, _) => k);
-
-        StudioProcessPhaseGroup assemble = groups.Single(static g => g.Phase == StudioProcessPhase.Assemble);
-        StudioProcessPhaseGroup validate = groups.Single(static g => g.Phase == StudioProcessPhase.Validate);
-        Assert.Equal(StudioProcessPhaseVisualState.Running, assemble.VisualState);
-        Assert.NotEqual(StudioProcessPhaseVisualState.Running, validate.VisualState);
-    }
-
-    [Fact]
     public void TryExtractThoughtTitleFromToolArgs_ValidJsonWithoutRootTitle_DoesNotLeakNested_AndDecodesEscapes()
     {
         string cleanJsonWithNested = """{"manifest":{"elements":[{"thoughtTitle":"nested-should-be-ignored"}]},"reply":"ok"}""";
@@ -693,11 +585,6 @@ public sealed class StudioProcessTraceAndPlanGateTests
             "A weather card with soft shadow",
             hasExistingManifest: false));
 
-        // Clarify submit button disabled when checklist items exist, all are unchecked, and supplement is blank.
-        Assert.False(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 3, checkedChecklistCount: 0, supplementaryNote: "   "));
-        Assert.True(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 3, checkedChecklistCount: 1, supplementaryNote: ""));
-        Assert.True(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 3, checkedChecklistCount: 0, supplementaryNote: "Use dark indigo card"));
-        Assert.True(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 0, checkedChecklistCount: 0, supplementaryNote: ""));
     }
 
     [Fact]
@@ -772,23 +659,22 @@ public sealed class StudioProcessTraceAndPlanGateTests
                 observedProgress.Where(static p => p.Stage != AiGenerationStage.Thinking),
                 static p => Assert.True(string.IsNullOrEmpty(p.ThinkingText)));
 
-            // Verify strict chronological order inside Phase 1 (Understand):
+            // Keep tool calls and model reasoning in their actual order.
             // connect -> r0-think -> r0-inspect_capabilities -> r1-think -> r1-read_workspace
-            List<string> understandStepIds = res.ExecutionSteps!
-                .Where(static s => StudioProcessTracePlanner.ClassifyStepPhase(s) == StudioProcessPhase.Understand)
+            List<string> orderedStepIds = res.ExecutionSteps!
                 .Select(static s => s.Id)
                 .ToList();
 
-            int idxConnect = understandStepIds.IndexOf("connect");
-            int idxR0Think = understandStepIds.IndexOf("r0-think");
-            int idxR0Tool = understandStepIds.IndexOf("r0-inspect_capabilities");
-            int idxR1Think = understandStepIds.IndexOf("r1-think");
-            int idxR1Tool = understandStepIds.IndexOf("r1-read_workspace");
+            int idxConnect = orderedStepIds.IndexOf("connect");
+            int idxR0Think = orderedStepIds.IndexOf("r0-think");
+            int idxR0Tool = orderedStepIds.IndexOf("r0-inspect_capabilities");
+            int idxR1Think = orderedStepIds.IndexOf("r1-think");
+            int idxR1Tool = orderedStepIds.IndexOf("r1-read_workspace");
 
-            Assert.True(idxConnect >= 0 && idxR0Think > idxConnect, $"Expected connect before r0-think, got: {string.Join(", ", understandStepIds)}");
-            Assert.True(idxR0Tool > idxR0Think, $"Expected r0-think before r0-inspect_capabilities, got: {string.Join(", ", understandStepIds)}");
-            Assert.True(idxR1Think > idxR0Tool, $"Expected r0-inspect_capabilities before r1-think, got: {string.Join(", ", understandStepIds)}");
-            Assert.True(idxR1Tool > idxR1Think, $"Expected r1-think before r1-read_workspace, got: {string.Join(", ", understandStepIds)}");
+            Assert.True(idxConnect >= 0 && idxR0Think > idxConnect, $"Expected connect before r0-think, got: {string.Join(", ", orderedStepIds)}");
+            Assert.True(idxR0Tool > idxR0Think, $"Expected r0-think before r0-inspect_capabilities, got: {string.Join(", ", orderedStepIds)}");
+            Assert.True(idxR1Think > idxR0Tool, $"Expected r0-inspect_capabilities before r1-think, got: {string.Join(", ", orderedStepIds)}");
+            Assert.True(idxR1Tool > idxR1Think, $"Expected r1-think before r1-read_workspace, got: {string.Join(", ", orderedStepIds)}");
 
             // Verify each round's thinking detail is strictly isolated (no cross-round concatenation or title bleed).
             StudioStreamStepItem r0Think = res.ExecutionSteps!.Single(static s => s.Id == "r0-think");

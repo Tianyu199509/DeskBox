@@ -11,7 +11,10 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool HasBlockingFailure,
         bool HasSoftFailure,
         string? PreflightFeedback,
-        StudioGateFacts? Facts = null);
+        StudioGateFacts? Facts = null)
+    {
+        internal StudioRenderEvidence? Evidence { get; init; }
+    }
 
     internal static bool IsStructurallyValidEdit(StudioTurnResult candidate) =>
         candidate.Success &&
@@ -108,7 +111,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             bool forbidSizeGrowth = false,
             WidgetPreviewPlan? replay = null,
             IReadOnlyList<string>? requiredIds = null,
-            bool allowVisualRefinement = false, WidgetReferenceProfile? reference = null, string? briefMarkdown = null, WidgetCreationIntent? goal=null)
+            bool allowVisualRefinement = false, WidgetReferenceProfile? reference = null, string? briefMarkdown = null, WidgetCreationIntent? goal=null, bool observe=false, bool includeImages=false, bool structureOnly=false)
     {
         (StudioTurnResult candidateTurn, CustomWidgetCompilerResult? compilerResult) = BuildWorkspaceTurnResult(
             workspace,
@@ -126,7 +129,8 @@ internal sealed partial class StudioAiTurnOrchestrator
             providerId: providerId,
             effectiveModel: effectiveModel,
             runCompilerPipeline: true,
-            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true, requestedAccent: goal?.Native.Accent, requestedDefaults: goal?.Native);
+            forbidSizeGrowth: forbidSizeGrowth, requiredIds: requiredIds, appearanceOnly: goal?.AppearanceOnly==true, requestedAccent: goal?.Native.Accent, requestedDefaults: goal?.Native, appearanceTargetId: goal?.AppearanceTargetId,
+            capsuleOnly: goal?.CapsuleOnly==true, allowCanvasFit: allowVisualRefinement && reference is null && WidgetEditConstraints.Read(briefMarkdown).Length == 0);
 
         bool structurallyValid = IsStructurallyValidEdit(candidateTurn);
         string? effectiveTurnJs = StudioTurnResponseParser.ResolveEffectiveLogicJs(
@@ -136,7 +140,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         if (structurallyValid && compilerResult is not null)
         {
-            bool overflowResolved = !forbidSizeGrowth && goal?.AppearanceOnly!=true && TryResolveVerticalOverflowDeterministically(
+            bool overflowResolved = goal?.CapsuleOnly!=true && !forbidSizeGrowth && goal?.AppearanceOnly!=true && TryResolveVerticalOverflowDeterministically(
                 ref candidateTurn,
                 compilerResult,
                 effectiveTurnJs);
@@ -172,10 +176,19 @@ internal sealed partial class StudioAiTurnOrchestrator
                         facts with { BlockingGroups = [.. facts.BlockingGroups,group] });
                 }
             }
+            if (goal?.RequiresCapsuleControl == true && compilerResult.Manifest?.Capsule?.PrimaryAction?.OnClick is not { Count: > 0 })
+            {
+                const string message = "A compact action was requested. Provide capsule.primaryAction with icon, tooltip and a working onClick on the compact surface. A label alone cannot perform it.";
+                var needed = new StudioAggregatedDiagnostic("interaction.missing_primary_action",1,[],message,message);
+                var factsBefore = gate.Facts ?? BuildStructuralFacts(candidateTurn);
+                gate = new(false,true,false,(gate.PreflightFeedback+"\n"+message).Trim(),
+                    factsBefore with { BlockingGroups=[..factsBefore.BlockingGroups,needed] });
+            }
             if (!string.IsNullOrWhiteSpace(candidateTurn.ManifestJson))
                 (gate, candidateTurn) = await ReviewNativeCandidateAsync(gate, candidateTurn,
                     new WidgetPreviewBundle(candidateTurn.ManifestJson, effectiveTurnJs, candidateTurn.Locales ?? originalLocales),
-                    sampleForSmoke, replay, allowVisualRefinement, cancellationToken, reference, briefMarkdown,goal).ConfigureAwait(false);
+                    sampleForSmoke, replay, allowVisualRefinement, cancellationToken, reference, briefMarkdown, goal,
+                    observe, includeImages, structureOnly || !string.IsNullOrWhiteSpace(originalManifestJson)).ConfigureAwait(false);
             if (!gate.HasBlockingFailure && goal?.PreserveInteractions==true && !string.IsNullOrWhiteSpace(originalManifestJson))
             {
                 var check=await WidgetBehaviorContinuity.CheckAsync(
@@ -345,10 +358,22 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool runCompilerPipeline = true,
         bool forbidSizeGrowth = false,
         IReadOnlyList<string>? requiredIds = null,
-        bool appearanceOnly = false, string? requestedAccent=null, WidgetNativeAuthoring? requestedDefaults=null)
+        bool appearanceOnly = false, string? requestedAccent=null, WidgetNativeAuthoring? requestedDefaults=null,
+        string? appearanceTargetId = null, bool allowCanvasFit = true, bool capsuleOnly = false)
     {
         StudioWorkspaceEngine candidateWorkspace = workspace.CloneForCandidateCompilation();
         candidateWorkspace.NormalizeDomInPlace();
+        if (isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) &&
+            candidateWorkspace.ManifestRoot is { } initialGraph && candidateWorkspace.LockedCanonicalPath is null)
+        {
+            wasAutoRepaired |= StudioWorkspaceEngine.NormalizeNewControlBindings(initialGraph);
+            wasAutoRepaired |= CustomWidgetScriptValidator.AlignGeneratedArguments(initialGraph, candidateWorkspace.LogicJs);
+            if (CustomWidgetScriptValidator.RemoveIdenticalDefinitions(candidateWorkspace.LogicJs) is { } module)
+            {
+                candidateWorkspace.SetLogicJs(module);
+                wasAutoRepaired = true;
+            }
+        }
         if (isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) &&
             string.IsNullOrWhiteSpace(candidateWorkspace.LogicJs) && candidateWorkspace.ManifestRoot is { } fresh &&
             requestedDefaults?.ApplyConstraints(fresh) == true) wasAutoRepaired = true;
@@ -359,12 +384,14 @@ internal sealed partial class StudioAiTurnOrchestrator
         string manifestJson = candidateWorkspace.GetManifestJson(indented: true) ?? string.Empty;
         string? effectiveLogicJs = candidateWorkspace.LogicJs;
 
-        bool protectedEdit=appearanceOnly && !isInitialCreation && !string.IsNullOrWhiteSpace(originalManifestJson);
+        bool protectedEdit=(appearanceOnly || capsuleOnly) && !isInitialCreation && !string.IsNullOrWhiteSpace(originalManifestJson);
         if (protectedEdit)
         {
             try
             {
-                string projected=WidgetAppearanceEdit.Apply(originalManifestJson!,manifestJson,requestedAccent);
+                string projected=capsuleOnly
+                    ? StudioViewportIntent.Project(originalManifestJson!, manifestJson)
+                    : WidgetAppearanceEdit.Apply(originalManifestJson!,manifestJson,requestedAccent,appearanceTargetId);
                 wasAutoRepaired |= !JsonNode.DeepEquals(JsonNode.Parse(projected),JsonNode.Parse(manifestJson)) ||
                     effectiveLogicJs!=originalLogicJs;
                 manifestJson=projected;
@@ -380,7 +407,9 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         manifestJson = WidgetAiI18nTranslationService.ExtractInlineManifestLocalesAndStrip(manifestJson, candidateWorkspace.Locales, out CustomWidgetLocaleCatalog? inlineLocales);
         CustomWidgetLocaleCatalog? effectiveLocales = WidgetAiI18nTranslationService.MergeLocaleCatalogs(originalLocales, candidateWorkspace.Locales ?? inlineLocales);
-        manifestJson = CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, effectiveLogicJs);
+        bool typedEvents = isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) ||
+            !string.IsNullOrWhiteSpace(originalManifestJson) && CustomWidgetManifestParser.Parse(originalManifestJson).Manifest?.Script?.TypedEvents == true;
+        manifestJson = CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, effectiveLogicJs, typedEvents);
         manifestJson = StudioTurnResponseParser.PreservePriorLineageMetadataIfOmitted(originalManifestJson, manifestJson);
         manifestJson = StudioTurnResponseParser.ApplyEmojiAndMinVersion(manifestJson, preferredEmoji, isInitialCreation);
         manifestJson = CustomWidgetI18nEngine.AutoCompileIfLocalized(
@@ -391,6 +420,9 @@ internal sealed partial class StudioAiTurnOrchestrator
             out effectiveLocales);
         effectiveLocales = WidgetAiI18nTranslationService.OverlayFreshTurnTranslations(effectiveLocales, inlineLocales);
         if (protectedEdit) effectiveLocales=originalLocales;
+        if (typedEvents || isInitialCreation) manifestJson = WidgetFeatureRequirements.Stamp(manifestJson);
+        if (capsuleOnly && protectedEdit && manifestJson!="{}")
+            manifestJson = StudioViewportIntent.Project(originalManifestJson!,manifestJson);
         if (isInitialCreation && (originalLocales is null || originalLocales.IsEmpty))
         {
             effectiveLocales = PruneIncompleteInitialSecondaryLocales(effectiveLocales);
@@ -415,8 +447,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         CustomWidgetParseResult parseRes;
         if (runCompilerPipeline)
         {
-            compilerResult = CustomWidgetCompilerPipeline.Compile(
-                manifestJson,
+            CustomWidgetCompilerResult Compile(string json) => CustomWidgetCompilerPipeline.Compile(
+                json,
                 effectiveLogicJs,
                 effectiveLocales,
                 sampleDataJson: sampleForValidation,
@@ -425,6 +457,22 @@ internal sealed partial class StudioAiTurnOrchestrator
                 normalizeDom: false,
                 autoWireCapabilities: true,
                 targetNodePath: candidateWorkspace.LockedCanonicalPath);
+            compilerResult = Compile(manifestJson);
+            if (allowCanvasFit && isInitialCreation && string.IsNullOrWhiteSpace(originalManifestJson) && !compilerResult.HasHardErrors &&
+                candidateWorkspace.LockedCanonicalPath is null &&
+                StudioCanvasLayout.Fit(compilerResult.NormalizedManifestJson, compilerResult.ValidationResult.InitialCanvasBounds) is { } fitted)
+            {
+                // A narrower row can add a line. Evaluate both dimensions together before
+                // deciding whether a new draft improved, keeping explicit size locks intact.
+                if (!forbidSizeGrowth)
+                    fitted = StudioTurnResponseParser.CalibrateDefaultHeightOnOverflowJson(fitted);
+                var checkedFit = Compile(WidgetFeatureRequirements.Stamp(fitted));
+                if (!checkedFit.HasHardErrors && checkedFit.ActionableSoftDiagnostics.Count <= compilerResult.ActionableSoftDiagnostics.Count)
+                {
+                    compilerResult = checkedFit;
+                    wasAutoRepaired = true;
+                }
+            }
             manifestJson = compilerResult.NormalizedManifestJson;
             parseRes = compilerResult.ValidationResult.ToParseResult();
         }
@@ -439,6 +487,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                 strictAuthoring: true);
         }
 
+        // The partial JSON reader can seed a temporary root to resume a truncated write.
+        // A syntactically valid placeholder must never outrank a usable draft or reach the desktop.
+        if (parseRes.Manifest?.View is { Id: "main", Type: "Stack",
+                Children: [{ Id: "skeleton_placeholder", Type: "Text", Text: "..." }] })
+        {
+            var missing = new CustomWidgetValidationDiagnostic("$.elements.skeleton_placeholder",
+                "Only the temporary recovery placeholder survived. Write a complete, concise view and any required logic before finishing.",
+                Code: "studio.incomplete_view");
+            parseRes = parseRes with { Diagnostics = [.. parseRes.Diagnostics, missing] };
+        }
         bool isOk = parseRes.Manifest is not null && !parseRes.Diagnostics.Any(static d => d.IsError);
 
         // effectiveLogicJs is newline-normalized by the workspace; normalize the baseline

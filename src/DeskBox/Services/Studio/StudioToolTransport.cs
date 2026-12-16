@@ -8,7 +8,7 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
-internal enum StudioToolScope { Full, LocalCreation, Appearance }
+internal enum StudioToolScope { Full, LocalAuthoring, FirstDraft, Appearance }
 
 public sealed record AiToolCallSpec(
     string Id,
@@ -22,7 +22,11 @@ public sealed record AiChatTurnMessage(
     IReadOnlyList<AiToolCallSpec>? ToolCalls = null,
     string? ToolCallId = null,
     string? ToolName = null,
-    IReadOnlyList<AiChatImagePart>? Images = null);
+    IReadOnlyList<AiChatImagePart>? Images = null)
+{
+    // Local marker only. Never infer provenance from text supplied by a user.
+    internal bool IsPreviewObservation { get; init; }
+}
 
 public sealed record StudioFinishTurnSpec(
     string Kind,
@@ -824,7 +828,8 @@ public static partial class StudioToolTransport
 
     private static readonly Lazy<byte[]> s_readOnlyTools = new(() => BuildCachedOpenAiToolsArrayUtf8(true));
 
-    private static readonly Lazy<byte[]> LocalCreationTools = new(() => SelectTools(StudioToolScope.LocalCreation));
+    private static readonly Lazy<byte[]> FirstDraftTools = new(() => SelectTools(StudioToolScope.FirstDraft));
+    private static readonly Lazy<byte[]> LocalAuthoringTools = new(() => SelectTools(StudioToolScope.LocalAuthoring));
     private static readonly Lazy<byte[]> AppearanceTools = new(() => SelectTools(StudioToolScope.Appearance));
 
     // Derive each profile from the canonical schemas so protocol changes cannot drift between paths.
@@ -835,8 +840,22 @@ public static partial class StudioToolTransport
         {
             var function = tools[i]!["function"]!;
             string name = function["name"]!.GetValue<string>();
-            if (name is not (ToolEditManifest or ToolFinishTurn) &&
-                name != (scope == StudioToolScope.LocalCreation ? ToolWriteBundle : ToolReadWorkspace))
+            if (scope == StudioToolScope.FirstDraft)
+            {
+                // No workspace to read or patch yet. write_bundle keeps the complete schema,
+                // including logicJs, locales and sampleData. Keep capability discovery available.
+                if (name is not (ToolWriteBundle or ToolFinishTurn or ToolInspectCapabilities)) tools.RemoveAt(i);
+                else if (name == ToolWriteBundle)
+                    function["description"] = "Create the complete widget now. Include logicJs with the manifest if script is declared.";
+                continue;
+            }
+            if (scope == StudioToolScope.LocalAuthoring)
+            {
+                // Keep discovery, replay, scripts and patches available on unfamiliar tasks.
+                if (name == ToolProbeHttp) tools.RemoveAt(i);
+                continue;
+            }
+            if (name is not (ToolEditManifest or ToolFinishTurn or ToolReadWorkspace))
             {
                 tools.RemoveAt(i);
                 continue;
@@ -845,22 +864,21 @@ public static partial class StudioToolTransport
             properties.Remove("logicJs");
             properties.Remove("deleteScript");
             properties.Remove("sampleData");
-            if (name == ToolWriteBundle)
-            {
-                function["description"] = "Write the complete native manifest for a new widget.";
-                properties["manifest"]!["description"] = "Required schemaVersion 1 flat graph object.";
-                function["parameters"]!["required"] = new JsonArray("manifest");
-            }
+            properties.Remove("checks");
             if (name == ToolFinishTurn)
                 function["description"] = "Finish in the same response as the edit. Clarify without edits only for missing decisions.";
         }
-        return Encoding.UTF8.GetBytes(tools.ToJsonString());
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            tools.WriteTo(writer);
+        return output.ToArray();
     }
 
     private static byte[] ToolBytes(bool readOnly, StudioToolScope scope) =>
         readOnly ? s_readOnlyTools.Value : scope switch
         {
-            StudioToolScope.LocalCreation => LocalCreationTools.Value,
+            StudioToolScope.FirstDraft => FirstDraftTools.Value,
+            StudioToolScope.LocalAuthoring => LocalAuthoringTools.Value,
             StudioToolScope.Appearance => AppearanceTools.Value,
             _ => s_cachedOpenAiToolsArrayUtf8.Value
         };
@@ -899,7 +917,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolEditManifest,
-            "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root') by element ID (#elemId) or top-level key without rewriting untouched elements. Existing elements in upsertElements are SHALLOW-MERGED by default so omitted keys (children, columns, rows, row, column, columnSpan, bind, etc.) stay intact.");
+            "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers.<id>.root') by element ID (#elemId) or top-level key without rewriting untouched elements. Existing elements in upsertElements are SHALLOW-MERGED by default so omitted keys (children, columns, rows, row, column, columnSpan, bind, etc.) stay intact.");
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteObjectProperty(
@@ -978,7 +996,8 @@ public static partial class StudioToolTransport
         WriteObjectProperty(
             writer,
             "manifest",
-            "Complete valid schemaVersion 1 Flat Element Graph manifest.json object with 'root', 'elements' dictionary, 'popovers[*].root', and semantic icon names (pass as a raw JSON object, not string-escaped; do NOT nest logicJs, locales, or sampleData inside manifest). May be omitted when updating only logicJs/locales/sampleData on an already-written manifest.");
+            "Complete valid schemaVersion 1 Flat Element Graph manifest.json object with 'root', 'elements' dictionary, 'popovers.<id>.root', and semantic icon names (pass as a raw JSON object, not string-escaped; do NOT nest logicJs, locales, or sampleData inside manifest). May be omitted when updating only logicJs/locales/sampleData on an already-written manifest.");
+        StudioOutcomeChecks.WriteSchema(writer);
         WriteStringProperty(writer, "logicJs", "Optional complete ES2023 logic.js script.");
         WriteObjectProperty(writer, "locales", "Optional localization catalog object mapping culture codes to dictionaries: { \"zh-CN\": { ... }, \"en-US\": { ... } }.");
         writer.WriteStartObject("deleteScript");
@@ -1049,7 +1068,7 @@ public static partial class StudioToolTransport
         {
             WriteWorkspaceMutationTools(writer, thoughtTitleDesc);
             WriteToolFunctionHeader(writer, ToolTestWidget,
-                """WinUI: editor tests layout edits, autoTest infers checks. refine compares variants, reviewMatrix checks 280/480 DIP light/dark. Steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),advance_time(ms),reload,assert(id,text/visible/trimmed/enabled or collection,count). repair suggests a replayed edit only.""");
+                """WinUI: editor tests layout edits, autoTest infers checks. refine compares variants, reviewMatrix checks 280/480 DIP light/dark. Steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: dismiss() closes a declared popover, adjust(id,x,y normalized),canvas(id,event:down/move/up/click,x,y normalized 0..1 or event:item,shapeId),input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),table_edit(id,field,index,value) on existing rows, table_add(id,field,value), advance_time(ms), reload, assert(id,text/containsText/visible/trimmed/enabled/changed:true or computed,value or collection,count or collection,index,field,value). For a list item click include collection and index. Inspect changedControls and verificationNotes. The preview uses sample sources. repair suggests a replayed edit only.""");
             writer.WriteStartObject("properties");
             WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
             WidgetPreviewPlan.WriteProperties(writer, mcp: false);
@@ -1073,9 +1092,10 @@ public static partial class StudioToolTransport
             readOnly ? ["clarify", "answer", "unsupported"] : ["edit", "clarify", "answer", "unsupported"]);
         WriteStringProperty(writer, "reply", readOnly ? "Answer in the user's language. For design options, compare the use and trade-off of each."
             : "Friendly 1-2 sentence explanation in the user's language.");
+        if (!readOnly) StudioOutcomeChecks.WriteSchema(writer);
         WriteStringProperty(writer, "changeSummary", "Concise revision summary <= 24 chars.");
         WriteStringProperty(writer, "limitationNote", "Optional concise 1-sentence note ONLY when kind='edit' implements the feasible core of a partially supported request while omitting an out-of-scope sub-feature (omit when fully fulfilled).");
-        WriteStringArrayProperty(writer, "planChecklist", "For kind='clarify' (and initial/major kind='edit'): 2-5 concise, user-readable requirement checklist items covering layout, core interaction, data/metrics, and settings.");
+        WriteStringArrayProperty(writer, "planChecklist", "Optional private implementation sequence for complex requests. Keep it within the user request. Never treat it as user approval. Use reply and questions for needed decisions.");
         if (!readOnly)
         {
             writer.WriteStartObject("deleteScript");
@@ -2071,16 +2091,16 @@ public static partial class StudioToolTransport
             string? sampleDataJson = ExtractObjectOrJsonStringProperty(root, "sampleData", "sampleDataJson");
 
             var suggestions = ReadStringList(root, "suggestions", 3);
-            var rawPlanChecklist = ReadStringList(root, "planChecklist", 5);
+            var rawPlanChecklist = ReadStringList(root, "planChecklist", StudioWorkPlan.Limit + 1);
             if (rawPlanChecklist.Count == 0)
             {
-                rawPlanChecklist = ReadStringList(root, "checklist", 5);
+                rawPlanChecklist = ReadStringList(root, "checklist", StudioWorkPlan.Limit + 1);
             }
             string? thoughtTitle = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(
                 GetOptionalString(root, "thoughtTitle") ?? GetOptionalString(root, "thought_title"));
             List<StudioClarifyQuestionSpec> clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(root, maxQuestions: 3);
             StudioBriefUpdateSpec? brief = ParseBriefUpdatesFromObject(root);
-            List<string> normalizedChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(rawPlanChecklist, brief);
+            List<string> normalizedChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(rawPlanChecklist);
             spec = new StudioFinishTurnSpec(
                 kind,
                 reply,

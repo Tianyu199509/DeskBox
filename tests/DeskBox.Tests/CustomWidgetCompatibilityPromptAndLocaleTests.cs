@@ -735,16 +735,9 @@ public sealed class CustomWidgetCompatibilityPromptAndLocaleTests
         Assert.Contains("已为你创建番茄钟", hint!, StringComparison.Ordinal);
         Assert.Contains("RingGauge", hint!, StringComparison.Ordinal);
 
-        // 3. Inline '@<query>' detection works anywhere in composer text
-        const string composerSample = "帮我接入 @wea 实时卡片";
-        int caretAfterWea = composerSample.IndexOf("@wea", StringComparison.Ordinal) + 4;
-        Assert.True(DeskBox.Controls.Studio.StudioComposerCardBuilder.TryExtractActiveAtQuery(
-            composerSample,
-            caretAfterWea,
-            out int atIndex,
-            out string extractedQuery));
-        Assert.Equal(composerSample.IndexOf('@'), atIndex);
-        Assert.Equal("wea", extractedQuery);
+        // Explicit references still reach the automatic discovery layer without a picker.
+        Assert.Contains("weather", CustomWidgetCapabilityRegistry.ExtractMentionedCapabilityIds(
+            "Use @weather for this view"));
 
         // 4. DeskBoxAgentBridgeServer emits McpActivityRecorded on tool operations
         var recordedOps = new List<(string Op, string Detail)>();

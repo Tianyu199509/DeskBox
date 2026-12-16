@@ -2369,7 +2369,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
                 lastCommittedFormatted = formatted;
 
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formatted);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formatted);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(

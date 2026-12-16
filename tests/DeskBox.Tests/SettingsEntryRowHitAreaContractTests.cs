@@ -133,6 +133,11 @@ public sealed class SettingsEntryRowHitAreaContractTests
         Assert.Contains("logicJs: null", preview);
         Assert.Contains("renderer.ReleaseResources()", preview);
         Assert.Contains("new RenderTargetBitmap()", preview);
+        Assert.Contains("ResolveStaticThumbnailSurfaceColor", preview);
+        Assert.Contains("StudioGalleryThumbnailCache.FrameSize(", preview);
+        Assert.Contains("Unwatch(cachePath, RefreshCache)", preview);
+        Assert.DoesNotContain("LayerFillColorDefaultBrush", preview);
+        Assert.DoesNotContain("WriteCachedThumbnailPngAtomicallyAsync", preview);
         Assert.DoesNotContain("CustomWidgetDataStore.ForWidget", preview);
     }
 

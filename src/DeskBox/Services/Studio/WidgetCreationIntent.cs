@@ -12,6 +12,9 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
     bool Total, bool KeepData, bool Styling, bool Timer)
 {
     internal bool AppearanceOnly { get; init; }
+    internal bool CapsuleOnly { get; init; }
+    internal bool RequiresCapsuleControl { get; init; }
+    internal string? AppearanceTargetId { get; init; }
     internal bool PreserveInteractions { get; init; }
     internal WidgetNativeAuthoring Native { get; init; } = new();
 
@@ -69,6 +72,10 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
             Has(q,"保留","不要动","不要改","不丢","不变","原来","keep","preserve","without losing"),
             visualOnly || CustomWidgetDesign.IsDesignRequest(q) || Has(q,"丑","好看","漂亮","清爽","更简洁","更高级","换个风格","beautif","prettier","cleaner"),
             Has(q,"计时","番茄钟","timer","pomodoro","countdown")) { AppearanceOnly=visualOnly, Native=native,
+            RequiresCapsuleControl = Has(q,"胶囊","膠囊","capsule") &&
+                Has(q,"一键","一鍵","快捷操作","快捷动作","直接点","直接操作","不展开","不用展开","无需展开","主操作",
+                    "quick action","primary action","without expanding","one click","one tap") &&
+                !Has(q,"不要按钮","不需要操作","去掉按钮","移除按钮","去掉快捷","取消快捷","只显示","仅显示","no button","remove the action","display only"),
                 PreserveInteractions=WidgetBehaviorContinuity.ShouldPreserve(q,visualOnly) };
     }
 
@@ -79,6 +86,30 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         !hasImages && string.IsNullOrWhiteSpace(brief) && !hasHistory && !hasPins &&
         (PreferLocalPrimitives(text) || SuggestByShape(text));
 
+    // Separate the permissions and authoring contract from optional control hints. In particular,
+    // a query matching a catalog example does not decide that the user needs a particular layout.
+    internal StudioToolScope ToolScope(string text, string? manifest, string? logic, bool readOnly,
+        bool hasOverride, bool hasImages, bool hasPins, bool capsule)
+    {
+        if (readOnly || hasOverride || hasImages || hasPins || capsule || WidgetDesignOptions.Requested(text))
+            return StudioToolScope.Full;
+        if (AppearanceOnly && !string.IsNullOrWhiteSpace(manifest)) return StudioToolScope.Appearance;
+        return CanUseLocalTools(text, manifest, logic) ? StudioToolScope.LocalAuthoring : StudioToolScope.Full;
+    }
+
+    private static bool RequestsExternalCapability(string text) =>
+        Has(text, "://", "网络", "接口", "联网", "网页", "链接", "文件", "路径", "账户", "同步", "导入", "系统", "设备",
+            "天气", "数据源", "订阅", "新闻", "行情", "命令", "通知", "提醒", "待办", "音乐", "剪贴板", "直播",
+            "http", "fetch", "url", "api", "rss", "sync", "web", "file", "folder", "account", "feed", "online",
+            "weather", "notify", "device", "system", "command", "clipboard", "music", "process", "network", "stock");
+
+    internal static bool CanUseLocalTools(string text, string? manifest, string? logic) =>
+        !NeedsDecision(text, !string.IsNullOrWhiteSpace(manifest)) &&
+        !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(text) && !RequestsExternalCapability(text) &&
+        !CustomWidgetCapabilityRegistry.RequiresFullDiscovery(text) &&
+        (string.IsNullOrWhiteSpace(manifest) || !Has(manifest, "\"sources\"", "\"permissions\"", "\"secret\"", "https://", "http://")) &&
+        (string.IsNullOrWhiteSpace(logic) || !Has(logic, "http", "ctx.env.sys", "ctx.env.device", "ctx.secrets", "ctx.files"));
+
     internal bool PreferLocalPrimitives(string text) =>
         (Native.HasPattern || Delta.HasValue || Toggle || Records && Total) && CanSuggestLocal(text);
 
@@ -88,41 +119,42 @@ internal sealed partial record WidgetCreationIntent(int? Delta, bool Reset, bool
         !CustomWidgetDesign.IsDesignRequest(text) && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(text) &&
         !Has(text,"打卡","系统","时间","日期","文件","网站","api","source","http","time") &&
         WidgetAuthoringRecipes.Intent(text) is null &&
-        !CustomWidgetCapabilityRegistry.Search(text).Any(c=>c.Category is CustomWidgetCapabilityCategory.DataSource or CustomWidgetCapabilityCategory.ConfigAndSecurity) &&
         !text.Contains('#') && CanSuggestLocal(text);
 
     private bool CanSuggestLocal(string text) =>
-        !Timer && !Native.NewDay && !NeedsDecision(text,false) && !Has(text,
-            "://","接口","网络","读取","提醒","通知","时钟","同步","导出","附件","脚本","表单","联动","动画",
-            "趋势图","历史","日历","热力图","实时","天气","待办同步","倒计时","自动清零","每日重置","每天重置","自动重置",
-            "script","sync","export","import","alarm","history","file","http","clock","notify");
+        !Timer && !Native.NewDay && CanUseLocalTools(text, null, null) && !Has(text,
+            "读取","时钟","导出","附件","脚本","表单","联动","动画","趋势图","历史","日历","热力图","实时","倒计时",
+            "自动清零","每日重置","每天重置","自动重置","script","export","import","alarm","history","clock");
 
     internal string PrimitiveHint() => Native.Describe(this);
 
     internal string Guidance(bool editing)
     {
         var lines=new List<string> {
-            editing ? "Change only the requested part of the current draft now. No need to ask for implementation details. Keep every unrelated key, control, action, binding, translation and design token. Do not add scripts for native interactions." :
-                "Build one native preview. Choose controls and reversible defaults."
+            editing ? "Edit the existing draft in place. Preserve unrelated IDs, data, bindings, actions and design choices. Keep working code. Check the added behavior together with one previous interaction." :
+                "Build the complete core with reversible defaults. Only expose recurring preferences that matter. Bind behavior and display to the same value."
         };
         if (editing && AppearanceOnly)
         {
             lines.Add("Appearance-only. Reuse exact root and element IDs, same types and tree. Change scalar visual fields only. Preserve all labels, state defaults, collections, bindings, actions, logic, locales and dimensions. Do not replace a working node with an example.");
-            lines.Add(WidgetVisualPlanner.SurfaceHint+Native.DesignInstruction);
+            if (AppearanceTargetId is { } id)
+                lines.Add($"Only style element #{id}. Set its own visual attributes. Leave global design, siblings and children untouched.");
+            else
+                lines.Add(WidgetVisualPlanner.SurfaceHint+Native.DesignInstruction);
             return string.Join(" ",lines);
         }
         if (Delta is int delta) lines.Add($"A single activation must add exactly {delta} to the displayed value. Use a Button with onClick {{\"type\":\"state.increment\",\"key\":\"n\",\"value\":{delta}}} and a Text bound via ${{state.n}} (adapt key to match declared numeric state). Check the visible result.");
         if (Reset) lines.Add("Use state.set with the same key and value 0 on a visible reset button. Check after an increment that the same value returns to zero.");
         if (Native.Accent is not null) lines.Add(Native.DesignInstruction);
         if (Toggle && !Native.Checklist) lines.Add("For a binary switch, prefer a native Toggle with title and bind=state.flag referencing a declared boolean. Show both states clearly and check the round trip.");
-        if (Native.SaveHistory) lines.Add(WidgetNativeAuthoring.RecordGuide);
+        if (Native.SaveHistory && editing) lines.Add(WidgetNativeAuthoring.RecordGuide);
         if (Records && !Native.Sheet) lines.Add("For local records use a persisted collection with a usable entry path, empty state and a way to correct an item. No invented records.");
         if (Total) lines.Add("Derive totals from real records or state. For a Table, set aggregate=sum directly on the numeric column. Do not use JavaScript in computed.");
         if (Native.Timetable && !editing) lines.Add("Allocate enough width for weekdays. Start at 560 DIP for six columns unless requested otherwise. Use an editable native Table. Give the actual period labels when specified, not invented class names. Omit unrelated search and sorting.");
         if (Native.NonNegative) lines.Add("A decrement at zero must leave state at zero. Check the lower bound and the visible result at the goal.");
         if (Native.NewDay) lines.Add(WidgetNativeAuthoring.DayRule);
         if (Native.NumberedRows > 0) lines.Add($"Provide {Native.NumberedRows} blank numbered rows in the collection seedItems. Label only column one. Leave all other cells empty.");
-        if (Timer) lines.Add("For timed behavior use elapsed time, include start, pause and restart. Verify progress, do not fake a static clock.");
+        if (Timer) lines.Add("Use real elapsed time and make progress visible. Offer controls appropriate to this use.");
         if (Styling) lines.Add("Design for the use case. Keep important content legible at compact widths. Compare layouts privately, present one result unless asked.");
         if (Styling || !editing && (Delta.HasValue || Toggle || Records)) lines.Add(WidgetVisualPlanner.SurfaceHint);
         lines.Add("Verify the user's promised outcome. Do not ask for IDs, component types, design tokens or a plan. Reply briefly in their language with what to try and any unverified dependency.");

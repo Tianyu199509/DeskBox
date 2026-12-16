@@ -53,7 +53,7 @@ internal sealed partial class WidgetVisualEdit
         "variant"=>type=="Button",
         "padding"=>type is "Card" or "Stack" or "Grid" or "Wrap",
         "collapseBelow"=>type is "Stack" or "Grid",
-        "text"=>type is "Text" or "Button" or "Badge" or "Toggle" or "CheckBox",
+        "text"=>type is "Text" or "Caption" or "Button" or "Badge" or "Toggle" or "CheckBox",
         "placeholder"=>type is "Input" or "TextArea",
         "icon"=>type is "Button" or "IconButton" or "Badge",
         "width" or "height" or "horizontalAlignment" or "verticalAlignment" or "margin"=>type!="Component",
@@ -108,15 +108,6 @@ internal sealed partial class WidgetVisualEdit
         else Document["design"]![key]=value;
     }
 
-    internal string? MatchingPreset()
-    {
-        if (Document["design"] is not JsonObject design) return null;
-        foreach (var (name,tokens) in Presets)
-            if (DesignKeys.Select((key,i)=>(design[key]?.ToString()??CustomWidgetDesign.Choices[key][0])==tokens[i]).All(s=>s))
-                return name;
-        return null;
-    }
-
     internal void Preset(string name)
     {
         if (!Presets.TryGetValue(name,out var tokens)) throw new ArgumentException("Unknown preset.");
@@ -149,8 +140,6 @@ internal sealed partial class WidgetVisualEdit
         foreach(string child in sequence) list.Add((JsonNode?)child);
         Node(parent)!["children"]=list;
     }
-
-    internal void Restore(JsonObject snapshot) => Document=snapshot.DeepClone().AsObject();
 
     internal void Apply(JsonObject request)
     {

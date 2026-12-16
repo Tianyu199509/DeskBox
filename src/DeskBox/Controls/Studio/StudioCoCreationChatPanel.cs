@@ -38,7 +38,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private LocalizationService _loc => _shell.Localization;
     private IStudioHostBridge _hostBridge => _shell.HostBridge;
     private CustomWidgetStudioPreferencesStore _prefs => _shell.Preferences;
-    private CustomWidgetStudioSessionStore _sessionStore => _shell.SessionStore;
     private StudioSessionController _session => _shell.Session;
 
     internal StudioCoCreationChatPanel(CustomWidgetStudioWindow shell)
@@ -49,17 +48,19 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private Button? _undoButton;
     private Button? _redoButton;
     private DropDownButton? _revisionsMenuButton;
-    private Button? _briefHeaderButton;
     private ScrollViewer? _chatStreamScroller;
     private StackPanel? _chatStreamPanel;
     private Border? _stageHealthDiagnosticBar;
     private CustomWidgetWrapPanel? _suggestionChipsPanel;
     private Border? _targetNodePillBorder;
     private TextBlock? _targetNodePillText;
+    private Button? _pickedAction;
+    private (string? Revision, string Culture, string Path)? _pickedSource;
+    private StudioPickedEdit? _pickedEdit;
     private TextBox? _refineTextBox;
     private Button? _applyInPlaceButton;
     private Button? _commitButton;
-    private StudioProcessTraceView.LiveProcessTraceCard? _liveProcessTrace;
+    private StudioProcessTraceView? _liveProcessTrace;
     private TextBlock? _discussionPreview;
     internal StudioTurnIntent DirectTurnIntent { get; set; }
     private string? DiscussionTitle => DirectTurnIntent switch
@@ -91,13 +92,10 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     internal Button? UndoButton { get => _undoButton; set => _undoButton = value; }
     internal Button? RedoButton { get => _redoButton; set => _redoButton = value; }
     internal DropDownButton? RevisionsMenuButton { get => _revisionsMenuButton; set => _revisionsMenuButton = value; }
-    internal Button? BriefHeaderButton { get => _briefHeaderButton; set => _briefHeaderButton = value; }
     internal ScrollViewer? ChatStreamScroller { get => _chatStreamScroller; set => _chatStreamScroller = value; }
     internal StackPanel? ChatStreamPanel { get => _chatStreamPanel; set => _chatStreamPanel = value; }
     internal Border? StageHealthDiagnosticBar { get => _stageHealthDiagnosticBar; set => _stageHealthDiagnosticBar = value; }
     internal CustomWidgetWrapPanel? SuggestionChipsPanel { get => _suggestionChipsPanel; set => _suggestionChipsPanel = value; }
-    internal Border? TargetNodePillBorder { get => _targetNodePillBorder; set => _targetNodePillBorder = value; }
-    internal TextBlock? TargetNodePillText { get => _targetNodePillText; set => _targetNodePillText = value; }
     internal TextBox? RefineTextBox { get => _refineTextBox; set => _refineTextBox = value; }
     internal Button? ApplyInPlaceButton { get => _applyInPlaceButton; set => _applyInPlaceButton = value; }
     internal Button? CommitButton { get => _commitButton; set => _commitButton = value; }
@@ -112,15 +110,15 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     internal void RefreshInPlaceGenerationChrome(bool refreshStream = true)
     {
-        _shell.StageViewport.RefreshWorkspaceCommands();
+        _shell.StageViewport.RefreshPickAvailability();
         if (_shell.StageViewport.StageGeneratingProgressBar is not null)
         {
-            _shell.StageViewport.StageGeneratingProgressBar.IsIndeterminate = _session.IsInPlaceGenerating;
+            _shell.StageViewport.StageGeneratingProgressBar.IsIndeterminate = _session.IsGenerationRunning;
             if (_shell.StageViewport.StageGeneratingProgressRing is not null)
             {
-                _shell.StageViewport.StageGeneratingProgressRing.IsActive = _session.IsInPlaceGenerating;
+                _shell.StageViewport.StageGeneratingProgressRing.IsActive = _session.IsGenerationRunning;
             }
-            _shell.StageViewport.StageGeneratingProgressBar.Visibility = _session.IsInPlaceGenerating ? Visibility.Visible : Visibility.Collapsed;
+            _shell.StageViewport.StageGeneratingProgressBar.Visibility = _session.IsGenerationRunning ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (_shell.StageViewport.StageGeneratingStatusPill is not null && _shell.StageViewport.StageGeneratingStatusText is not null)
@@ -155,6 +153,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             _applyInPlaceButton.IsEnabled = !_session.IsAnyStudioJobRunning && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
         }
 
+        if (_revisionsMenuButton is not null) _revisionsMenuButton.IsEnabled=_session.Revisions.Count>0 && !_session.IsAnyStudioJobRunning;
         if (_undoButton is not null)
         {
             _undoButton.IsEnabled = !_session.IsAnyStudioJobRunning && _session.RevisionIndex > 0;
@@ -176,6 +175,18 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
     }
 
+    internal void FocusComposer()
+    {
+        if (_refineTextBox is not { } editor) return;
+        _shell.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(editor,_refineTextBox) || !editor.IsLoaded || !editor.IsEnabled ||
+                _shell.IsClosed || _shell.IsDialogOpen || _session.Page!=StudioPage.Preview) return;
+            if (FocusManager.GetFocusedElement(editor.XamlRoot) is TextBox or RichEditBox or PasswordBox) return;
+            editor.Focus(FocusState.Programmatic);
+        });
+    }
+
     internal FrameworkElement BuildRefinePanel()
     {
         var layout = new Grid { Margin = new Thickness(8, 0, 0, 0), RowSpacing = 10 };
@@ -190,8 +201,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         // Row 1 — Persistent Multi-Turn Co-Creation Stream (sits directly on Mica workspace layer)
         _chatStreamPanel = new StackPanel
         {
-            Spacing = 10,
-            Padding = new Thickness(0, 4, 8, 14)
+            Spacing = 20,
+            Padding = new Thickness(4, 10, 12, 18)
         };
         _chatStreamScroller = new ScrollViewer
         {
@@ -330,12 +341,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         clearPickBtn.Height = clearPickBtn.Width = 24;
         clearPickBtn.Click += (_, _) =>
         {
-            _session.SelectedTargetNode = null;
-            if (_shell.StageViewport.PreviewContent is not null)
-            {
-                _shell.StageViewport.PreviewContent.SelectedNodePath = null;
-            }
-            RefreshTargetNodePillChrome();
+            if (_session.IsCapsulePreviewMode) _shell.StageViewport.SetViewport(false);
+            else _shell.StageViewport.SetInspectorMode(false);
         };
 
         var targetPillGrid = new Grid { ColumnSpacing = 6 };
@@ -352,11 +359,18 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         Grid.SetColumn(_targetNodePillText, 1);
         targetPillGrid.Children.Add(_targetNodePillText);
         targetPillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
-        var properties=StudioUiPrimitives.CreateIconButton("\uE70F",_loc.T("CustomWidget.Workshop.UX.Edit"));
-        properties.Height=properties.Width=24;
-        properties.Click+=(_,_)=>_shell.StageViewport.OpenVisualEditor();
-        Grid.SetColumn(properties,2);
-        targetPillGrid.Children.Add(properties);
+        _pickedAction = new Button
+        {
+            Height = 26, Padding = new Thickness(8, 0, 8, 0), FontSize = 12,
+            Visibility = Visibility.Collapsed
+        };
+        _pickedAction.Click += (sender, _) =>
+        {
+            if (sender is Button button && _pickedEdit is { } edit)
+                _shell.StageDialogs.ShowPickedEdit(button, edit);
+        };
+        Grid.SetColumn(_pickedAction, 2);
+        targetPillGrid.Children.Add(_pickedAction);
         Grid.SetColumn(clearPickBtn, 3);
         targetPillGrid.Children.Add(clearPickBtn);
 
@@ -391,8 +405,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             initialText: _session.RefineDraftIdea,
             placeholderText: _loc.T("CustomWidget.Workshop.Refine.Placeholder"),
             automationName: _loc.T("CustomWidget.Workshop.Refine.Header"),
-            minTextHeight: 46,
-            maxTextHeight: 164,
+            minTextHeight: 50,
+            maxTextHeight: 156,
             compactToolbar: true,
             onTextEdited: text => _session.RefineDraftIdea = text,
             out TextBox refineBox);
@@ -405,33 +419,43 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         return layout;
     }
 
-    internal void RefreshBriefButtonChrome()
+    internal void ClearPickedAction()
     {
-        if (_briefHeaderButton is null)
-        {
-            return;
-        }
-
-        bool hasBrief = !string.IsNullOrWhiteSpace(_session.BriefMarkdown);
-        string label = _loc.T(hasBrief
-            ? "CustomWidget.Workshop.CoCreate.BriefButtonActive"
-            : "CustomWidget.Workshop.CoCreate.BriefButton");
-        _briefHeaderButton.Content = StudioUiPrimitives.CreateSmallIconLabel(hasBrief ? "\uE90A" : "\uE7C3", label);
-        ToolTipService.SetToolTip(_briefHeaderButton, _loc.T("CustomWidget.Workshop.CoCreate.BriefDialogDesc"));
-        AutomationProperties.SetName(_briefHeaderButton, label);
+        _targetNodePillBorder = null;
+        _targetNodePillText = null;
+        _pickedAction = null;
+        _pickedEdit = null;
+        _pickedSource = null;
     }
 
     internal void RefreshTargetNodePillChrome()
     {
-        if (_targetNodePillBorder is null || _targetNodePillText is null)
+        if (_targetNodePillBorder is null || _targetNodePillText is null || _pickedAction is null)
         {
             return;
         }
 
-        if (_session.IsInPlaceGenerating || _session.IsCapsulePreviewMode || _session.SelectedTargetNode is not { } picked)
+        if (_refineTextBox is not null)
+            _refineTextBox.PlaceholderText = _loc.T(_session.IsCapsulePreviewMode
+                ? "CustomWidget.Workshop.Refine.CapsulePlaceholder"
+                : _session.SelectedTargetNode is null ? "CustomWidget.Workshop.Refine.Placeholder"
+                : "CustomWidget.Workshop.Pick.Prompt");
+
+        if (_session.IsCapsulePreviewMode)
+        {
+            _pickedAction.Visibility = Visibility.Collapsed;
+            _pickedEdit = null;
+            _pickedSource = null;
+            _targetNodePillText.Text = _loc.T("CustomWidget.Workshop.UX.CapsuleTarget");
+            ToolTipService.SetToolTip(_targetNodePillText, _targetNodePillText.Text);
+            _targetNodePillBorder.Visibility = Visibility.Visible;
+            return;
+        }
+        if (_session.IsAnyStudioJobRunning || _session.SelectedTargetNode is not { } picked)
         {
             _targetNodePillBorder.Visibility = Visibility.Collapsed;
-            _shell.StageInspector.RefreshStageInspectorBar();
+            _pickedSource = null;
+            _pickedEdit = null;
             return;
         }
 
@@ -440,11 +464,21 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _targetNodePillText.Text = baseText;
         ToolTipService.SetToolTip(_targetNodePillText, baseText);
         _targetNodePillBorder.Visibility = Visibility.Visible;
-        if (_shell.StageInspector.StageInspectorBarBorder is {} bar) bar.Visibility=Visibility.Collapsed;
+        var source = (_session.ActiveRevision, _session.EffectivePreviewCultureName, picked.NodePath);
+        if (_pickedSource == source) return;
+        _pickedSource = source;
+        _pickedEdit = _session.ResolvePickedEdit();
+        _pickedAction.Visibility = _pickedEdit is null ? Visibility.Collapsed : Visibility.Visible;
+        if (_pickedEdit is null) return;
+        string label = _loc.T(_pickedEdit.SettingKey is null
+            ? "CustomWidget.Workshop.Pick.Text" : "CustomWidget.Workshop.Pick.Setting");
+        _pickedAction.Content = label;
+        AutomationProperties.SetName(_pickedAction, label);
     }
 
     internal void RefreshSuggestionChips()
     {
+        RefreshMemoryButton();
         if (_suggestionChipsPanel is null)
         {
             return;
@@ -513,23 +547,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             _suggestionChipsPanel.Children.Add(chip);
         }
 
-        if (_session.WorkPlan is {Complete:false} plan)
+        if (_session.WorkPlan is { Complete:false } && !_session.IsAnyStudioJobRunning)
         {
-            var resumePlan = new Button
-            {
-                Content=StudioUiPrimitives.CreateSmallIconLabel("\uE9D5",
-                    _loc.Format("CustomWidget.Workshop.Plan.Progress",plan.Next,plan.Items.Count)),
-                Height=28,Padding=new Thickness(8,0,8,0),IsEnabled=!_session.IsAnyStudioJobRunning
-            };
-            ToolTipService.SetToolTip(resumePlan,plan.Active!.Title);
-            resumePlan.Click+=(_,_)=>_shell.StageViewport.OpenWorkPlan();
-            _suggestionChipsPanel.Children.Add(resumePlan);
-        }
-        var nextStep = _session.WorkPlan is { Complete:false } ? null : _session.CurrentBrief.NextSteps.FirstOrDefault();
-        if (nextStep is not null)
-        {
-            string resume = _loc.Format("CustomWidget.Workshop.Memory.Continue", nextStep);
-            AddPromptChip(StudioManifestInspector.TruncateTextElements(resume, 28), resume);
+            var resume = new Button { Content = _loc.T("Common.Continue"), Height=30 };
+            resume.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell,"Resume",
+                () => _shell.Generation.ResumePendingWorkAsync());
+            _suggestionChipsPanel.Children.Add(resume);
         }
 
         if (_session.IsCapsulePreviewMode)
@@ -580,14 +603,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _suggestionChipsPanel.Opacity = _session.IsAnyStudioJobRunning ? 0.45 : 1.0;
     }
 
-    private string ShortRevisionTitle(StudioPersistedRevision revision)
-    {
-        string text=revision.ChangeSummary ?? "";
-        int node=text.IndexOf(" · #", StringComparison.Ordinal);
-        if (node>0) text=text[..node];
-        return string.IsNullOrWhiteSpace(text) ? _loc.T("CustomWidget.Workshop.CoCreate.ManualQuickEdit") : text;
-    }
-
     internal void RefreshCoCreationStream()
     {
         if (_chatStreamPanel is null)
@@ -620,7 +635,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             {
                 emptyStack.Children.Add(new TextBlock
                 {
-                    Text = _loc.Format("CustomWidget.Workshop.History.Item", _session.RevisionIndex + 1, ShortRevisionTitle(_session.Revisions[_session.RevisionIndex])),
+                    Text = _loc.Format("CustomWidget.Workshop.History.Item", _session.RevisionIndex + 1, _session.RevisionSummary(_session.RevisionIndex)),
                     FontSize = 12.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorPrimaryBrush"),
@@ -786,24 +801,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 {
                     userStack.Children.Add(new TextBlock
                     {
-                        Text = msg.Text,
-                        FontSize = 13,
-                        LineHeight = 19,
+                        Text = UserFacingMessage(msg),
+                        FontSize = 14,
+                        LineHeight = 22,
                         TextWrapping = TextWrapping.Wrap,
                         IsTextSelectionEnabled = true
                     });
-                }
-
-                if (msg.DecisionChanges.Count > 0)
-                {
-                    var receipt = StudioUiPrimitives.CreateChatDetails(
-                        _loc.T("CustomWidget.Workshop.CoCreate.BriefButtonActive"),
-                        new TextBlock
-                        {
-                            Text = string.Join("\n", msg.DecisionChanges),
-                            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
-                        });
-                    userStack.Children.Add(receipt);
                 }
 
                 Border userBubble = StudioUiPrimitives.CreateUserMessageBubbleChrome(
@@ -866,12 +869,11 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 bool isZh = _loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
                 UIElement clarifyCard = StudioClarifyCardBuilder.Build(_shell, msg, isZh, isFollowedByNewerTurn: false);
                 UIElement? clarifySugWrap = BuildAssistantSuggestionsWrap(msg, isUnsupportedTurn: false);
-                Border clarifyFrame = StudioProcessTraceView.BuildActiveClarifyPhaseFrame(
-                    _shell,
-                    msg,
-                    CreateAssistantMessageBody(msg.Text),
-                    clarifyCard,
-                    clarifySugWrap);
+                var prompt = new StackPanel { Spacing=10 };
+                if (!string.IsNullOrWhiteSpace(msg.Text)) prompt.Children.Add(CreateAssistantMessageBody(msg.Text));
+                prompt.Children.Add(clarifyCard);
+                if (clarifySugWrap is not null) prompt.Children.Add(clarifySugWrap);
+                var clarifyFrame = new Border { Child=prompt };
                 _retainedStreamItems[aKey] = (aState, clarifyFrame);
                 desiredChildren.Add(clarifyFrame);
                 if (isNewlyAdded)
@@ -893,91 +895,51 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     : _loc.T("CustomWidget.Workshop.History.AiChange")
             };
 
-            var cardStack = new StackPanel { Spacing = 8 };
-            var metaRow = new Grid { ColumnSpacing = 8 };
-            metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var badgesRow = new StackPanel
+            var cardStack = new StackPanel { Spacing = 5 };
+            var metaRow = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
+                Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center
+            };
+            var meta = new TextBlock
+            {
+                Text = linkedRevIndex >= 0 ? _loc.Format("CustomWidget.Workshop.CoCreate.RevisionsMenu",linkedRevIndex+1) : badgeText,
+                FontSize = 12,
+                Foreground = StudioUiPrimitives.ThemeBrush(_shell, isUnsupportedTurn ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush"),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            badgesRow.Children.Add(new Border
+            if (msg.IsSuperseded) meta.Text += "   ·   " + _loc.T("CustomWidget.Workshop.CoCreate.SupersededTag");
+            metaRow.Children.Add(meta);
+            if (linkedRevIndex >= 0 && linkedRevIndex != _session.RevisionIndex)
             {
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(7, 2, 7, 2),
-                Background = StudioUiPrimitives.ThemeBrush(
-                    _shell,
-                    isUnsupportedTurn ? "SystemFillColorCautionBackgroundBrush" : "SubtleFillColorSecondaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = badgeText,
-                    FontSize = 11.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = StudioUiPrimitives.ThemeBrush(
-                        _shell,
-                        isUnsupportedTurn ? "SystemFillColorCautionBrush" : "TextFillColorPrimaryBrush")
-                }
-            });
-            if (msg.IsSuperseded)
-            {
-                badgesRow.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(4),
-                    Padding = new Thickness(6, 2, 6, 2),
-                    Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
-                    {
-                        Text = _loc.T("CustomWidget.Workshop.CoCreate.SupersededTag"),
-                        FontSize = 11,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush")
-                    }
-                });
+                var more = StudioUiPrimitives.CreateIconButton("\uE712", _loc.T("CustomWidget.Workshop.More.Tooltip"));
+                more.Width = more.Height = 28;
+                var restore = new MenuFlyoutItem { Text=_loc.T("CustomWidget.Workshop.CoCreate.RestoreRevBtn"),
+                    Icon=new FontIcon {Glyph="\uE777"} };
+                int indexToRestore=linkedRevIndex;
+                restore.Click+=(_,_)=>SelectRevision(indexToRestore);
+                var historyMenu=new MenuFlyout();
+                historyMenu.Items.Add(restore);
+                historyMenu.Opening+=(_,_)=>restore.IsEnabled=!_session.IsAnyStudioJobRunning;
+                more.Flyout=historyMenu;
+                metaRow.Children.Add(more);
             }
-            metaRow.Children.Add(badgesRow);
-
-            if (linkedRevIndex >= 0)
+            string shown = msg.Text ?? "";
+            if (msg.Kind == "edit")
             {
-                if (linkedRevIndex == _session.RevisionIndex)
-                {
-                    var curTag = new TextBlock
-                    {
-                        Text = _loc.T("CustomWidget.Workshop.CoCreate.CurrentRevTag"),
-                        FontSize = 11.5,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    Grid.SetColumn(curTag, 2);
-                    metaRow.Children.Add(curTag);
-                }
-                else
-                {
-                    int targetRev = linkedRevIndex;
-                    var restoreBtn = new Button
-                    {
-                        Height = 24,
-                        Padding = new Thickness(8, 0, 8, 0),
-                        CornerRadius = new CornerRadius(6),
-                        FontSize = 11.5,
-                        IsEnabled = !_session.IsAnyStudioJobRunning,
-                        Content = _loc.T("CustomWidget.Workshop.CoCreate.RestoreRevBtn")
-                    };
-                    restoreBtn.Click += (_, _) => SelectRevision(targetRev);
-                    Grid.SetColumn(restoreBtn, 2);
-                    metaRow.Children.Add(restoreBtn);
-                }
+                if (StudioReplyPresentation.HasInternalNames(shown))
+                    shown = _loc.T("CustomWidget.Workshop.UX.ChangeReview");
+                else if (shown == _loc.T("CustomWidget.Workshop.Simple.Ready") && linkedRevIndex>=0)
+                    shown = _session.RevisionSummary(linkedRevIndex);
             }
-
-            cardStack.Children.Add(metaRow);
-
-            cardStack.Children.Add(CreateAssistantMessageBody(msg.Text));
+            cardStack.Children.Add(CreateAssistantMessageBody(shown));
             var editDetails = new StackPanel { Spacing=8 };
-            if (!string.IsNullOrWhiteSpace(msg.CandidateNote) && msg.CandidateNote != msg.Text)
+            if (msg.HasPreviewReceipt && msg.Kind=="edit" &&
+                StudioReplyPresentation.Receipt(msg.CandidateNote, k => _loc.T(k)) is { } check)
+                metaRow.Children.Add(new TextBlock { Text=check, FontSize=12,
+                    VerticalAlignment=VerticalAlignment.Center, Foreground=StudioUiPrimitives.ThemeBrush(_shell,"TextFillColorSecondaryBrush") });
+            if (StudioReplyPresentation.HasInternalNames(msg.Text))
+                editDetails.Children.Add(CreateAssistantMessageBody(msg.Text));
+            if (!string.IsNullOrWhiteSpace(msg.CandidateNote) && msg.CandidateNote != shown)
                 editDetails.Children.Add(CreateAssistantMessageBody(msg.CandidateNote));
 
             if (!string.IsNullOrWhiteSpace(msg.LimitationNote))
@@ -1015,13 +977,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 });
             }
 
-            if (string.Equals(msg.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
-                StudioProcessTraceView.BuildPlanChecklistSection(_shell, msg.PlanChecklist) is { } planChecklist)
-            {
-                editDetails.Children.Add(planChecklist);
-            }
-
-            if (msg.DiffPills.Count > 0 || linkedRevIndex >= 0)
+            if (msg.DiffPills.Count > 0)
             {
                 var diffWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
                 foreach (string pill in msg.DiffPills)
@@ -1075,25 +1031,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                         _ = _shell.PreviewTheme.PulseStageAsync();
                     };
                     diffWrap.Children.Add(pillBtn);
-                }
-
-                if (linkedRevIndex >= 0)
-                {
-                    var codeBtn = new Button
-                    {
-                        CornerRadius = new CornerRadius(4),
-                        Padding = new Thickness(7, 2, 7, 2),
-                        MinHeight = 0,
-                        MinWidth = 0,
-                        BorderThickness = new Thickness(0),
-                        Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-                        Content = StudioUiPrimitives.CreateSmallIconLabel("\uE943", _loc.T("CustomWidget.Workshop.More.ViewCode"))
-                    };
-                    codeBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
-                        _shell,
-                        "ChatDiffViewCode",
-                        _shell.StageDialogs.ShowWorkspaceCodeViewerDialogAsync);
-                    diffWrap.Children.Add(codeBtn);
                 }
 
                 if (diffWrap.Children.Count > 0)
@@ -1166,7 +1103,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                             }
                             _session.PersistActiveDraftIfDirty();
                             actionBtn.IsEnabled = false;
-                            RefreshBriefButtonChrome();
                             RefreshSuggestionChips();
                             return;
                         }
@@ -1183,20 +1119,16 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 cardStack.Children.Add(actionWrap);
             }
 
-            if (StudioProcessTraceView.BuildCompletedProcessExpander(_shell, msg, editDetails, TryResolveNodePathFromDiffPill) is { } processExpander)
-            {
-                cardStack.Children.Add(processExpander);
-            }
-
+            if (StudioProcessTraceView.BuildDetails(_shell, msg, editDetails) is { } detailsButton)
+                metaRow.Children.Add(detailsButton);
+            cardStack.Children.Add(metaRow);
+            if (editDetails.Children.Count>0 || editDetails.Visibility==Visibility.Collapsed)
+                cardStack.Children.Add(editDetails);
             var assistantBubble = new Border
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                CornerRadius = new CornerRadius(8, 8, 8, 2),
-                Padding = new Thickness(13, 10, 13, 11),
-                BorderThickness = new Thickness(1),
-                BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush"),
-                Background = StudioUiPrimitives.ThemeBrush(_shell, "LayerFillColorAltBrush"),
-                Opacity = msg.IsSuperseded ? 0.55 : 1.0,
+                Padding = new Thickness(4, 2, 4, 2),
+                Opacity = msg.IsSuperseded ? 0.62 : 1.0,
                 Child = cardStack
             };
             _retainedStreamItems[aKey] = (aState, assistantBubble);
@@ -1236,7 +1168,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 ? _session.PendingDisplayPrompt!
                 : _session.PendingPrompt;
             IReadOnlyList<StudioReferenceImageAttachment> inFlightImages = _shell.Generation.InFlightReferenceImages;
-            if (_session.ActivePlanContinuation is null &&
+            if (!_session.IsWorkPlanRunning && _session.ActivePlanContinuation is null &&
                 (!string.IsNullOrWhiteSpace(pendingDisplay) || inFlightImages.Count > 0))
             {
                 var pendingUserStack = new StackPanel { Spacing = 6 };
@@ -1276,8 +1208,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     pendingUserStack.Children.Add(new TextBlock
                     {
                         Text = pendingDisplay,
-                        FontSize = 13,
-                        LineHeight = 19,
+                        FontSize = 14,
+                        LineHeight = 22,
                         TextWrapping = TextWrapping.Wrap,
                         IsTextSelectionEnabled = true
                     });
@@ -1444,36 +1376,19 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             column.Children.Add(_discussionPreview);
             return new Border { Padding = new Thickness(12, 8, 12, 8), Child = column };
         }
-        TimeSpan curElapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _directStartTickMs));
-        _liveProcessTrace = new StudioProcessTraceView.LiveProcessTraceCard(
-            _shell,
-            initialStageTitle: ResolveDirectStageTitle(_session.InFlightStage, _directActiveProviderName),
-            detectedWidgetName: _session.InFlightDetectedWidgetName,
-            activeModelName: _directActiveModelName,
-            initialElapsed: curElapsed,
-            initialTokenTotal: _directLastTokenTotal,
-            initialStage: _session.InFlightStage,
-            initialSteps: _inFlightTraceSteps);
-        return _liveProcessTrace.RootElement;
+        _liveProcessTrace = new StudioProcessTraceView(_shell, ResolveDirectStageTitle(_session.InFlightStage, _directActiveProviderName));
+        RefreshDirectElapsedTick();
+        return _liveProcessTrace.Root;
     }
 
-    internal void RefreshDirectElapsedTick()
-    {
-        if (_liveProcessTrace is not null)
-        {
-            TimeSpan elapsed = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _directStartTickMs));
-            _liveProcessTrace.UpdateElapsed(_directActiveModelName, elapsed, _directLastTokenTotal);
-        }
-    }
+    internal void RefreshDirectElapsedTick() =>
+        _liveProcessTrace?.SetElapsed(TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - _directStartTickMs)));
 
     internal void ClearDirectStreamingRefs()
     {
         _discussionPreview = null;
-        if (_liveProcessTrace is { } trace)
-        {
-            trace.Deactivate();
-            _liveProcessTrace = null;
-        }
+        _liveProcessTrace?.Stop();
+        _liveProcessTrace = null;
     }
 
     private Grid CreateManualRevisionDivider(int revIndex, StudioPersistedRevision rev)
@@ -1505,7 +1420,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
         bool isCurrent = revIndex == _session.RevisionIndex;
         int capturedIndex = revIndex;
-        string summary = ShortRevisionTitle(rev);
+        string summary = _session.RevisionSummary(revIndex);
         var pillBtn = new Button
         {
             Height = 24,
@@ -1529,84 +1444,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         Grid.SetColumn(pillBtn, 1);
         row.Children.Add(pillBtn);
         return row;
-    }
-
-    internal sealed record ReconciledTraceEntry<TRow>(
-        string Id,
-        StudioStreamStepState State,
-        string Label,
-        TRow View);
-
-    internal static void ReconcileTraceRows<TRow>(
-        List<ReconciledTraceEntry<TRow>> cache,
-        IReadOnlyList<StudioStreamStepItem> steps,
-        Action renderEmptyState,
-        Action clearEmptyStateIfPresent,
-        Func<StudioStreamStepItem, TRow> createRow,
-        Action<TRow, string> updateLabel,
-        Action<TRow, StudioStreamStepState> updateState,
-        Action<int, TRow> removeRowAt)
-    {
-        if (steps.Count == 0)
-        {
-            renderEmptyState();
-            return;
-        }
-
-        if (cache.Count == 0)
-        {
-            clearEmptyStateIfPresent();
-        }
-
-        int sharedPrefix = Math.Min(cache.Count, steps.Count);
-        int divergeIdx = sharedPrefix;
-        for (int i = 0; i < sharedPrefix; i++)
-        {
-            if (!string.Equals(cache[i].Id, steps[i].Id, StringComparison.Ordinal))
-            {
-                divergeIdx = i;
-                break;
-            }
-        }
-
-        int removeFrom = Math.Min(divergeIdx, steps.Count);
-        for (int i = cache.Count - 1; i >= removeFrom; i--)
-        {
-            TRow removed = cache[i].View;
-            cache.RemoveAt(i);
-            removeRowAt(i, removed);
-        }
-
-        for (int i = 0; i < steps.Count; i++)
-        {
-            StudioStreamStepItem step = steps[i];
-            if (i < cache.Count)
-            {
-                ReconciledTraceEntry<TRow> entry = cache[i];
-                bool labelChanged = !string.Equals(entry.Label, step.Label, StringComparison.Ordinal);
-                if (labelChanged)
-                {
-                    updateLabel(entry.View, step.Label);
-                }
-
-                // Never recreate ProgressRing when an active Running row keeps Running state across streaming chunks.
-                bool stateChanged = entry.State != step.State;
-                if (stateChanged)
-                {
-                    updateState(entry.View, step.State);
-                }
-
-                if (labelChanged || stateChanged)
-                {
-                    cache[i] = entry with { State = step.State, Label = step.Label };
-                }
-            }
-            else
-            {
-                TRow view = createRow(step);
-                cache.Add(new ReconciledTraceEntry<TRow>(step.Id, step.State, step.Label, view));
-            }
-        }
     }
 
     private Border BuildInPlaceAgentMcpWaitingCard()
@@ -1638,11 +1475,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         });
         column.Children.Add(titleHeader);
 
-        var steps = new StackPanel { Spacing = 8 };
-        steps.Children.Add(StudioUiPrimitives.CreateStepRow(_shell, "1", _loc.T("CustomWidget.Workshop.AgentMcp.Step1")));
-        steps.Children.Add(StudioUiPrimitives.CreateStepRow(_shell, "2", _loc.T("CustomWidget.Workshop.AgentMcp.Step2")));
-        steps.Children.Add(StudioUiPrimitives.CreateStepRow(_shell, "\u2713", _loc.T("CustomWidget.Workshop.AgentMcp.Step3")));
-        column.Children.Add(steps);
+        column.Children.Add(new TextBlock
+        {
+            Text = _loc.T("CustomWidget.Workshop.AgentMcp.PasteHint"),
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = StudioUiPrimitives.ThemeBrush(_shell,"TextFillColorSecondaryBrush")
+        });
 
         if (_mcpActivityItems.Count > 0)
         {
@@ -1735,16 +1573,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             () => _shell.ChannelOnboarding.ShowAgentMcpQuickConnectDialogAsync(RefreshCoCreationStream));
         actions.Children.Add(connectBtn);
 
-        var guideBtn = new Button
-        {
-            Height = 30,
-            Padding = new Thickness(10, 0, 10, 0),
-            CornerRadius = new CornerRadius(6),
-            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE897", _loc.T("CustomWidget.Workshop.GuideButton"))
-        };
-        guideBtn.Click += (_, _) => _shell.ChannelOnboarding.StartChannelStepTour(_session.ResolveEffectiveStudioChannel(out _));
-        actions.Children.Add(guideBtn);
-
         var cancelBtn = new Button
         {
             Height = 30,
@@ -1767,6 +1595,11 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             Child = column
         };
     }
+
+    private string UserFacingMessage(StudioChatMessage message) =>
+        message.Role=="user" && message.Kind==StudioContextCompactor.RepairMessageKind &&
+        StudioReplyPresentation.HasInternalNames(message.Text)
+            ? _loc.T("CustomWidget.Workshop.Review.RepairRequest") : message.Text;
 
     private async Task ShowEarlierMessagesAsync(string pageId)
     {
@@ -1799,10 +1632,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                     string? revisionId = message.DecisionRevisionId ?? message.LinkedRevisionId ?? message.BaseRevisionId;
                     int version = _session.Revisions.FindIndex(r => r.RevisionId == revisionId);
                     string versionLabel = version < 0 ? "" : $" · v{version + 1}";
-                    var parts = new List<string> { $"{speaker}{versionLabel}  {message.Text}" };
+                    var parts = new List<string> { $"{speaker}{versionLabel}  {UserFacingMessage(message)}" };
                     parts.AddRange(message.ClarifyQuestions.SelectMany(q => q.Options.Select(o => $"{q.Header} · {o.Label}  {o.Value}")));
-                    parts.AddRange(message.PlanChecklist);
-                    parts.AddRange(message.DecisionChanges);
                     if (!string.IsNullOrWhiteSpace(message.SubmittedSummary)) parts.Add(message.SubmittedSummary);
                     rows.Children.Add(new TextBlock
                     {
@@ -1829,168 +1660,52 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         finally { _shell.IsDialogOpen = false; }
     }
 
-    internal Flyout BuildDesignBriefFlyout()
+    private Button? _memoryButton;
+
+    internal Button CreateMemoryButton()
     {
-        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
-        var stack = new StackPanel { Spacing = 10, Width = 356 };
-
-        stack.Children.Add(new TextBlock
+        var button = StudioUiPrimitives.CreateIconButton("\uE8F1", _loc.T("CustomWidget.Workshop.UX.Remembered"));
+        _memoryButton = button;
+        var items = new StackPanel { Spacing = 8, Width = 304 };
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
+            Content = new ScrollViewer { Content = items, MaxHeight = 340, HorizontalScrollMode=ScrollMode.Disabled } };
+        void Refresh()
         {
-            Text = _loc.T("CustomWidget.Workshop.CoCreate.BriefDialogTitle"),
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold
-        });
-        stack.Children.Add(new TextBlock
-        {
-            Text = _loc.T("CustomWidget.Workshop.CoCreate.BriefDialogDesc"),
-            Style = StudioUiPrimitives.TextStyle("CaptionTextBlockStyle"),
-            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        var editor = new TextBox
-        {
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 156,
-            MaxHeight = 280,
-            MaxLength = CustomWidgetStudioSessionStore.MaxStoredBriefBytes,
-            PlaceholderText = _loc.T("CustomWidget.Workshop.CoCreate.BriefPlaceholder")
-        };
-        ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
-        stack.Children.Add(editor);
-
-        var choices = new Grid { ColumnSpacing = 6 };
-        choices.ColumnDefinitions.Add(new ColumnDefinition());
-        choices.ColumnDefinitions.Add(new ColumnDefinition());
-        choices.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        choices.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var scopes = new[] { "layout", "style", "behavior", "" };
-        var boxes = new List<CheckBox>();
-        foreach (string label in new[] { "Layout", "Style", "Behavior", "Selection" })
-        {
-            int index = boxes.Count;
-            var box = new CheckBox
+            items.Children.Clear();
+            items.Children.Add(new TextBlock { Text = _loc.T("CustomWidget.Workshop.UX.Remembered"),
+                Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle") });
+            foreach (var preference in StudioPreferences.Visible(_session.CurrentBrief))
             {
-                Content = new TextBlock { Text = _loc.T("CustomWidget.Workshop.Lock." + label), TextWrapping = TextWrapping.Wrap },
-                MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch
-            };
-            Grid.SetRow(box,index / 2);
-            Grid.SetColumn(box,index % 2);
-            boxes.Add(box);
-            choices.Children.Add(box);
-            box.Click += (_, _) =>
-            {
-                if (scopes[index].Length == 0) return;
-                editor.Text = WidgetEditConstraints.Toggle(editor.Text, scopes[index], box.IsChecked == true,
-                    !_loc.CurrentCultureName.StartsWith("zh",StringComparison.OrdinalIgnoreCase));
-                RefreshLocks();
-            };
-        }
-        stack.Children.Add(choices);
-
-        void RefreshLocks()
-        {
-            var active = WidgetEditConstraints.Read(editor.Text);
-            bool full = CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text).PinnedConstraints.Count >=
-                CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection;
-            for (int i=0; i<scopes.Length; i++)
-            {
-                bool locked = active.Contains(scopes[i],StringComparer.Ordinal);
-                boxes[i].IsChecked = locked;
-                boxes[i].IsEnabled = scopes[i].Length > 0 && (!full || locked);
+                var row = new Grid { ColumnSpacing=8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
+                string text = preference.Label(k=>_loc.T(k));
+                row.Children.Add(new TextBlock {Text=text, TextWrapping=TextWrapping.Wrap, VerticalAlignment=VerticalAlignment.Center});
+                var forget = StudioUiPrimitives.CreateIconButton("\uE711", _loc.T("CustomWidget.Workshop.UX.Forget"));
+                AutomationProperties.SetName(forget, _loc.T("CustomWidget.Workshop.UX.Forget") + " " + text);
+                Grid.SetColumn(forget,1);
+                row.Children.Add(forget);
+                items.Children.Add(row);
+                forget.Click += (_,_) =>
+                {
+                    if (_session.IsAnyStudioJobRunning || !_session.ForgetPreference(preference)) return;
+                    RefreshMemoryButton();
+                    if (button.Visibility==Visibility.Collapsed) flyout.Hide();
+                    else Refresh();
+                };
             }
         }
-        editor.TextChanged += (_,_) => RefreshLocks();
+        flyout.Opening+=(_,_)=>Refresh();
+        button.Flyout=flyout;
+        RefreshMemoryButton();
+        return button;
+    }
 
-        void CommitBriefText()
-        {
-            string trimmed = editor.Text?.Trim() ?? string.Empty;
-            if (string.Equals(trimmed, _session.BriefMarkdown, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            _session.BriefMarkdown = trimmed;
-            _session.StampCurrentBrief();
-            if (_session.UncommittedEditCount == 0 && (_session.IsEditMode || !string.IsNullOrWhiteSpace(_session.BriefMarkdown)))
-            {
-                _session.UncommittedEditCount = 1;
-            }
-            _session.PersistActiveDraftIfDirty();
-            RefreshBriefButtonChrome();
-            RefreshSuggestionChips();
-        }
-
-        var footer = new Grid { ColumnSpacing = 8 };
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var clearBtn = new Button
-        {
-            Content = _loc.T("CustomWidget.Workshop.CoCreate.BriefClear")
-        };
-        clearBtn.Click += (_, _) => editor.Text = string.Empty;
-        footer.Children.Add(clearBtn);
-
-        var pin = new Button { Content = _loc.T("CustomWidget.Workshop.Memory.Pin"), HorizontalAlignment = HorizontalAlignment.Center };
-        pin.Click += (_, _) =>
-        {
-            if (_session.ChatMessages.LastOrDefault(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) is not { } user) return;
-            var brief = CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text);
-            string text = CustomWidgetWorkshopFlow.SummarizePrompt(user.Text, 120);
-            if (brief.PinnedConstraints.Contains(text, StringComparer.OrdinalIgnoreCase)) return;
-            if (brief.PinnedConstraints.Count >= CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection) return;
-            editor.Text = CustomWidgetStudioSessionStore.FormatBriefMarkdown(
-                brief with { PinnedConstraints = [.. brief.PinnedConstraints, text] }, !_loc.CurrentCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
-            int index = _session.ChatMessages.IndexOf(user);
-            _session.ChatMessages[index] = user with
-            {
-                DecisionChanges = [.. user.DecisionChanges, "📌 " + text],
-                DecisionRevisionId = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId
-            };
-            CommitBriefText();
-        };
-        Grid.SetColumn(pin, 1);
-        footer.Children.Add(pin);
-
-        var saveBtn = new Button
-        {
-            Style = StudioUiPrimitives.AccentButtonStyle(),
-            MinWidth = 88,
-            Content = _loc.T("CustomWidget.Workshop.Footer.Save")
-        };
-        saveBtn.Click += (_, _) =>
-        {
-            CommitBriefText();
-            flyout.Hide();
-        };
-        Grid.SetColumn(saveBtn, 2);
-        footer.Children.Add(saveBtn);
-        stack.Children.Add(footer);
-
-        StudioUiPrimitives.BindFlyoutToStudioTheme(_shell, flyout, stack);
-        flyout.Opening += (_, _) =>
-        {
-            scopes[3] = "";
-            if (_session.SelectedTargetNode is { } picked && _session.CurrentManifestJson is { Length:>0 } raw &&
-                CustomWidgetManifestParser.Parse(raw).Manifest is { } manifest &&
-                StudioManifestInspector.FindManifestNodeByPath(manifest,picked.NodePath)?.Id is { Length:>0 } id)
-            {
-                if (manifest.ComponentOrigins?.TryGetValue(id,out var origin) == true) id = origin.InstanceId;
-                if (JsonNode.Parse(raw)?["elements"]?[id] is JsonObject) scopes[3] = "#" + id;
-            }
-            ToolTipService.SetToolTip(boxes[3],scopes[3]);
-            editor.Text = _session.BriefMarkdown;
-            RefreshLocks();
-            pin.IsEnabled = _session.ChatMessages.Any(m => m.Role == "user" && !m.IsSuperseded && !StudioContextCompactor.IsRepairMessage(m)) &&
-                            CustomWidgetStudioSessionStore.ParseBriefMarkdown(editor.Text).PinnedConstraints.Count < CustomWidgetStudioSessionStore.MaxBulletsPerBriefSection;
-        };
-        flyout.Closed += (_, _) => CommitBriefText();
-
-        flyout.Content = stack;
-        return flyout;
+    private void RefreshMemoryButton()
+    {
+        if (_memoryButton is not { } button) return;
+        button.Visibility = StudioPreferences.Visible(_session.CurrentBrief).Any() ? Visibility.Visible : Visibility.Collapsed;
+        button.IsEnabled = !_session.IsAnyStudioJobRunning;
     }
 
     internal async Task ConfirmAndClearCoCreationHistoryAsync()
@@ -2036,37 +1751,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             return;
         }
 
-        if (_session.IsEditMode && !string.IsNullOrWhiteSpace(_session.TargetWidgetId))
-        {
-            _sessionStore.ClearWidgetCoCreationHistory(_session.TargetWidgetId!);
-        }
-        else
-        {
-            _session.DiscardActiveDraftCleanly();
-        }
-
-        string? curManifest = _session.CurrentManifestJson;
-        string? curLogicJs = _session.CurrentLogicJs;
-        CustomWidgetLocaleCatalog? curLocales = _session.CurrentLocales;
-        _session.BriefMarkdown = string.Empty;
-        _session.ChatMessages.Clear();
-        _session.Revisions.Clear();
-        _session.RevisionIndex = -1;
-        if (!string.IsNullOrWhiteSpace(curManifest))
-        {
-            _session.AddRevision(
-                curManifest!,
-                _loc.T("CustomWidget.Workshop.History.Current"),
-                isAiChange: false,
-                source: "manual",
-                isCommitted: _session.IsEditMode,
-                markDirty: !_session.IsEditMode,
-                logicJs: curLogicJs,
-                hasExplicitLogicJs: true,
-                locales: curLocales,
-                hasExplicitLocales: true);
-        }
-
+        if (!_session.ClearCreationHistory()) return;
         _shell.StageViewport.ShowPreviewPage(justLoaded: false);
         _shell.ShowPageMessage(
             InfoBarSeverity.Success,
@@ -2084,8 +1769,9 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             return;
         }
 
+        _shell.StageViewport.SetInspectorMode(false);
         _session.SelectRevisionIndex(target);
-        _session.InvalidateI18nSyncPlanCache();
+        _session.PersistActiveDraftIfDirty();
         _shell.StageViewport.ApplyLivePreviewUpdateInPlace();
     }
 
@@ -2104,11 +1790,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         if (_revisionsMenuButton is not null)
         {
             string revMenuText = _loc.Format("CustomWidget.Workshop.CoCreate.RevisionsMenu", Math.Max(1, _session.RevisionIndex + 1));
-            _revisionsMenuButton.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE81C", revMenuText);
+            string history = _loc.T("CustomWidget.Workshop.UX.History");
+            _revisionsMenuButton.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE81C",
+                _shell.ShellRootGrid.ActualWidth < 930 ? revMenuText : history + "  " + revMenuText);
+            _revisionsMenuButton.IsEnabled = _session.Revisions.Count > 0 && !_session.IsAnyStudioJobRunning;
+            revMenuText=history+" "+revMenuText;
             AutomationProperties.SetName(_revisionsMenuButton, revMenuText);
         }
 
-        RefreshBriefButtonChrome();
         RefreshCoCreationStream();
     }
 
@@ -2245,7 +1934,9 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
         }
 
-        string stageTitle = DiscussionTitle ?? ResolveDirectStageTitle(progress.Stage, progress.ProviderName);
+        string stageTitle = DiscussionTitle ?? (progress.ActiveToolName==StudioToolTransport.ToolTestWidget
+            ? _loc.T("CustomWidget.AgentHub.Tool.TestWidget")
+            : ResolveDirectStageTitle(progress.Stage, progress.ProviderName));
         if (_shell.StageViewport.StageGeneratingStatusText is not null)
         {
             _shell.StageViewport.StageGeneratingStatusText.Text = stageTitle;
@@ -2261,12 +1952,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             preview.Text = progress.ReplyPreview;
             preview.Visibility = Visibility.Visible;
         }
-        _liveProcessTrace?.UpdateProgress(
-            progress,
-            stageTitle,
-            _session.InFlightDetectedWidgetName,
-            _inFlightTraceSteps,
-            _directLastTokenTotal);
+        _liveProcessTrace?.SetTitle(stageTitle);
     }
 
     internal void ClearMcpActivities() => _mcpActivityItems.Clear();
@@ -2315,13 +2001,13 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             (text.Length == 0 || !char.IsDigit(text.TrimStart().FirstOrDefault())) &&
             !text.Contains("www.", StringComparison.OrdinalIgnoreCase))
         {
-            return new TextBlock { Text = text, FontSize = 13, LineHeight = 19,
+            return new TextBlock { Text = text, FontSize = 14, LineHeight = 22,
                 TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         }
 
         return new MarkdownDocumentView(new MarkdownDocumentService(), enableWidgetShadow: false)
         {
-            FontSize = 13,
+            FontSize = 14,
             UseInternalScrollViewer = false,
             Markdown = text
         };
@@ -2421,15 +2107,14 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _chatStreamPanel = null;
         _stageHealthDiagnosticBar = null;
         _suggestionChipsPanel = null;
-        _targetNodePillBorder = null;
-        _targetNodePillText = null;
+        ClearPickedAction();
         _refineTextBox = null;
         _applyInPlaceButton = null;
         _commitButton = null;
-        _briefHeaderButton = null;
         _undoButton = null;
         _redoButton = null;
         _revisionsMenuButton = null;
+        _memoryButton = null;
         _retainedStreamHostPanel = null;
         _retainedStreamItems.Clear();
         ClearDirectStreamingRefs();

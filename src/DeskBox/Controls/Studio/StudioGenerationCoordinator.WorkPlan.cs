@@ -10,7 +10,7 @@ internal sealed partial class StudioGenerationCoordinator
     private CancellationTokenSource? _planRun;
     private StudioRequestBudget? _planAllowance;
     private bool _stepApplied;
-    private string PlanLabel(string name)=>_loc.T("CustomWidget.Workshop.Plan."+name);
+    private StudioVerification? _stepProof;
 
     private async Task<StudioWorkPlan> VerifyStepAsync(StudioWorkPlan plan,CancellationToken token,bool checkpoint=true)
     {
@@ -18,8 +18,13 @@ internal sealed partial class StudioGenerationCoordinator
         var draft=new WidgetPreviewBundle(json,_session.CurrentLogicJs,_session.CurrentLocales);
         var checking=plan.Reviewing(draft.Revision);
         if (checkpoint) _session.SaveWorkPlan(checking);
-        var options=new WidgetPreviewPlan(0,0,"light",_session.PreviewSampleDataJson,[],false,null,draft.Revision,
-            ReviewMatrix:true) { AutoTest=true,Brief=_session.BriefMarkdown,Goal=WidgetCreationIntent.Read(plan.Active!.Title) };
+        string? sample=_session.IsSampleDataMutedInPreview ? null : _session.PreviewSampleDataJson;
+        var steps=_stepProof?.Matches(draft,sample,false)==true ? _stepProof.Replay : [];
+        var options=new WidgetPreviewPlan(0,0,"light",sample,steps,false,null,draft.Revision,ReviewMatrix:true)
+        {
+            AutoTest=true, Proposed=steps.Count>0, Brief=_session.BriefMarkdown,
+            Goal=WidgetCreationIntent.Read(plan.Active!.Title)
+        };
         var result=await WidgetPreviewRunner.RunAsync(draft,options,token);
         token.ThrowIfCancellationRequested();
         if (_session.ActiveRevision!=draft.Revision || checkpoint && !ReferenceEquals(_session.WorkPlan,checking))
@@ -27,7 +32,7 @@ internal sealed partial class StudioGenerationCoordinator
         return checking.Record(draft.Revision,result,json);
     }
 
-    internal async Task RunWorkPlanAsync(bool continuous,bool verifyOnly=false,string? confirmedRequest=null)
+    internal async Task ResumePendingWorkAsync(bool verifyOnly=false,string? confirmedRequest=null)
     {
         if (_shell.IsClosed || _session.IsAnyStudioJobRunning || _planRun is not null ||
             _session.WorkPlan is not { Complete:false } initial) return;
@@ -48,6 +53,7 @@ internal sealed partial class StudioGenerationCoordinator
         }
         try
         {
+            _shell.ChatPanel.RefreshInPlaceGenerationChrome(refreshStream: false);
             bool retried=false;
             while (SameSession() && !plan.Complete)
             {
@@ -65,10 +71,9 @@ internal sealed partial class StudioGenerationCoordinator
                     if (verifyOnly || plan.Active?.Status=="paused") break;
                     if (plan.Active?.Status=="failed")
                     {
-                        if (!plan.CanRepair(continuous,retried,budget.Remaining)) break;
+                        if (!plan.CanRepair(retried,budget.Remaining)) break;
                         retried=true;
                     }
-                    else if (!continuous) break;
                     continue;
                 }
                 if (budget.Remaining<=0) {Save(plan.Pause("budget"));break;}
@@ -86,10 +91,10 @@ internal sealed partial class StudioGenerationCoordinator
                 Save(plan.Begin(_session.ActiveRevision));
                 string instruction=plan.Prompt();
                 if (!string.IsNullOrWhiteSpace(confirmedRequest))
-                    instruction+="\nConfirmed requirements (use for context, implement only the current step):\n"+confirmedRequest;
-                confirmedRequest=null;
+                    instruction+="\nUser direction (takes precedence over the internal sequence):\n"+confirmedRequest;
                 _stepApplied=false;
-                string label=_loc.Format("CustomWidget.Workshop.Plan.Progress",plan.Next+1,plan.Items.Count)+" · "+active.Title;
+                _stepProof=null;
+                string label=active.Title;
                 await BeginGenerationAsync(instruction,label,requestBudget:budget);
                 if (!SameSession()) return;
                 token.ThrowIfCancellationRequested();
@@ -106,11 +111,11 @@ internal sealed partial class StudioGenerationCoordinator
                 Save(await VerifyStepAsync(plan,token));
                 if (plan.Active?.Status=="failed")
                 {
-                    if (!plan.CanRepair(continuous,retried,budget.Remaining)) break;
+                    if (!plan.CanRepair(retried,budget.Remaining)) break;
                     retried=true;
                     continue;
                 }
-                if (!continuous || plan.Active?.Status=="paused") break;
+                if (plan.Active?.Status=="paused") break;
                 retried=false;
             }
         }
@@ -125,19 +130,9 @@ internal sealed partial class StudioGenerationCoordinator
             bool active=SameSession();
             _planRun=null;
             _planAllowance=null;
+            _stepProof=null;
             _session.IsWorkPlanRunning=false;
-            if (active)
-            {
-                _shell.ChatPanel.RefreshInPlaceGenerationChrome();
-                _shell.ChatPanel.RefreshSuggestionChips();
-                if (!_session.IsInPlaceGenerating)
-                {
-                    string message=_loc.Format("CustomWidget.Workshop.Plan.Progress",plan.Next,plan.Items.Count);
-                    if (!plan.Complete) message+=" · "+plan.Active!.Title;
-                    _shell.ShowPageMessage(plan.Complete?InfoBarSeverity.Success:InfoBarSeverity.Informational,
-                        PlanLabel(plan.Complete?"Done":"Paused"),message,null);
-                }
-            }
+            if (active) _shell.ChatPanel.RefreshInPlaceGenerationChrome();
         }
     }
 }

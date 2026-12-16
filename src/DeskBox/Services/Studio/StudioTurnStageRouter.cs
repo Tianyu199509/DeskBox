@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DeskBox.Models;
 
 namespace DeskBox.Services;
@@ -10,7 +11,7 @@ namespace DeskBox.Services;
 /// from cross-node/behavioral bug reports, routes per-round thinking mode, and builds compact
 /// <c>#id</c> view outlines and dataflow spotlights.
 /// </summary>
-public static class StudioTurnStageRouter
+public static partial class StudioTurnStageRouter
 {
     private static readonly JsonDocumentOptions PermissiveDocOptions = new()
     {
@@ -55,13 +56,20 @@ public static class StudioTurnStageRouter
         return ContainsAny(trimmed, PureComplaintKeywords);
     }
 
+    // Unambiguous cosmetic requests can be projected onto one selected element. An action
+    // repair or combined request may also need to change a script, binding or sibling.
+    [GeneratedRegex(@"^(?:(?:请|帮我|把|让|将|这个|这段|这里|选中的|按钮|文字|文本|数字|标题|卡片|字体|字号|字|颜色|背景|间距|再|稍微|改成|改为|换成|改|调成|调|变|设为|调整为|更)\s*)*(?:加粗|变细|大一点|小一点|大一些|小一些|突出一点|紧凑一点|宽松一点|居中|左对齐|右对齐|放大|缩小|[红橙黄绿蓝紫灰黑白粉青]色|\d{2}(?:px|号))$|^(?:please )?(?:make (?:it|this) |change (?:it|this) to )?(?:bold|larger|smaller|bigger|red|blue|green|centered|more prominent)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LocalAppearance();
+
     public static bool ShouldEnforceHardSubtreeGuard(string? targetNodePath, string? userPrompt)
     {
-        // Treat targetNodePath as a soft focus hint in the prompt rather than a hard edit-rejection lock
-        // so cross-element/state/script fixes (e.g. clicking a broken button or card) are never blocked.
-        _ = targetNodePath;
-        _ = userPrompt;
-        return false;
+        if (StudioWorkspaceEngine.ExtractCleanNodeSelector(targetNodePath) is not { Length: > 1 } path ||
+            !path.StartsWith('#') || string.IsNullOrWhiteSpace(userPrompt)) return false;
+        string text = userPrompt.Trim().TrimEnd('。', '.', '!', '！');
+        if (text.Length > 100 || ContainsAny(text, ["整体", "全局", "所有", "全部", "整个", "全局配色",
+            "主题", "全都", "一起", "whole", "all ", "theme", "global", "entire"])) return false;
+        return LocalAppearance().IsMatch(text) || WidgetAppearanceEdit.Requested(text);
     }
 
     public static bool ShouldPreferInitialClarification(

@@ -1986,7 +1986,7 @@ public sealed partial class CustomWidgetNativeRenderer
             try
             {
                 string nextVal = toggle.IsOn ? "true" : "false";
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(nextVal);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, nextVal);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(

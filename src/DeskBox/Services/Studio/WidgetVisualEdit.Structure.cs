@@ -8,40 +8,12 @@ internal sealed partial class WidgetVisualEdit
 {
     internal static readonly string[] Palette=["Stack","Grid","Card","Text","Badge","Divider","Button",
         "Input","Toggle","NumberBox","Slider","ProgressBar","List","Table"];
-    internal sealed record Layer(string Id,string Type,int Depth,string? Parent,bool CanMove);
     internal static bool IsContainer(JsonObject? node)=>node?["type"]?.ToString() is "Stack" or "Card" or "Grid" or "Wrap";
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,55}$",RegexOptions.CultureInvariant)]
     private static partial Regex Identifier();
     internal static string RequireName(string? key) => key is not null && Identifier().IsMatch(key) &&
         !key.EndsWith('\n') ? key : throw new ArgumentException("Use a short identifier starting with a letter or underscore.");
-
-    internal static WidgetPreviewBundle Blank(string name)
-    {
-        var document=new JsonObject
-        {
-            ["schemaVersion"]=1,["id"]="custom.canvas-"+Guid.NewGuid().ToString("N")[..8],["name"]=name,
-            ["defaultSize"]=new JsonObject { ["width"]=360,["height"]=360 },
-            ["root"]="body",["elements"]=new JsonObject { ["body"]=new JsonObject
-                { ["type"]="Stack",["padding"]="md",["spacing"]="sm",["children"]=new JsonArray() } }
-        };
-        return new(document.ToJsonString(),null,null);
-    }
-
-    internal IEnumerable<Layer> Layers()
-    {
-        var seen=new HashSet<string>(StringComparer.Ordinal);
-        var pending=new Stack<(string Id,int Depth,string? Parent,bool Direct)>();
-        pending.Push((Root,0,null,false));
-        while(pending.TryPop(out var item))
-        {
-            if (!seen.Add(item.Id) || Node(item.Id) is not {} node) continue;
-            yield return new(item.Id,node["type"]?.ToString()??"",item.Depth,item.Parent,
-                item.Direct && item.Parent is not null && IsContainer(Node(item.Parent)));
-            foreach (var (key,_,child) in StudioElementGraph.EnumerateDirectRefs(node).Reverse())
-                if (StudioElementGraph.StrictReferenceKeys.Contains(key)) pending.Push((child,item.Depth+1,item.Id,key=="children"));
-        }
-    }
 
     private HashSet<string> Branch(string id)
     {
@@ -86,40 +58,6 @@ internal sealed partial class WidgetVisualEdit
         var edge=edges[0];
         if (Slots(edge.Parent)[edge.Index]?.ToString()!=id) throw new ArgumentException("Unsupported nested reference.");
         return (edge.Parent,edge.Index);
-    }
-
-    internal (string? Parent, int Index, int Count) SiblingPosition(string id)
-    {
-        string? parent = Layers().FirstOrDefault(item => item.Id == id)?.Parent;
-        if (parent is null || (!IsContainer(Node(parent)) && Node(parent)?["type"]?.ToString() != "Tabs") ||
-            Node(parent)?["children"] is not JsonArray siblings ||
-            siblings.Any(child => child is not JsonValue v || !v.TryGetValue<string>(out _))) return (null, -1, 0);
-        int index = Array.IndexOf(Children(parent), id);
-        return index < 0 ? (null, -1, 0) : (parent, index, siblings.Count);
-    }
-
-    internal string MoveSibling(string id, int offset)
-    {
-        var (parent, index, count) = SiblingPosition(id);
-        int target = index + offset;
-        if (parent is null || offset is not (-1 or 1) || target < 0 || target >= count)
-            throw new ArgumentException("Cannot move beyond the first or last sibling.");
-        var ordered = Children(parent);
-        (ordered[index], ordered[target]) = (ordered[target], ordered[index]);
-        Reorder(parent, ordered);
-        return id;
-    }
-
-    internal string ContainerFor(string selected)
-    {
-        if (IsContainer(Node(selected))) return selected;
-        var layer=Layers().FirstOrDefault(x=>x.Id==selected);
-        if (layer?.Parent is {} parent && IsContainer(Node(parent))) return parent;
-        if (IsContainer(Node(Root))) return Root;
-        var wrapper=FreeId("body");
-        Elements[wrapper]=new JsonObject { ["type"]="Stack",["spacing"]="sm",["children"]=new JsonArray(Root) };
-        Document["root"]=wrapper;
-        return wrapper;
     }
 
     private static int Position(int? index,int count) => index is null ? count :

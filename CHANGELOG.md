@@ -8,7 +8,7 @@
 
 - **Discuss, compare, and remix before editing.** Ask Studio to explain a widget or compare design options without changing your current draft. You can also preview card, two-column, and paged layouts side by side, combine widgets, or three-way merge official template updates.
 - **Reference images and longer sessions.** Attach reference images when using vision-capable models to guide styling and layout, with automatic capability detection and manual overrides. Longer conversations automatically compact older context with paginated history, Markdown tables and lists, and recent-draft resumption.
-- **Inline manual editing and verified previews.** Click elements directly in the preview to edit text, styles, bindings, and order without spending tokens, or send the selection back to chat. Studio inspects drafts across sizes and themes, replays interactions in an isolated preview, and repairs layout or script issues automatically.
+- **Pick a detail and keep chatting.** Try the preview, select an item to tell AI what to change, or edit a fixed label or linked setting directly. Undo and redo changes in one history. Studio checks layouts across sizes and themes and can replay interactions in an isolated preview.
 - **Editable tables, local JSON sources, and MCP Todo sync.** Custom Widgets now support responsive editable tables with search, sorting, totals, and Excel/CSV/JSON paste import, alongside local JSON file or command data sources (command sources in the Direct edition) that retain the last valid reading on transient failures. External MCP agents can refine staged previews and sync tasks with your Todo widget under per-request or 15-minute session approval.
 
 #### Weather & Built-in Widgets
@@ -50,7 +50,7 @@
 
 - **先讨论、比方案再修改。** 可以先让工坊解释当前格子或给出多套设计思路，讨论期间不改动现有版本。支持同屏对比重点卡片、自适应双栏与分页方案，也支持组合其他格子或三方合并官方模板更新。
 - **参考图辅助创作与长对话续编。** 使用支持视觉理解的模型时可直接附上参考图辅助排版与配色，支持自动识别或手动开关模型看图能力。长对话会自动压缩早期上下文，支持分页查看历史、Markdown 表格与列表渲染及继续未完成草稿。
-- **预览内直接手动编辑与自动核验。** 可在预览中直接点选元素修改内容、样式、数据绑定与顺序，无需消耗 Token，也能带着选中项回到对话继续调整。工坊会在多尺寸与深浅主题下自动检查布局并在隔离预览中验证交互，发现问题时自动修复。
+- **在预览里点选，接着对话修改。** 直接试用格子，选中想调整的地方告诉 AI。固定文案和关联设置可以直接修改，和 AI 改动共用撤销与重做。工坊会在多尺寸与深浅主题下检查布局，并在隔离预览中验证交互。
 - **可编辑表格、本地 JSON 数据源与 MCP 待办同步。** 自定义组件新增响应式可编辑表格（支持搜索、排序、合计及 Excel/CSV/JSON 粘贴导入），以及支持短暂读取失败时保留上次有效数据的本地 JSON 文件/命令来源（命令来源适用于直装版）。外部 MCP Agent 可接着暂存预览继续微调，并经单次或 15 分钟会话授权同步待办任务。
 
 #### 天气与功能组件

@@ -13,17 +13,6 @@ internal sealed partial class StudioStageViewportController
 {
     private string CreativeLabel(string name) => _loc.T("CustomWidget.Workshop.Creative."+name);
 
-    private IEnumerable<MenuFlyoutItemBase> CreativeActions()
-    {
-        foreach (string command in new[] {"Designs","Combine","Update"})
-        {
-            if (command=="Update" && !HasOfficialUpdate()) continue;
-            var item=new MenuFlyoutItem { Text=CreativeLabel(command) };
-            item.Click+=(_,_)=>OpenCreative(command);
-            yield return item;
-        }
-    }
-
     private bool HasOfficialUpdate()
     {
         if (_session.CurrentManifestJson is not { Length: > 0 } json) return false;

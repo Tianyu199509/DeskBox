@@ -260,6 +260,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
             appearanceXaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.Material.Title\"");
         Assert.NotNull(materialExpander);
         Assert.Contains("x:Name=\"MaterialExpander\"", materialExpander.Value, StringComparison.Ordinal);
+        Assert.Contains("IsExpanded=\"True\"", materialExpander.Value, StringComparison.Ordinal);
 
         Assert.NotNull(FindOpeningTag(
             appearanceXaml, "toolkit:SettingsCard", "HeaderKey=\"Settings.WidgetForeground.Title\""));

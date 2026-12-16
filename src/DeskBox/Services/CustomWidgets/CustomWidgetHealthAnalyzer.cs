@@ -232,7 +232,8 @@ public static partial class CustomWidgetHealthAnalyzer
             foreach (CustomWidgetValidationDiagnostic diag in hintCheck.Diagnostics.Take(2))
             {
                 issues.Add(new CustomWidgetHealthIssue(
-                    Code: "manifest.hint",
+                    Code: diag.Code ?? "manifest.hint",
+                    Path: diag.Path,
                     Message: diag.Message,
                     SuggestedPrompt: LocalizationService.FormatForCulture(
                         cultureName,

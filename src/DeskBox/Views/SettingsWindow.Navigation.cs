@@ -1693,6 +1693,12 @@ public sealed partial class SettingsWindow
         CustomWidgetSettingsSection.TriggerOpenApiDocs();
     }
 
+    private async void CustomWidgetsApiConfigButton_Click(object sender, RoutedEventArgs e)
+    {
+        EnsureSettingsSectionCreated("CustomWidgetSettings");
+        await CustomWidgetSettingsSection.ConfigureWorkshopApiAsync();
+    }
+
     private void CustomWidgetsImportButton_Click(object sender, RoutedEventArgs e)
     {
         EnsureSettingsSectionCreated("CustomWidgetSettings");

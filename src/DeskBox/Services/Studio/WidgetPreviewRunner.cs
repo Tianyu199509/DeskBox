@@ -25,6 +25,9 @@ internal static partial class WidgetPreviewRunner
 
     internal static async Task<JsonObject> RunAsync(WidgetPreviewBundle bundle, WidgetPreviewPlan plan, CancellationToken token)
     {
+        if (plan.Capsule && (plan.Designs || plan.Editor is not null))
+            throw new ArgumentException("Use patchRoot.capsule for this view.");
+        if (plan.Capsule) plan = plan with { ReviewMatrix=false, Repair=false, Refine=false };
         if (plan.Designs) return await WidgetDesignOptions.CompareAsync(bundle,plan,token).ConfigureAwait(false);
         if (plan.Revision is not null && plan.Revision != bundle.Revision)
             throw new ArgumentException("Preview revision changed. Read the current draft before testing.");
@@ -89,6 +92,7 @@ internal static partial class WidgetPreviewRunner
         if (_host is not { } host) return Unmeasured("no_localization");
         var manifest = CustomWidgetManifestParser.Parse(bundle.Manifest).Manifest;
         if (manifest is null) return Unmeasured("invalid_manifest");
+        plan = plan with { Sample=WidgetPreviewPlan.EffectiveSample(plan.Sample,manifest) };
         int width = plan.Width != 0 ? plan.Width : Math.Clamp(manifest.DefaultSize.Width, 200, 1200);
         int height = plan.Height != 0 ? plan.Height : Math.Clamp(manifest.DefaultSize.Height, 80, 1200);
         var settings = host.Settings.Settings;
@@ -100,7 +104,12 @@ internal static partial class WidgetPreviewRunner
         {
             ct.ThrowIfCancellationRequested();
             long start = Stopwatch.GetTimestamp();
-            var runtime = new WidgetPreviewRuntime { Now = now };
+            var runtime = new WidgetPreviewRuntime
+            {
+                Now = now,
+                Fixtures = manifest.Sources.Count == 0 ? null :
+                    new WidgetPreviewFixtures(manifest, host.Localization.CurrentCultureName, now)
+            };
             var config = new WidgetConfig
             {
                 Id = "__agent_trial_" + Guid.NewGuid().ToString("N"), WidgetKind = WidgetKind.Custom,
@@ -114,7 +123,7 @@ internal static partial class WidgetPreviewRunner
             vm.ApplyPreviewBundle(candidate.Manifest, candidate.Logic, candidate.Locales, preserveRuntimeData: false);
             if (!string.IsNullOrWhiteSpace(plan.Sample) && !vm.ApplyPreviewSampleDataJson(plan.Sample))
                 throw new ArgumentException("No sample data could be applied.");
-            var trial = new WidgetPreviewTrial(options, candidate.Manifest);
+            var trial = new WidgetPreviewTrial(options with { TrialScript=candidate.Logic }, candidate.Manifest);
             var capture = await WidgetManager.RenderIsolatedWidgetFrameAsync(config, vm, false, options.Theme == "dark",
                 textSize, appearance, trial, ct);
             ct.ThrowIfCancellationRequested();
@@ -124,20 +133,87 @@ internal static partial class WidgetPreviewRunner
             return (trial, runtime);
         }
 
+        if (plan.Capsule)
+        {
+            var capsule = await RunCapsuleAsync(bundle,plan,manifest,host,appearance,textSize,ct);
+            if (plan.ModelSequence && capsule["failure"] is null)
+            {
+                var independent = await RunCapsuleAsync(bundle,plan with { Steps=[], Proposed=false, ModelTrial=false,
+                    AutoTest=true, Evidence=null },manifest,host,appearance,textSize,ct);
+                capsule["independentCheck"]=independent;
+                capsule["effectVerified"]=WidgetScriptAcceptance.HasOutcome(capsule);
+            }
+            return capsule;
+        }
+
         var first = await Run(bundle,plan);
         var result = first.Trial.Report(first.Runtime, bundle.Revision);
-        if (plan.Goal is not null && plan.Steps.Count>0 && first.Trial.Failure is null)
+        if (first.Trial.Inferred.Count != 0) plan.CaptureInferred?.Invoke(first.Trial.Inferred);
+        if (plan.Goal?.RequiresCapsuleControl==true)
         {
-            var independent=await Run(bundle,plan with {Steps=[],AutoTest=true,Reference=null});
+            if (manifest.Capsule?.PrimaryAction?.OnClick is not {Count:>0})
+            {
+                result["missingCapsuleAction"]=true;
+            }
+            else
+            {
+                var compact=await RunCapsuleAsync(bundle,plan with { Capsule=true, Steps=[], ModelTrial=false, Proposed=false,
+                    Evidence=null, AutoTest=true },manifest,host,appearance,textSize,ct);
+                result["capsuleCheck"]=compact;
+            }
+        }
+        if (plan.Steps.Count>0 && (plan.Goal is not null || plan.ModelSequence) && (plan.Proposed || first.Trial.Failure is null))
+        {
+            // A proposed proof never replaces host checks. Always replay the independent
+            // inference, including the fallback for controls outside the goal classifier.
+            var independent=await Run(bundle,plan with {Steps=[],AutoTest=true,Reference=null,Proposed=false,
+                ModelTrial=false,Evidence=null,VisitPages=false});
+            if (independent.Trial.Inferred.Count > 0 && independent.Trial.Failure is not null)
+                return independent.Trial.Report(independent.Runtime,bundle.Revision);
+            if (plan.Proposed && first.Trial.Failure is not null and not "script_error" && first.Runtime.Blocked is null)
+            {
+                // A model's expected output can be wrong (rounding, generated IDs or changed
+                // copy). Never discard independent host findings, or call such a proposal a pass.
+                var verification = independent.Trial.Report(independent.Runtime, bundle.Revision);
+                verification["proposedFailure"] = WidgetScriptAcceptance.Feedback(result);
+                foreach (var field in new[]{"missingCapsuleAction","capsuleCheck"})
+                    if(result[field] is {} value) verification[field]=value.DeepClone();
+                verification["effectVerified"] = false;
+                return verification;
+            }
+            // A layout-only model check must not erase the host's observed action path.
+            // Keep both receipts distinct. Never add evidence across incomplete or failed trials.
+            if (independent.Trial.Inferred.Count>0 && independent.Trial.Failure is null)
+            {
+                var independentReport=independent.Trial.Report(independent.Runtime,bundle.Revision);
+                result["independentCheck"]=new JsonObject
+                {
+                    ["revision"]=bundle.Revision, ["authority"]="host",
+                    ["measured"]=independentReport["measured"]?.DeepClone(),
+                    ["failure"]=independentReport["failure"]?.DeepClone(),
+                    ["goalReview"]=independentReport["goalReview"]?.DeepClone(),
+                    ["complete"]=independentReport["complete"]?.DeepClone(),
+                    ["assertions"]=independent.Trial.Assertions,
+                    ["effectVerified"]=independentReport["effectVerified"]?.DeepClone(),
+                    ["steps"]=independentReport["steps"]?.DeepClone()
+                };
+            }
+            if (independent.Trial.Partial)
+            {
+                result["complete"] = false;
+                result["status"] = "partial";
+            }
             if (independent.Trial.Expectations is { } checks)
             {
-                if (checks.Steps.Count>0 && independent.Trial.Failure is not null)
-                    return independent.Trial.Report(independent.Runtime,bundle.Revision);
                 result["goalReview"]=checks.Evidence(!independent.Trial.Partial && independent.Trial.Failure is null &&
                     independent.Runtime.SkippedVisuals.Count==0);
             }
         }
         result["effectVerified"]=WidgetScriptAcceptance.HasOutcome(result);
+        if (plan.ModelSequence)
+            result["proofScope"]=result["effectVerified"]?.GetValue<bool>()==true
+                ? "Independent checks confirmed only the listed local effects. Your expectations are separate."
+                : "Matching a proposed sequence alone is not independent verification. Check the actual result against the original request.";
         if (first.Trial.Inferred.Count > 0)
             plan = plan with { Steps=first.Trial.Inferred, AutoTest=false };
         if (plan.Reference is not null) result["reference"] = plan.Reference.Describe();

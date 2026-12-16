@@ -72,6 +72,16 @@ public sealed class StudioAppearanceContinuityTests
     }
 
     [Fact]
+    public void SelectedAppearanceKeepsGlobalDesignSiblingsAndBehaviors()
+    {
+        var applied = WidgetAppearanceEdit.Apply(Draft, BadRewrite, "rose", "value");
+        var expected = JsonNode.Parse(Draft)!;
+        expected["elements"]!["value"]!["style"] = "hero";
+        Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(applied)));
+        Assert.Equal(Draft, WidgetAppearanceEdit.Apply(Draft, BadRewrite, "rose", "missing"));
+    }
+
+    [Fact]
     public void BoundVisualsAndNewExpressionsAreNeverCopiedFromARewrite()
     {
         string bound=Draft.Replace("\"spacing\":\"md\"","\"spacing\":\"${state.space}\"");

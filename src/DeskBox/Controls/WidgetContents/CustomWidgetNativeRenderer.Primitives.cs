@@ -774,7 +774,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
 
                 string boolStr = nextValue ? "true" : "false";
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(boolStr);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, boolStr);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(
@@ -905,7 +905,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
             lastCommittedFormatted = formattedNumber;
 
-            CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formattedNumber);
+            CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formattedNumber);
             if (!string.IsNullOrWhiteSpace(bindKey))
             {
                 await _viewModel.ExecuteActionsAsync(
@@ -1077,7 +1077,9 @@ public sealed partial class CustomWidgetNativeRenderer
             LargeChange = step * 5,
             Value = initial,
             PlaceholderText = CustomWidgetExpressionEvaluator.Interpolate(spec.Placeholder, ctx),
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+            MinWidth = 0,
+            SpinButtonPlacementMode = spec.Flex > 0 || spec.Width is < 112
+                ? NumberBoxSpinButtonPlacementMode.Compact : NumberBoxSpinButtonPlacementMode.Inline,
             CornerRadius = CornerSmall,
             FontSize = BodyFontSize,
             VerticalAlignment = VerticalAlignment.Center
@@ -1108,7 +1110,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 string formatted = step >= 1
                     ? Math.Round(e.NewValue).ToString(CultureInfo.InvariantCulture)
                     : e.NewValue.ToString("0.##", CultureInfo.InvariantCulture);
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formatted);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formatted);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(
@@ -1157,8 +1159,10 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         });
 
-        if (string.IsNullOrWhiteSpace(title))
+        if (string.IsNullOrWhiteSpace(title)) return box;
+        if (spec.Flex > 0 || spec.Width is < 160)
         {
+            box.Header = title;
             return box;
         }
 

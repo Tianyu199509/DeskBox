@@ -56,13 +56,13 @@ public sealed class StudioNaturalCreationTests
     {
         const string request="读书打卡，点一下加 5 页，还能清零";
         string prompt=CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(request,uiLanguage:"zh-CN",allowSampleData:true);
-        Assert.Contains("smallest local native interaction",prompt);
+        Assert.Contains("Optional native building blocks",prompt);
         Assert.DoesNotContain("首次点击后应从 0 变成 1",prompt);
         Assert.DoesNotContain(CustomWidgetArchetypeCatalog.RecordingExample,prompt);
         string details=CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(request+"，保留每周趋势图",
             uiLanguage:"zh-CN",allowSampleData:true);
         Assert.DoesNotContain("首次点击后应从 0 变成 1",details);
-        Assert.DoesNotContain("smallest local native interaction",details);
+        Assert.DoesNotContain("Optional native building blocks",details);
         var plan=WidgetVisualPlanner.Brief("想记下每笔支出，能看到合计金额",280,400,false);
         Assert.Contains("native footer",plan["data"]!.ToString());
         Assert.DoesNotContain("event.emit",plan["data"]!.ToString());

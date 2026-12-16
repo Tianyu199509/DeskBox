@@ -523,7 +523,7 @@ internal sealed class CustomWidgetActionDispatcher
                         if (_vm.ManifestUsesClipboard())
                         {
                             _vm.CapabilityHost.ClipboardSnapshot = CustomWidgetClipboardSnapshot.FromText(text);
-                            evalContext = _vm.CreateEvaluationContext().WithEventValue(evalContext.EventValue);
+                            evalContext = _vm.CreateEvaluationContext().WithEventValue(evalContext.EventValue) with { EventValueKind = evalContext.EventValueKind };
                             needsRebuild = true;
                         }
                         _vm.RaiseFeedback(
@@ -1210,7 +1210,7 @@ internal sealed class CustomWidgetActionDispatcher
                         _vm.OwnerWindowHandleResolver?.Invoke() ?? IntPtr.Zero,
                         _vm.ActiveCultureName);
                     _vm.CapabilityHost.DeviceStateSnapshot = _vm.SystemControlServiceInternal.Latest;
-                    evalContext = _vm.CreateEvaluationContext().WithEventValue(prevEventVal);
+                    evalContext = _vm.CreateEvaluationContext().WithEventValue(prevEventVal) with { EventValueKind = evalContext.EventValueKind };
                     if (cmd.Equals("volume.set", StringComparison.OrdinalIgnoreCase) ||
                         cmd.Equals("brightness.set", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1636,7 +1636,9 @@ internal sealed class CustomWidgetActionDispatcher
                     bool scriptOk = _vm.InvokeScriptCore(
                         functionName: fnName,
                         arg: resolvedArg,
-                        eventValue: CustomWidgetScriptEngine.ResolveActionValue(action,resolvedArg,evalContext.EventValue),
+                        eventValue: _vm.ManifestInternal.Script?.TypedEvents == true
+                            ? evalContext.EventValue
+                            : CustomWidgetScriptEngine.ResolveActionValue(action,resolvedArg,evalContext.EventValue),
                         currentItem: evalContext.CurrentItem,
                         dropFile: evalContext.DropFile,
                         sourceId: null,
@@ -1662,7 +1664,8 @@ internal sealed class CustomWidgetActionDispatcher
                         eventKind: evalContext.EventDropKind,
                         eventText: evalContext.EventText,
                         eventItems: evalContext.EventDropItems,
-                        argsJson: action.ArgsJson);
+                        argsJson: action.ArgsJson,
+                        eventValueKind: evalContext.EventValueKind);
 
                     if (!scriptOk)
                     {
@@ -2053,7 +2056,7 @@ internal sealed class CustomWidgetActionDispatcher
         }
         if (previous.EventValue is not null)
         {
-            fresh = fresh.WithEventValue(previous.EventValue);
+            fresh = fresh.WithEventValue(previous.EventValue) with { EventValueKind = previous.EventValueKind };
         }
         if (previous.CurrentItem is not null)
         {

@@ -425,7 +425,7 @@ static const char DESKBOX_BOOTSTRAP_SCRIPT[] =
     "    }\n"
     "    const event = _freeze({\n"
     "      arg: rawEv.arg == null ? '' : _String(rawEv.arg),\n"
-    "      value: rawEv.value == null ? '' : _String(rawEv.value),\n"
+    "      value: rawEv.typed === true ? rawEv.value : (rawEv.value == null ? '' : _String(rawEv.value)),\n"
     "      kind: rawEv.kind == null ? '' : _String(rawEv.kind),\n"
     "      text: rawEv.text == null ? '' : _String(rawEv.text),\n"
     "      id: rawEv.id == null ? '' : _String(rawEv.id),\n"

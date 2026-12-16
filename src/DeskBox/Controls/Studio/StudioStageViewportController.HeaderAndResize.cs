@@ -38,7 +38,7 @@ internal sealed partial class StudioStageViewportController
                 _shell.LocaleCenter.CancelI18nQueue();
             }
 
-            if (_session.IsInPlaceGenerating)
+            if (_session.IsGenerationRunning)
             {
                 _shell.CancelWaiting();
                 if (_session.Page == StudioPage.Start)
@@ -141,25 +141,7 @@ internal sealed partial class StudioStageViewportController
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center
         };
-        var revisionsFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-        revisionsFlyout.Opening += (_, _) =>
-        {
-            revisionsFlyout.Items.Clear();
-            for (int i = _session.Revisions.Count - 1; i >= 0; i--)
-            {
-                int capturedIndex = i;
-                StudioPersistedRevision rev = _session.Revisions[i];
-                var item = new ToggleMenuFlyoutItem
-                {
-                    Text = _loc.Format("CustomWidget.Workshop.History.Item", i + 1, rev.ChangeSummary),
-                    IsChecked = i == _session.RevisionIndex
-                };
-                item.Click += (_, _) => _shell.ChatPanel.SelectRevision(capturedIndex);
-                revisionsFlyout.Items.Add(item);
-            }
-        };
-        _shell.ChatPanel.RevisionsMenuButton.Flyout = revisionsFlyout;
-        leftStrip.Children.Add(_shell.ChatPanel.RevisionsMenuButton);
+        _shell.ChatPanel.RevisionsMenuButton.Flyout = BuildRevisionFlyout();
 
         var undoRedo = new StackPanel
         {
@@ -182,6 +164,7 @@ internal sealed partial class StudioStageViewportController
         undoRedo.Children.Add(_shell.ChatPanel.RedoButton);
         leftStrip.Children.Add(undoRedo);
 
+
         Grid.SetColumn(leftStrip, 1);
         header.Children.Add(leftStrip);
 
@@ -192,6 +175,7 @@ internal sealed partial class StudioStageViewportController
             VerticalAlignment = VerticalAlignment.Center
         };
 
+        rightActions.Children.Add(_shell.ChatPanel.RevisionsMenuButton);
         Button sessionMoreBtn = StudioUiPrimitives.CreateIconButton("\uE712", _loc.T("CustomWidget.Workshop.More.Tooltip"));
         sessionMoreBtn.Width = 32;
         sessionMoreBtn.Height = 32;
@@ -201,14 +185,6 @@ internal sealed partial class StudioStageViewportController
         {
             sessionMoreFlyout.Items.Clear();
             bool hasCurrentCode = !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
-            if (hasCurrentCode)
-            {
-                foreach (var item in CreativeActions()) sessionMoreFlyout.Items.Add(item);
-                var memory = new MenuFlyoutItem {Text=_loc.T("CustomWidget.Workshop.CoCreate.BriefButton"),Icon=new FontIcon {Glyph="\uE70B"}};
-                memory.Click+=(_,_)=>_shell.DispatcherQueue.TryEnqueue(()=>_shell.ChatPanel.BuildDesignBriefFlyout().ShowAt(sessionMoreBtn));
-                sessionMoreFlyout.Items.Add(memory);
-                sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
-            }
             if (hasCurrentCode)
             {
                 var export = new MenuFlyoutItem
@@ -225,12 +201,6 @@ internal sealed partial class StudioStageViewportController
                         _nameText?.Text ?? _session.TargetWidgetName);
                 });
                 sessionMoreFlyout.Items.Add(export);
-                _shell.AddMenuItem(
-                    sessionMoreFlyout,
-                    "\uE943",
-                    "CustomWidget.Workshop.More.ViewCode",
-                    _shell.StageDialogs.ShowWorkspaceCodeViewerDialogAsync);
-
                 string i18nMenuLabel = _shell.LocaleCenter.I18nHeaderLabel is { Text.Length: > 0 } lbl &&
                                        !string.Equals(lbl.Text, _loc.T("CustomWidget.Workshop.I18n.HeaderButton"), StringComparison.Ordinal)
                     ? $"{_loc.T("CustomWidget.Workshop.More.I18nMenu")} ({lbl.Text})"
@@ -277,53 +247,26 @@ internal sealed partial class StudioStageViewportController
                 sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
             }
 
-            _shell.AddMenuItem(
-                sessionMoreFlyout,
-                "\uE8A1",
-                "CustomWidget.ApiDocs.Button",
-                async () =>
-                {
-                    if (!_shell.IsApiDocsDrawerOpen)
-                    {
-                        await _shell.ShowApiDocsDialogInStudioAsync();
-                    }
-                });
-            if (_session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp)
+            void AddCommand(string key, string glyph, Func<Task> run)
             {
-                _shell.AddMenuItem(
-                    sessionMoreFlyout,
-                    "\uE756",
-                    "CustomWidget.Workshop.More.CopyAgentTask",
-                    async () => await _shell.CommitAndWorkspace.CopyAgentKickoffPromptAsync(_shell.ChatPanel.RefineTextBox?.Text ?? string.Empty));
+                var item = new MenuFlyoutItem { Text=_loc.T(key), Icon=new FontIcon {Glyph=glyph} };
+                item.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, key, run);
+                sessionMoreFlyout.Items.Add(item);
             }
-            sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
-
-            var guideMenuItem = new MenuFlyoutItem
-            {
-                Text = _loc.T("CustomWidget.Workshop.GuideButton"),
-                Icon = new FontIcon { Glyph = "\uE897" }
-            };
-            guideMenuItem.Click += (_, _) => _shell.ChannelOnboarding.StartChannelStepTour(_session.ResolveEffectiveStudioChannel(out _));
-            sessionMoreFlyout.Items.Add(guideMenuItem);
-
-            sessionMoreFlyout.Items.Add(new MenuFlyoutSeparator());
-            _shell.AddMenuItem(
-                sessionMoreFlyout,
-                "\uE74D",
-                "CustomWidget.Workshop.CoCreate.ClearHistory",
-                _shell.ChatPanel.ConfirmAndClearCoCreationHistoryAsync);
+            if (hasCurrentCode)
+                AddCommand("CustomWidget.Workshop.More.ViewCode", "\uE943", _shell.StageDialogs.ShowWorkspaceCodeViewerDialogAsync);
+            AddCommand("CustomWidget.ApiDocs.Button", "\uE8A1", () => _shell.ShowApiDocsDialogInStudioAsync());
+            AddCommand("CustomWidget.Workshop.Composer.QuickSetupMcp", "\uE756",
+                () => _shell.ChannelOnboarding.ShowAgentMcpQuickConnectDialogAsync(_shell.ChatPanel.RefreshCoCreationStream));
+            if (_session.ResolveEffectiveStudioChannel(out _) == StudioAiChannelKind.AgentMcp)
+                AddCommand("CustomWidget.Workshop.More.CopyAgentTask", "\uE8C8",
+                    () => _shell.CommitAndWorkspace.CopyAgentKickoffPromptAsync(_shell.ChatPanel.RefineTextBox?.Text ?? string.Empty));
+            if (hasCurrentCode && HasOfficialUpdate())
+                AddCommand("CustomWidget.Workshop.Creative.Update", "\uE895", () => CreativePreviewAsync("Update"));
         };
+        StudioUiPrimitives.BindMenuFlyoutToStudioTheme(_shell, sessionMoreFlyout);
         sessionMoreBtn.Flyout = sessionMoreFlyout;
         rightActions.Children.Add(sessionMoreBtn);
-
-        var plan = _planButton = StudioUiPrimitives.CreateHeaderAction(header, "\uE9D5",
-            _loc.T("CustomWidget.Workshop.Plan.Title"), 980);
-        plan.Click += (_, _) => OpenWorkPlan(_shell.ChatPanel.RefineTextBox?.Text);
-        rightActions.Children.Add(plan);
-
-        var edit = _manualButton = StudioUiPrimitives.CreateHeaderAction(header, "\uE70F", UX("Edit"), 880);
-        edit.Click += (_, _) => OpenVisualEditor();
-        rightActions.Children.Add(edit);
 
         _shell.LocaleCenter.I18nHeaderIcon = new FontIcon
         {
@@ -362,17 +305,6 @@ internal sealed partial class StudioStageViewportController
         _shell.LocaleCenter.I18nHeaderButton.Click += (_, _) => _shell.LocaleCenter.OpenLocaleCenter(toggleIfAlreadyOpen: true);
         rightActions.Children.Add(_shell.LocaleCenter.I18nHeaderButton);
 
-        _shell.ChatPanel.BriefHeaderButton = new Button
-        {
-            Height = 32,
-            Padding = new Thickness(10, 0, 10, 0),
-            CornerRadius = new CornerRadius(6),
-            FontSize = 12,
-            Flyout = _shell.ChatPanel.BuildDesignBriefFlyout()
-        };
-        _shell.ChatPanel.RefreshBriefButtonChrome();
-        // The brief is reachable from the session menu without another permanent toolbar button.
-
         _shell.ChatPanel.ApplyInPlaceButton = null;
 
         bool isVisibleOnDesktop = IsTargetWidgetVisibleOnDesktop();
@@ -380,7 +312,7 @@ internal sealed partial class StudioStageViewportController
 
         var commit = new Button
         {
-            Height = 32,
+            Height = 36,
             Padding = new Thickness(14, 0, 14, 0),
             CornerRadius = new CornerRadius(6),
             Style = StudioUiPrimitives.AccentButtonStyle(),
@@ -399,6 +331,104 @@ internal sealed partial class StudioStageViewportController
         Grid.SetColumn(rightActions, 2);
         header.Children.Add(rightActions);
         return header;
+    }
+
+    private Flyout BuildRevisionFlyout()
+    {
+        var list = new ListView
+        {
+            IsItemClickEnabled = true,
+            SelectionMode = ListViewSelectionMode.None,
+            Padding = new Thickness(0)
+        };
+        ScrollViewer.SetHorizontalScrollMode(list, ScrollMode.Disabled);
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Auto);
+        AutomationProperties.SetName(list, UX("History"));
+        var clear = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
+            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE74D", _loc.T("CustomWidget.Workshop.CoCreate.ClearHistory"))
+        };
+        var history = new StackPanel { Spacing = 6 };
+        history.Children.Add(list);
+        history.Children.Add(new Border { Height=1, Background=StudioUiPrimitives.ThemeBrush(_shell,"DividerStrokeColorDefaultBrush") });
+        history.Children.Add(clear);
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight, Content = history };
+        clear.Click += (_, _) =>
+        {
+            flyout.Hide();
+            _shell.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_shell.IsClosed && !_session.IsAnyStudioJobRunning)
+                    _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ClearHistory", _shell.ChatPanel.ConfirmAndClearCoCreationHistoryAsync);
+            });
+        };
+        flyout.Opening += (_, _) =>
+        {
+            list.Items.Clear();
+            var size = _shell.ShellRootGrid.XamlRoot.Size;
+            history.Width = Math.Clamp(size.Width - 56, 180, 356);
+            list.Width = history.Width;
+            clear.IsEnabled = !_session.IsAnyStudioJobRunning && (_session.ChatMessages.Count > 0 ||
+                _session.Revisions.Count > 1 || !_session.CurrentBrief.IsEmpty || _session.WorkPlan is not null);
+            list.MaxHeight = Math.Clamp(size.Height * .55, 100, 364);
+            for (int i = _session.Revisions.Count - 1; i >= 0; i--)
+            {
+                var revision = _session.Revisions[i];
+                bool current = i == _session.RevisionIndex;
+                string summary = _session.RevisionSummary(i);
+                string label = _loc.Format("CustomWidget.Workshop.History.Item", i + 1, summary);
+                var row = new Grid { Tag = revision.RevisionId, ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                if (current)
+                {
+                    row.Children.Add(new FontIcon
+                    {
+                        Glyph = "\uE73E", FontSize = 14,
+                        Foreground = StudioUiPrimitives.ThemeBrush(_shell,"AccentTextFillColorPrimaryBrush")
+                    });
+                }
+                var title = new TextBlock
+                {
+                    Text = label, FontSize = 14, MaxLines = 1,
+                    TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(title,1);
+                row.Children.Add(title);
+                var item = new ListViewItem
+                {
+                    Tag = revision.RevisionId, Content = row, MinHeight = 40,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(8,4,12,4)
+                };
+                AutomationProperties.SetName(item, current
+                    ? $"{_loc.T("CustomWidget.Workshop.History.Current")} · {label}" : label);
+                ToolTipService.SetToolTip(item, new TextBlock
+                {
+                    Text = _loc.Format("CustomWidget.Workshop.History.Item", i + 1,
+                        summary),
+                    TextWrapping = TextWrapping.Wrap, MaxWidth = list.Width
+                });
+                list.Items.Add(item);
+            }
+        };
+        flyout.Opened += (_, _) =>
+        {
+            int current = list.Items.Count - 1 - _session.RevisionIndex;
+            if (current >= 0 && current < list.Items.Count) list.ScrollIntoView(list.Items[current]);
+        };
+        list.ItemClick += (_, args) =>
+        {
+            if (args.ClickedItem is not FrameworkElement { Tag: string id }) return;
+            flyout.Hide();
+            int index = _session.Revisions.FindIndex(rev => rev.RevisionId == id);
+            if (index >= 0 && index != _session.RevisionIndex) _shell.ChatPanel.SelectRevision(index);
+        };
+        return flyout;
     }
 
     internal static (string Glyph, string LabelKey) ResolveCommitButtonPresentation(bool isEditMode, bool isVisibleOnDesktop)
@@ -479,9 +509,7 @@ internal sealed partial class StudioStageViewportController
         }
 
         CustomWidgetSizeSpec size = sizeOverride ?? ResolveCurrentPreviewWidgetSize();
-        string sizeLabel = _currentStageZoomPercent is int pct
-            ? $"{size.Width}×{size.Height} · {pct}%"
-            : $"{size.Width}×{size.Height}";
+        string sizeLabel = $"{size.Width} × {size.Height}";
         string tip = _currentStageZoomPercent is int tipPct
             ? $"{_loc.T("CustomWidget.Workshop.CoCreate.SizeButtonTip")}\n{_loc.Format("CustomWidget.Workshop.Stage.ZoomBadgeFormat", tipPct)}"
             : _loc.T("CustomWidget.Workshop.CoCreate.SizeButtonTip");
@@ -491,15 +519,23 @@ internal sealed partial class StudioStageViewportController
         AutomationProperties.SetName(_sizeQuickButton, tip);
     }
 
-    private Grid BuildStageTopToolbar(CustomWidgetSizeSpec currentSize, bool hasLiveManifest)
+    private Grid BuildStageTopToolbar(CustomWidgetSizeSpec currentSize, bool hasLiveManifest,
+        out CustomWidgetWrapPanel bottom, out CustomWidgetWrapPanel contextTools)
     {
         var bar = new Grid
         {
-            Padding = new Thickness(10, 8, 10, 4),
-            ColumnSpacing = 6
+            Padding = new Thickness(10, 10, 10, 0),
+            ColumnSpacing = 4,
+            RowSpacing = 4
         };
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition());
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition());
+        bar.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        var selector = BuildStageViewportModeSegmented(hasLiveManifest);
+        Grid.SetColumn(selector,1);
+        bar.Children.Add(selector);
 
         var leftTools = new CustomWidgetWrapPanel
         {
@@ -516,7 +552,8 @@ internal sealed partial class StudioStageViewportController
             Padding = new Thickness(10, 0, 10, 0),
             IsEnabled = hasLiveManifest,
             IsChecked = hasLiveManifest && _session.IsInspectorModeEnabled,
-            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8B0", pickLabel)
+            Width = 34, HorizontalAlignment = HorizontalAlignment.Left,
+            Content = new FontIcon { Glyph = "\uE8B0", FontSize=15 }
         };
         _pickElementButton = pickToggle;
         if (!hasLiveManifest) _session.IsInspectorModeEnabled = false;
@@ -524,7 +561,8 @@ internal sealed partial class StudioStageViewportController
         AutomationProperties.SetName(pickToggle, pickLabel);
         AutomationProperties.SetHelpText(pickToggle, pickTip);
         pickToggle.Click += (_, _) => SetInspectorMode(pickToggle.IsChecked == true);
-        leftTools.Children.Add(pickToggle);
+        pickToggle.Padding = new Thickness(0);
+        bar.Children.Add(pickToggle);
 
         _sampleDataToggleButton = new Button
         {
@@ -551,7 +589,10 @@ internal sealed partial class StudioStageViewportController
             Visibility = Visibility.Collapsed,
             Flyout = _shell.StageDialogs.BuildSettingsPreviewFlyout()
         };
-        leftTools.Children.Add(_settingsPreviewButton);
+        _settingsPreviewButton.Width = _settingsPreviewButton.Height = 32;
+        _settingsPreviewButton.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(_settingsPreviewButton,2);
+        bar.Children.Add(_settingsPreviewButton);
         _previewSourceStatus = new TextBlock
         {
             FontSize = 11,
@@ -594,15 +635,16 @@ internal sealed partial class StudioStageViewportController
         _shell.LocaleCenter.PreviewCultureOverridePillButton.Click += (_, _) => _shell.LocaleCenter.SetActivePreviewCultureOverride(null);
         leftTools.Children.Add(_shell.LocaleCenter.PreviewCultureOverridePillButton);
 
+        contextTools = leftTools;
+        Grid.SetRow(leftTools,1);
+        Grid.SetColumnSpan(leftTools,3);
         bar.Children.Add(leftTools);
 
-        // The on-hover hint is enough. Opening a light-dismiss teaching tip here can consume
-        // the first click in the conversation input when a draft is restored.
-        var rightTools = new StackPanel
+        bottom = new CustomWidgetWrapPanel
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Top
+            HorizontalSpacing=4, VerticalSpacing=4,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(8,4,8,10)
         };
 
         _sizeQuickButton = new Button
@@ -617,7 +659,8 @@ internal sealed partial class StudioStageViewportController
         };
         RefreshSizeQuickButtonChrome(currentSize);
         _sizeQuickButton.Flyout = _shell.StageDialogs.BuildSizeQuickEditFlyout();
-        rightTools.Children.Add(_sizeQuickButton);
+        _sizeQuickButton.Height=32;
+        bottom.Children.Add(_sizeQuickButton);
 
         _resetPreviewStateButton = new Button
         {
@@ -632,7 +675,7 @@ internal sealed partial class StudioStageViewportController
         ToolTipService.SetToolTip(_resetPreviewStateButton, _loc.T("CustomWidget.Workshop.Stage.ResetPreviewStateTip"));
         AutomationProperties.SetName(_resetPreviewStateButton, _loc.T("CustomWidget.Workshop.Stage.ResetPreviewStateTip"));
         _resetPreviewStateButton.Click += (_, _) => ResetPreviewRuntimeState();
-        rightTools.Children.Add(_resetPreviewStateButton);
+        _resetPreviewStateButton.Height=_resetPreviewStateButton.Width=32;
 
         _stageAppearanceButton = new Button
         {
@@ -644,10 +687,7 @@ internal sealed partial class StudioStageViewportController
             Content = new FontIcon { Glyph = "\uE790", FontSize = 12 },
             Flyout = BuildStageAppearanceFlyout()
         };
-        rightTools.Children.Add(_stageAppearanceButton);
-
-        Grid.SetColumn(rightTools, 1);
-        bar.Children.Add(rightTools);
+        _stageAppearanceButton.Height=_stageAppearanceButton.Width=32;
         return bar;
     }
 
@@ -750,7 +790,7 @@ internal sealed partial class StudioStageViewportController
             {
                 Tag = value,
                 Content = label,
-                FontSize = 11.5
+                FontSize = 13
             };
             if (icon is not null)
             {
@@ -865,23 +905,9 @@ internal sealed partial class StudioStageViewportController
             capsuleMode => capsuleMode == initialCapsule,
             nextCapsuleMode =>
             {
-                if (nextCapsuleMode != _session.IsCapsulePreviewMode)
-                {
-                    _session.IsCapsulePreviewMode = nextCapsuleMode;
-                    if (_session.IsCapsulePreviewMode && !string.IsNullOrWhiteSpace(_activeStudioPopoverPreviewId))
-                    {
-                        _activeStudioPopoverPreviewId = null;
-                        if (_previewContent is not null)
-                        {
-                            _previewContent.ActivePopoverPreviewId = null;
-                        }
-                    }
-
-                    RefreshPopoverAndDropToolbarChrome();
-                    RefreshStageViewportModeVisuals(animateTransition: true);
-                }
+                if (!_syncingViewport) SetViewport(nextCapsuleMode);
             },
-            height: 28,
+            height: 34,
             horizontalAlignment: HorizontalAlignment.Center,
             equalItemWidths: false,
             isEnabled: hasLiveManifest);

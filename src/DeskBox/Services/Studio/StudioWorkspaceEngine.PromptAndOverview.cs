@@ -53,7 +53,7 @@ public sealed partial class StudioWorkspaceEngine
         bool forceExpanded = false,
         AiContextBudget? contextBudget = null,
         IReadOnlyList<CustomWidgetValidationDiagnostic>? activeDiagnostics = null,
-        CustomWidgetHealthReport? healthReport = null)
+        CustomWidgetHealthReport? healthReport = null, bool compactJson = false)
     {
         if (string.IsNullOrWhiteSpace(manifestJson))
         {
@@ -63,11 +63,15 @@ public sealed partial class StudioWorkspaceEngine
         string trimmed = manifestJson.Trim();
         if (forceExpanded || !ShouldFoldManifest(trimmed, targetNodePath, contextBudget))
         {
+            // Compact the transmitted JSON, never the actual draft, visibility key or script.
+            string inline = trimmed;
+            if (compactJson && !forceExpanded && trimmed.Contains('\n') && ParseManifestObject(trimmed) is { } graph)
+                inline = SerializeNode(graph, indented: false);
             StudioPromptVisibilityRegistry.Record(trimmed, new StudioPromptVisibility(true, FrozenSet<string>.Empty));
             string heading = isChinese
                 ? "## 当前 `manifest.json`（唯一基准真值）"
                 : "## Current `manifest.json` (Source of Truth)";
-            return $"{heading}\n```json\n{trimmed}\n```";
+            return $"{heading}\n```json\n{inline}\n```";
         }
 
         JsonObject? root = ParseManifestObject(trimmed);
@@ -624,7 +628,8 @@ public sealed partial class StudioWorkspaceEngine
                 emptyContainerNotes.Add($"{nodeRef} (Grid columns=\"{node.Columns}\" -> 0 rendered children ⚠️ EMPTY)");
             }
 
-            if (string.Equals(type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(type, "ItemsWrap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(type, "List", StringComparison.OrdinalIgnoreCase))
             {
                 int count = ResolveBoundItemCount(node);

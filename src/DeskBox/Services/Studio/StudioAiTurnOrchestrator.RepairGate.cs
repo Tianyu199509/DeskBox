@@ -140,7 +140,7 @@ internal sealed partial class StudioAiTurnOrchestrator
         AiContextBudget budget,
         string? runtimeTraceSummary,
         IReadOnlySet<string>? alreadyInjectedCapabilityIds,
-        int referenceImageCount = 0, bool? directLocal = null)
+        int referenceImageCount = 0, bool? directLocal = null, bool compactTools = false)
     {
         if (!string.IsNullOrWhiteSpace(currentManifestJson) &&
             StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
@@ -190,6 +190,6 @@ internal sealed partial class StudioAiTurnOrchestrator
             contextBudget: budget,
             runtimeTraceSummary: runtimeTraceSummary,
             alreadyInjectedCapabilityIds: alreadyInjectedCapabilityIds,
-            referenceImageCount: referenceImageCount, localCreation: directLocal);
+            referenceImageCount: referenceImageCount, localCreation: directLocal, compactTools: compactTools);
     }
 }

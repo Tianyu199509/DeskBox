@@ -204,7 +204,12 @@ public sealed record StudioTurnResult(
     IReadOnlyList<StudioClarifyQuestionSpec>? ClarifyQuestions = null,
     IReadOnlyList<string>? DiscoveredCapabilityPackIds = null,
     string? LimitationNote = null,
-    IReadOnlyList<string>? PlanChecklist = null);
+    IReadOnlyList<string>? PlanChecklist = null)
+{
+    // Transient evidence for independent replay. Never part of a widget, prompt history or export.
+    [JsonIgnore] internal IReadOnlyList<PreviewStep>? ProposedChecks { get; init; }
+    [JsonIgnore] internal StudioVerification? Verification { get; init; }
+}
 
 public enum LocaleTranslationJobState
 {

@@ -11,8 +11,9 @@ internal static class WidgetFeatureRequirements
     private static readonly Version Floor = Version.Parse(NewRuntime + ".0");
 
     internal static bool Supports(string feature) => feature is
-        "design" or "components" or "computed" or "events" or "layout.collapse" or
-        "table.edit" or "table.columns" or "table.aggregate" or "table.tools";
+        "design" or "components" or "computed" or "events" or "layout.collapse" or "script.typedEvents" or "script.visualTick" or
+        "table.edit" or "table.columns" or "table.aggregate" or "table.tools" or
+        "input.pair" or "layout.adaptiveRow" or "layout.itemsWrap" or "visual.caption" or "visual.icon" or "visual.shape";
 
     internal static string[] Detect(JsonObject root)
     {
@@ -28,7 +29,14 @@ internal static class WidgetFeatureRequirements
             {
                 if (value is not JsonObject node) continue;
                 string? type = node["type"]?.ToString();
+                if (type?.Equals("XYPad",StringComparison.OrdinalIgnoreCase)==true ||
+                    type?.Equals("RangeSlider",StringComparison.OrdinalIgnoreCase)==true) names.Add("input.pair");
                 if (type == "Component") names.Add("components");
+                if (CustomWidgetManifestParser.NativeShape(type) is not null) names.Add("visual.shape");
+                if (type?.Equals("Icon",StringComparison.OrdinalIgnoreCase) == true) names.Add("visual.icon");
+                if (type?.Equals("Caption",StringComparison.OrdinalIgnoreCase) == true) names.Add("visual.caption");
+                if (type?.Equals("AdaptiveRow",StringComparison.OrdinalIgnoreCase) == true) names.Add("layout.adaptiveRow");
+                if (type?.Equals("ItemsWrap",StringComparison.OrdinalIgnoreCase) == true) names.Add("layout.itemsWrap");
                 if (node.ContainsKey("collapseBelow")) names.Add("layout.collapse");
                 if (type is not ("Table" or "DataTable" or "DataGrid")) continue;
                 if (node.Any(p=>p.Key is "searchable" or "pageSize" or "allowImport" or "allowAdd" or "filterable" or "sortable"))
@@ -43,6 +51,10 @@ internal static class WidgetFeatureRequirements
                     }
             }
         }
+        if (root["script"] is JsonObject script && script["typedEvents"]?.GetValueKind() == JsonValueKind.True)
+            names.Add("script.typedEvents");
+        if (root["script"] is JsonObject animation && animation["visualTick"]?.GetValueKind() == JsonValueKind.True)
+            names.Add("script.visualTick");
         Graph(root);
         return names.ToArray();
     }

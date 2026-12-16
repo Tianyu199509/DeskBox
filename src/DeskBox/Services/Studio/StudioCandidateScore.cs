@@ -62,7 +62,9 @@ internal sealed record StudioGateFacts(
         .Sum(static g => g.Count);
 
     public int SoftCountExcludingOrphans => SoftGroups
-        .Where(static g => !string.Equals(g.Code, StudioGateDiagnosticPolicy.OrphanElement, StringComparison.Ordinal))
+        // A model-authored expectation is useful feedback, not an independent defect.
+        // It must not outweigh a repaired compiler warning or trigger rollback.
+        .Where(static g => g.Code is not (StudioGateDiagnosticPolicy.OrphanElement or "behavior.proposed_check"))
         .Sum(static g => g.Count);
 }
 

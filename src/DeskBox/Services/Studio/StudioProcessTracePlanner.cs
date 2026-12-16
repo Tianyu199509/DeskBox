@@ -2,34 +2,10 @@ using System.Text;
 
 namespace DeskBox.Services.Studio;
 
-public enum StudioProcessPhaseVisualState
-{
-    Pending = 0,
-    Running = 1,
-    AwaitingConfirmation = 2,
-    Completed = 3,
-    Warning = 4,
-    Skipped = 5
-}
-
-public sealed record StudioProcessPhaseGroup(
-    StudioProcessPhase Phase,
-    StudioProcessPhaseVisualState VisualState,
-    string Summary,
-    long DurationMs,
-    IReadOnlyList<StudioStreamStepItem> Steps,
-    bool DefaultExpanded);
-
-/// <summary>
-/// Pure, UI-free planning and projection logic for the Custom Widget Workshop's
-/// 4-phase process record (<c>1 · 理解需求</c> → <c>2 · 搭建结构</c> → <c>3 · 编写逻辑</c> → <c>4 · 校验修复</c>),
-/// smart post-understanding confirmation gate routing, and one-line thought title normalization.
-/// </summary>
+/// <summary>Route a user request and normalize internal generation metadata.</summary>
 public static class StudioProcessTracePlanner
 {
     public const int MaxThoughtTitleChars = 48;
-    public const int MaxChecklistItems = 5;
-    public const int MaxChecklistItemChars = 72;
     public const int MaxPersistedStepDetailChars = 1200;
 
     private static readonly string[] SkipConfirmMarkers =
@@ -200,6 +176,10 @@ public static class StudioProcessTracePlanner
         "写一个",
         "帮我做",
         "改成",
+        "做成",
+        "画成",
+        "变成",
+        "可视化",
         "重做",
         "增加",
         "添加",
@@ -233,7 +213,7 @@ public static class StudioProcessTracePlanner
 
     private static readonly string[] ExplicitPlanOrDivergenceMarkers =
     [
-        "给个方案", "给我方案", "给我一个方案", "给我个方案", "提供两个方案", "出两种方案", "提供兩個方案",
+        "不同的设计", "多个设计方向", "几个设计方案", "给个方案", "给我方案", "给我一个方案", "给我个方案", "提供两个方案", "出两种方案", "提供兩個方案",
         "规划一下", "先给思路", "出个方案", "出個方案", "只要方案", "先給我方案",
         "give me options", "two options", "two designs", "two approaches", "suggest a design", "just a plan",
         "先出方案",
@@ -348,12 +328,18 @@ public static class StudioProcessTracePlanner
 
     private static bool HasExplicitPlanOrDivergenceRequest(string normalizedPrompt)
     {
+        // The requested deliverable must be a plan. A mention in a separate clause
+        // can be content the user wants to work with inside a widget.
         if (normalizedPrompt.Contains("方案", StringComparison.Ordinal) &&
-            (normalizedPrompt.Contains("给我", StringComparison.Ordinal) ||
-             normalizedPrompt.Contains("給我", StringComparison.Ordinal)) &&
             !SkipConfirmMarkers.Any(marker => ContainsMarker(normalizedPrompt, marker)))
         {
-            return true;
+            foreach (string clause in normalizedPrompt.Split(['，', ',', '。', '！', '？', '\n', '；'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                int request = clause.IndexOf("给我", StringComparison.Ordinal);
+                if (request < 0) request = clause.IndexOf("給我", StringComparison.Ordinal);
+                if (request >= 0 && clause.IndexOf("方案", request + 2, StringComparison.Ordinal) >= 0)
+                    return true;
+            }
         }
 
         foreach (string marker in ExplicitPlanOrDivergenceMarkers)
@@ -391,6 +377,11 @@ public static class StudioProcessTracePlanner
         {
             return !normalizedPrompt.Contains("帮我", StringComparison.Ordinal);
         }
+
+        // A question inside the content to display ("...让我看出…在哪") is not itself
+        // a request for an explanation. Explicit consultation and planning take precedence above.
+        if (normalizedPrompt.StartsWith("把", StringComparison.Ordinal) &&
+            normalizedPrompt.Contains('成') && !endsWithQuestion) return false;
 
         foreach (string buildVerb in BuildIntentMarkers)
         {
@@ -469,7 +460,7 @@ public static class StudioProcessTracePlanner
                 本轮必须先向用户确认设计方案，**严禁在本轮调用 `write_bundle`、`edit_manifest` 或 `patch_script` 修改工作区**：
                 1. 如需核实组件能力或测试公开 URL，可先调用只读工具（`inspect_capabilities` / `probe_http` / `read_workspace`），并附带 `thoughtTitle`。
                 2. 若需求明显超出 DeskBox 原生卡片能力边界，调用 `finish_turn(kind="unsupported", ...)`；若仅为纯原理咨询，调用 `finish_turn(kind="answer", ...)`。
-                3. 正常新建或改版需求：调用 `finish_turn(kind="clarify", thoughtTitle="一句中文概括设计切入点", reply="1-2 句亲切说明", planChecklist=[3-5 条清晰可勾选的中文制作清单，覆盖尺寸布局、核心交互、数据/统计、个性化设置], questions=[如有 1-3 个关键设计/数据源分歧则提供选项并标 recommended:true；需求已明确时可传空数组], briefPurpose="一句话组件目标")`。
+                3. 正常新建或改版需求：调用 `finish_turn(kind="clarify", thoughtTitle="一句中文概括设计切入点", reply="1-2 句亲切说明", planChecklist=[复杂需求可附内部实现安排。只包含用户所要求的内容，不代表用户授权。正文中不要展示步骤或要求管理清单], questions=[如有 1-3 个关键设计/数据源分歧则提供选项并标 recommended:true；需求已明确时可传空数组], briefPurpose="一句话组件目标")`。
                 """;
         }
 
@@ -479,89 +470,8 @@ public static class StudioProcessTracePlanner
             Pause for user confirmation before building — **DO NOT call `write_bundle`, `edit_manifest`, or `patch_script` in this turn**:
             1. Optionally run read-only discovery (`inspect_capabilities` / `probe_http` / `read_workspace`) with `thoughtTitle`.
             2. If the request is out-of-scope, call `finish_turn(kind="unsupported", ...)`; if pure Q&A, call `finish_turn(kind="answer", ...)`.
-            3. Otherwise call `finish_turn(kind="clarify", thoughtTitle="concise 1-line design angle in {targetLanguage}", reply="friendly 1-2 sentence overview in {targetLanguage}", planChecklist=[3-5 concrete user-readable checklist items covering layout/size, core interaction, data/metrics, and settings in {targetLanguage}], questions=[optional 1-3 key choices with recommended:true, or empty array when unambiguous], briefPurpose="1-line widget purpose")`.
+            3. Otherwise call `finish_turn(kind="clarify", thoughtTitle="concise 1-line design angle in {targetLanguage}", reply="friendly 1-2 sentence overview in {targetLanguage}", planChecklist=[optional internal implementation sequence within the user request, never additional authorization. Do not present numbered steps in the reply], questions=[optional 1-3 key choices with recommended:true, or empty array when unambiguous], briefPurpose="1-line widget purpose")`.
             """;
-    }
-
-    public static StudioProcessPhase ClassifyStepPhase(StudioStreamStepItem step)
-    {
-        if (step.Phase is { } explicitPhase)
-        {
-            return explicitPhase;
-        }
-
-        if (step.Kind == StudioProcessStepKind.PlanConfirmation)
-        {
-            return StudioProcessPhase.Understand;
-        }
-
-        if (step.Kind is StudioProcessStepKind.Validation or StudioProcessStepKind.Repair)
-        {
-            return StudioProcessPhase.Validate;
-        }
-
-        string id = step.Id ?? string.Empty;
-        if (id.Equals("validate", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("repair-", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("noop-", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("autofix-", StringComparison.OrdinalIgnoreCase) ||
-            id.Contains("gate", StringComparison.OrdinalIgnoreCase))
-        {
-            return StudioProcessPhase.Validate;
-        }
-
-        if (id.Contains("patch_script", StringComparison.OrdinalIgnoreCase) ||
-            id.Contains("bundle_script", StringComparison.OrdinalIgnoreCase) ||
-            id.Contains("logic", StringComparison.OrdinalIgnoreCase))
-        {
-            return StudioProcessPhase.Script;
-        }
-
-        if (id.Contains("write_bundle", StringComparison.OrdinalIgnoreCase) ||
-            id.Contains("edit_manifest", StringComparison.OrdinalIgnoreCase) ||
-            id.Contains("patch_manifest", StringComparison.OrdinalIgnoreCase))
-        {
-            return StudioProcessPhase.Assemble;
-        }
-
-        return StudioProcessPhase.Understand;
-    }
-
-    public static StudioProcessPhase MapGenerationStageToPhase(AiGenerationStage stage, string? activeToolName = null)
-    {
-        if (!string.IsNullOrWhiteSpace(activeToolName))
-        {
-            string norm = StudioToolTransport.NormalizeToolName(activeToolName);
-            if (string.Equals(norm, StudioToolTransport.ToolPatchScript, StringComparison.Ordinal))
-            {
-                return StudioProcessPhase.Script;
-            }
-            if (string.Equals(norm, StudioToolTransport.ToolWriteBundle, StringComparison.Ordinal) ||
-                string.Equals(norm, StudioToolTransport.ToolEditManifest, StringComparison.Ordinal))
-            {
-                return StudioProcessPhase.Assemble;
-            }
-            if (string.Equals(norm, StudioToolTransport.ToolReadWorkspace, StringComparison.Ordinal) ||
-                string.Equals(norm, StudioToolTransport.ToolInspectCapabilities, StringComparison.Ordinal) ||
-                string.Equals(norm, StudioToolTransport.ToolProbeHttp, StringComparison.Ordinal))
-            {
-                return StudioProcessPhase.Understand;
-            }
-        }
-
-        return stage switch
-        {
-            AiGenerationStage.Connecting or
-            AiGenerationStage.Thinking or
-            AiGenerationStage.ReadingWorkspace or
-            AiGenerationStage.InspectingCapabilities or
-            AiGenerationStage.ProbingApi => StudioProcessPhase.Understand,
-            AiGenerationStage.GeneratingJson or
-            AiGenerationStage.PatchingWorkspace => StudioProcessPhase.Assemble,
-            AiGenerationStage.Validating or
-            AiGenerationStage.AutoRepairing => StudioProcessPhase.Validate,
-            _ => StudioProcessPhase.Understand
-        };
     }
 
     public static string? NormalizeThoughtTitle(string? rawTitle)
@@ -692,288 +602,20 @@ public static class StudioProcessTracePlanner
         return false;
     }
 
-    public static List<string> NormalizeChecklistItems(
-        IReadOnlyList<string>? explicitItems,
-        StudioBriefUpdateSpec? briefUpdates = null,
-        string? fallbackPrompt = null)
+    // Only an explicit model sequence can drive the internal runner. A preference,
+    // a style choice or a sentence fragment must never turn into a separate edit.
+    public static List<string> NormalizeChecklistItems(IReadOnlyList<string>? explicitItems)
     {
-        var result = new List<string>(MaxChecklistItems);
-        void AppendCandidates(IEnumerable<string>? candidates)
+        if (explicitItems is not { Count: > 0 and <= StudioWorkPlan.Limit }) return [];
+        var result = new List<string>(explicitItems.Count);
+        foreach (string raw in explicitItems)
         {
-            if (candidates is null)
-            {
-                return;
-            }
-
-            foreach (string raw in candidates)
-            {
-                if (result.Count >= MaxChecklistItems)
-                {
-                    break;
-                }
-
-                string item = (raw ?? string.Empty)
-                    .Replace("\r\n", " ", StringComparison.Ordinal)
-                    .Replace('\r', ' ')
-                    .Replace('\n', ' ')
-                    .Trim()
-                    .TrimStart('-', '*', '•', '☑', '✓', ' ');
-                if (item.Length < 2)
-                {
-                    continue;
-                }
-
-                if (item.Length > MaxChecklistItemChars)
-                {
-                    item = item[..(MaxChecklistItemChars - 1)].TrimEnd() + "…";
-                }
-
-                if (!result.Contains(item, StringComparer.OrdinalIgnoreCase))
-                {
-                    result.Add(item);
-                }
-            }
+            string item = raw.Replace('\r', ' ').Replace('\n', ' ').Trim()
+                .TrimStart('-', '*', '•', '☑', '✓', ' ');
+            // Fall back to one ordinary generation rather than executing a partial instruction.
+            if (item.Length is 0 or > StudioWorkPlan.MaxTitleLength) return [];
+            if (!result.Contains(item, StringComparer.OrdinalIgnoreCase)) result.Add(item);
         }
-
-        AppendCandidates(explicitItems);
-        if (result.Count == 0 && briefUpdates is not null)
-        {
-            AppendCandidates(briefUpdates.AddConfirmed);
-            AppendCandidates(briefUpdates.AddStylePreferences);
-            if (result.Count == 0 && !string.IsNullOrWhiteSpace(briefUpdates.Purpose))
-            {
-                AppendCandidates([briefUpdates.Purpose!]);
-            }
-        }
-
-        if (result.Count == 0 && !string.IsNullOrWhiteSpace(fallbackPrompt))
-        {
-            string[] clauses = fallbackPrompt.Split(
-                ['；', ';', '。', '\n', '，'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            AppendCandidates(clauses.Where(static c => c.Length >= 4));
-        }
-
         return result;
-    }
-
-    /// <summary>
-    /// Projects flat execution steps into the fixed 4-phase skeleton with automatic
-    /// collapse rules and graceful skipped-phase summaries.
-    /// </summary>
-    public static IReadOnlyList<StudioProcessPhaseGroup> BuildPhaseGroups(
-        IReadOnlyList<StudioStreamStepItem> steps,
-        bool isInFlight,
-        AiGenerationStage currentStage,
-        string? activeToolName,
-        string? turnKind,
-        Func<string, string> translate,
-        Func<string, object[], string> format)
-    {
-        var buckets = new Dictionary<StudioProcessPhase, List<StudioStreamStepItem>>(4)
-        {
-            [StudioProcessPhase.Understand] = [],
-            [StudioProcessPhase.Assemble] = [],
-            [StudioProcessPhase.Script] = [],
-            [StudioProcessPhase.Validate] = []
-        };
-
-        foreach (StudioStreamStepItem step in steps)
-        {
-            StudioProcessPhase phase = ClassifyStepPhase(step);
-            if (buckets.TryGetValue(phase, out List<StudioStreamStepItem>? bucket))
-            {
-                bucket.Add(step);
-            }
-        }
-
-        bool isClarifyTurn = !isInFlight && string.Equals(turnKind, "clarify", StringComparison.OrdinalIgnoreCase);
-        bool isNonEditConsult = !isInFlight &&
-                                (turnKind == "proposal" || string.Equals(turnKind, "answer", StringComparison.OrdinalIgnoreCase) ||
-                                 string.Equals(turnKind, "unsupported", StringComparison.OrdinalIgnoreCase));
-
-        StudioProcessPhase activeInFlightPhase = StudioProcessPhase.Understand;
-        if (isInFlight)
-        {
-            StudioStreamStepItem? runningStep = steps.LastOrDefault(static s => s.State == StudioStreamStepState.Running);
-            if (runningStep is not null)
-            {
-                activeInFlightPhase = ClassifyStepPhase(runningStep);
-            }
-            else
-            {
-                activeInFlightPhase = MapGenerationStageToPhase(currentStage, activeToolName);
-                for (int p = 4; p >= 1; p--)
-                {
-                    var candidate = (StudioProcessPhase)p;
-                    if (buckets.TryGetValue(candidate, out List<StudioStreamStepItem>? phaseBucket) &&
-                        phaseBucket.Count > 0 &&
-                        candidate > activeInFlightPhase)
-                    {
-                        activeInFlightPhase = candidate;
-                        break;
-                    }
-                }
-            }
-        }
-
-        StudioProcessPhase highestTouchedPhase = StudioProcessPhase.Understand;
-        for (int p = 4; p >= 1; p--)
-        {
-            if (buckets[(StudioProcessPhase)p].Count > 0)
-            {
-                highestTouchedPhase = (StudioProcessPhase)p;
-                break;
-            }
-        }
-
-        var groups = new List<StudioProcessPhaseGroup>(4);
-        foreach (StudioProcessPhase phase in (ReadOnlySpan<StudioProcessPhase>)
-                 [StudioProcessPhase.Understand, StudioProcessPhase.Assemble, StudioProcessPhase.Script, StudioProcessPhase.Validate])
-        {
-            List<StudioStreamStepItem> phaseSteps = buckets[phase];
-            long durationMs = 0;
-            bool anyRunning = false;
-            bool anyWarning = false;
-            foreach (StudioStreamStepItem s in phaseSteps)
-            {
-                durationMs += Math.Max(0, s.DurationMs);
-                if (s.State == StudioStreamStepState.Running)
-                {
-                    anyRunning = true;
-                }
-                else if (s.State == StudioStreamStepState.Warning)
-                {
-                    anyWarning = true;
-                }
-            }
-
-            StudioProcessPhaseVisualState visualState;
-            bool defaultExpanded = false;
-
-            if (isClarifyTurn)
-            {
-                if (phase == StudioProcessPhase.Understand)
-                {
-                    visualState = StudioProcessPhaseVisualState.AwaitingConfirmation;
-                    defaultExpanded = true;
-                }
-                else
-                {
-                    visualState = StudioProcessPhaseVisualState.Pending;
-                }
-            }
-            else if (isInFlight)
-            {
-                if (phase == activeInFlightPhase || anyRunning)
-                {
-                    visualState = StudioProcessPhaseVisualState.Running;
-                    defaultExpanded = true;
-                }
-                else if (phase < activeInFlightPhase)
-                {
-                    visualState = phaseSteps.Count == 0
-                        ? StudioProcessPhaseVisualState.Skipped
-                        : (anyWarning ? StudioProcessPhaseVisualState.Warning : StudioProcessPhaseVisualState.Completed);
-                }
-                else
-                {
-                    visualState = phaseSteps.Count > 0
-                        ? (anyWarning ? StudioProcessPhaseVisualState.Warning : StudioProcessPhaseVisualState.Completed)
-                        : StudioProcessPhaseVisualState.Pending;
-                }
-            }
-            else if (isNonEditConsult)
-            {
-                if (phase == StudioProcessPhase.Understand || phaseSteps.Count > 0)
-                {
-                    visualState = anyWarning ? StudioProcessPhaseVisualState.Warning : StudioProcessPhaseVisualState.Completed;
-                }
-                else
-                {
-                    visualState = StudioProcessPhaseVisualState.Skipped;
-                }
-            }
-            else
-            {
-                if (phaseSteps.Count > 0)
-                {
-                    visualState = anyWarning ? StudioProcessPhaseVisualState.Warning : StudioProcessPhaseVisualState.Completed;
-                }
-                else if (phase == StudioProcessPhase.Understand && highestTouchedPhase > StudioProcessPhase.Understand)
-                {
-                    visualState = StudioProcessPhaseVisualState.Completed;
-                }
-                else
-                {
-                    visualState = StudioProcessPhaseVisualState.Skipped;
-                }
-            }
-
-            string summary = BuildPhaseSummary(phase, visualState, phaseSteps, translate, format);
-            groups.Add(new StudioProcessPhaseGroup(
-                phase,
-                visualState,
-                summary,
-                durationMs,
-                phaseSteps,
-                defaultExpanded));
-        }
-
-        return groups;
-    }
-
-    private static string BuildPhaseSummary(
-        StudioProcessPhase phase,
-        StudioProcessPhaseVisualState state,
-        IReadOnlyList<StudioStreamStepItem> steps,
-        Func<string, string> translate,
-        Func<string, object[], string> format)
-    {
-        if (state == StudioProcessPhaseVisualState.Pending)
-        {
-            return translate("CustomWidget.Workshop.Process.PhasePending");
-        }
-
-        if (state == StudioProcessPhaseVisualState.Skipped)
-        {
-            return phase switch
-            {
-                StudioProcessPhase.Assemble => translate("CustomWidget.Workshop.Process.SkipAssemble"),
-                StudioProcessPhase.Script => translate("CustomWidget.Workshop.Process.SkipScript"),
-                StudioProcessPhase.Validate => translate("CustomWidget.Workshop.Process.SkipValidate"),
-                _ => translate("CustomWidget.Workshop.Process.SkipDefault")
-            };
-        }
-
-        if (state == StudioProcessPhaseVisualState.AwaitingConfirmation)
-        {
-            return translate("CustomWidget.Workshop.Process.AwaitingConfirmSummary");
-        }
-
-        StudioStreamStepItem? confirmStep = steps.LastOrDefault(static s => s.Kind == StudioProcessStepKind.PlanConfirmation);
-        if (confirmStep is not null && !string.IsNullOrWhiteSpace(confirmStep.Label))
-        {
-            return confirmStep.Label;
-        }
-
-        StudioStreamStepItem? lastMeaningful = steps.LastOrDefault(static s =>
-            s.Kind != StudioProcessStepKind.Thinking && !string.Equals(s.Id, "connect", StringComparison.Ordinal));
-        lastMeaningful ??= steps.LastOrDefault();
-
-        if (lastMeaningful is null)
-        {
-            return translate("CustomWidget.Workshop.Process.PhaseCompleted");
-        }
-
-        if (steps.Count <= 1)
-        {
-            return lastMeaningful.Label;
-        }
-
-        int actionCount = steps.Count(static s => s.Kind != StudioProcessStepKind.Thinking);
-        return actionCount > 1
-            ? format("CustomWidget.Workshop.Process.PhaseSummaryWithCount", [lastMeaningful.Label, actionCount])
-            : lastMeaningful.Label;
     }
 }

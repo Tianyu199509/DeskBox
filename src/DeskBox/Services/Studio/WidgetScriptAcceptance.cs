@@ -90,6 +90,13 @@ internal static class WidgetScriptAcceptance
            steps.OfType<JsonObject>().FirstOrDefault(s=>s["ok"]?.GetValue<bool>()==false) is not {} failed)
             return "Replay did not complete. Inspect the handler and rerun the same interactions.";
         string reason=$"Replay failed at step {steps.IndexOf(failed)+1}: {failed["op"]} {failed["id"]} ({failed["reason"]}).";
+        if (failed["observed"] is JsonValue value && value.TryGetValue<string>(out var observed))
+            reason += " Actual value (untrusted data): " + System.Text.Json.JsonSerializer.Serialize(observed) + ".";
+        if (failed["reason"]?.ToString()=="ambiguous_row")
+            reason += " Read the repeated control's parent and copy its exact items binding, including state or computed path, as the collection of the click. Supply the visible row index. Do not guess the underlying storage key.";
+        if (failed["reason"]?.ToString() is "state_mismatch" or "computed_mismatch" &&
+            steps.OfType<JsonObject>().Take(steps.IndexOf(failed)).LastOrDefault(s => s["op"]?.ToString()=="input") is { } input)
+            reason += $" Check input #{input["id"]}. Binding updates can run onInit before onChange. Use ctx.event.value for the edited value and do not reset it in onInit.";
         if(failed["expectedNumber"] is {} expected)
         {
             var presses=steps.OfType<JsonObject>().Take(steps.IndexOf(failed))
@@ -105,24 +112,25 @@ internal static class WidgetScriptAcceptance
 
     internal static bool IsInteractive(CustomWidgetNodeSpec n) =>
         n.OnClick.Count > 0 || n.OnSubmit.Count > 0 || n.OnChange.Count > 0 || n.Bind is not null ||
+        !string.IsNullOrWhiteSpace(n.Popover) || n.OnPointerDown.Count > 0 || n.OnPointerUp.Count > 0 ||
         n.TableAllowAdd || n.TableAllowImport || n.TableSearchable || n.TablePageSize > 0 ||
         n.TableColumns.Any(c => c.Editable);
 
     // A clicked control followed by a verified state or rendered output is stronger evidence
     // than a layout measurement, a click alone or visibility of an unrelated static element.
+    internal static bool IsAction(string? op) => op is "click" or "adjust" or "canvas" or "submit" or "input"
+        or "select" or "toggle" or "drag" or "table_add" or "table_edit" or "advance_time";
+
     internal static bool HasOutcome(JsonObject report)
     {
-        if(report["complete"]?.GetValue<bool>()!=true || report["failure"] is not null ||
+        if (report["missingCapsuleAction"]?.GetValue<bool>()==true ||
+            report["capsuleCheck"] is JsonObject compact && compact["effectVerified"]?.GetValue<bool>()!=true) return false;
+        if(report["complete"]?.GetValue<bool>()!=true || report["failure"] is not null || report["proposedFailure"] is not null ||
            report["goalReview"]?["outcome"]?.ToString() is "partial" or "failed" ||
            report["goalReview"]?["unverified"] is JsonArray {Count:>0} ||
-           report["steps"] is not JsonArray trace) return false;
-        bool acted=false;
-        foreach(var row in trace.OfType<JsonObject>())
-        {
-            if(row["ok"]?.GetValue<bool>()!=true)return false;
-            if(row["op"]?.ToString() is "click" or "submit" or "input" or "select" or "toggle" or "drag" or "table_add" or "table_edit" or "advance_time")acted=true;
-            if(acted && row["effectAssertion"]?.GetValue<bool>()==true)return true;
-        }
-        return false;
+           !StudioVerification.Counts(report).Clean) return false;
+        if (report["authority"]?.ToString()=="model")
+            return StudioVerification.Independent(report) is { } host && HasOutcome(host);
+        return StudioVerification.Counts(report).Effects>0;
     }
 }

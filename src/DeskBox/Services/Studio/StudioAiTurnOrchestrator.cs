@@ -582,30 +582,43 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool useNativeTools = !_aiService.IsToolsUnsupportedRoute(resolved) && !supportsOverrideEnvelope;
 
         var goal=WidgetCreationIntent.Read(userMessage);
+        if (!readOnly && !string.IsNullOrWhiteSpace(currentManifestJson) &&
+            StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard(targetNodePath, userMessage))
+            goal = goal with
+            {
+                AppearanceOnly = true,
+                AppearanceTargetId = StudioWorkspaceEngine.ExtractCleanNodeSelector(targetNodePath)![1..]
+            };
         if (!readOnly && string.IsNullOrWhiteSpace(currentManifestJson))
             (resolvedDefaultWidth, resolvedDefaultHeight) = goal.Native.InitialSize(
                 userMessage, resolvedDefaultWidth, resolvedDefaultHeight);
         bool directLocal = !readOnly && goal.UseLocalCreation(userMessage, currentManifestJson, currentLogicJs,
             referenceImages is { Count: > 0 }, briefMarkdown, recentMessages is { Count: > 0 },
             pinnedCapabilityIds is { Count: > 0 });
-        // Shape-only matches may still require discovery. Narrow the tool set only for explicit
-        // native patterns or a strictly visual patch, never a planning turn or an override protocol.
-        var scope = StudioToolScope.Full;
-        if (!readOnly && string.IsNullOrWhiteSpace(promptPack.ResolveSystemPromptOverride(effectiveLanguage)) &&
-            referenceImages is not { Count: > 0 } && pinnedCapabilityIds is not { Count: > 0 })
+        var scope = goal.ToolScope(userMessage, currentManifestJson, currentLogicJs, readOnly,
+            !string.IsNullOrWhiteSpace(promptPack.ResolveSystemPromptOverride(effectiveLanguage)),
+            referenceImages is { Count: > 0 }, pinnedCapabilityIds is { Count: > 0 }, isCapsuleViewport);
+        var viewport = StudioViewportIntent.Resolve(userMessage, isCapsuleViewport);
+        bool capsuleOnly = !readOnly && !string.IsNullOrWhiteSpace(currentManifestJson) && viewport.CapsuleOnly;
+        if (capsuleOnly)
         {
-            if (directLocal && goal.PreferLocalPrimitives(userMessage)) scope = StudioToolScope.LocalCreation;
-            else if (goal.AppearanceOnly && !string.IsNullOrWhiteSpace(currentManifestJson) &&
-                     string.IsNullOrWhiteSpace(currentLogicJs)) scope = StudioToolScope.Appearance;
+            goal = goal with { CapsuleOnly = true, AppearanceOnly = false, AppearanceTargetId = null };
+            scope = StudioToolScope.Full;
         }
-        string[] requestedIds = readOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
+        string[] requestedIds = readOnly || capsuleOnly ? [] : WidgetElementRequirements.ReadPrompt(userMessage);
         string BuildSystemPrompt(bool nativeTools) => discussion
             ? StudioDiscussionTurn.SystemPrompt(intent, CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage), nativeTools)
             : (nativeTools && scope != StudioToolScope.Full
                 ? CustomWidgetTemplates.BuildScopedStudioPrompt(effectiveLanguage, promptPack, scope)
                 : CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(effectiveLanguage, promptPack, useNativeTools: nativeTools))
+                + (readOnly || scope == StudioToolScope.Appearance ? "" : "\n" + CustomWidgetTemplates.StudioInteractionGuidance +
+                    "\n" + CustomWidgetScriptEngine.TypedEventContract)
+                + (readOnly ? "" : "\nFor an interactive widget, use test_widget or propose checks from this request. Include an action then assert its changed result, using your actual IDs. For time/data behavior test a transition, for multi-view tasks enter through real controls. Test both directions or a second independent input. For a changed collection assert both the visible result and record identity, then reload. The host tests independently. Matching your own assertions does not prove correctness. Keep the design yours.")
+                + (capsuleOnly ? "\n" + StudioViewportIntent.Instruction : "")
+                + (goal.RequiresCapsuleControl ? "\nThe original request needs a usable action in the compact surface. Set capsule.primaryAction.onClick on the actual capsule. Reuse the expanded action and show the resulting state in its title, badge or summary." : "")
                 + (requestedIds.Length == 0 ? "" : "\nRequired exact elements keys (no prefix): " + string.Join(", ",requestedIds))
-                + (readOnly || nativeTools && scope != StudioToolScope.Full ? "" : directLocal ? "\nThe user goal is supported by native controls. Produce one small working manifest now via write_bundle. Use the selected native patterns. No sources, script.run, logic.js, popovers or extra features unless requested. Native checks run automatically." : "\nUse inspect_capabilities(query=design or composition). test_widget: autoTest, refine, edit by id, retest. Report blocked checks." +
+                + (readOnly || nativeTools && scope != StudioToolScope.Full ? "" :
+                    "\nInspect failures, repair the implementation or a mistaken expectation and replay the workflow. Preserve working paths. No live access in tests. Distinguish simulated data from live results." +
                     (nativeTools ? "" : " Use a deskbox-action block with tool=test_widget and arguments. " + WidgetPreviewPlan.Description));
         string? cachedNativeSystemPrompt = null;
         string? cachedBlockSystemPrompt = null;
@@ -681,7 +694,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                 allowSampleData,
                 effectiveLanguage,
                 pinnedCapabilityIds,
-                currentLogicJs: currentLogicJs,
+                // Appearance projection restores the original script and translation catalog. A cosmetic
+                // turn needs the actual graph but not a second copy of the script or sandbox reference.
+                currentLogicJs: scope == StudioToolScope.Appearance && useNativeTools ? null : currentLogicJs,
                 isCapsuleViewport: isCapsuleViewport,
                 currentLocales: currentLocales,
                 defaultWidgetWidth: resolvedDefaultWidth,
@@ -691,17 +706,21 @@ internal sealed partial class StudioAiTurnOrchestrator
                 budget: budget,
                 runtimeTraceSummary: runtimeTraceSummary,
                 alreadyInjectedCapabilityIds: null,
-                referenceImageCount: imageParts.Count, directLocal: directLocal);
+                referenceImageCount: imageParts.Count, directLocal: directLocal,
+                compactTools: useNativeTools && scope != StudioToolScope.Full);
+            if (capsuleOnly)
+                basePrompt += "\n" + StudioViewportIntent.Instruction;
             if (WidgetEditConstraints.Read(briefMarkdown) is { Length:>0 } locks)
                 basePrompt += "\nUser-locked in this draft: " + string.Join(", ",locks) +
                     ". Keep those properties or entire #id subtrees unchanged. If incompatible, ask the user to unlock in the brief.";
             if (!readOnly && WidgetDesignOptions.Requested(userMessage))
-                basePrompt += "\nBuild one working widget now with stable action IDs and a vertical Stack grouping content and controls. Studio will present independent native layout choices after generation.";
+                basePrompt += "\nBuild a working design with stable action IDs. Choose the composition that suits the request. Studio can compare supported alternatives on copies.";
             if (structureOnly)
                 basePrompt += "\nNo image pixels sent. Only infer layout from the first local profile if available. Ask about text or content you cannot see.";
             if (reference is not null)
                 basePrompt += "\nFirst image structure estimate. Only use as a design target if requested. Check test_widget referenceComparison and refine near the largest difference. " + reference.Describe().ToJsonString();
-            basePrompt += isChinese
+            if (scope == StudioToolScope.Full || !string.IsNullOrWhiteSpace(promptBrief))
+                basePrompt += isChinese
                 ? "\n用 addConfirmed / addRejected 记下用户本轮明示的长期决定或否决项。对已同意的复杂修改，按依赖顺序完成可验证的步骤；本轮能完成的继续做。用 briefUpdates 的 addNextSteps 留下本轮尚未完成的明确需求，completeSteps 引用已实现步骤原文，addOpenQuestions 记录仍需验证或决定的事项。用户改口时用 removeNotes 精确引用被替代的旧条目，保留固定约束。"
                 : "\nRecord explicit durable decisions from this user turn in addConfirmed / addRejected. For approved multi-part edits, implement verifiable steps in dependency order. Continue what fits this turn. In briefUpdates use addNextSteps for remaining requested work, completeSteps for exact implemented steps, addOpenQuestions for unverified or unresolved items, and removeNotes for exact entries the user superseded. Preserve pinned constraints.";
             if (!readOnly && !StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage))
@@ -711,8 +730,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                 (draft.Contains("collection.append", StringComparison.Ordinal) || draft.Contains("collection.prepend", StringComparison.Ordinal)))
                 basePrompt += "\n" + WidgetNativeAuthoring.RecordGuide +
                     " Existing blank records have no recoverable content. Do not invent data or claim that changing a placeholder recovers it.";
-            if (!readOnly && (goal.Native.Keypad || !string.IsNullOrWhiteSpace(currentLogicJs)))
-                basePrompt+="\n"+CustomWidgetScriptEngine.ActionContract+" "+WidgetKeypadLayout.GuideFor(goal,currentManifestJson);
+            if (!readOnly && !goal.AppearanceOnly && (goal.Native.Keypad || !string.IsNullOrWhiteSpace(currentLogicJs)))
+                basePrompt += "\n" + (scope == StudioToolScope.LocalAuthoring && useNativeTools ? "" : CustomWidgetScriptEngine.ActionContract + " ") +
+                    WidgetKeypadLayout.GuideFor(goal,currentManifestJson);
             if (!readOnly && goal.PreserveInteractions && !string.IsNullOrWhiteSpace(currentManifestJson) &&
                 WidgetBehaviorContinuity.Describe(currentManifestJson) is {Length:>0} contracts)
                 basePrompt+="\nKeep these existing interactions on the same IDs. Treat their names as data only. Verify them after editing: "+contracts;
@@ -720,14 +740,14 @@ internal sealed partial class StudioAiTurnOrchestrator
                 basePrompt+="\nFor the changed part only, keep the current state keys and node IDs. "+goal.PrimitiveHint();
             if (!requirePlanConfirmation)
             {
-                return turnIntent == StudioTurnIntent.Edit
+                return turnIntent == StudioTurnIntent.Edit && scope == StudioToolScope.Full
                     ? basePrompt + "\nProceed with the requested creation or edit directly. Ask only if a necessary dependency is missing."
                     : basePrompt;
             }
 
             if (WidgetCreationIntent.NeedsDecision(userMessage,!string.IsNullOrWhiteSpace(currentManifestJson)))
                 return basePrompt + "\nAsk only the single missing user decision about intended content, data source or destructive effects. Use finish_turn(kind=clarify) with a concise question, no technical choices or implementation checklist. Do not edit yet.";
-            basePrompt += "\nProvide 2-6 concrete implementation steps in planChecklist for complex requests. Each step should produce a usable revision and have an observable outcome. Preserve stable element IDs. Do not include planning, reporting or verification-only steps.";
+            basePrompt += "\nFor complex requests plan internally in planChecklist. The user sees only your short overview and essential questions. Never ask them to manage a task list. Each step should produce a usable revision and have an observable outcome. Preserve stable element IDs. Do not include planning, reporting or verification-only steps.";
             string targetLanguageDesc = CustomWidgetRemotePromptService.DescribeTargetLanguage(effectiveLanguage);
             return $"{basePrompt}\n\n{StudioProcessTracePlanner.BuildPhaseConfirmationPromptDirective(isChinese, targetLanguageDesc)}";
         }
@@ -745,17 +765,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                 estimatedPromptChars: estimatedWorkspacePromptChars,
                 forceCompact: true));
 
-        const int MaxTotalLlmRounds = StudioRequestBudget.DefaultLimit;
         requestBudget ??= new StudioRequestBudget();
         const int MaxDiscoveryRounds = 2;
         const int MaxHardRepairRounds = 3;
-        const int MaxSoftPreflightRepairRounds = 1;
+        const int MaxSoftPreflightRepairRounds = 2;
         const int MaxContinuationRounds = 2;
 
-        string? effectiveLockedTargetPath = StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard(targetNodePath, userMessage)
-            ? targetNodePath
-            : null;
+        string? effectiveLockedTargetPath = goal.AppearanceTargetId is null ? null : targetNodePath;
         var workspace = new StudioWorkspaceEngine(currentManifestJson, currentLogicJs, currentLocales, effectiveLockedTargetPath);
+        if (!readOnly) requestBudget.Observe(workspace.ManifestRoot,workspace.LogicJs,
+            StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage));
         var structuredTurns = new List<AiChatTurnMessage>();
         if (hasInitialMultimodalTurn)
         {
@@ -826,6 +845,8 @@ internal sealed partial class StudioAiTurnOrchestrator
         bool workspaceMutated = false;
         bool wasAutoRepaired = false;
         bool retriedNoOpEdit = false;
+        bool repairing = !readOnly && !isInitialTurn && StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage);
+        const string repairNoChange = "The requested repair has not changed the stored configuration. Inspect the actual diagnostic path, apply a concrete minimal correction and verify the affected action. Preserve existing settings and behaviors. If the issue cannot be repaired, explain the missing dependency.";
         bool lastMutationRoundHadToolError = false;
         bool allowLocalProbe = StudioTurnResponseParser.ContainsExplicitLocalNetworkIntent(userMessage, currentManifestJson, briefMarkdown);
 
@@ -839,7 +860,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         bool CanConsumeRepair(in TwoTierGateEvaluation gate, out bool consumesSoft)
         {
-            if (llmCallsUsed >= MaxTotalLlmRounds)
+            if (llmCallsUsed >= requestBudget.Limit)
             {
                 consumesSoft = false;
                 return false;
@@ -879,14 +900,44 @@ internal sealed partial class StudioAiTurnOrchestrator
         StudioFinishTurnSpec? firstFinish = null;
         StudioFinishTurnSpec? latestFinish = null;
         string? capturedSampleDataJson = null;
+        string assistantReply = string.Empty;
+        string thinkingReply = string.Empty;
         int previewChecks = 0;
+        // Review a usable draft and at most one changed revision. An explicit trial
+        // may reuse the same revision. All reviews share the existing transport budget.
+        int reviewsSent = 0;
+        int voluntaryReviews = 0;
+        var seenRevisions = new HashSet<string>(StringComparer.Ordinal);
+        bool allowRenderedImages = !readOnly && !structureOnly && isInitialTurn &&
+            _aiService.ResolveVisionCapability(providerId, resolved.Model, resolved.Endpoint).SupportsVision;
+        bool CanObserve() => !readOnly && !discussion && reviewsSent < 3 &&
+            llmCallsUsed < requestBudget.Limit && requestBudget.Remaining > 0 &&
+            DeskBox.Platform.UiDispatch.Phase == DeskBox.Platform.UiDispatch.PhaseKind.Ready;
+        bool NewRevision(StudioRenderEvidence? evidence) =>
+            evidence is { Measured:true, Revision:{ Length:>0 } revision } &&
+            voluntaryReviews < 2 && !seenRevisions.Contains(revision) && CanObserve();
+        bool ShareReview(StudioRenderEvidence? evidence, bool repair = false)
+        {
+            if (evidence is not { Measured:true } || !CanObserve() || (!repair && !NewRevision(evidence)))
+                return false;
+            StudioRenderEvidence.RemovePreviousImages(structuredTurns);
+            var message = evidence.Message(allowRenderedImages);
+            structuredTurns.Add(message);
+            if (!repair) voluntaryReviews++;
+            if (evidence.Revision is { } hash) seenRevisions.Add(hash);
+            reviewsSent++;
+            string id = "preview-" + reviewsSent;
+            UpsertStep(id, StudioStreamStepState.Completed, TranslateStep("CustomWidget.AgentHub.Tool.TestWidget"),
+                phase: StudioProcessPhase.Validate, kind: StudioProcessStepKind.Repair);
+            EmitTrace(AiGenerationStage.Validating, thinkingReply, assistantReply, 0, 0, null);
+            return true;
+        }
         WidgetPreviewPlan? replay = null;
+        IReadOnlyList<PreviewStep>? proposedChecks = null;
 
         StudioTurnResult? firstParsedEdit = null;
         StudioTurnResult? lastAttemptTurn = null;
         StudioCandidateTracker? candidateTracker = null;
-        string assistantReply = string.Empty;
-        string thinkingReply = string.Empty;
         int activeRoundIndex = 0;
 
         void RecordToolWarningStep(
@@ -949,6 +1000,11 @@ internal sealed partial class StudioAiTurnOrchestrator
             {
                 turn = StudioDiscussionTurn.Complete(intent, turn);
             }
+            if (capsuleOnly && turn is {Success:true, Kind:"edit", WasNoOpEdit:false} &&
+                (string.IsNullOrWhiteSpace(turn.ManifestJson) ||
+                 !StudioViewportIntent.Preserved(currentManifestJson!,turn.ManifestJson) ||
+                 StudioTurnResponseParser.ResolveEffectiveLogicJs(currentLogicJs,turn.LogicJsPatchMode,turn.LogicJs) != currentLogicJs))
+                turn = turn with { Success=false, ErrorMessage=TranslateStep("CustomWidget.Workshop.UX.ScopeBlocked"), Reply="" };
             StudioTurnGateOutcome? gateOutcome =
                 candidateTracker is not null &&
                 !turn.WasNoOpEdit &&
@@ -1010,9 +1066,15 @@ internal sealed partial class StudioAiTurnOrchestrator
             turn = turn with
             {
                 ExecutionSteps = finalSteps,
+                ProposedChecks = turn.Success && turn.Kind == "edit"
+                    ? turn.Verification?.Replay is { Count: > 0 } finalStepsToCheck ? finalStepsToCheck : proposedChecks
+                    : null,
                 ThinkingText = persistedThinking,
                 DiscoveredCapabilityPackIds = turnDiscoveredPackIds.Count > 0 ? [.. turnDiscoveredPackIds] : null
             };
+            App.Log($"[StudioAI] Budget allowance={requestBudget.Limit} remaining={requestBudget.Remaining} modelRounds={llmCallsUsed}");
+            if (turn.Verification is { } proof)
+                App.Log($"[StudioAI] FinalProof revision={proof.Revision[..12]} behavior={proof.Behavior} reason={proof.Reason} actions={proof.Actions} assertions={proof.Assertions} effects={proof.Effects} simulated={proof.Simulated}");
             EmitTrace(
                 turn.Success ? AiGenerationStage.Validating : AiGenerationStage.AutoRepairing,
                 thinkingReply,
@@ -1032,13 +1094,14 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         var probeHttpCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        var suppliedContracts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var failedProbeHosts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var succeededProbeHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? lastFailedToolSignature = null;
         bool synthesisThinkingConsumed = false;
 
         bool IsSizeGrowthForbidden() =>
-            !isInitialTurn &&
+            capsuleOnly || !isInitialTurn &&
             StudioSizeIntentGuard.ShouldGuard(
                 userMessage,
                 isInitialTurn: false,
@@ -1067,12 +1130,15 @@ internal sealed partial class StudioAiTurnOrchestrator
                 repairRoundsUsed: repairRoundsUsed,
                 cancellationToken: cancellationToken,
                 failedProbeHosts: failedProbeHosts,
-                forbidSizeGrowth: IsSizeGrowthForbidden(), replay: replay, requiredIds: requestedIds,
-                goal: goal, allowVisualRefinement: !readOnly && (isInitialTurn || goal.Styling ||
+                forbidSizeGrowth: IsSizeGrowthForbidden(), requiredIds: requestedIds,
+                replay: StudioOutcomeChecks.Replay(replay, proposedChecks, capturedSampleDataJson ?? existingSampleDataJson, reference?.Dark == true),
+                goal: goal, allowVisualRefinement: !capsuleOnly && !readOnly && (isInitialTurn || goal.Styling ||
                         referenceImages is { Count:>0 } && WidgetVisualPlanner.IsDesignTarget(userMessage) ||
                         StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(userMessage)) && string.IsNullOrWhiteSpace(targetNodePath) &&
                     (referenceImages is not { Count: > 0 } || (reference is { HasSignal:true } && WidgetVisualPlanner.IsDesignTarget(userMessage))) &&
-                    !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown), reference: reference, briefMarkdown: briefMarkdown);
+                    !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown), reference: reference, briefMarkdown: briefMarkdown,
+                observe: CanObserve() && (voluntaryReviews<2 || repairRoundsUsed>0),
+                includeImages:allowRenderedImages, structureOnly:structureOnly);
 
         candidateTracker = readOnly ? null : new StudioCandidateTracker(
             workspace,
@@ -1108,6 +1174,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                 allowMutation,
                 () => ValidateCurrentWorkspaceAsync(effectiveFirstFinish, effectiveLatestFinish));
             StudioTurnResult candidate = decision.Candidate;
+            if (!decision.Gate.IsClean && !readOnly)
+                requestBudget.Observe(workspace.ManifestRoot,workspace.LogicJs,true);
             TwoTierGateEvaluation gate = decision.Gate;
             bool isNoOp = IsCandidateNoOp(candidate);
             bool isNonBlockingStructurallyValid = !gate.HasBlockingFailure && IsStructurallyValidEdit(candidate);
@@ -1154,7 +1222,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
         bool TryQueueChatNoOpRetry(string noOpPrompt)
         {
-            if (retriedNoOpEdit || llmCallsUsed >= MaxTotalLlmRounds)
+            if (retriedNoOpEdit || llmCallsUsed >= requestBudget.Limit)
             {
                 return false;
             }
@@ -1189,7 +1257,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 AiChatTransportClient.TryExtractStreamingWidgetName(candidateManifestJson));
         }
 
-        while (llmCallsUsed < MaxTotalLlmRounds)
+        while (llmCallsUsed < requestBudget.Limit && requestBudget.Remaining > 0)
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -1215,9 +1283,11 @@ internal sealed partial class StudioAiTurnOrchestrator
             }
 
             string activeSystemPrompt = useNativeTools ? GetNativeSystemPrompt() : GetBlockSystemPrompt();
+            if (workspaceMutated && requestBudget.Remaining<=2)
+                activeSystemPrompt += "\nOnly "+requestBudget.Remaining+" provider request(s) left. Use the available evidence to make the smallest necessary correction and finish. Avoid another discovery loop. Do not change the expected result solely to make a test pass.";
             bool allowDiscoveryTools = discoveryRoundsUsed < MaxDiscoveryRounds &&
                                        repairRoundsUsed == 0 &&
-                                       llmCallsUsed < MaxTotalLlmRounds - 1;
+                                       llmCallsUsed < requestBudget.Limit - 1;
             int roundIdxForStreaming = llmCallsUsed;
             activeRoundIndex = roundIdxForStreaming;
             latestLiveThoughtTitle = null;
@@ -1417,8 +1487,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                 }
                 return compactRoundPrompt;
             }
+            // An open local creation starts with the actual artifact. Keep the broad contract on
+            // repairs, references, user pins, integrations and every edit of an existing workspace.
+            var roundScope = llmCallsUsed == 0 && scope == StudioToolScope.LocalAuthoring &&
+                !workspace.HasManifest && string.IsNullOrWhiteSpace(currentManifestJson)
+                ? StudioToolScope.FirstDraft : scope;
             int fixedChars = activeSystemPrompt.Length +
-                             (useNativeTools ? StudioToolTransport.GetToolsByteCount(readOnly, scope) : 0) +
+                             (useNativeTools ? StudioToolTransport.GetToolsByteCount(readOnly, roundScope) : 0) +
                              (tier2PrefixMessages is null ? 0 : EstimateStructuredTurnsChars(tier2PrefixMessages));
             int estimatedChars = fixedChars + wireUserPrompt.Length + EstimateStructuredTurnsChars(compactedTurns);
             int? knownLimit = _aiService.GetKnownContextTokens(roundResolved);
@@ -1457,7 +1532,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 allowAutoSynthesisThinking: allowRoundSynthesisThinking,
                 prefixMessages: tier2PrefixMessages,
                 readOnlyStudioTools: readOnly,
-                requestBudget: requestBudget, toolScope: scope);
+                requestBudget: requestBudget, toolScope: roundScope);
             llmCallsUsed++;
             UpsertStep("connect", StudioStreamStepState.Completed, TranslateStep("CustomWidget.Workshop.Stream.StepConnect"));
             completedReasoningChars += round.ThinkingText.Length;
@@ -1503,6 +1578,15 @@ internal sealed partial class StudioAiTurnOrchestrator
                 useNativeTools = false;
             }
 
+            if (!round.Success && allowRenderedImages && requestBudget.Remaining > 0 &&
+                llmCallsUsed < requestBudget.Limit && StudioRenderEvidence.RejectedImage(round.ErrorMessage) &&
+                StudioRenderEvidence.RemovePreviousImages(structuredTurns))
+            {
+                // A model override may advertise vision even when the endpoint rejects it.
+                // Preserve the measured facts and user attachments, retry only our generated frames.
+                allowRenderedImages = false;
+                continue;
+            }
             if (!round.Success)
             {
                 bool sealedOnAbort = false;
@@ -1621,10 +1705,11 @@ internal sealed partial class StudioAiTurnOrchestrator
                 bool hadNonFinishMutationOrRead = false;
                 bool roundHadDiscoveryCall = false;
                 bool testedPreview = false;
+                StudioRenderEvidence? testObservation = null;
+                bool observationIsRepair = true;
                 bool roundMutatedWorkspace = false;
                 bool roundHadToolError = false;
                 bool roundSalvagedWriteBundle = false;
-                bool roundSalvagedIncludesLogicJs = false;
                 bool roundAppliedWriteBundle = false;
                 bool roundAppliedPatchScript = false;
                 bool roundWriteBundleDeclaredScriptWithoutLogic = false;
@@ -1679,17 +1764,48 @@ internal sealed partial class StudioAiTurnOrchestrator
                             UpsertStep(stepId, StudioStreamStepState.Running, label);
                             try
                             {
-                                if (readOnly || !workspace.HasManifest || ++previewChecks > 4)
-                                    throw new InvalidOperationException("Testing needs an editable draft and at most four tests per turn.");
+                                if (readOnly || !workspace.HasManifest || ++previewChecks > requestBudget.Limit)
+                                    throw new InvalidOperationException("Testing needs an editable draft and available trial budget.");
                                 using var options = System.Text.Json.JsonDocument.Parse(tc.ArgumentsJson);
-                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson) with {Brief=briefMarkdown,Goal=goal,AutoTest=true};
+                                var plan = WidgetPreviewPlan.Parse(options.RootElement, capturedSampleDataJson ?? existingSampleDataJson) with {Brief=briefMarkdown,Goal=goal,AutoTest=true,ModelTrial=true};
                                 if (reference is not null)
                                     plan = plan with {Reference=reference, Theme=options.RootElement.TryGetProperty("theme",out _) ? plan.Theme : reference.Dark ? "dark" : "light"};
-                                var bundle = new WidgetPreviewBundle(workspace.GetManifestJson(indented:false)!, workspace.LogicJs, workspace.Locales);
+                                // A tool trial needs the same compilation as delivery (event types,
+                                // recovered bindings, layout, translations and script normalization).
+                                var (preview, _) = BuildWorkspaceTurnResult(workspace, firstFinish, latestFinish,
+                                    capturedSampleDataJson, existingSampleDataJson, currentManifestJson, currentLogicJs,
+                                    currentLocales, effectiveLanguage, preferredEmoji, isInitialTurn, wasAutoRepaired,
+                                    providerId, resolved.Model, forbidSizeGrowth:IsSizeGrowthForbidden(),
+                                    requiredIds:requestedIds, appearanceOnly:goal.AppearanceOnly, capsuleOnly:capsuleOnly, requestedAccent:goal.Native.Accent,
+                                    requestedDefaults:goal.Native, appearanceTargetId:goal.AppearanceTargetId,
+                                    allowCanvasFit:isInitialTurn && reference is null && WidgetEditConstraints.Read(briefMarkdown).Length==0 &&
+                                        !WidgetVisualPlanner.PreserveExplicitStyle(userMessage,briefMarkdown));
+                                if (!IsStructurallyValidEdit(preview) || string.IsNullOrWhiteSpace(preview.ManifestJson))
+                                    throw new InvalidOperationException(preview.ParseResult?.Diagnostics.FirstOrDefault(d=>d.IsError)?.Message ??
+                                        "Complete the draft before testing.");
+                                var bundle = new WidgetPreviewBundle(preview.ManifestJson,
+                                    StudioTurnResponseParser.ResolveEffectiveLogicJs(currentLogicJs,preview.LogicJsPatchMode,preview.LogicJs),
+                                    preview.Locales ?? currentLocales);
+                                if (capsuleOnly) plan = plan with { Capsule = true, Refine = false, ReviewMatrix = false };
+                                if (CanObserve() && !plan.Designs && plan.Editor is null)
+                                {
+                                    bool content = StudioRenderEvidence.AllowContent(isInitialTurn, structureOnly, plan.Sample, bundle);
+                                    plan = plan with { Evidence=new StudioRenderEvidence(content, allowRenderedImages) };
+                                }
                                 var report = await WidgetPreviewRunner.RunAsync(bundle, plan, cancellationToken);
+                                if (plan.Evidence is { Measured:true } recorded)
+                                {
+                                    recorded.Complete(report);
+                                    testObservation = recorded;
+                                }
                                 string? status = report["status"]?.GetValue<string>();
-                                if ((status is "failed" or "review" or "passed") && plan.Steps.Any(s => s.Op == "assert"))
-                                    replay = plan with { Editor=null, Designs=false, Revision = null, Repair = false, ReviewMatrix = false, Refine = false };
+                                requestBudget.Observe(workspace.ManifestRoot,workspace.LogicJs,
+                                    status=="failed",plan.Steps.Count>=5);
+                                App.Log($"[StudioAI] Trial revision={bundle.Revision[..12]} status={status} steps={plan.Steps.Count} assertions={report["assertions"]} effect={report["effectVerified"]} failure={report["failure"]?.ToString()?.Split(':')[0]}");
+                                if (plan.Editor is null && !plan.Designs && (status is "failed" or "review" or "passed") &&
+                                    plan.Steps.Any(s=>WidgetScriptAcceptance.IsAction(s.Op)) && plan.Steps.Any(s => s.Op == "assert"))
+                                    replay = plan with { Editor=null, Designs=false, Revision = null, Repair = false,
+                                        ReviewMatrix = false, Refine = false, Proposed = true, Evidence=null };
                                 roundHadToolError |= status is "failed" or "blocked" or "unmeasured";
                                 toolResults.Add((tc.Id, tc.Name, report.ToJsonString(), false));
                                 UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: status);
@@ -1697,7 +1813,17 @@ internal sealed partial class StudioAiTurnOrchestrator
                             catch (Exception ex) when (ex is not OperationCanceledException)
                             {
                                 roundHadToolError = true;
-                                toolResults.Add((tc.Id, tc.Name, "Preview unavailable: " + ex.Message, false));
+                                string trialReason = ex switch
+                                {
+                                    JsonException => "invalid_json",
+                                    ArgumentException => "invalid_plan",
+                                    _ => "preview_unavailable"
+                                };
+                                string advice = ex is JsonException or ArgumentException
+                                    ? " Send one short valid steps array. Omit revision to use the current draft. " + WidgetPreviewPlan.AssertionGuide
+                                    : "";
+                                App.Log($"[StudioAI] Trial skipped reason={trialReason} exception={ex.GetType().Name}");
+                                toolResults.Add((tc.Id, tc.Name, "Preview unavailable: " + ex.Message + advice, false));
                                 UpsertStep(stepId, StudioStreamStepState.Completed, label, detail: "unmeasured");
                             }
                             break;
@@ -1785,7 +1911,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                         {
                             hadNonFinishMutationOrRead = true;
                             roundHadDiscoveryCall = true;
-                            if (discoveryRoundsUsed >= MaxDiscoveryRounds || repairRoundsUsed > 0 || llmCallsUsed >= MaxTotalLlmRounds - 1)
+                            if (discoveryRoundsUsed >= MaxDiscoveryRounds || repairRoundsUsed > 0 || llmCallsUsed >= requestBudget.Limit - 1)
                             {
                                 string cappedLabel = tc.Name == StudioToolTransport.ToolProbeHttp
                                     ? TranslateStep("CustomWidget.Workshop.Stream.StepProbeApi")
@@ -1827,7 +1953,8 @@ internal sealed partial class StudioAiTurnOrchestrator
                                         actReq,
                                         useNativeTools: useNativeTools,
                                         cancellationToken,
-                                        allowLocalProbe: allowLocalProbe, readOnly: readOnly);
+                                        allowLocalProbe: allowLocalProbe, readOnly: readOnly,
+                                        suppliedContracts: suppliedContracts);
                                     if (!isProbe && actReq.CapabilityIds is { Count: > 0 })
                                     {
                                         foreach (string discoveredPack in CustomWidgetCapabilityRegistry.ResolveDomainPackIdsForCapabilities(actReq.CapabilityIds))
@@ -2079,6 +2206,9 @@ internal sealed partial class StudioAiTurnOrchestrator
                                     workspaceMutated = true;
                                     roundMutatedWorkspace = true;
                                     roundAppliedWriteBundle = true;
+                                    // A full replacement may reuse IDs for entirely different actions.
+                                    proposedChecks = StudioOutcomeChecks.Read(tc.ArgumentsJson);
+                                    replay = null;
                                     if (!string.IsNullOrWhiteSpace(wbManifest) && string.IsNullOrWhiteSpace(wbLogicJs) && !wbDelScript)
                                     {
                                         roundWriteBundleDeclaredScriptWithoutLogic =
@@ -2145,16 +2275,22 @@ internal sealed partial class StudioAiTurnOrchestrator
                             else
                             {
                                 bool wbTruncated = isTruncated || IsTruncatedJsonError(wbErr);
-                                if (wbTruncated &&
-                                    StudioWorkspaceEngine.TrySalvageManifestFromTruncatedWriteBundle(tc.ArgumentsJson, out string salvagedManifest))
+                                // A partial replacement is safe only for a fresh, empty workspace.
+                                // Keep all previously accepted state, code and translations intact on edits.
+                                if (wbTruncated && !workspace.HasManifest &&
+                                    StudioWorkspaceEngine.TrySalvageWriteBundleDetails(tc.ArgumentsJson, out var recovered, isChinese))
                                 {
+                                    string salvagedManifest = recovered.ManifestJson;
                                     StudioWorkspaceOpResult salvageRes = workspace.ReplaceManifestJson(salvagedManifest);
                                     if (salvageRes.Succeeded)
                                     {
                                         workspaceMutated = true;
                                         roundMutatedWorkspace = true;
                                         roundSalvagedWriteBundle = true;
-                                        roundSalvagedIncludesLogicJs = !string.IsNullOrWhiteSpace(workspace.LogicJs);
+                                        if (string.IsNullOrWhiteSpace(workspace.LogicJs) &&
+                                            StudioWorkspaceEngine.ReadCompletedScript(tc.ArgumentsJson) is { } script)
+                                            workspace.SetLogicJs(script, deleteScript: false);
+                                        bool hasLogic = !string.IsNullOrWhiteSpace(workspace.LogicJs);
                                         lastMutationResultIdx = toolResults.Count;
                                         string overviewSummary = workspace.ReadWorkspace(new StudioReadWorkspaceRequest("overview"));
                                         RecordToolWarningStep(
@@ -2165,9 +2301,13 @@ internal sealed partial class StudioAiTurnOrchestrator
                                             isTruncatedArg: true,
                                             rawErrorForLog: wbErr,
                                             detectedWidgetNameOverride: AiChatTransportClient.TryExtractStreamingWidgetName(salvagedManifest));
-                                        string salvageResultMessage = roundSalvagedIncludesLogicJs
-                                            ? $"Manifest and logic.js salvaged from truncated write_bundle and applied to workspace. Salvaged workspace summary:\n{overviewSummary}\n\nNext: verify the salvaged summary, apply only missing deltas via edit_manifest (upsertElements/removeElements/patchRoot) / patch_script if needed, and call finish_turn without resending full manifest.json or logic.js."
-                                            : $"Manifest salvaged from truncated write_bundle and applied to workspace; logicJs was truncated at output limit. Salvaged workspace summary:\n{overviewSummary}\n\nNext: add any missing elements with edit_manifest (upsertElements/patchRoot), write logic.js via patch_script(content='...'), and call finish_turn without resending manifest.json.";
+                                        string summary = hasLogic ? "Manifest and logic.js salvaged" : "Manifest salvaged";
+                                        string next = recovered.SalvagedElementIds.Contains("skeleton_placeholder")
+                                            ? "Only metadata survived. Replace the temporary skeleton_placeholder with working controls and a root. Split long scripts into a separate patch_script call."
+                                            : StudioWorkspaceEngine.BuildTruncatedWriteBundleContinuationPrompt(
+                                                salvagedManifest, hasLogic || !RawManifestDeclaresScript(salvagedManifest),
+                                                isChinese, recovered.PrunedDanglingElementIds);
+                                        string salvageResultMessage = $"{summary} from truncated write_bundle.\n{overviewSummary}\n{next}";
                                         toolResults.Add((
                                             tc.Id,
                                             tc.Name,
@@ -2217,6 +2357,12 @@ internal sealed partial class StudioAiTurnOrchestrator
                                     roundHadToolError = true;
                                     toolResults.Add((tc.Id, tc.Name, "This is a discussion. Supply a nonempty answer or design comparison without reporting an edit.", false));
                                     break;
+                                }
+                                if (!readOnly && finSpec.Kind == "edit" &&
+                                    StudioOutcomeChecks.Read(tc.ArgumentsJson) is { Count: >0 } finalChecks)
+                                {
+                                    proposedChecks = finalChecks;
+                                    replay = null;
                                 }
                                 turnFinish = finSpec;
                                 finishCallId = tc.Id;
@@ -2301,17 +2447,16 @@ internal sealed partial class StudioAiTurnOrchestrator
                     lastMutationRoundHadToolError = false;
                 }
 
+                if (roundMutatedWorkspace)
+                    requestBudget.Observe(workspace.ManifestRoot,workspace.LogicJs,roundHadToolError,
+                        proposedChecks is { Count: >= 5 });
                 bool anyTruncatedToolArgs = roundSalvagedWriteBundle || toolResults.Any(static r => r.TruncatedArgs);
-                if (anyTruncatedToolArgs && continuationRoundsUsed < MaxContinuationRounds && llmCallsUsed < MaxTotalLlmRounds)
+                if (anyTruncatedToolArgs && continuationRoundsUsed < MaxContinuationRounds && llmCallsUsed < requestBudget.Limit)
                 {
                     continuationRoundsUsed++;
-                    string truncationHint = roundSalvagedWriteBundle
-                        ? (roundSalvagedIncludesLogicJs
-                            ? "Manifest and logic.js from truncated write_bundle have ALREADY been salvaged into workspace. Apply only missing deltas via edit_manifest (upsertElements/removeElements/patchRoot) / patch_script if needed, and call finish_turn without resending full manifest.json or logic.js."
-                            : "Manifest from truncated write_bundle has ALREADY been salvaged into workspace. Add any missing UI elements with edit_manifest (upsertElements/patchRoot), write logic.js via patch_script(content='...'), and call finish_turn without resending manifest.json.")
-                        : workspace.HasManifest
-                            ? "Tool arguments hit output length limit. Re-issue smaller incremental edit_manifest / patch_script chunks."
-                            : "Tool arguments hit output length limit before manifest.json was created. First call write_bundle with ONLY the 'manifest' object (omit 'logicJs' and 'sampleData'), then add logic.js via patch_script in the next round.";
+                    string? truncationHint = roundSalvagedWriteBundle ? null : workspace.HasManifest
+                        ? "The previous workspace was retained. Apply only the missing changes with edit_manifest or patch_script."
+                        : StudioWorkspaceEngine.BuildTruncatedWriteBundleContinuationPrompt(null, false, isChinese);
                     AppendToolTurnMessages(structuredTurns, usedNativeCallArray, assistantReply, thinkingReply, activeCalls, toolResults,
                         extraHint: truncationHint);
                     continue;
@@ -2322,7 +2467,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                     if (roundHadToolError &&
                         !roundSalvagedWriteBundle &&
                         string.Equals(turnFinish.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
-                        llmCallsUsed < MaxTotalLlmRounds)
+                        llmCallsUsed < requestBudget.Limit)
                     {
                         UpdateToolResultContent(
                             toolResults,
@@ -2337,14 +2482,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                         string.Equals(turnFinish.Kind, "edit", StringComparison.OrdinalIgnoreCase))
                     {
                         // Coerce an over-eager finish_turn(kind='edit') during the Phase 1 confirmation gate into a clean clarify card.
-                        turnFinish = turnFinish with
-                        {
-                            Kind = "clarify",
-                            PlanChecklist = StudioProcessTracePlanner.NormalizeChecklistItems(
-                                turnFinish.PlanChecklist,
-                                turnFinish.BriefUpdates,
-                                fallbackPrompt: userMessage)
-                        };
+                        turnFinish = turnFinish with { Kind = "clarify" };
                     }
 
                     bool effectiveClarifyOrAnswerNoOp = false;
@@ -2379,12 +2517,15 @@ internal sealed partial class StudioAiTurnOrchestrator
                     // Pure clarify / answer 1-RTT fast exit when workspace was not mutated (or net diff from baseline is zero)
                     if (effectiveClarifyOrAnswerNoOp)
                     {
-                        List<string>? effectivePlanChecklist = string.Equals(turnFinish.Kind, "clarify", StringComparison.OrdinalIgnoreCase)
-                            ? StudioProcessTracePlanner.NormalizeChecklistItems(
-                                turnFinish.PlanChecklist,
-                                turnFinish.BriefUpdates,
-                                fallbackPrompt: requirePlanConfirmation ? userMessage : null)
-                            : (turnFinish.PlanChecklist is { Count: > 0 } pcl ? [.. pcl] : null);
+                        if (repairing && turnFinish.Kind=="answer" && candidateTracker?.SelectDeliverable(null) is { } repaired)
+                            return CompleteStudioTurn(repaired,candidateTracker.FindEvaluation(repaired));
+                        if (repairing && turnFinish.Kind=="answer" && !retriedNoOpEdit && requestBudget.Remaining>0)
+                        {
+                            retriedNoOpEdit=true;
+                            UpdateToolResultContent(toolResults,finishCallId,repairNoChange);
+                            AppendToolTurnMessages(structuredTurns,usedNativeCallArray,assistantReply,thinkingReply,activeCalls,toolResults);
+                            continue;
+                        }
                         var clarifyOrAnswer = new StudioTurnResult(
                             Success: true,
                             Kind: turnFinish.Kind,
@@ -2400,7 +2541,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                             WasAutoRepaired: wasAutoRepaired,
                             EffectiveModel: resolved.Model,
                             ClarifyQuestions: turnFinish.ClarifyQuestions,
-                            PlanChecklist: effectivePlanChecklist is { Count: > 0 } ? effectivePlanChecklist : null);
+                            PlanChecklist: turnFinish.PlanChecklist);
                         return CompleteStudioTurn(clarifyOrAnswer);
                     }
 
@@ -2415,7 +2556,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
                     if (!workspace.HasManifest)
                     {
-                        if (llmCallsUsed < MaxTotalLlmRounds)
+                        if (llmCallsUsed < requestBudget.Limit)
                         {
                             UpdateToolResultContent(toolResults, finishCallId,
                                 "finish_turn(kind='edit') rejected: no manifest.json in workspace yet. Call write_bundle or edit_manifest first.");
@@ -2434,7 +2575,9 @@ internal sealed partial class StudioAiTurnOrchestrator
 
                     if (!decision.RolledBack && gate.IsClean)
                     {
-                        if (candidateNoOp && !retriedNoOpEdit && llmCallsUsed < MaxTotalLlmRounds)
+                        if (candidateNoOp && candidateTracker?.SelectDeliverable(null) is { } saved && repairing)
+                            return CompleteStudioTurn(saved, candidateTracker.FindEvaluation(saved));
+                        if (candidateNoOp && !retriedNoOpEdit && llmCallsUsed < requestBudget.Limit)
                         {
                             retriedNoOpEdit = true;
                             UpsertStep($"noop-{llmCallsUsed}", StudioStreamStepState.Warning, TranslateStep("CustomWidget.Workshop.Stream.StepRepairing"));
@@ -2452,11 +2595,24 @@ internal sealed partial class StudioAiTurnOrchestrator
                             continue;
                         }
 
+                        if (!candidateNoOp && !testedPreview && NewRevision(gate.Evidence))
+                        {
+                            UpdateToolResultContent(toolResults, finishCallId, "Valid draft retained. Native review follows. You may test it before confirming.");
+                            AppendToolTurnMessages(structuredTurns, usedNativeCallArray, assistantReply, thinkingReply, activeCalls, toolResults);
+                            ShareReview(gate.Evidence);
+                            continue;
+                        }
+                        if (testedPreview && testObservation is not null && CanObserve())
+                        {
+                            AppendToolTurnMessages(structuredTurns, usedNativeCallArray, assistantReply, thinkingReply, activeCalls, toolResults);
+                            ShareReview(testObservation, repair:true);
+                            continue;
+                        }
                         return CompleteCleanGateTurn(candidateTurn, candidateNoOp);
                     }
 
                     bool canRepair = CanConsumeRepair(gate, out bool consumesSoft);
-                    if (!canRepair && decision.RolledBack && llmCallsUsed < MaxTotalLlmRounds && candidateTracker!.TryConsumeRegressionRetry())
+                    if (!canRepair && decision.RolledBack && llmCallsUsed < requestBudget.Limit && candidateTracker!.TryConsumeRegressionRetry())
                     {
                         canRepair = true;
                         consumesSoft = false;
@@ -2482,6 +2638,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
                     EmitRepairStepTrace(candidateTurn.ManifestJson);
                     AppendToolTurnMessages(structuredTurns, usedNativeCallArray, assistantReply, thinkingReply, activeCalls, toolResults);
+                    if (!decision.RolledBack) ShareReview(gate.Evidence, repair:true);
                     continue;
                 }
 
@@ -2490,10 +2647,11 @@ internal sealed partial class StudioAiTurnOrchestrator
                 // while still auto-finalizing a self-contained clean write_bundle and caching valid candidates for stream-drop recovery.
                 if (roundMutatedWorkspace && !roundHadToolError && !roundSalvagedWriteBundle)
                 {
+                    string? validationFeedback = null;
                     bool canFastCompleteWriteBundle =
                         workspace.HasManifest &&
                         roundAppliedWriteBundle &&
-                        !testedPreview && !roundHadDiscoveryCall &&
+                        !testedPreview && (!roundHadDiscoveryCall || CanObserve()) &&
                         continuationRoundsUsed == 0 &&
                         !(roundWriteBundleDeclaredScriptWithoutLogic && !roundAppliedPatchScript) &&
                         !(roundWriteBundleOmittedLogicOnScriptedEdit && !roundAppliedPatchScript);
@@ -2511,11 +2669,23 @@ internal sealed partial class StudioAiTurnOrchestrator
                                 onlyTrackAttemptWhenNonBlocking: true);
                         if (!wbDecision.RolledBack && wbDecision.Gate.IsClean && !wbNoOp)
                         {
-                            return CompleteCleanGateTurn(wbDecision.Candidate, isNoOp: false);
+                            if (!NewRevision(wbDecision.Gate.Evidence))
+                                return CompleteCleanGateTurn(wbDecision.Candidate, isNoOp: false);
+                            testObservation = wbDecision.Gate.Evidence;
+                            observationIsRepair = false;
+                        }
+                        // We have already validated this complete write. Tell the next round
+                        // what actually failed instead of forcing a read/test/finish round trip.
+                        if (!wbDecision.Gate.IsClean)
+                        {
+                            if (!wbDecision.RolledBack) testObservation = wbDecision.Gate.Evidence;
+                            validationFeedback = BuildToolGateRepairFeedback(wbDecision.Candidate, wbDecision.Gate,
+                                currentLogicJs, isChinese,
+                                "Repair only these findings via edit_manifest or patch_script and include finish_turn. The workspace already contains your draft.");
                         }
                     }
 
-                    if (llmCallsUsed < MaxTotalLlmRounds)
+                    if (llmCallsUsed < requestBudget.Limit)
                     {
                         const string pendingFinishResponse =
                             "{ \"ok\": true, \"pendingFinishTurn\": true, \"hint\": \"Workspace updated. Call patch_script/edit_manifest if needed, then call finish_turn to validate and complete.\" }";
@@ -2523,12 +2693,12 @@ internal sealed partial class StudioAiTurnOrchestrator
                         if (mutIdx >= 0)
                         {
                             var mutRes = toolResults[mutIdx];
-                            toolResults[mutIdx] = (mutRes.Id, mutRes.Name, pendingFinishResponse, false);
+                            toolResults[mutIdx] = (mutRes.Id, mutRes.Name, validationFeedback ?? pendingFinishResponse, false);
                         }
                     }
                     else if (workspace.HasManifest)
                     {
-                        // Final round at MaxTotalLlmRounds exhaustion -> run terminal gate validation + HTTP preflight once.
+                        // Final round at requestBudget.Limit exhaustion -> run terminal gate validation + HTTP preflight once.
                         EmitTrace(
                             AiGenerationStage.Validating,
                             thinkingReply,
@@ -2571,9 +2741,10 @@ internal sealed partial class StudioAiTurnOrchestrator
                 }
 
                 if ((roundHadDiscoveryCall || roundMutatedWorkspace || roundHadToolError || hadNonFinishMutationOrRead) &&
-                    llmCallsUsed < MaxTotalLlmRounds)
+                    llmCallsUsed < requestBudget.Limit)
                 {
                     AppendToolTurnMessages(structuredTurns, usedNativeCallArray, assistantReply, thinkingReply, activeCalls, toolResults);
+                    ShareReview(testObservation, repair:observationIsRepair);
                     continue;
                 }
 
@@ -2632,11 +2803,17 @@ internal sealed partial class StudioAiTurnOrchestrator
                         continue;
                     }
 
+                    if (!stopNoOp && NewRevision(stopGate.Evidence))
+                    {
+                        structuredTurns.Add(new AiChatTurnMessage("assistant", assistantReply, thinkingReply));
+                        ShareReview(stopGate.Evidence);
+                        continue;
+                    }
                     return CompleteCleanGateTurn(stopCandidate, stopNoOp);
                 }
 
                 bool canRepairStop = CanConsumeRepair(stopGate, out bool consumesSoftStop);
-                if (!canRepairStop && stopDecision.RolledBack && llmCallsUsed < MaxTotalLlmRounds && candidateTracker!.TryConsumeRegressionRetry())
+                if (!canRepairStop && stopDecision.RolledBack && llmCallsUsed < requestBudget.Limit && candidateTracker!.TryConsumeRegressionRetry())
                 {
                     canRepairStop = true;
                     consumesSoftStop = false;
@@ -2657,6 +2834,7 @@ internal sealed partial class StudioAiTurnOrchestrator
 
                 structuredTurns.Add(new AiChatTurnMessage("assistant", assistantReply, thinkingReply));
                 structuredTurns.Add(new AiChatTurnMessage("user", stopRepairFeedback));
+                if (!stopDecision.RolledBack) ShareReview(stopGate.Evidence, repair:true);
                 EmitRepairStepTrace(stopCandidate.ManifestJson);
                 continue;
             }
@@ -2665,7 +2843,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 string.Equals(parsedTurn.Kind, "edit", StringComparison.OrdinalIgnoreCase) &&
                 !parsedTurn.Success &&
                 continuationRoundsUsed < MaxContinuationRounds &&
-                llmCallsUsed < MaxTotalLlmRounds)
+                llmCallsUsed < requestBudget.Limit)
             {
                 continuationRoundsUsed++;
                 SalvageCompleteBlocksIntoWorkspace(assistantReply, workspace, ref workspaceMutated);
@@ -2680,16 +2858,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             {
                 if (repairRoundsUsed == 0)
                 {
-                    if (requirePlanConfirmation &&
-                        string.Equals(parsedTurn.Kind, "clarify", StringComparison.OrdinalIgnoreCase) &&
-                        parsedTurn.PlanChecklist is not { Count: > 0 })
-                    {
-                        List<string> fallbackList = StudioProcessTracePlanner.NormalizeChecklistItems(
-                            null,
-                            parsedTurn.BriefUpdates,
-                            fallbackPrompt: userMessage);
-                        parsedTurn = parsedTurn with { PlanChecklist = fallbackList.Count > 0 ? fallbackList : null };
-                    }
+                    if (repairing && parsedTurn.Kind=="answer" && TryQueueChatNoOpRetry(repairNoChange)) continue;
                     return CompleteStudioTurn(parsedTurn);
                 }
 
@@ -2700,7 +2869,7 @@ internal sealed partial class StudioAiTurnOrchestrator
             // into standard tool calls (write_bundle / edit_manifest / patch_script / finish_turn) above. Reaching here
             // means the model emitted unparseable or plain non-structured text without tool calls.
             lastAttemptTurn ??= parsedTurn;
-            if (llmCallsUsed < MaxTotalLlmRounds && repairRoundsUsed < MaxHardRepairRounds)
+            if (llmCallsUsed < requestBudget.Limit && repairRoundsUsed < MaxHardRepairRounds)
             {
                 RecordGateRepair(consumesSoft: false);
                 structuredTurns.Add(new AiChatTurnMessage("assistant", assistantReply, thinkingReply));
@@ -2722,14 +2891,16 @@ internal sealed partial class StudioAiTurnOrchestrator
         }
 
         // If mutations landed in workspace without an explicit final validation pass (e.g., max rounds reached right after edit_manifest), validate once now.
-        if (candidateTracker?.SelectDeliverable(null) is null && workspaceMutated && !lastMutationRoundHadToolError && workspace.HasManifest)
+        if (workspaceMutated && !lastMutationRoundHadToolError && workspace.HasManifest && !cancellationToken.IsCancellationRequested &&
+            (candidateTracker?.BestTurn is null || candidateTracker.BestTurn.ManifestJson != workspace.GetManifestJson(indented:true) ||
+             candidateTracker.BestTurn.LogicJs != workspace.LogicJs))
         {
             (TwoTierGateEvaluation residualRawGate, StudioTurnResult residualRaw) =
                 await ValidateCurrentWorkspaceAsync(firstFinish, latestFinish);
             (StudioCandidateDecision residualDecision, bool residualNoOp) =
                 await EvaluateAndTrackCandidateAsync(residualRawGate, residualRaw, firstFinish, latestFinish, allowMutation: true);
             StudioTurnResult residual = residualDecision.Candidate;
-            if (IsStructurallyValidEdit(residual) && residualNoOp)
+            if (candidateTracker?.SelectDeliverable(null) is null && IsStructurallyValidEdit(residual) && residualNoOp)
             {
                 return CompleteStudioTurn(CreateNoOpResult(residual));
             }
@@ -2851,9 +3022,10 @@ internal sealed partial class StudioAiTurnOrchestrator
                 string.IsNullOrWhiteSpace(assistantReply) ? null : assistantReply,
                 string.IsNullOrWhiteSpace(thinkingReply) ? null : thinkingReply,
                 activeCalls));
-            foreach (var res in toolResults)
+            for (int i = 0; i < toolResults.Count; i++)
             {
-                string content = extraHint is null ? res.Content : $"{res.Content}\n{extraHint}";
+                var res = toolResults[i];
+                string content = extraHint is null || i != toolResults.Count - 1 ? res.Content : $"{res.Content}\n{extraHint}";
                 structuredTurns.Add(new AiChatTurnMessage("tool", content, ToolCallId: res.Id, ToolName: res.Name));
             }
             return;

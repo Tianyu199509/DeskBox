@@ -211,6 +211,7 @@ public static class CustomWidgetCompilerPipeline
             "interaction.invalid_system_control" or
             "script.invalid_ctx_sources" or
             "script.state_computed_mismatch" or
+            "script.empty_collection_binding" or
             "layout.vertical_overflow" or
             "layout.cjk_column_squeeze" or
             "layout.empty_container" or

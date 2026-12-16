@@ -25,11 +25,11 @@ public sealed class StudioVisualEditorAndPlanTests
     public void PresetAndOrder_KeepStableActionsBindingsAndGeometry(string preset,string type,string material,string accent)
     {
         var editor=new WidgetVisualEdit(Draft);
-        Assert.Null(editor.MatchingPreset());
+        Assert.Null(editor.Document["design"]);
         editor.Preset(preset);
-        Assert.Equal(preset,editor.MatchingPreset());
+        Assert.Equal(accent,editor.Document["design"]!["accent"]!.ToString());
         editor.Design("accent","cyan");
-        Assert.Null(editor.MatchingPreset());
+        Assert.Equal("cyan",editor.Document["design"]!["accent"]!.ToString());
         editor.Preset(preset);
         editor.Set("stack","spacing","lg");
         editor.Set("add","horizontalAlignment","stretch");
@@ -113,8 +113,7 @@ public sealed class StudioVisualEditorAndPlanTests
     [Fact]
     public void Plan_OnlyAdvancesOnCurrentVerifiedRevisionAndRetriesOneStep()
     {
-        var steps=StudioWorkPlan.Split("1. Create button id=add\n2. Style controls\n3. Test input");
-        Assert.Equal(3,steps.Length);
+        string[] steps=["Create button id=add","Style controls","Test input"];
         var plan=StudioWorkPlan.Create(steps).Begin(null).Reviewing("one").Record("one",Check("one"),Original);
         Assert.Equal(1,plan.Next);
         var second=plan.Begin("one").Reviewing("two");
@@ -123,18 +122,18 @@ public sealed class StudioVisualEditorAndPlanTests
         failure["visualMatrix"]![3]!["complete"]=false;
         var failed=second.Record("two",failure,Original);
         Assert.Equal(1,failed.Next);
-        Assert.False(failed.CanRepair(true,false,2));
+        Assert.False(failed.CanRepair(false,2));
         var missing=second.Record("two",Check("two"),Original.Replace("\"add\"","\"other\""));
         Assert.Equal("failed",missing.Active!.Status);
-        Assert.True(missing.CanRepair(true,false,3));
-        Assert.False(missing.CanRepair(true,true,3));
-        Assert.False(missing.CanRepair(true,false,0));
+        Assert.True(missing.CanRepair(false,3));
+        Assert.False(missing.CanRepair(true,3));
+        Assert.False(missing.CanRepair(false,0));
         Assert.True(missing.NeedsLocalCheck("manual"));
         var repaired=missing.Begin("two").Reviewing("three").Record("three",Check("three"),Original);
         Assert.Equal(2,repaired.Next);
         Assert.Equal(2,repaired.Items[1].Attempts);
         Assert.Equal(1,repaired.Items[0].Attempts);
-        Assert.Equal(1,repaired.Revise(["Create button id=add","New goal"],"three").Next);
+        Assert.Equal(2,StudioWorkPlan.Read(repaired.Json().ToJsonString())!.Next);
     }
 
     [Fact]
@@ -181,10 +180,52 @@ public sealed class StudioVisualEditorAndPlanTests
         finally {folder.Delete(true);}
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("custom.book")]
+    public void ClearingHistoryKeepsSelectedUnsavedSettingsAndCodeAcrossReopen(string? widgetId)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var prefs = new CustomWidgetStudioPreferencesStore(Path.Combine(folder.FullName,"prefs.json"));
+            var store = new CustomWidgetStudioSessionStore(folder.FullName);
+            var loc = new LocalizationService(new SettingsService(Path.Combine(folder.FullName, "settings.json")));
+            var session = new StudioSessionController(loc, prefs: prefs, sessionStore: store)
+            {
+                TargetWidgetId = widgetId, StartDraftIdea = "original request",
+                BriefMarkdown = "## Pinned constraints\n- @lock style"
+            };
+            session.AddRevision(Original, "old", false);
+            var selected = session.AddRevision(Original.Replace("Read","Other"), "new", false,
+                logicJs: "// keep this", hasExplicitLogicJs: true,
+                previewSettings: new Dictionary<string,string> { ["mode"] = "compact" });
+            session.SaveWorkPlan(StudioWorkPlan.Create(["change layout", "change actions"]));
+            session.IsWorkPlanRunning = true;
+            Assert.True(session.IsGenerationRunning);
+            Assert.False(session.ClearCreationHistory());
+            session.IsWorkPlanRunning = false;
+            Assert.True(session.ClearCreationHistory());
+            var restored = widgetId is null ? store.TryLoadCreateDraft() : store.TryLoadWidgetDraft(widgetId);
+            Assert.NotNull(restored);
+            Assert.Empty(restored.StartDraftIdea);
+            Assert.Empty(restored.BriefMarkdown);
+            Assert.Null(restored.WorkPlanJson);
+            var current = Assert.Single(restored.Revisions);
+            Assert.Equal(selected.ManifestJson, current.ManifestJson);
+            Assert.Equal(selected.LogicJs, current.LogicJs);
+            Assert.Equal("compact", current.PreviewSettings!["mode"]);
+            Assert.False(current.IsCommitted);
+            Assert.Null(current.BriefMarkdown);
+            Assert.Null(current.WorkPlanJson);
+            Assert.True(session.HasUnsavedWork);
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Fact]
     public void Plan_RejectsMalformedCheckpointsAndOverlongLists()
     {
-        Assert.Equal(3,StudioWorkPlan.Split("做一个阅读格子，然后加按钮，最后优化布局").Length);
         Assert.Throws<ArgumentException>(()=>StudioWorkPlan.Create(Enumerable.Repeat("step",9)));
         Assert.Null(StudioWorkPlan.Read("""{"steps":[{"title":"test","status":"passed"}]}"""));
         Assert.Null(StudioWorkPlan.Read("{"));

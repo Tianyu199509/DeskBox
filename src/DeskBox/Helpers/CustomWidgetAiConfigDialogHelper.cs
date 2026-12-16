@@ -15,6 +15,22 @@ namespace DeskBox.Helpers;
 /// </summary>
 public static class CustomWidgetAiConfigDialogHelper
 {
+    internal static async Task<bool> ConfigureWorkshopAsync(XamlRoot root, ElementTheme theme,
+        LocalizationService? localization, CustomWidgetStudioPreferencesStore preferences, string? providerId = null)
+    {
+        string? initial = string.IsNullOrWhiteSpace(providerId) ? preferences.PreferredAiProviderId : providerId;
+        string? saved = await ShowAsync(root, theme, localization, string.IsNullOrWhiteSpace(initial) ? null : initial);
+        if (string.IsNullOrWhiteSpace(saved)) return false;
+
+        var preset = DeskBoxAiService.FindProviderPreset(saved);
+        if (DeskBoxAiService.IsProviderConfigured(preset, CustomWidgetAiCredentialStore.Shared.Get(saved)))
+        {
+            preferences.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
+            preferences.SetPreferredAiProviderId(saved);
+        }
+        return true;
+    }
+
     public static async Task<string?> ShowAsync(
         XamlRoot xamlRoot,
         ElementTheme requestedTheme,

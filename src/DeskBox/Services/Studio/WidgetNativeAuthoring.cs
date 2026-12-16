@@ -26,6 +26,9 @@ internal sealed partial record WidgetNativeAuthoring
         return (Math.Max(hostWidth, required), hostHeight);
     }
 
+    [System.Text.RegularExpressions.GeneratedRegex(@"每(?:次|[一-龥]{1,5}一[个件份包组笔次页趟杯圈])[^，。！？]{0,8}(?:点|按|记|加)(?:一下|一次|一笔|一个|一分|一$)")]
+    private static partial System.Text.RegularExpressions.Regex RepeatedQuantity();
+
     internal static WidgetNativeAuthoring From(string text)
     {
         bool Has(params string[] tokens)=>tokens.Any(t=>text.Contains(t,StringComparison.OrdinalIgnoreCase));
@@ -56,9 +59,11 @@ internal sealed partial record WidgetNativeAuthoring
             (Has("保存按钮", "保存到历史", "保存记录", "历史便签", "保留历史", "历史记录", "历史列表", "之前的记录", "save button", "save to history", "saved notes", "entry history") ||
              intent.Entry && Has("保存多条", "每次保存", "查看历史", "多条记录", "save each", "previous entries")) &&
             !Has("不需要历史", "不用保存按钮", "不要保存按钮", "不要历史", "no history", "without history");
-        intent.Counter=!intent.Sheet && !intent.Cycle && Has("点一下","按一下","点击一次","每按","每点","每记","每组","每包","每次点","每次加","每次存","存一次","加一次","每存","存一笔","点一次","点错","一分","积分",
-            "计数","次数","几回","几次","几个","走动了","一组","做完","赚","退一","减去","减一次","记一次","一记","清零","归零",
-            "counter","per click","each tap","increment","decrement");
+        // A click describes an input, not its outcome. Only suggest a counter when
+        // the request also describes a quantity. Explicit increments are parsed separately.
+        intent.Counter=!intent.Sheet && !intent.Cycle && (RepeatedQuantity().IsMatch(text) || Has("每次加","加一次","一分","积分",
+            "计数","次数","几回","几次","走动了","退一","减一次","记一次","清零","归零",
+            "counter","increment","decrement"));
         intent.ReadConstraints(text);
         return intent;
     }
@@ -74,11 +79,7 @@ internal sealed partial record WidgetNativeAuthoring
     // For unfamiliar wording leave the classification to the model. Describe composable data
     // shapes instead of retrieving a large list of unrelated API modules.
     internal const string ByShape = """
-        Select the native data shape by meaning, even if the user never names a control. These are alternatives, not extra features.
-        One number: state {"n":0}, a Text "${state.n}" and Button onClick {"type":"state.increment","key":"n","value":1}. Use the requested unit, not a batch count. Undo with a negative step. Attach every requested control to the root.
-        Two modes: boolean state and Toggle bind "state.flag". Render both labels in Text.text "${state.flag ? 'Active' : 'Idle'}". Adapt the words. Fixed checkable items: one CheckBox per item with title and a distinct boolean bind. These controls write directly without handlers.
-        A free note is TextArea bind "state.note". For arbitrary records with fields use an empty top-level collection {"rows":{"maxItems":500}} and Table {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"name","header":"Name","editable":true,"type":"text","width":"*"}]}. Make all user fields editable, adapt columns and labels, use searchable:true on Table for search and aggregate:"sum" on a numeric column for totals.
-        Avoid a form, scripted handlers or demo rows for these local interactions. If additional needs go beyond these shapes, use the corresponding capability.
+        Select the native data shape from what the user wants to see, change and keep. Decide which interaction or visual idea makes this particular widget useful. Preserve the actual content, including each item a user saves. A count alone cannot represent different items or choices. Use reversible defaults for anything the user can change later.
         """;
 
     internal const string RecordGuide = """Separate the editable draft from saved records. Bind each input to its own state key. Save with {"type":"collection.prepend","collection":"records","item":{"text":"${state.draft}"}} and display {"type":"List","items":"records","itemTemplate":"row"}. Use the same field names in the row, e.g. ${$item.text}. Use item, never value, for the record. Keep existing collection and field names when editing. Leave room for the first saved row. Test with distinct inputs and verify both stored values and the visible row, not only its count.""";
@@ -86,9 +87,8 @@ internal sealed partial record WidgetNativeAuthoring
     internal string Describe(WidgetCreationIntent goal)
     {
         var b=new StringBuilder();
-        b.AppendLine("""Start with the smallest local native interaction requested. The task is actionable. Use sensible defaults, not a question. Unless the user requests otherwise, use only schemaVersion 1, string root, flat elements, scalar state, local collections and computed properties. Omit logic.js, scripts, sources, permissions, analytics, popovers, settings and extras. Persisted state is a flat map of primitive defaults, e.g. "state":{"n":0,"flag":false,"note":""}. Never put schema descriptors, arrays or nested objects in state.""");
-
-        if(!HasPattern && !goal.Delta.HasValue) b.AppendLine(ByShape);
+        if (!HasPattern && !goal.Delta.HasValue) return ByShape;
+        b.AppendLine("""Optional native building blocks. Combine or replace them to fit the requested workflow and visual identity. Let the user’s actual goal decide which controls and behaviors belong. Use scalar state defaults. Keep separate records in collections. Use script for custom behavior when needed.""");
         if (NonNegative) b.AppendLine("Guard every decrement against going below zero. Never clamp the displayed label alone.");
         if (NewDay) b.AppendLine(DayRule);
         if(Counter || goal.Delta.HasValue)
@@ -96,25 +96,25 @@ internal sealed partial record WidgetNativeAuthoring
         if(Progress)
             b.AppendLine("""ProgressBar accepts "progress":"${state.n}" and "max":100. Adapt max to the actual goal.""");
         if(Checklist)
-            b.AppendLine("""Avoid redundant change handlers and derived status summaries. For a changing check mark, never add onChange, onClick or custom save. Each checkable task is its own {"type":"CheckBox","title":"Task","bind":"state.done"} with a different boolean state key initialized to false. The binding is already persistent. No extra action or list is needed for fixed tasks.""");
+            b.AppendLine("""For independent fixed choices, a check mark can persist without any script. Each choice can be its own {"type":"CheckBox","title":"Task","bind":"state.done"} with a different boolean state key initialized to false. The binding is already persistent. No extra action or list is needed for fixed tasks.""");
         if(Switch)
-            b.AppendLine("""Use one native Toggle {"type":"Toggle","title":"Active","bind":"state.flag"} and a visible {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"}. Adapt both labels to the user's words directly in Text.text even when editing an existing widget. Do not invent onLabel/offLabel properties. No timer or redundant event handler.""");
+            b.AppendLine("""A two-state control can use a native Toggle {"type":"Toggle","title":"Active","bind":"state.flag"} and a visible {"type":"Text","style":"hero","text":"${state.flag ? 'Active' : 'Idle'}"}. Adapt both labels to the user's words directly in Text.text even when editing an existing widget. Do not invent onLabel/offLabel properties. Add handlers only for extra effects.""");
         if (SaveHistory)
             b.AppendLine(RecordGuide);
         else if(Entry || Pages)
             b.AppendLine("""Editable free text uses {"type":"TextArea","bind":"state.note","placeholder":"…"} for multiple lines or Input for one line. Each field has a distinct top-level state key initialized to "". It writes directly. No save button, collection or script is necessary.""");
         if(Formula)
-            b.AppendLine("""Inputs already recompute. Omit extra actions and buttons. For live calculations declare "state":{"a":0,"b":0} and "computed":{"result":"state.a + state.b"}. Use two NumberBox controls with "bind":"state.a" and "bind":"state.b" in user order. Render {"type":"Text","style":"hero","text":"${computed.result}"}. Replace + with the requested operator. For division use "state.b == 0 ? 0 : state.a / state.b". Formulas are strings, not objects or JS handlers. Never use a value property in place of a writable bind.""");
+            b.AppendLine("""Bound inputs recompute live. For example declare "state":{"a":0,"b":0} and "computed":{"result":"state.a + state.b"}. Example NumberBox controls use "bind":"state.a" and "bind":"state.b" in user order. Render {"type":"Text","style":"hero","text":"${computed.result}"}. Choose the fields, control types, operation and valid range from the request. For division use "state.b == 0 ? 0 : state.a / state.b". Formulas are strings, not objects or JS handlers. Never use a value property in place of a writable bind.""");
         if(Sheet)
         {
-            b.AppendLine("""Use a native Table bound to an empty writable local collection. Declare "collections":{"rows":{"maxItems":500}}. Example node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"item","header":"Name","type":"text","editable":true,"width":"*"},{"key":"value","header":"Value","type":"number","editable":true,"width":"*"}]}. Adapt the columns to the user's fields. Make each requested column editable. To let users add rows, set allowAdd:true and editable:true on text columns. Do not create a separate Add button or input handler. For search, set only searchable:true directly on Table. Do not add a second Input or filter. A filter must be a boolean expression that passes every row for an empty query. For sorting use sortable:true. Column widths accept numbers, "*" or "2*", never spacing tokens. Use type checkbox for boolean columns. Give wide tables adaptive priorities. No fake rows. Do not replace native tools with handmade controls.""");
-            if (Timetable)b.AppendLine("""For a weekly timetable the user will type directly. Unless an explicit width was requested, use 480-600 DIP for six or more columns, with short localized headers, useful initial row labels and blank editable course cells. No invented courses. Avoid unrelated toolbars. No data source or course list is needed. Model the requested weekdays as separate editable text columns with short localized headers. Keep the first column for the row label and hide lower-priority columns responsively. No scripted cell editor or dialog.""");
+            b.AppendLine("""Use a native Table bound to an empty writable local collection. Declare "collections":{"rows":{"maxItems":500}}. Example node {"type":"Table","collection":"rows","allowAdd":true,"columns":[{"key":"item","header":"Name","type":"text","editable":true,"width":"*"},{"key":"value","header":"Value","type":"number","editable":true,"width":"*"}]}. Adapt the columns to the user's fields. Make each requested column editable. To let users add rows, set allowAdd:true and editable:true on text columns. The table already provides add and search controls via allowAdd and searchable. A filter must be a boolean expression that passes every row for an empty query. For sorting use sortable:true. Column widths accept numbers, "*" or "2*", never spacing tokens. Use type checkbox for boolean columns. Give wide tables adaptive priorities. No fake rows. Use a different interaction if the user needs it.""");
+            if (Timetable)b.AppendLine("""For wide matrices, use short localized headers, relevant row labels and blank editable values. Respect any explicit width. Hide lower priority columns responsively.""");
             if(goal.Total)b.AppendLine("""Set "aggregate":"sum" on the editable number/currency column. The native footer recalculates on add and edit. No duplicate total or extra formula.""");
         }
         if(Pages)
             b.AppendLine("""Use one Tabs with "bind":"state.page" and children referencing the page Stack IDs. Use each page ID as both the child value and tab key. Set the initial page to the first child ID. Use the requested page titles. Keep each page's input bound to a distinct persistent key.""");
         if(Cycle)
-            b.AppendLine("""For two cards, bind a Text to "${state.flag ? 'Second' : 'First'}" and a Button to "onClick":{"type":"state.toggle","key":"flag"}. Substitute the user's own values. No arrays in state.""");
+            b.AppendLine("""For a simple pair, one option is to bind a Text to "${state.flag ? 'Second' : 'First'}" and a Button to "onClick":{"type":"state.toggle","key":"flag"}. Substitute the user's own values. For a variable-length sequence use a collection and a current index.""");
         if(Chart)
             b.AppendLine("""For explicit user-provided values put seedItems in the top-level collection declaration, never on a Chart node. Example: "collections":{"points":{"seedItems":[{"label":"A","value":3}]}}. Use one object per user-supplied point. Use Chart with chartKind bar or line, collection, xField and series:[{"field":"value","label":"…"}]. Use the same numeric value field in every seed item. No invented values.""");
 

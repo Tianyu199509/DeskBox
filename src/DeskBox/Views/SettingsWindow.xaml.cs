@@ -973,10 +973,13 @@ public sealed partial class SettingsWindow : Window
         }
         if (CustomWidgetsToolbarPanel is not null)
         {
-            Grid.SetRow(CustomWidgetsToolbarPanel, isNarrow ? 1 : 0);
-            Grid.SetColumn(CustomWidgetsToolbarPanel, isNarrow ? 0 : 1);
-            Grid.SetColumnSpan(CustomWidgetsToolbarPanel, isNarrow ? 2 : 1);
-            CustomWidgetsToolbarPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            // Keep the tab strip and three commands readable when the settings pane narrows.
+            bool stackToolbar = isNarrow || availableContentWidth < 710;
+            Grid.SetRow(CustomWidgetsToolbarPanel, stackToolbar ? 1 : 0);
+            Grid.SetColumn(CustomWidgetsToolbarPanel, stackToolbar ? 0 : 1);
+            Grid.SetColumnSpan(CustomWidgetsToolbarPanel, stackToolbar ? 2 : 1);
+            CustomWidgetsToolbarPanel.HorizontalAlignment = stackToolbar ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            CustomWidgetsToolbarPanel.Orientation = availableContentWidth < 450 ? Orientation.Vertical : Orientation.Horizontal;
         }
 
         foreach (var row in _settingRows)

@@ -1128,7 +1128,7 @@ public static partial class CustomWidgetHealthAnalyzer
     private static readonly System.Collections.Frozen.FrozenSet<string> EmptyCheckContainerTypes =
         System.Collections.Frozen.FrozenSet.ToFrozenSet(
         [
-            "Stack", "Grid", "ZStack", "Wrap", "Scroll", "Tabs", "FlipView", "SplitView", "ItemsGrid", "List"
+            "Stack", "Grid", "ZStack", "Wrap", "Scroll", "Tabs", "FlipView", "SplitView", "ItemsGrid", "ItemsWrap", "List"
         ],
         StringComparer.OrdinalIgnoreCase);
 
@@ -1214,6 +1214,7 @@ public static partial class CustomWidgetHealthAnalyzer
                     $"Grid {nodePath} declares columns/rows tracks but has 0 children (for dynamic items/matrices, use ItemsGrid + items + itemTemplate)."));
             }
             else if ((string.Equals(type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(type, "ItemsWrap", StringComparison.OrdinalIgnoreCase) ||
                       string.Equals(type, "List", StringComparison.OrdinalIgnoreCase)) &&
                      node.ItemTemplate is null &&
                      !hasChildren)

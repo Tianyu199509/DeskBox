@@ -90,7 +90,7 @@ internal sealed partial class WidgetVisualEdit
         {
             RequireDeclared(kind,key);
             if(type=="Table") {node.Remove("items");node["collection"]=key;}
-            else if(type is "List" or "ItemsGrid") node["items"]=key;
+            else if(type is "List" or "ItemsGrid" or "ItemsWrap") node["items"]=key;
             else throw new ArgumentException("Collection needs a list or table.");
             if (op["field"] is {} field)
             {

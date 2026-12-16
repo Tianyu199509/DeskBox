@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using DeskBox.Services;
 
 namespace DeskBox.Models;
 
@@ -60,6 +61,7 @@ public static partial class CustomWidgetManifestParser
             "Column" or "column" or "VStack" or "vstack" => (impliedOrientation = "vertical") is not null ? "Stack" : "Stack",
             "Overlay" or "OverlayStack" or "LayerStack" => "ZStack",
             "UniformGrid" or "TileGrid" => "ItemsGrid",
+            "Rect" or "rect" => "Rectangle",
             "Carousel" => "FlipView",
             "PieChart" or "piechart" => "DonutChart",
             "LineChart" or "BarChart" or "AreaChart" => "Chart",
@@ -77,6 +79,12 @@ public static partial class CustomWidgetManifestParser
             "ColorSwatch" => "ColorPicker",
             _ => rawNodeType
         };
+        if (type.Equals("xypad", StringComparison.OrdinalIgnoreCase)) type = "XYPad";
+        if (type.Equals("rangeslider", StringComparison.OrdinalIgnoreCase)) type = "RangeSlider";
+        bool adaptive = type.Equals("AdaptiveRow", StringComparison.OrdinalIgnoreCase);
+        bool wrapItems = type.Equals("ItemsWrap", StringComparison.OrdinalIgnoreCase);
+        if (adaptive) { type = "Stack"; impliedOrientation = "horizontal"; }
+        if (wrapItems) type = "ItemsGrid";
         if (!SupportedNodeTypes.Contains(type))
         {
             diagnostics.Add(new(
@@ -249,7 +257,8 @@ public static partial class CustomWidgetManifestParser
             }
         }
 
-        string? iconRaw = TryGetString(el, "icon");
+        string? iconRaw = TryGetString(el, "icon") ??
+            (type.Equals("Icon", StringComparison.OrdinalIgnoreCase) ? TryGetString(el, "glyph") : null);
         string rawOrientation = TryGetString(el, "orientation")
             ?? TryGetString(el, "direction")
             ?? impliedOrientation
@@ -439,7 +448,7 @@ public static partial class CustomWidgetManifestParser
             }
         }
 
-        return new CustomWidgetNodeSpec
+        var parsedNode = new CustomWidgetNodeSpec
         {
             Type = type,
             CollapseBelow = breakpoint,
@@ -514,6 +523,7 @@ public static partial class CustomWidgetManifestParser
             Placeholder = TryGetString(el, "placeholder"),
             Value = TryGetScalarAsString(el, "value") ?? TryGetScalarAsString(el, "checked") ?? TryGetScalarAsString(el, "values"),
             Bind = parsedBind,
+            BindEnd = type is "XYPad" or "RangeSlider" ? TryGetString(el, "bindEnd") : null,
             Icon = iconRaw is null ? null : NormalizeGlyphWithDiagnostics(iconRaw, $"{path}.icon", diagnostics, "\uE71D"),
             Tooltip = TryGetString(el, "tooltip"),
             Style = GetString(el, "style", "body"),
@@ -657,6 +667,12 @@ public static partial class CustomWidgetManifestParser
             OnPointerUp = ParseNodeActions(el, "onPointerUp", path, diagnostics),
             Children = children
         };
+        if (type is "XYPad" or "RangeSlider" && !WidgetDualInput.Valid(parsedNode))
+            diagnostics.Add(new(path, $"{type} needs two distinct local state keys bind and bindEnd, a finite min < max and positive step.", IsError:true, Code:"InvalidDualInput"));
+        if (NativeShape(type) is { } shape) return AsVectorNode(el, parsedNode, shape);
+        if (adaptive) return AsAdaptiveRow(parsedNode);
+        if (wrapItems) return parsedNode with { Type = "ItemsWrap" };
+        return parsedNode;
     }
 
     public static IReadOnlyList<CustomWidgetActionSpec> ParseDispatchedActions(string? rawJson) =>
@@ -730,8 +746,11 @@ public static partial class CustomWidgetManifestParser
         return stops;
     }
 
-    private static CustomWidgetLinearGradientSpec? ParseLinearGradient(JsonElement el)
+    internal static CustomWidgetLinearGradientSpec? ParseLinearGradient(JsonElement el)
     {
+        if (el.TryGetProperty("fill", out var paint) && paint.ValueKind == JsonValueKind.Object &&
+            (paint.TryGetProperty("linearGradient", out _) || paint.TryGetProperty("gradient", out _)))
+            el = paint;
         JsonElement gradEl = default;
         if (el.TryGetProperty("linearGradient", out JsonElement lgProp) && lgProp.ValueKind == JsonValueKind.Object)
         {
@@ -753,12 +772,19 @@ public static partial class CustomWidgetManifestParser
         }
 
         double angle = GetDouble(gradEl, "angle", 135);
+        if (!gradEl.TryGetProperty("angle", out _) &&
+            TryGetDouble(gradEl, "x1") is { } x1 && TryGetDouble(gradEl, "y1") is { } y1 &&
+            TryGetDouble(gradEl, "x2") is { } x2 && TryGetDouble(gradEl, "y2") is { } y2)
+            angle = 90 + Math.Atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
         List<CustomWidgetGradientStopSpec> stops = ParseGradientStops(gradEl);
         return stops.Count >= 2 ? new CustomWidgetLinearGradientSpec(angle, stops) : null;
     }
 
-    private static CustomWidgetRadialGradientSpec? ParseRadialGradient(JsonElement el)
+    internal static CustomWidgetRadialGradientSpec? ParseRadialGradient(JsonElement el)
     {
+        if (el.TryGetProperty("fill", out var paint) && paint.ValueKind == JsonValueKind.Object &&
+            (paint.TryGetProperty("radialGradient", out _) || paint.TryGetProperty("gradient", out _)))
+            el = paint;
         JsonElement gradEl = default;
         if (el.TryGetProperty("radialGradient", out JsonElement rgProp) && rgProp.ValueKind == JsonValueKind.Object)
         {

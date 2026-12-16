@@ -52,6 +52,6 @@ internal static class WidgetCompositionGuide
     {
         var plan = WidgetVisualPlanner.Brief(request,width,height,editing);
         return "Visual plan (honor explicit user choices): " + plan["focus"] + "; " + plan["flow"] + "; " + plan["action"] +
-            ". Test with refine=true. Inspect refinement.edit, keep only verified improvements.";
+            ". The host checks layout. Use test_widget when a specific outcome needs a replay.";
     }
 }

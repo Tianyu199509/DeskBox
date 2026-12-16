@@ -1630,6 +1630,7 @@ public sealed partial class StudioWorkspaceEngine
                             : null;
                         if (string.Equals(refProp, "itemTemplate", StringComparison.Ordinal) &&
                             (string.Equals(ownerType, "List", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(ownerType, "ItemsWrap", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(ownerType, "ItemsGrid", StringComparison.OrdinalIgnoreCase)))
                         {
                             elementsObj[missingRef] = new JsonObject
@@ -1980,6 +1981,7 @@ public sealed partial class StudioWorkspaceEngine
         }
 
         bool changed = LiftInlineRoot(_manifestRoot);
+        changed |= NormalizeFlatPopovers(_manifestRoot);
 
         if (!_manifestRoot.ContainsKey("schemaVersion"))
         {

@@ -1038,13 +1038,18 @@ public static class CustomWidgetSettingsFormBuilder
             ? parsedCurrent
             : defaultNumericValue;
 
-        bool isIntegerStep = Math.Abs(defaultNumericValue - Math.Truncate(defaultNumericValue)) < 1e-6 &&
+        bool isIntegerStep = (def.Step is null || def.Step % 1 == 0) &&
+                             (def.Minimum is null || def.Minimum % 1 == 0) &&
+                             (def.Maximum is null || def.Maximum % 1 == 0) &&
+                             Math.Abs(defaultNumericValue - Math.Truncate(defaultNumericValue)) < 1e-6 &&
                              Math.Abs(initialNumber - Math.Truncate(initialNumber)) < 1e-6 &&
                              !string.Equals(def.Type, "double", StringComparison.OrdinalIgnoreCase);
 
         bool isWalletBalanceStep = settingKey.Contains("wallet", StringComparison.OrdinalIgnoreCase) ||
                                    settingKey.Contains("balance", StringComparison.OrdinalIgnoreCase);
 
+        double minimum = def.Minimum ?? Math.Min(def.Maximum ?? double.MaxValue, isWalletBalanceStep ? 1 : defaultNumericValue >= 0 ? 0 : -1_000_000);
+        double maximum = def.Maximum ?? Math.Max(minimum, 1_000_000);
         var numberBox = new NumberBox
         {
             Header = compactFlyoutLayout ? def.Label : null,
@@ -1052,11 +1057,12 @@ public static class CustomWidgetSettingsFormBuilder
             HorizontalAlignment = compactFlyoutLayout ? HorizontalAlignment.Stretch : HorizontalAlignment.Right,
             CornerRadius = new CornerRadius(6),
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-            SmallChange = isWalletBalanceStep ? 10 : (isIntegerStep ? 1 : 0.5),
-            LargeChange = isWalletBalanceStep ? 50 : (isIntegerStep ? (compactFlyoutLayout ? 10 : 5) : 2),
-            Minimum = isWalletBalanceStep ? 1 : (defaultNumericValue >= 0 ? 0 : -1_000_000),
-            Maximum = 1_000_000,
-            Value = initialNumber,
+            SmallChange = def.Step ?? (isWalletBalanceStep ? 10 : isIntegerStep ? 1 : 0.5),
+            LargeChange = def.Step is double step ? Math.Min(step * 5, double.MaxValue)
+                : isWalletBalanceStep ? 50 : isIntegerStep ? (compactFlyoutLayout ? 10 : 5) : 2,
+            Minimum = minimum,
+            Maximum = maximum,
+            Value = Math.Clamp(initialNumber, minimum, maximum),
             VerticalAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetName(numberBox, def.Label);
@@ -1064,7 +1070,7 @@ public static class CustomWidgetSettingsFormBuilder
         string FormatNumericValue(double val) =>
             isIntegerStep
                 ? ((long)Math.Round(val)).ToString(CultureInfo.InvariantCulture)
-                : val.ToString("0.##", CultureInfo.InvariantCulture);
+                : val.ToString("0.##########", CultureInfo.InvariantCulture);
 
         string lastCommitted = FormatNumericValue(initialNumber);
         bool suppress = false;

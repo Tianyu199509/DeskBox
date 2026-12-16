@@ -34,10 +34,14 @@ public sealed class StudioNativeAuthoringTests
             return JsonNode.Parse(buffer.ToArray())!["tools"]!.AsArray()
                 .Select(t => t!["function"]!["name"]!.ToString()).Order().ToArray();
         }
-        Assert.Equal(["edit_manifest", "finish_turn", "write_bundle"], Tools(StudioToolScope.LocalCreation));
+        Assert.Equal(Tools(StudioToolScope.Full).Where(name => name != "probe_http"), Tools(StudioToolScope.LocalAuthoring));
+        Assert.Contains("patch_script", Tools(StudioToolScope.LocalAuthoring));
+        Assert.Equal(["finish_turn", "inspect_capabilities", "write_bundle"], Tools(StudioToolScope.FirstDraft));
+        Assert.Equal(Tools(StudioToolScope.Full, true), Tools(StudioToolScope.FirstDraft, true));
+        Assert.Contains("inspect_capabilities", Tools(StudioToolScope.LocalAuthoring));
         Assert.Equal(["edit_manifest", "finish_turn", "read_workspace"], Tools(StudioToolScope.Appearance));
-        Assert.Equal(Tools(StudioToolScope.Full, true), Tools(StudioToolScope.LocalCreation, true));
-        Assert.True(StudioToolTransport.GetToolsByteCount(false, StudioToolScope.LocalCreation) < StudioToolTransport.GetToolsByteCount(false));
+        Assert.Equal(Tools(StudioToolScope.Full, true), Tools(StudioToolScope.LocalAuthoring, true));
+        Assert.True(StudioToolTransport.GetToolsByteCount(false, StudioToolScope.LocalAuthoring) < StudioToolTransport.GetToolsByteCount(false));
     }
 
     [Theory]

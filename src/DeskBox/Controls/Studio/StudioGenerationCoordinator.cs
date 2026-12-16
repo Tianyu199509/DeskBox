@@ -187,7 +187,6 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             if (_session.Page == StudioPage.Preview)
             {
                 _shell.ChatPanel.RefreshInPlaceGenerationChrome();
-                _shell.ChatPanel.RefreshBriefButtonChrome();
                 _shell.ChatPanel.RefreshTargetNodePillChrome();
                 _shell.ChatPanel.RefreshSuggestionChips();
             }
@@ -309,7 +308,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         IReadOnlyList<StudioReferenceImageAttachment>? referenceImages = null,
         bool suppressUserPromptMessage = false,
         IReadOnlyList<string>? planChecklist = null,
-        bool repairLoopOwnsReview = false, int unresolvedBlocking=0)
+        bool repairLoopOwnsReview = false, int unresolvedBlocking=0, StudioVerification? verification=null)
     {
         if (WidgetEditConstraints.Check(_session.BriefMarkdown, _session.CurrentManifestJson, _session.CurrentLogicJs,
             normalizedManifestJson, hasExplicitLogicJs ? nextLogicJs : _session.CurrentLogicJs) is { } conflict)
@@ -401,8 +400,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         bool isAgentStage = string.Equals(source, "agent-stage", StringComparison.OrdinalIgnoreCase);
         StudioPersistedRevision rev = _session.AddRevision(
             normalizedManifestJson,
-            CustomWidgetWorkshopFlow.SummarizePrompt(displayPrompt ?? prompt ?? fallbackLabel ??
-                _loc.T("CustomWidget.Workshop.History.AiChange"), maxLength: 64),
+            fallbackLabel ?? _loc.T("CustomWidget.Workshop.History.AiChange"),
             isAiChange: isAi,
             source: source,
             isCommitted: false,
@@ -410,7 +408,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             logicJs: nextLogicJs,
             hasExplicitLogicJs: hasExplicitLogicJs,
             locales: nextLocales,
-            hasExplicitLocales: hasExplicitLocales);
+            hasExplicitLocales: hasExplicitLocales,
+            summarizeChanges: true);
         bool didMutateRevision = string.IsNullOrEmpty(activeRevisionIdBefore) ||
             !string.Equals(rev.RevisionId, activeRevisionIdBefore, StringComparison.Ordinal);
 
@@ -424,11 +423,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             didMutateRevision || briefUpdates is null ? briefUpdates : briefUpdates with { CompleteSteps = [] },
             parsed.Manifest,
             editSystemComposed ? null : prompt);
-        _session.SelectedTargetNode = null;
-        if (_shell.StageViewport.PreviewContent is not null)
-        {
-            _shell.StageViewport.PreviewContent.SelectedNodePath = null;
-        }
+        _shell.StageViewport.SetInspectorMode(false);
         _session.RefineDraftIdea = _shell.ChatPanel.RefineTextBox?.Text ?? string.Empty;
         _session.PendingPrompt = string.Empty;
         _session.PendingDisplayPrompt = null;
@@ -459,7 +454,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             Role = "assistant",
             Kind = didMutateRevision ? "edit" : "answer",
             Text = assistantText,
-            CandidateNote = string.IsNullOrWhiteSpace(resolvedReplyText) ? resolvedChangeSummary : resolvedReplyText,
+            CandidateNote = StudioReplyPresentation.Summary(resolvedChangeSummary) ??
+                StudioReplyPresentation.Summary(resolvedReplyText),
             LinkedRevisionId = didMutateRevision ? rev.RevisionId : null,
             ExecutionSummary = executionSummary,
             ExecutionSteps = executionSteps ?? [],
@@ -502,10 +498,10 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         if (didMutateRevision)
         {
             if (repairLoopOwnsReview)
-                _shell.ChatPanel.HealthRepair.TrackRepairCandidate(rev.RevisionId);
+                _shell.ChatPanel.HealthRepair.TrackRepairCandidate(rev.RevisionId, verification);
             else
                 _shell.ChatPanel.HealthRepair.ScheduleCandidateReview(rev, persist: !isAgentStage,
-                    previousManifestJson, previousLogicJs, prompt, unresolvedBlocking);
+                    previousManifestJson, previousLogicJs, prompt, unresolvedBlocking, verification);
         }
         _shell.StageViewport.RefreshScriptErrorBannerChrome();
         _shell.ChatPanel.RefreshSuggestionChips();
@@ -594,15 +590,14 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             sb.Append("- ").AppendLine(primaryHealthIssue.SuggestedPrompt);
         }
 
-        if (_session.LatestHealthReport is { HasIssues: true })
-        {
-            // P0-4：不再只取前 6 条、也不再排除 layout.* —— 布局类问题（重叠/溢出/游离）恰恰最需要修。
-            StudioHealthRepairPlanner.AppendHealthIssueLines(sb, _session.LatestHealthReport.Issues, emittedPrompts);
-        }
-
-        // P0-4：不再 Take(12) 截断；按诊断码聚合并附元素 ID 列表，文本长度有界但覆盖全部诊断码。
         bool includeDiagnostics = !diagnosticsForCurrentRevisionOnly ||
             string.Equals(_session.LastBrokenJson, _session.CurrentManifestJson, StringComparison.Ordinal);
+        if (_session.LatestHealthReport is { HasIssues: true } health)
+        {
+            var unique = StudioHealthRepairPlanner.WithoutDiagnosticCopies(health.Issues,
+                includeDiagnostics ? _session.LastDiagnostics : null);
+            StudioHealthRepairPlanner.AppendHealthIssueLines(sb, unique, emittedPrompts);
+        }
         string aggregatedDiagnostics = includeDiagnostics
             ? StudioHealthRepairPlanner.BuildAggregatedDiagnosticsSection(_session.LastDiagnostics)
             : string.Empty;
@@ -626,19 +621,17 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         if (revision is not null && _session.ChatMessages.LastOrDefault(m =>
                 m.HasPreviewReceipt && m.LinkedRevisionId == revision.RevisionId) is { } last)
         {
-            sb.AppendLine("Host findings on this revision (previous check):")
-                .AppendLine(CustomWidgetWorkshopFlow.SummarizePrompt(last.Text, maxLength: 900));
             if (last.DiffPills.Count > 0)
                 sb.Append("Changes already tried: ").AppendLine(string.Join(", ", last.DiffPills.Take(6)));
-            if (!string.IsNullOrWhiteSpace(last.CandidateNote))
-                sb.Append("Previous generator's description (unverified): ")
-                    .AppendLine(CustomWidgetWorkshopFlow.SummarizePrompt(last.CandidateNote, maxLength: 300));
         }
+        // The previous receipt contains a user-facing copy of the same diagnostics.
+        // Supply only the failed behavioral check and a bounded input sequence.
+        _shell.ChatPanel.HealthRepair.AppendVerificationContext(sb);
 
         return sb.ToString().Trim();
     }
 
-    internal async Task BeginConfirmedPlanGenerationAsync(
+    internal async Task BeginClarifiedGenerationAsync(
         StudioChatMessage clarifyMessage,
         string composedPrompt,
         string receiptSummary,
@@ -715,11 +708,11 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             carriedImages);
 
         if (confirmedChecklist.Count is >=2 and <=StudioWorkPlan.Limit &&
-            confirmedChecklist.All(s=>!string.IsNullOrWhiteSpace(s) && s.Length<=600) &&
+            confirmedChecklist.All(s=>!string.IsNullOrWhiteSpace(s) && s.Length<=StudioWorkPlan.MaxTitleLength) &&
             _session.WorkPlan is not { Complete:false } && !_session.IsAnyStudioJobRunning)
         {
             _session.SaveWorkPlan(StudioWorkPlan.Create(confirmedChecklist,_session.ActiveRevision));
-            await RunWorkPlanAsync(continuous:true,confirmedRequest:composedPrompt);
+            await ResumePendingWorkAsync(confirmedRequest:composedPrompt);
         }
         else await BeginGenerationAsync(composedPrompt);
     }
@@ -728,8 +721,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         string? idea,
         string? displayPrompt = null,
         bool isFromInspirationOrTemplate = false,
-        StudioRequestBudget? requestBudget = null,
-        bool planOnly = false)
+        StudioRequestBudget? requestBudget = null)
     {
         if (_planRun is not null && !ReferenceEquals(_planAllowance,requestBudget)) return;
         void CancelPendingContinuationOnEarlyAbort()
@@ -762,14 +754,31 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             return;
         }
 
-        if (_localEditBusy) return;
-        if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
+        if (_localEditBusy || _session.IsI18nQueueRunning || (_session.IsInPlaceGenerating && _session.WaitingKind == WaitingKind.Direct)) return;
+        if (isPreviewComposer && !isSystemComposed && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson))
+        {
+            var view = StudioViewportIntent.Resolve(trimmed, _session.IsCapsulePreviewMode);
+            if (view.SwitchOnly && composerImages.Count == 0)
+            {
+                if (_shell.StageViewport.SetViewport(view.Capsule))
+                {
+                    if (_shell.ChatPanel.RefineTextBox is { } input) input.Text = "";
+                    _session.RefineDraftIdea = "";
+                    _shell.ChatPanel.FocusComposer();
+                }
+                return;
+            }
+            if (!_shell.StageViewport.SetViewport(view.Capsule)) return;
+        }
+        if (!isSystemComposed && requestBudget is null && composerImages.Count==0 &&
             await TryLocalPreviewEditAsync(trimmed)) return;
 
-        if (!planOnly && !isSystemComposed && requestBudget is null && composerImages.Count==0 &&
+        if (!isSystemComposed && requestBudget is null && composerImages.Count==0 &&
             _session.WorkPlan is {Complete:false} && trimmed.ToLowerInvariant() is "继续" or "继续下一步" or "繼續" or "continue")
         {
-            await RunWorkPlanAsync(continuous:false);
+            if (_shell.ChatPanel.RefineTextBox is { } composer && composer.Text.Trim()==trimmed)
+                composer.Text = "";
+            await ResumePendingWorkAsync();
             return;
         }
 
@@ -794,11 +803,6 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 _shell.ChannelOnboarding.ShowAgentMcpOnboardingTour(forceShow: true);
                 return;
             }
-        }
-
-        if ((_session.IsInPlaceGenerating && _session.WaitingKind == WaitingKind.Direct) || _session.IsI18nQueueRunning)
-        {
-            return;
         }
 
         if (_session.IsInPlaceGenerating && _session.WaitingKind == WaitingKind.AgentMcp)
@@ -900,7 +904,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             directImages,
             isPreviewComposer,
             isFromInspirationOrTemplate,
-            requestBudget,planOnly);
+            requestBudget);
     }
 
     private async Task RunDirectGenerationAsync(
@@ -912,7 +916,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         bool fromPreviewComposer = true,
         bool isFromInspirationOrTemplate = false,
         StudioRequestBudget? requestBudget = null,
-        bool planOnly = false, bool repairFailedDraft=false)
+        bool repairFailedDraft=false)
     {
         CancelCurrentTurn();
         var cts = _planRun is null ? new CancellationTokenSource() :
@@ -974,7 +978,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             isProposalStarter: prompt == _loc.T("CustomWidget.Workshop.Start.ComparePrompt") ||
                 prompt == _loc.T("CustomWidget.Workshop.Review.PlanPrompt"));
 
-        if (planOnly) turnIntent=StudioTurnIntent.Confirm;
+        bool capsuleView = _session.IsCapsulePreviewMode;
         if (_planRun is not null) turnIntent=StudioTurnIntent.Edit;
         ResolvedAiInvocation baseResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
         AiProviderCredentialEntry? credEntry = CustomWidgetAiCredentialStore.Shared.Get(baseResolved.Preset.Id);
@@ -1096,7 +1100,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                                 !string.Equals(progress.ProgressiveManifestJson, lastAppliedProgressiveManifest, StringComparison.Ordinal))
                             {
                                 lastAppliedProgressiveManifest = progress.ProgressiveManifestJson;
-                                _shell.StageViewport.TryApplyProgressiveManifestPreview(progress.ProgressiveManifestJson);
+                                if (!capsuleView && string.IsNullOrWhiteSpace(effectiveContextJson))
+                            _shell.StageViewport.TryApplyProgressiveManifestPreview(progress.ProgressiveManifestJson);
                             }
                         }
                     });
@@ -1105,7 +1110,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 pinnedCapabilityIds: effectivePinnedCapabilities,
                 currentLogicJs: currentLogicJs,
                 currentLocales: currentLocales,
-                isCapsuleViewport: _session.IsCapsulePreviewMode,
+                isCapsuleViewport: capsuleView,
                 defaultWidgetWidth: defaultWidgetWidth,
                 runtimeTraceSummary: runtimeTraceSummary,
                 defaultWidgetHeight: defaultWidgetHeight,
@@ -1159,7 +1164,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 _session.ActivePlanContinuation = null;
                 _inFlightReferenceImages = [];
                 bool resultSystemComposed = !string.IsNullOrWhiteSpace(normalizedDisplayPrompt);
-                if (continuation is null)
+                if (continuation is null && _planRun is null)
                 {
                     string userVisibleText = resultSystemComposed
                         ? normalizedDisplayPrompt!
@@ -1185,7 +1190,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                         null,
                         (resultSystemComposed || isConsultOrUnsupported || continuation is not null) ? null : prompt);
                 List<StudioActionChip> resultChips = [];
-                string resultReply = result.Reply;
+                string resultReply = result.WasNoOpEdit && _shell.ChatPanel.HealthRepair.IsRepairAllRunning
+                    ? _loc.T("CustomWidget.Workshop.Review.RepairUnchanged") : result.Reply;
                 if (deferredBriefReset)
                 {
                     resultReply = string.IsNullOrWhiteSpace(resultReply)
@@ -1215,7 +1221,6 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 if (_session.Page == StudioPage.Preview && _shell.ChatPanel.ChatStreamPanel is not null)
                 {
                     _shell.ChatPanel.RefreshInPlaceGenerationChrome();
-                    _shell.ChatPanel.RefreshBriefButtonChrome();
                     _shell.ChatPanel.RefreshTargetNodePillChrome();
                     _shell.ChatPanel.RefreshSuggestionChips();
                 }
@@ -1266,11 +1271,15 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                     thinkingText: result.ThinkingText,
                     limitationNote: result.LimitationNote,
                     referenceImages: effectiveAttachedImages,
-                    suppressUserPromptMessage: continuation is not null,
+                    suppressUserPromptMessage: continuation is not null || _planRun is not null,
                     planChecklist: effectiveChecklist,
                     repairLoopOwnsReview: requestBudget is not null && _planRun is null,
-                    unresolvedBlocking: result.GetResidualBlockingCount());
-                if (_planRun is not null) _stepApplied=appliedStep;
+                    unresolvedBlocking: result.GetResidualBlockingCount(), verification: result.Verification);
+                if (_planRun is not null)
+                {
+                    _stepApplied=appliedStep;
+                    _stepProof=result.Verification;
+                }
                 return;
             }
 
@@ -1305,6 +1314,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             {
                 StopWaitingElapsedTimer();
                 _generationCts = null;
+                _shell.ChatPanel.FocusComposer();
             }
 
             cts.Dispose();

@@ -142,7 +142,7 @@ public sealed class StudioWorkflowRegressionTests
         {PreviewRuntime=new WidgetPreviewRuntime(),IsUntrustedStagePreview=true,AllowPreviewHostStandIns=false};
         // Existing on-disk manifests bypass generation normalization.
         vm.ApplyPreviewBundle(raw, null, preserveRuntimeData:false);
-        Assert.True(WidgetRecordAcceptance.LocalPreview(vm.Manifest));
+        Assert.True(vm.IsUntrustedStagePreview);
         var graph = vm.Manifest.EnumerateAllNodes().ToDictionary(n => n.Id!);
         Assert.Equal("notes", graph["history"].Items);
         var plan = WidgetCreationIntent.Read("还是始终展示暂无内容").Infer(vm.Manifest, vm.State, _=>true, _=>true);
@@ -152,14 +152,18 @@ public sealed class StudioWorkflowRegressionTests
         Assert.Equal(2,plan.Steps.Count(s => s.Op=="assert" && s.Args.TryGetProperty("containsText",out _)));
         foreach (var step in plan.Steps)
         {
-            if (step.Op != "assert")
+            if (step.Op == "reload") vm.ApplyPreviewManifestJson(raw, preserveRuntimeData: true);
+            else if (step.Op != "assert")
                 Assert.Null(await WidgetPreviewRuntime.ActAsync(vm,step,graph[step.Id!]));
             else if (step.Id is null) Assert.Null(WidgetPreviewRuntime.CheckState(step, vm));
         }
-        var first=vm.Collections["notes"].Single();
+        Assert.Contains("record_reload", plan.Planned);
+        Assert.Equal(2, vm.Collections["notes"].Count);
+        var first = vm.Collections["notes"][action == "collection.prepend" ? 1 : 0];
         Assert.Equal("Check1",first.GetField("title"));
         Assert.Equal("Check2",first.GetField("content"));
-        var assertion = plan.Steps.Single(s=>s.Op=="assert" && s.Args.TryGetProperty("field",out var field) && field.GetString()=="content");
+        var assertion = plan.Steps.Last(s=>s.Op=="assert" && s.Args.TryGetProperty("field",out var field) &&
+            field.GetString()=="content" && s.Value=="Check2");
         first.Fields.Remove("content");
         Assert.Equal("missing_record_field", WidgetPreviewRuntime.CheckState(assertion,vm));
     }
@@ -179,12 +183,15 @@ public sealed class StudioWorkflowRegressionTests
     }
 
     [Fact]
-    public void ClockOnlyReviewDoesNotEnableExternalSourcesOrMutateExistingHistory()
+    public void LocalChecksForSourcedWidgetsStayIsolatedAndPreserveExistingHistory()
     {
         var model=CustomWidgetManifestParser.Parse(History).Manifest!;
         var remote=CustomWidgetManifestParser.Parse(History.Replace("\"clock\"", "\"httpJson\",\"id\":\"feed\",\"url\":\"https://example.com/feed.json\"")).Manifest!;
         Assert.Contains(remote.Sources, item => item.Type == "httpJson");
-        Assert.False(WidgetRecordAcceptance.LocalPreview(remote));
+        var runtime=new WidgetPreviewRuntime { Fixtures=new WidgetPreviewFixtures(remote,"en-US",DateTimeOffset.UtcNow) };
+        Assert.Equal("isolated_no_live_data",runtime.Fixtures.Sources[0]!["mode"]!.ToString());
+        Assert.True(runtime.Check("state.set"));
+        Assert.False(runtime.Check("http.request"));
         var goal=WidgetCreationIntent.Read("加上保存按钮，和历史便签");
         Assert.True(goal.Records);
         Assert.Contains("collection.prepend",goal.Guidance(true));
@@ -193,16 +200,6 @@ public sealed class StudioWorkflowRegressionTests
         Assert.Empty(noWrite.Steps);
         Assert.Contains("record_entry",noWrite.Unverified);
     }
-
-    [Theory]
-    [InlineData(320,1)]
-    [InlineData(495,1)]
-    [InlineData(496,2)]
-    [InlineData(751,2)]
-    [InlineData(752,3)]
-    [InlineData(842,3)]
-    public void Inspector_UsesAvailableWidth(double width,int columns) =>
-        Assert.Equal(columns,StudioWorkspaceLayout.InspectorColumns(width));
 
     [Fact]
     public void StarterExamples_DoNotAccumulateOnAUsersDraft()

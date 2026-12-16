@@ -88,8 +88,8 @@ internal static partial class WidgetBehaviorContinuity
            CustomWidgetManifestParser.Parse(candidate.Manifest).Manifest is not {} edited)
             return new("unavailable");
         if(Lost(original,edited) is {} issue)return new("changed",Conflict:issue);
-        if(UiDispatch.Phase!=UiDispatch.PhaseKind.Ready || !WidgetRemix.CanEmbed(baseline) ||
-           !WidgetRemix.CanEmbed(candidate))return new("structure_only");
+        if (UiDispatch.Phase != UiDispatch.PhaseKind.Ready)
+            return new("structure_only");
 
         // Use separate, disposable VMs. If the original cannot pass, there is no evidence that
         // the edit caused a new failure. Never infer success from an unmeasured draft.
@@ -97,13 +97,16 @@ internal static partial class WidgetBehaviorContinuity
         {
             using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(TimeSpan.FromSeconds(6));
-            var plan=new WidgetPreviewPlan(0,0,"light",null,[],false,null,null){AutoTest=true};
+            IReadOnlyList<PreviewStep> steps = [];
+            var plan = new WidgetPreviewPlan(0,0,"light",null,[],false,null,null)
+                { AutoTest=true, CaptureInferred = selected => steps = selected };
             var before=await WidgetPreviewRunner.RunAsync(baseline,plan,budget.Token).ConfigureAwait(false);
             if(!Usable(before) || before["acceptance"]?["planned"] is not JsonArray {Count:>0} actions ||
                 before["assertions"]?.GetValue<int>() is not >0) return new("structure_only");
 
+            bool enhanced = false;
             var ids=actions.OfType<JsonObject>().Select(a=>a["id"]?.ToString()).OfType<string>().ToHashSet(StringComparer.Ordinal);
-            var steps=WidgetPreviewAcceptance.Infer(original,original.State,ids.Contains,_=>true);
+            // Replay exactly what ran on the previous draft. Re-inference could omit script and record assertions.
             // A working row editor can still have a broken filtered total. Reuse native footer
             // assertions for the table we actually exercised, keeping unrelated checks intact.
             if(original.EnumerateAllNodes().Any(n=>n.Type=="Table" && n.Id is {} id && ids.Contains(id) &&
@@ -117,11 +120,14 @@ internal static partial class WidgetBehaviorContinuity
                     var other=WidgetPreviewAcceptance.Infer(original,original.State,
                         id=>ids.Contains(id) && !tables.Contains(id),_=>true);
                     steps=[..other,..totals.Steps];
+                    enhanced=true;
                 }
             }
             if(steps.Count==0)return new("structure_only");
-            var replay=plan with {Steps=steps,AutoTest=false};
-            var control=await WidgetPreviewRunner.RunAsync(baseline,replay,budget.Token).ConfigureAwait(false);
+            var replay=plan with {Steps=steps,AutoTest=false,CaptureInferred=null};
+            // The original run already verified the captured sequence. Only the augmented
+            // table checks need a second baseline run before they can reject a regression.
+            var control = enhanced ? await WidgetPreviewRunner.RunAsync(baseline,replay,budget.Token).ConfigureAwait(false) : before;
             if(!Usable(control))return new("structure_only");
             var actual=await WidgetPreviewRunner.RunAsync(candidate,replay,budget.Token).ConfigureAwait(false);
             if(!Usable(actual))

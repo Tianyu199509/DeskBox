@@ -5,6 +5,95 @@ namespace DeskBox.Services;
 
 public sealed partial class StudioWorkspaceEngine
 {
+    // A list of flat entries is losslessly convertible if every key and every body
+    // reference is present. Leave duplicate IDs, missing bodies and nested trees for
+    // validation rather than dropping or merging any of their content.
+    internal static bool NormalizeFlatPopovers(JsonObject root)
+    {
+        if (root["popovers"] is not JsonArray array || root["elements"] is not JsonObject elements)
+            return false;
+        var map = new JsonObject();
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in array)
+        {
+            if (entry is not JsonObject popup ||
+                popup["id"] is not JsonValue idValue || !idValue.TryGetValue<string>(out var id) ||
+                !WidgetComposition.Identifier(id) || !ids.Add(id) ||
+                popup["root"] is not JsonValue rootValue || !rootValue.TryGetValue<string>(out var body) ||
+                elements[body] is not JsonObject ||
+                popup.Any(p => p.Key is "view" or "child" or "children" or "content")) return false;
+            var value = popup.DeepClone().AsObject();
+            value.Remove("id");
+            map.Add(id, value);
+        }
+        root["popovers"] = map;
+        return true;
+    }
+
+    // Applied to a newly authored graph only. Runtime loading, existing edits and imports
+    // must keep literal strings and all original bindings unchanged.
+    internal static bool NormalizeNewControlBindings(JsonObject root)
+    {
+        if (root["elements"] is not JsonObject nodes) return false;
+        bool changed = false;
+        foreach (var node in nodes.Select(p => p.Value).OfType<JsonObject>())
+        {
+            string? type = node["type"]?.ToString();
+            // Preserve literal symbols and emoji. Resolve only unambiguous compound
+            // semantic names. An unknown decorative icon must not displace a real label.
+            static bool UnknownName(string raw) => raw.Length is >= 4 and <= 64 &&
+                raw.All(c => char.IsAsciiLetter(c) || c is '-' or '_') &&
+                !CustomWidgetSemanticIcons.TryResolve(raw, out _) &&
+                !CustomWidgetTemplates.IsSegoeFluentGlyph(CustomWidgetManifestParser.NormalizeGlyph(raw));
+            if (node["emptyState"] is JsonObject empty && empty["title"]?.ToString() is {Length: > 0} &&
+                empty["icon"] is JsonValue icon && icon.TryGetValue<string>(out var name) && UnknownName(name))
+            {
+                empty.Remove("icon");
+                changed = true;
+            }
+            if (type is "Icon" or "Button" or "IconButton" &&
+                node["icon"] is JsonValue item && item.TryGetValue<string>(out var raw) && UnknownName(raw))
+            {
+                string[] words = raw.Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length > 1 && words.All(w => CustomWidgetSemanticIcons.TryResolve(w, out _)) &&
+                    words.Select(w => CustomWidgetManifestParser.NormalizeGlyph(w)).Distinct().Count() == 1)
+                {
+                    node["icon"] = words[0];
+                    changed = true;
+                }
+                else if (type == "Button" && node["text"]?.ToString() is { Length: > 0 })
+                {
+                    node.Remove("icon");
+                    changed = true;
+                }
+            }
+            // A childless flow panel with a collection and an explicit template describes
+            // a dynamic repeating layout. A static Wrap cannot instantiate a template.
+            if (type == "Wrap" && (node["children"] is null or JsonArray { Count: 0 }) &&
+                node["items"] is JsonValue source && source.TryGetValue<string>(out var items) &&
+                !string.IsNullOrWhiteSpace(items) && node["itemTemplate"]?.ToString() is { Length: > 0 } id &&
+                nodes[id] is JsonObject)
+            {
+                node["type"] = "ItemsWrap";
+                changed = true;
+                continue;
+            }
+
+            if (type is not ("Input" or "TextArea" or "NumberBox" or "Slider" or "Toggle" or
+                "CheckBox" or "Select" or "Segmented" or "RadioGroup" or "SelectorBar") ||
+                node["bind"] is not null || node["stateKey"] is not null ||
+                node["value"] is not JsonValue literal || !literal.TryGetValue<string>(out var value) ||
+                !value.StartsWith("state.", StringComparison.Ordinal) || root["state"] is not JsonObject state)
+                continue;
+            string key = value["state.".Length..];
+            if (!WidgetComposition.Identifier(key) || !state.Any(p => p.Key == key && p.Value is JsonValue)) continue;
+            node["bind"] = value;
+            node.Remove("value");
+            changed = true;
+        }
+        return changed;
+    }
+
     // Recover only unambiguous local declarations. Never reinterpret a guarded action, scripted
     // handler, arbitrary state path, or a collection that already has a schema or external source.
     private static bool NormalizeScriptCallbacks(JsonObject root,JsonObject nodes,string script)
@@ -61,7 +150,7 @@ public sealed partial class StudioWorkspaceEngine
         {
             foreach (var entry in nodes.Select(p => p.Value).OfType<JsonObject>())
             {
-                if (entry["type"]?.ToString() is not ("List" or "ItemsGrid" or "BarList")) continue;
+                if (entry["type"]?.ToString() is not ("List" or "ItemsGrid" or "ItemsWrap" or "BarList")) continue;
                 foreach (var key in new[] { "items", "itemsSource", "collection" })
                 {
                     if (DeskBox.Models.CustomWidgetManifestParser.LiteralCollectionReference(

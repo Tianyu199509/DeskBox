@@ -73,27 +73,9 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         _shell.IsDialogOpen = true;
         try
         {
-            string? targetId = string.IsNullOrWhiteSpace(providerId)
-                ? (string.IsNullOrWhiteSpace(_prefs.PreferredAiProviderId) ? null : _prefs.PreferredAiProviderId)
-                : providerId;
-            string? savedProvider = await CustomWidgetAiConfigDialogHelper.ShowAsync(
-                _shell.ShellRootGrid.XamlRoot,
-                StudioUiPrimitives.GetStudioExplicitTheme(_shell),
-                _loc,
-                targetId,
-                hideThinkingOption: false);
-            if (string.IsNullOrWhiteSpace(savedProvider))
-            {
-                return;
-            }
-
-            CustomWidgetAiProviderPreset savedPreset = DeskBoxAiService.FindProviderPreset(savedProvider);
-            AiProviderCredentialEntry? entry = CustomWidgetAiCredentialStore.Shared.Get(savedProvider);
-            if (DeskBoxAiService.IsProviderConfigured(savedPreset, entry))
-            {
-                _prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
-                _prefs.SetPreferredAiProviderId(savedProvider);
-            }
+            if (!await CustomWidgetAiConfigDialogHelper.ConfigureWorkshopAsync(
+                    _shell.ShellRootGrid.XamlRoot, StudioUiPrimitives.GetStudioExplicitTheme(_shell),
+                    _loc, _prefs, providerId)) return;
 
             onSaved?.Invoke();
             NotifyChannelSelectorsRefresh();
@@ -107,7 +89,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 {
                     if (_shell.StageViewport.CanMountOrUpdatePreviewInPlace)
                     {
-                        _shell.ComposerBuilder.RefreshActiveComposerCapabilityChrome();
+                        _shell.ComposerBuilder.RefreshActiveComposerImagesChrome();
                         _shell.ChatPanel.RefreshInPlaceGenerationChrome(refreshStream: false);
                     }
                     else
@@ -174,29 +156,9 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 if (supportsVision)
                 {
                     fullTip = $"{fullTip} · {_loc.T("CustomWidget.AiConfig.VisionBadgeTooltip")}";
-                    var contentRow = new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 5,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    contentRow.Children.Add(StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel));
-                    var visionBadge = new FontIcon
-                    {
-                        Glyph = "\uE8B9",
-                        FontSize = 11,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    ToolTipService.SetToolTip(visionBadge, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
-                    contentRow.Children.Add(visionBadge);
-                    button.Content = contentRow;
                 }
-                else
-                {
-                    button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
-                }
-                ToolTipService.SetToolTip(button, fullTip);
+            button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
+            ToolTipService.SetToolTip(button, fullTip);
                 AutomationProperties.SetName(button, fullTip);
             }
             else

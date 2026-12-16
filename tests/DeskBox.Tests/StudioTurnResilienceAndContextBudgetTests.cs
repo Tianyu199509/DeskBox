@@ -1388,8 +1388,11 @@ public sealed class StudioTurnResilienceAndContextBudgetTests
     {
         Assert.False(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#inp_keyword", "这里搜索没生效"));
         Assert.False(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#list_items", "这里一直在加载"));
-        // Studio AI v2: clicked element is always a soft focus hint, never a hard Zone 3 edit lock.
-        Assert.False(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#inp_keyword", "把这个字号改大一点"));
+        Assert.True(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#inp_keyword", "把这个字号改大一点"));
+        Assert.True(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#save (linked script bindings: save)", "改成蓝色"));
+        Assert.False(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#save", "改成蓝色，再加一个删除按钮"));
+        Assert.False(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard("#save", "只改配色，整个格子要更亮"));
+        Assert.False(StudioTurnStageRouter.ShouldEnforceHardSubtreeGuard(null, "Make it bigger"));
 
         Assert.True(StudioTurnStageRouter.ShouldPreferInitialClarification(
             "做一个热点资讯格子",

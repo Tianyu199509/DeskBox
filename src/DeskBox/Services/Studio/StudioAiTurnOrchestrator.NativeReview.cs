@@ -9,14 +9,22 @@ internal sealed partial class StudioAiTurnOrchestrator
     // No XAML host (CLI validation, tests) means no evidence, not a failed widget.
     private static async Task<(TwoTierGateEvaluation Gate, StudioTurnResult Turn)> ReviewNativeCandidateAsync(
         TwoTierGateEvaluation gate, StudioTurnResult turn, WidgetPreviewBundle bundle, string? sample,
-        WidgetPreviewPlan? replay, bool refine, CancellationToken token, WidgetReferenceProfile? reference, string? briefMarkdown, WidgetCreationIntent? goal)
+        WidgetPreviewPlan? replay, bool refine, CancellationToken token, WidgetReferenceProfile? reference, string? briefMarkdown, WidgetCreationIntent? goal, bool observe, bool includeImages, bool structureOnly)
     {
         if (gate.HasBlockingFailure || UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return (gate,turn);
         try
         {
-            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Refine = refine, Reference = reference, Brief=briefMarkdown, AutoTest = true, Goal=goal };
+            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Sample=sample, Refine = refine, Reference = reference, Brief=briefMarkdown, AutoTest = true, Goal=goal };
+            if (observe)
+            {
+                bool content = StudioRenderEvidence.AllowContent(true, structureOnly, plan.Sample, bundle);
+                plan = plan with { Evidence = new StudioRenderEvidence(content, includeImages), ReviewMatrix=true };
+            }
+            if (goal?.CapsuleOnly==true)
+                plan = plan with { Capsule=true, ReviewMatrix=false, Refine=false, Repair=false };
             JsonObject result = await WidgetPreviewRunner.RunAsync(bundle, plan, token).ConfigureAwait(false);
-            var reviewed = ApplyNativeFindings(gate,result);
+            turn = turn with { Verification = StudioVerification.Read(bundle, plan, result) };
+            var reviewed = WithEvidence(ApplyObservedFindings(gate,result,plan.Evidence), plan.Evidence, result);
             if (refine && result["refinement"] is JsonObject comparison &&
                 WidgetVisualPlanner.ApplyVerified(bundle, comparison) is { } updated)
             {
@@ -26,16 +34,19 @@ internal sealed partial class StudioAiTurnOrchestrator
                 if (!check.HasHardErrors && !check.HasActionableSoftIssues)
                 {
                     // Resolve the original diagnostics against a fresh replay of the exact final bundle.
+                    var confirmationPlan = plan with { Refine=false, Repair=false, Revision=null,
+                        ReviewMatrix=observe, Evidence=plan.Evidence?.Fresh() };
                     var confirmation = await WidgetPreviewRunner.RunAsync(bundle with { Manifest=updated },
-                        plan with { Refine=false, Repair=false, Revision=null, ReviewMatrix=false },token).ConfigureAwait(false);
+                        confirmationPlan, token).ConfigureAwait(false);
                     if (confirmation["complete"]?.GetValue<bool>()!=true || confirmation["failure"] is not null ||
                         confirmation["assertions"]?.GetValue<int>()!=result["assertions"]?.GetValue<int>()) return (reviewed,turn);
-                    var verified=ApplyNativeFindings(gate,confirmation);
+                    var verified=WithEvidence(ApplyObservedFindings(gate,confirmation,confirmationPlan.Evidence), confirmationPlan.Evidence, confirmation);
                     if (!verified.IsClean) return (reviewed,turn);
                     var parsed = check.ValidationResult.ToParseResult();
                     if (parsed.Manifest is not null && bundle.Locales is { HasAnyLocale:true })
                         parsed = parsed with { Manifest = parsed.Manifest.WithLocales(bundle.Locales) };
-                    return (verified, turn with { ManifestJson=updated, ParseResult=parsed, WasAutoRepaired=true });
+                    return (verified, turn with { ManifestJson=updated, ParseResult=parsed, WasAutoRepaired=true,
+                    Verification=StudioVerification.Read(bundle with { Manifest=updated }, confirmationPlan, confirmation) });
                 }
             }
             return (reviewed,turn);
@@ -45,6 +56,23 @@ internal sealed partial class StudioAiTurnOrchestrator
             App.Log($"[StudioAI] Native candidate review unavailable ({ex.GetType().Name}).");
             return (gate,turn);
         }
+    }
+
+    internal static TwoTierGateEvaluation ApplyObservedFindings(TwoTierGateEvaluation gate, JsonObject report,
+        StudioRenderEvidence? evidence)
+    {
+        // Exploratory input can legitimately be rejected. Keep the evidence, and let
+        // independently specified outcomes determine whether a candidate can be used.
+        if (evidence?.Exploratory == true && report["failure"] is not null &&
+            report["failure"]?.ToString() != "script_error") return gate;
+        return ApplyNativeFindings(gate,report);
+    }
+
+    private static TwoTierGateEvaluation WithEvidence(TwoTierGateEvaluation gate, StudioRenderEvidence? evidence, JsonObject report)
+    {
+        if (evidence?.Measured != true || report["measured"]?.GetValue<bool>() != true) return gate;
+        evidence.Complete(report);
+        return gate with { Evidence=evidence };
     }
 
     internal static TwoTierGateEvaluation ApplyNativeFindings(TwoTierGateEvaluation gate, JsonObject report)
@@ -63,11 +91,24 @@ internal sealed partial class StudioAiTurnOrchestrator
         var blocking = facts.BlockingGroups.ToList();
         var soft = facts.SoftGroups.ToList();
         var reasons = new List<string>();
-        if(report["goalReview"]?["unverified"] is JsonArray unverified && unverified.Any(n=>n?.ToString()=="arithmetic"))
+        if (report["proposedFailure"] is JsonValue mismatch && mismatch.TryGetValue<string>(out var explanation))
         {
-            const string missing="No verified arithmetic readout. Check for missing or overlapping active keys, initialize a visible dynamic result and replay a whole operation including equals. "+CustomWidgetScriptEngine.ActionContract;
-            blocking.Add(new StudioAggregatedDiagnostic("behavior.unverified",1,[],missing,missing));
-            reasons.Add(missing);
+            string hint = "The proposed check did not match. Compare the actual behavior with the user request. " +
+                "Correct the implementation or a mistaken expectation, without deleting functionality. " + explanation;
+            soft.Add(new StudioAggregatedDiagnostic("behavior.proposed_check", 1, [], hint, hint));
+            reasons.Add(hint);
+        }
+        // Missing coverage is not a failing assertion. Ask for evidence without
+        // mandating a particular component tree or a domain-specific implementation.
+        if (report["verificationNotes"] is JsonArray notes)
+        {
+            foreach (var note in notes.OfType<JsonObject>().Where(n=>n["code"]?.ToString()=="navigation.no_entry").Take(3))
+            {
+                string id = note["id"]?.ToString() ?? "";
+                string hint = $"Check the path to {id}: {note["hint"]}";
+                soft.Add(new StudioAggregatedDiagnostic("navigation.no_entry", 1, [id], hint, hint));
+                reasons.Add(hint);
+            }
         }
         foreach (var issue in issues.OfType<JsonObject>())
         {

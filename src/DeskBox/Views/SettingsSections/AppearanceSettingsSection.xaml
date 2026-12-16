@@ -43,7 +43,7 @@
             <toolkit:SettingsExpander
                 x:Name="MaterialExpander"
                 HorizontalContentAlignment="Stretch"
-                IsExpanded="False"
+                IsExpanded="True"
                 Description="{Binding MaterialSummaryText}"
                 svc:Localized.HeaderKey="Settings.Material.Title">
                 <toolkit:SettingsExpander.HeaderIcon>

@@ -60,6 +60,8 @@ public sealed record StudioPersistedRevision
     public string? LogicJs { get; init; }
     public CustomWidgetLocaleCatalog? Locales { get; init; }
     public string? CoalesceGroupKey { get; init; }
+    // Only preferences explicitly changed in Studio. Never include runtime data or secrets.
+    internal IReadOnlyDictionary<string, string>? PreviewSettings { get; init; }
     internal string? WorkPlanJson { get; init; }
     public string? BriefMarkdown { get; init; }
 }
@@ -336,6 +338,56 @@ public sealed partial class CustomWidgetStudioSessionStore
         }
     }
 
+    private static int BriefSection(string line, int previous)
+    {
+        string heading = line.TrimStart('#').Trim();
+        if (heading is "固定约束" or "Pinned constraints") return 4;
+        else if (heading is "下一步" or "Next steps") return 5;
+        else if (heading is "已完成步骤" or "Completed steps") return 6;
+        else if (heading is "待决定或验证" or "Open questions") return 7;
+        else if (ContainsAnyIgnoreCase(heading, "已确认", "Confirmed", "Requirements", "核心需求"))
+        {
+            return 1;
+        }
+        else if (ContainsAnyIgnoreCase(heading, "否决", "不要", "Rejected", "Avoid", "Non-Goals"))
+        {
+            return 2;
+        }
+        else if (ContainsAnyIgnoreCase(heading, "视觉", "交互", "风格", "Style", "Visual", "UX"))
+        {
+            return 3;
+        }
+        else if (ContainsAnyIgnoreCase(heading, "用途", "定位", "Purpose", "Goal", "Design Brief", "设计简报"))
+        {
+            return 0;
+        }
+        return previous;
+    }
+
+    // Earlier versions allowed editing the entire Markdown document. Preserve custom
+    // sections, line endings, and private work notes when forgetting a single item.
+    internal static string ForgetPreference(string markdown, StudioPreferences.Entry preference)
+    {
+        var remaining = new StringBuilder(markdown.Length);
+        int section = 0;
+        for (int start = 0; start < markdown.Length;)
+        {
+            int newline = markdown.IndexOf('\n', start);
+            int end = newline < 0 ? markdown.Length : newline + 1;
+            string line = markdown[start..end].Trim();
+            bool remove = false;
+            if (line.StartsWith('#'))
+                section = BriefSection(line, -1);
+            else if (preference.Rejected ? section == 2 : section is 1 or 3 or 4)
+                remove = string.Equals(TruncateLine(TrimBulletPrefix(line), 120), preference.Value,
+                    StringComparison.OrdinalIgnoreCase);
+
+            if (!remove) remaining.Append(markdown, start, end - start);
+            start = end;
+        }
+        return remaining.ToString();
+    }
+
     public static CustomWidgetDesignBrief ParseBriefMarkdown(string? markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown))
@@ -364,27 +416,7 @@ public sealed partial class CustomWidgetStudioSessionStore
 
             if (line.StartsWith('#'))
             {
-                string heading = line.TrimStart('#').Trim();
-                if (heading is "固定约束" or "Pinned constraints") currentSection = 4;
-                else if (heading is "下一步" or "Next steps") currentSection = 5;
-                else if (heading is "已完成步骤" or "Completed steps") currentSection = 6;
-                else if (heading is "待决定或验证" or "Open questions") currentSection = 7;
-                else if (ContainsAnyIgnoreCase(heading, "已确认", "Confirmed", "Requirements", "核心需求"))
-                {
-                    currentSection = 1;
-                }
-                else if (ContainsAnyIgnoreCase(heading, "否决", "不要", "Rejected", "Avoid", "Non-Goals"))
-                {
-                    currentSection = 2;
-                }
-                else if (ContainsAnyIgnoreCase(heading, "视觉", "交互", "风格", "Style", "Visual", "UX"))
-                {
-                    currentSection = 3;
-                }
-                else if (ContainsAnyIgnoreCase(heading, "用途", "定位", "Purpose", "Goal", "Design Brief", "设计简报"))
-                {
-                    currentSection = 0;
-                }
+                currentSection = BriefSection(line, currentSection);
                 continue;
             }
 
@@ -1625,6 +1657,12 @@ public sealed partial class CustomWidgetStudioSessionStore
             {
                 writer.WriteString("briefMarkdown", ClampUtf8Length(rev.BriefMarkdown, MaxStoredBriefBytes));
             }
+            if (rev.PreviewSettings is { Count: > 0 } settings)
+            {
+                writer.WriteStartObject("previewSettings");
+                foreach (var (key, value) in settings) writer.WriteString(key, value);
+                writer.WriteEndObject();
+            }
             writer.WriteString("manifestJson", rev.ManifestJson);
             if (!string.IsNullOrWhiteSpace(rev.LogicJs))
             {
@@ -1708,11 +1746,23 @@ public sealed partial class CustomWidgetStudioSessionStore
                 LogicJs = logicJs,
                 Locales = locales,
                 CoalesceGroupKey = GetOptionalString(item, "coalesceGroupKey"),
+                PreviewSettings = ReadPreviewSettings(item),
                 WorkPlanJson = GetOptionalString(item,"workPlan"),
                 BriefMarkdown = GetOptionalString(item, "briefMarkdown")
             };
             target.Add(ShareUnchangedArtifacts(revision, target.Count > 0 ? target[^1] : null));
         }
+    }
+
+    private static Dictionary<string, string>? ReadPreviewSettings(JsonElement item)
+    {
+        if (!item.TryGetProperty("previewSettings", out var values) || values.ValueKind != JsonValueKind.Object)
+            return null;
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var value in values.EnumerateObject())
+            if (value.Value.ValueKind == JsonValueKind.String)
+                settings[value.Name] = value.Value.GetString()!;
+        return settings;
     }
 
     private static CustomWidgetLocaleCatalog? ReadRevisionLocales(

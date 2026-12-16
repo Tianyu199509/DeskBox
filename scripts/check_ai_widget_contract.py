@@ -275,7 +275,7 @@ def main() -> int:
 
     # 这 8 条已按「先进预览、确认后写桌面」重写，回归时不允许再退回旧承诺。
     desktop_claim_keys = (
-        "CustomWidget.Workshop.AgentMcp.Step3",
+        "CustomWidget.Workshop.AgentMcp.PasteHint",
         "CustomWidget.Workshop.AgentMcp.Tour3Subtitle",
         "CustomWidget.Workshop.AgentMcp.SyncedBanner",
         "CustomWidget.Workshop.AgentStage.ReviewHint",

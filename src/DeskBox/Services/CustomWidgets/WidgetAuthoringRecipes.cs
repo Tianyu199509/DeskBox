@@ -52,6 +52,9 @@ internal static class WidgetAuthoringRecipes
 
     internal static string? ModuleForNode(string? node) => node switch
     {
+        "RangeSlider" or "XYPad" => "advanced-inputs-and-styling",
+        "AdaptiveRow" or "Caption" or "Icon" or "ItemsWrap" or
+        "Rectangle" or "Ellipse" or "Circle" or "Line" or "Arc" or "Path" or "Polygon" or "Polyline" or
         "Wrap" or "Scroll" or "Spacer" or "Divider" or "Expander" or "KeyValueRow" or "Stack" or "Grid" or "Card" or "Text" or "Badge" => "visual-containers",
         "RecycleBin" => "system-control",
         "Table" => TableId,
@@ -60,6 +63,13 @@ internal static class WidgetAuthoringRecipes
 
     internal static string NodeHint(string? node) => node switch
     {
+        "RangeSlider" or "XYPad" => node + ": two writable numeric state fields bind and bindEnd. min/max/step default 0/100/1. RangeSlider orders the endpoints. XYPad uses X right, Y down. onChange has event.x/y and normX/normY.",
+        "AdaptiveRow" => "AdaptiveRow: children are IDs. Weighted input columns stack vertically when the parent cannot fit them. Optional collapseBelow in DIP.",
+        "ItemsWrap" => "ItemsWrap: items, itemTemplate and spacing. Wraps records to available width without fixed columns.",
+        "Caption" => "Caption: text or children over a Canvas, Image or MediaPlayer. Uses a contrasting system surface.",
+        "Icon" => "Icon: semantic icon or emoji in icon, optional fontSize and color.",
+        "Rectangle" or "Ellipse" or "Circle" or "Line" or "Arc" or "Path" or "Polygon" or "Polyline" =>
+            node + ": native vector. Choose width, height, fill and stroke. Use d for Path, points for Polygon/Polyline and startAngle/sweepAngle for Arc.",
         "Wrap" or "Stack" or "Grid" or "Card" or "Expander" or "Scroll" => node + ": children is a static array of element IDs. Use ItemsGrid or List for repeated records.",
         "KeyValueRow" => "KeyValueRow: label and value, e.g. {\"type\":\"KeyValueRow\",\"label\":\"CPU\",\"value\":\"25%\"}.",
         "Divider" or "Spacer" => "{\"type\":\"" + node + "\"}",

@@ -7,7 +7,7 @@ namespace DeskBox.Services;
 /// <summary>Generate a brief before authoring and bounded, property-only alternatives after layout.</summary>
 internal static class WidgetVisualPlanner
 {
-    internal const string SurfaceHint = "Use WinUI theme colors and native control heights. For a short vertical card with a few controls, center the Stack vertically, padding 18 and spacing 16 DIP, one focal Text and aligned actions. Use spacing, not gap. No filler content or fixed spacer. Keep explicit sizes, manual choices and dense lists intact.";
+    internal const string SurfaceHint = "Make the purpose legible at a glance. Choose composition, proportion, visual rhythm and color to express this particular request. Keep controls reachable, edges aligned and contrast readable in light and dark. Fit the content instead of padding out an empty frame. Respect explicit sizes and style.";
 
     internal sealed record Proposal(string Name, string Manifest, JsonObject Nodes, JsonObject? RootPatch = null);
 
@@ -123,7 +123,6 @@ internal static class WidgetVisualPlanner
     {
         string text = request ?? "";
         bool Has(params string[] terms) => terms.Any(t => text.Contains(t,StringComparison.OrdinalIgnoreCase));
-        bool compact = width <= 320 || height <= 200;
         var goal=WidgetCreationIntent.Read(text);
         bool simple=goal.PreferLocalPrimitives(text);
         bool interactive = goal.Delta.HasValue || goal.Toggle || goal.Records || Has("点击","操作","按钮","输入","切换","添加","记录","打卡","start","button","input","toggle","click");
@@ -138,12 +137,12 @@ internal static class WidgetVisualPlanner
             ["copy"]="Use the language of the original request for the widget name and every visible label and action unless the user asks for another. Keep existing translations. Use a stable custom.* widget ID unrelated to MCP tool names.",
             ["needsDecision"]=WidgetCreationIntent.NeedsDecision(text,editing),
             ["mode"] = WidgetCreationIntent.NeedsDecision(text,editing) ? "ask only the missing user decision first" : editing ? "edit the supplied graph in place. Preserve every unrelated control, state key, label, design token and action" : "create a working preview now. Missing visual preferences never require a question",
-            ["focus"] = compare ? "equal-weight values with short labels" : "one dominant value or headline",
+            ["focus"] = compare ? "equal-weight values with short labels" : "choose the focal point that best expresses the task",
             ["flow"] = compare ? "Grid with explicit tracks; narrow reading order via collapseBelow" :
-                compact ? "single Stack, caption then key content" : "group related controls; keep edges aligned",
+                "compose for the content and available area, with a clear reading order",
             ["action"] = simple && (goal.Native.Sheet || goal.Native.Checklist || goal.Native.Entry || goal.Native.Formula) &&
                 !goal.Native.Counter ? "direct editing via native bindings. Avoid redundant buttons and manual save" :
-                interactive ? "one named primary action adjacent to the value it changes" : "do not invent extra controls",
+                interactive ? "one named primary action adjacent to the value it changes" : "provide the interactions required by the intended outcome",
             ["reuse"] = repeated && !simple ? "define one Component with scalar params, then instantiate" : "ordinary native nodes",
             ["data"] = goal.Native.Keypad ? WidgetKeypadLayout.Guide : editing && goal.AppearanceOnly ? "preserve the complete interaction graph. Change visual properties in place" :
                 simple ? goal.PrimitiveHint() : !editing && goal.SuggestByShape(text) ? goal.PrimitiveHint() : editing ? "The current draft is the source of truth. Apply the requested incremental change using the same native controls." :
@@ -167,8 +166,21 @@ internal static class WidgetVisualPlanner
         var main = primary ?? (positive.Length==1 ? positive[0] :
             commands.Length == 1 && commands[0].Variant == "standard" &&
             commands[0].OnClick[0].Type is not ("collection.clear" or "collection.remove") ? commands[0] : null);
-        var samples = measurement.Visual.Samples;
-        double occupancy = samples.Count == 0 ? 0 : Math.Clamp(samples.Max(s=>s.Bounds.Bottom)/Math.Max(1,measurement.Height),0,1);
+        // Text samples alone miss large illustrations, diagrams and direct-manipulation controls.
+        // Never promote an incidental caption above a dominant graphic or stretch a deliberate scene.
+        double height = Math.Max(1, measurement.Height);
+        double occupied = measurement.Visual.Samples.Select(s => s.Bounds.Bottom).DefaultIfEmpty().Max();
+        foreach (var spec in specs)
+        {
+            if (spec.Type is not ("Canvas" or "Image" or "Chart" or "DonutChart" or "HeatmapGrid" or
+                "RingGauge" or "RadialGauge" or "Table" or "Slider" or "TextArea" or "NumberBox")) continue;
+            var bounds = measurement.Nodes[spec.Id!].VisibleBounds;
+            occupied = Math.Max(occupied, bounds.Bottom);
+            if (emphasized is null && bounds.Height >= height * .35 &&
+                spec.Type is "Canvas" or "Image" or "Chart" or "DonutChart" or "HeatmapGrid" or "RingGauge" or "RadialGauge")
+                focal = null;
+        }
+        double occupancy = Math.Clamp(occupied / height, 0, 1);
         return new(focal?.Id,main?.Id,manifest.View.Type == "Stack" && manifest.View.Orientation == "vertical" ? manifest.View.Id : null,
             emphasized is not null,primary is not null,occupancy);
     }
@@ -223,6 +235,9 @@ internal static class WidgetVisualPlanner
         before.Last is { Measured:true } && after.Last is { Measured:true } &&
         before.Failure is null && after.Failure is null && !before.Partial && !after.Partial &&
         before.Assertions == after.Assertions &&
+        before.Results.Count == after.Results.Count &&
+        before.Results.OfType<JsonObject>().Zip(after.Results.OfType<JsonObject>())
+            .All(pair => pair.First["effectAssertion"] is null || pair.Second["effectAssertion"] is not null) &&
         after.Findings.All(f => before.Findings.Any(old=>old.Id == f.Id && old.Code == f.Code && (!f.Blocking || old.Blocking))) &&
         after.VisualFindings.All(f => before.VisualFindings.Any(old=>old.Id == f.Id && old.Code == f.Code)) &&
         before.Last.Nodes.Values.Where(n=>n.Visible && n.Enabled && n.HitTest).All(n=>

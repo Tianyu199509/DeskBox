@@ -111,9 +111,10 @@ public static partial class CustomWidgetManifestParser
         "Button", "IconButton", "SplitButton", "DropDownButton", "Toggle", "CheckBox",
         "Select", "Segmented", "RadioGroup", "Rating", "ColorPicker", "DatePicker", "TimePicker",
         "Badge", "InfoBadge", "InfoBar", "TeachingTip",
-        "Slider", "NumberBox", "Image", "MediaPlayer", "Table",
+        "Slider", "RangeSlider", "XYPad", "NumberBox", "Image", "MediaPlayer", "Table",
         "ProgressBar", "ProgressRing", "RingGauge", "RadialGauge", "BarList", "DonutChart", "Chart", "Sparkline", "HeatmapGrid", "Canvas",
-        "Divider", "Spacer",
+        "Divider", "Spacer", "Icon", "AdaptiveRow", "ItemsWrap", "Caption",
+        "Rectangle", "Circle", "Ellipse", "Line", "Arc", "Path", "Polygon", "Polyline",
         "StatCard", "CalendarGrid", "DropZone", "RecycleBin", "ControlTile",
         "ProgressRow", "KeyValueRow", "FileChip", "EmptyState"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
@@ -766,6 +767,8 @@ public static partial class CustomWidgetManifestParser
                 }
             }
 
+            if (node.BindEnd is { } secondary && secondary.StartsWith("state.", StringComparison.Ordinal))
+                knownStateKeys.Add(secondary[6..]);
             CollectWritersFromActions(node.OnClick);
             CollectWritersFromActions(node.OnSubmit);
             CollectWritersFromActions(node.OnChange);
@@ -1348,6 +1351,7 @@ public static partial class CustomWidgetManifestParser
 
             if ((string.Equals(node.Type, "List", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(node.Type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(node.Type, "ItemsWrap", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(node.Type, "FlipView", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(node.Type, "Table", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(node.Type, "BarList", StringComparison.OrdinalIgnoreCase) ||
@@ -1562,7 +1566,7 @@ public static partial class CustomWidgetManifestParser
                 diagnostics.Add(new(
                     $"$.settings[{i}].key",
                     $"Setting '{setting.Key}' is declared in root \"settings\" but never referenced in view, sources, capsule, or actions (expected '{expectedToken}'). Wire it up or remove the unused setting.",
-                    IsError: false));
+                    IsError: false, Code: "UnboundSetting"));
             }
         }
 
@@ -1670,6 +1674,16 @@ public static partial class CustomWidgetManifestParser
             return [];
         }
 
+        static CustomWidgetSettingDefinition WithRange(CustomWidgetSettingDefinition definition, JsonElement entry)
+        {
+            static double? Finite(double? n) => n is double value && double.IsFinite(value) ? value : null;
+            var min = Finite(TryGetDouble(entry, "min"));
+            var max = Finite(TryGetDouble(entry, "max"));
+            var step = Finite(TryGetDouble(entry, "step"));
+            if (min > max) min = max = null;
+            return definition with { Minimum = min, Maximum = max, Step = step > 0 ? step : null };
+        }
+
         var list = new List<CustomWidgetSettingDefinition>();
         var pendingOptionsFrom = new Dictionary<int, string>();
         if (settingsEl.ValueKind == JsonValueKind.Array)
@@ -1707,7 +1721,7 @@ public static partial class CustomWidgetManifestParser
                             }
                         }
 
-                        list.Add(new(key, type, label, defaultValue, options, accept, placeholder, description));
+                        list.Add(WithRange(new(key, type, label, defaultValue, options, accept, placeholder, description), item));
                     }
                 }
                 index++;
@@ -1778,7 +1792,7 @@ public static partial class CustomWidgetManifestParser
                     string? accept = TryGetString(prop.Value, "accept");
                     string? placeholder = TryGetString(prop.Value, "placeholder");
                     string description = GetString(prop.Value, "description", string.Empty);
-                    list.Add(new(key, type, label, defaultValue, options, accept, placeholder, description));
+                    list.Add(WithRange(new(key, type, label, defaultValue, options, accept, placeholder, description), prop.Value));
                 }
                 else if (prop.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
                 {
@@ -2845,11 +2859,16 @@ public static partial class CustomWidgetManifestParser
                 IsError: true));
         }
 
+        bool visualTick = GetBool(scriptEl, "visualTick", false);
         int rawTickMs = GetInt(scriptEl, "tickIntervalMs", 0);
         int tickIntervalMs = rawTickMs <= 0
             ? 0
-            : Math.Clamp(rawTickMs, 1000, 3_600_000);
-        return new CustomWidgetScriptSpec("logic.js", tickIntervalMs);
+            : Math.Clamp(rawTickMs, visualTick ? 100 : 1000, 3_600_000);
+        return new CustomWidgetScriptSpec("logic.js", tickIntervalMs)
+        {
+            TypedEvents = GetBool(scriptEl, "typedEvents", false),
+            VisualTick = visualTick
+        };
     }
 
     private static CustomWidgetCapsuleSpec? ParseCapsule(

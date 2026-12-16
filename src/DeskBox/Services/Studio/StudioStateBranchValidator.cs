@@ -29,6 +29,7 @@ internal static partial class StudioStateBranchValidator
         "Card",
         "Scroll",
         "ItemsGrid",
+        "ItemsWrap",
         "List",
         "BarList",
         "Table",
@@ -49,6 +50,7 @@ internal static partial class StudioStateBranchValidator
     private static readonly FrozenSet<string> PrimaryDataSurfaceTypes = new[]
     {
         "ItemsGrid",
+        "ItemsWrap",
         "List",
         "BarList",
         "Table",

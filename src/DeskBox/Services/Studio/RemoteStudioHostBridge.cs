@@ -113,79 +113,16 @@ internal sealed class RemoteStudioHostBridge : IStudioHostBridge
         return (width, height);
     }
 
-    public StudioShellVisualSettings GetShellVisualSettings()
-    {
-        AppSettings settings = _settingsService.Settings;
-        return new StudioShellVisualSettings(
-            DefaultWidgetWidth: settings.WidgetShell.DefaultWidgetWidth,
-            DefaultWidgetHeight: settings.WidgetShell.DefaultWidgetHeight,
-            WidgetMaterialType: settings.WidgetShell.WidgetMaterialType,
-            WidgetOpacity: settings.WidgetShell.WidgetOpacity,
-            WidgetMaterialIntensity: settings.WidgetShell.WidgetMaterialIntensity,
-            WidgetCornerPreference: settings.WidgetShell.WidgetCornerPreference,
-            WidgetTextShadowEnabled: settings.WidgetShell.WidgetTextShadowEnabled,
-            WidgetBorderStyle: settings.WidgetShell.WidgetBorderStyle,
-            WidgetBorderColorMode: settings.WidgetShell.WidgetBorderColorMode,
-            WidgetTitleIconMode: settings.WidgetShell.WidgetTitleIconMode,
-            TextSize: settings.WidgetShell.TextSize,
-            IconSize: settings.WidgetShell.IconSize);
-    }
+    public StudioShellVisualSettings GetShellVisualSettings() =>
+        StudioShellVisualSettings.From(_settingsService.Settings.WidgetShell);
 
     public WidgetChromeMode ResolvePreviewWidgetChromeMode(
-        CustomWidgetManifest? manifest,
-        string? existingWidgetId,
-        LocalizationService localization)
-    {
-        WidgetContentDescriptor descriptor = new WidgetContentFactory(localization).GetDescriptor(WidgetKind.Custom);
-        WidgetChromeCategory category = CustomWidgetChromeCategoryClassifier.Classify(manifest);
-
-        if (!string.IsNullOrWhiteSpace(existingWidgetId))
-        {
-            WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(
-                _settingsService.Settings,
-                existingWidgetId);
-            if (group is not null)
-            {
-                return WidgetGroupChromePolicy.NormalizePersistedMode(group.ChromeMode);
-            }
-
-            WidgetConfig? existingConfig = _settingsService.Settings.WidgetLayout.Widgets.FirstOrDefault(
-                w => string.Equals(w.Id, existingWidgetId, StringComparison.Ordinal));
-            if (existingConfig is not null)
-            {
-                return new WidgetChromeModeResolver(_settingsService).Resolve(
-                    existingConfig,
-                    descriptor,
-                    category);
-            }
-        }
-
-        return new WidgetChromeModeResolver(_settingsService).Resolve(
-            new WidgetConfig { WidgetKind = WidgetKind.Custom },
-            descriptor,
-            category);
-    }
+        CustomWidgetManifest? manifest, string? existingWidgetId, LocalizationService localization) =>
+        StudioPreviewAppearance.ResolveChrome(_settingsService, manifest, existingWidgetId, localization);
 
     public WidgetBorderVisuals ResolvePreviewBorderVisuals(
-        bool isDark,
-        Windows.UI.Color accentColor,
-        string? existingWidgetId)
-    {
-        AppSettings settings = _settingsService.Settings;
-        WidgetConfig? existingConfig = !string.IsNullOrWhiteSpace(existingWidgetId)
-            ? settings.WidgetLayout.Widgets.FirstOrDefault(
-                w => string.Equals(w.Id, existingWidgetId, StringComparison.Ordinal))
-            : null;
-        (string style, string colorMode) = existingConfig is not null
-            ? WidgetBorderCustomization.ApplyOverride(
-                WidgetBorderCustomization.GetModeOverride(existingConfig),
-                settings.WidgetShell.WidgetBorderStyle,
-                settings.WidgetShell.WidgetBorderColorMode,
-                WidgetBackgroundCustomization.HasCustomBackground(existingConfig) ||
-                WidgetBackgroundCustomization.IsGlobalImageBackgroundActive(settings))
-            : (settings.WidgetShell.WidgetBorderStyle, settings.WidgetShell.WidgetBorderColorMode);
-        return WidgetBorderVisualCalculator.Resolve(style, colorMode, isDark, accentColor);
-    }
+        bool isDark, Windows.UI.Color accentColor, string? existingWidgetId) =>
+        StudioPreviewAppearance.ResolveBorder(_settingsService, isDark, accentColor, existingWidgetId);
 
     public IReadOnlyList<GlanceWidgetInstanceInfo> GetCustomWidgetInstances()
     {

@@ -1486,6 +1486,26 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
             }
         }
 
+        if (!restage && existingTarget is null && string.IsNullOrWhiteSpace(widgetId) &&
+            !string.IsNullOrWhiteSpace(request))
+        {
+            try
+            {
+                if (StudioWorkspaceEngine.ParsePermissiveJsonNode(manifestJson) is System.Text.Json.Nodes.JsonObject generated)
+                {
+                    bool changed = StudioWorkspaceEngine.NormalizeNewControlBindings(generated);
+                    changed |= CustomWidgetScriptValidator.AlignGeneratedArguments(generated,logicJs);
+                    if (changed) manifestJson = generated.ToJsonString();
+                    if (CustomWidgetScriptValidator.RemoveIdenticalDefinitions(logicJs) is { } module)
+                        logicJs = module;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // Let the regular compiler report the invalid source, as for all other upserts.
+            }
+        }
+
         string effectiveManifestJson = updateLogicJs
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, logicJs)
             : manifestJson;

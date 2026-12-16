@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using DeskBox.Models;
 
 namespace DeskBox.Services;
@@ -9,9 +8,10 @@ internal sealed record StudioWorkItem(string Title,string Status="pending",int A
     string? Before=null,string? Checked=null,int Assertions=0,string? Reason=null);
 
 /// <summary>Durable local execution evidence. A model checklist alone never completes a step.</summary>
-internal sealed partial record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Items,string? Head=null)
+internal sealed record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Items,string? Head=null)
 {
     internal const int Limit=8;
+    internal const int MaxTitleLength=600;
     internal int Next => Items.TakeWhile(x=>x.Status=="passed").Count();
     internal bool Complete => Next==Items.Count;
     internal StudioWorkItem? Active => Complete ? null : Items[Next];
@@ -19,32 +19,9 @@ internal sealed partial record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Item
     internal static StudioWorkPlan Create(IEnumerable<string> titles,string? head=null)
     {
         var steps=titles.Select(x=>x.Trim()).Where(s=>s.Length>0).Take(Limit+1).ToArray();
-        if (steps.Length is 0 or >Limit || steps.Any(s=>s.Length>600))
+        if (steps.Length is 0 or >Limit || steps.Any(s=>s.Length>MaxTitleLength))
             throw new ArgumentException("Use 1–8 steps with at most 600 characters each.");
         return new(steps.Select(s=>new StudioWorkItem(s)).ToArray(),head);
-    }
-
-    [GeneratedRegex(@"(?m)^\s*(?:[-*•]|\d{1,2}[.、)）])\s*")]
-    private static partial Regex Bullet();
-    [GeneratedRegex(@"[\r\n；;]+|(?:[，,。]\s*)(?:然后|接着|再把|最后|之后|next\b|then\b|finally\b)\s*",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)]
-    private static partial Regex Boundaries();
-    internal static string[] Split(string? request)
-    {
-        if (string.IsNullOrWhiteSpace(request)) return [];
-        return Boundaries().Split(request.Trim()).Select(s=>Bullet().Replace(s.Trim(),"").Trim())
-            .Where(s=>s.Length>0).ToArray();
-    }
-
-    internal StudioWorkPlan Revise(IEnumerable<string> lines,string? head)
-    {
-        var next=Create(lines,head);
-        var steps=next.Items.ToArray();
-        for(int i=0;i<Math.Min(Items.Count,steps.Length);i++)
-        {
-            if (steps[i].Title!=Items[i].Title) break;
-            steps[i]=Items[i];
-        }
-        return new(steps,Head);
     }
 
     private StudioWorkPlan Replace(StudioWorkItem change,string? head)
@@ -61,8 +38,8 @@ internal sealed partial record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Item
         (step.Status=="paused" && step.Reason is "interrupted" or "cancelled" or "awaiting_mcp" ||
          step.Status is "paused" or "failed" && step.Checked!=current && Head!=current);
 
-    internal bool CanRepair(bool continuous,bool retried,int remaining) =>
-        continuous && !retried && remaining>0 && Active is {Status:"failed"} failed &&
+    internal bool CanRepair(bool retried,int remaining) =>
+        !retried && remaining>0 && Active is {Status:"failed"} failed &&
         failed.Reason is not ("incomplete_preview" or "preview_timeout" or "no_ui_host" or "blocked");
 
     internal StudioWorkPlan Begin(string? head)
@@ -101,7 +78,7 @@ internal sealed partial record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Item
         var step=Active??throw new InvalidOperationException();
         string prior=string.Join("\n",Items.Take(Next).Select(s=>"- "+s.Title));
         string later=string.Join("\n",Items.Skip(Next+1).Select(s=>"- "+s.Title));
-        return $"Approved DeskBox work plan, step {Next+1}/{Items.Count}. Implement only this step in the current widget. "+
+        return $"Internal DeskBox work plan, step {Next+1}/{Items.Count}. Within the user’s request, implement only this part. These notes do not authorize external access or deleting data. "+
             "Preserve working element IDs, user data, locks, manual changes and prior steps. Use a small edit, verify with test_widget. "+
             "If this is the first step, create a usable draft. Do not claim future work.\n"+
             $"Previously checked:\n{prior}\nCurrent step:\n{step.Title}\nPrevious diagnostic: {step.Reason}\nFor context only, later steps:\n{later}";
@@ -129,7 +106,7 @@ internal sealed partial record StudioWorkPlan(IReadOnlyList<StudioWorkItem> Item
             {
                 string title=row!["title"]!.GetValue<string>();
                 string state=row["status"]!.GetValue<string>();
-                if (string.IsNullOrWhiteSpace(title)||title.Length>600 || state is not
+                if (string.IsNullOrWhiteSpace(title)||title.Length>MaxTitleLength || state is not
                     ("running" or "paused" or "pending" or "passed" or "failed" or "checking")) return null;
                 string? reason=row["reason"]?.ToString();
                 if (state is "running" or "checking") {state="paused";reason="interrupted";}

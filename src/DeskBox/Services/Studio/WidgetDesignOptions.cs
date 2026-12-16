@@ -10,7 +10,7 @@ internal static class WidgetDesignOptions
 
     internal static bool Requested(string? prompt) => !string.IsNullOrWhiteSpace(prompt) &&
         new[]{"多套方案","几套方案","多种方案","几种方案","三个方案","三套方案","两套方案","不同布局","多个方案","多种布局",
-            "不同方案","多版设计","不同的布局","不同的方案","几版","三种设计","三版","两版","3个方案","2个方案","design options","multiple layouts","layout alternatives","three designs","two designs"}
+            "不同方案","不同的设计","多个设计方向","几个设计方案","多版设计","不同的布局","不同的方案","几版","三种设计","三版","两版","3个方案","2个方案","design options","multiple layouts","layout alternatives","three designs","two designs"}
             .Any(s=>prompt.Contains(s,StringComparison.OrdinalIgnoreCase));
 
     internal static IEnumerable<Option> Generate(WidgetPreviewBundle source,string? brief)

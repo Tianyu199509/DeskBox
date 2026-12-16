@@ -606,6 +606,15 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
                 mainRow.Children.Add(badgeBorder);
             }
 
+            if (vm.CapsuleHasPrimaryAction)
+            {
+                mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+                string glyph = CustomWidgetViewModel.NormalizeRuntimeGlyphOrFallback(vm.CapsulePrimaryActionGlyph,"\uE710");
+                var action=new TextBlock {Text=glyph,FontSize=14,VerticalAlignment=VerticalAlignment.Center,
+                    FontFamily=new FontFamily(CustomWidgetTemplates.IsSegoeFluentGlyph(glyph)?"Segoe Fluent Icons, Segoe MDL2 Assets":"Segoe UI Emoji")};
+                Grid.SetColumn(action,3);
+                mainRow.Children.Add(action);
+            }
             outerGrid.Children.Add(mainRow);
             if (vm.CapsuleProgress is { } prog)
             {
@@ -779,17 +788,7 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
                 (state.IsBlueprint ? null : (content?.ViewModel.Manifest ?? state.Content?.ViewModel.Manifest));
             WidgetChromeMode chromeMode = ResolvePreviewWidgetChromeMode(effectiveManifest, state.ExistingWidgetId);
             StudioShellVisualSettings shellVisual = _hostBridge.GetShellVisualSettings();
-            double baseTextSize = SettingsService.NormalizeTextSize(shellVisual.TextSize);
-            double baseIconSize = SettingsService.NormalizeIconSize(shellVisual.IconSize);
-            double titleIconSize = Math.Clamp(Math.Round(baseIconSize * 0.72 * 0.56 * 0.54), 11, 18);
-            double titleTextSize = chromeMode == WidgetChromeMode.Compact
-                ? baseTextSize
-                : Math.Min(SettingsService.MaxTextSize + 2, baseTextSize + 3);
-            WidgetTitleBarMetrics metrics = WidgetTitleBarMetricsCalculator.Create(
-                titleIconSize,
-                titleTextSize,
-                includeInnerPadding: false,
-                chromeMode);
+            WidgetTitleBarMetrics metrics = GetTitleMetrics(shellVisual, chromeMode);
 
             bool showHeader = chromeMode is WidgetChromeMode.Standard or WidgetChromeMode.Compact;
             state.RootGrid.CornerRadius = outerCorner;
@@ -1128,15 +1127,7 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
                 return;
             }
 
-            if (_shell.StageViewport.StageViewportModeSegmented is { Items.Count: > 0 } seg)
-            {
-                seg.SelectedIndex = 0;
-            }
-            else
-            {
-                _session.IsCapsulePreviewMode = false;
-                _shell.StageViewport.RefreshStageViewportModeVisuals(animateTransition: true);
-            }
+            _shell.StageViewport.SetViewport(false);
         };
         WidgetTextShadow.SetScope(frame, true);
         FluentMotionHelper.AttachSmoothBoundsImplicitAnimations(frame);
@@ -1476,32 +1467,23 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
         return StudioManifestInspector.ResolveFallbackEmojiForManifest(manifest);
     }
 
-    internal Border CreateWidgetFrame(
-        string emoji,
-        string title,
-        CustomWidgetContent content,
-        CustomWidgetSizeSpec size,
-        bool clipViewport,
-        out DeskBox.Controls.WidgetTitleIcon titleIcon,
-        out TextBlock titleText,
-        string? existingWidgetId = null,
-        ElementTheme? previewTheme = null)
+    internal static WidgetTitleBarMetrics GetTitleMetrics(StudioShellVisualSettings shellVisual, WidgetChromeMode chromeMode)
     {
-        var frame = new Border
-        {
-            Width = Math.Clamp(size.Width, 160, 640),
-            Height = Math.Clamp(size.Height, 96, 900),
-            BorderThickness = new Thickness(0)
-        };
-        if (!clipViewport)
-        {
-            WidgetTextShadow.SetScope(frame, true);
-        }
-        var grid = new Grid();
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        double baseTextSize = SettingsService.NormalizeTextSize(shellVisual.TextSize);
+        double baseIconSize = SettingsService.NormalizeIconSize(shellVisual.IconSize);
+        double titleIconSize = Math.Clamp(Math.Round(baseIconSize * 0.72 * 0.56 * 0.54), 11, 18);
+        double titleTextSize = chromeMode == WidgetChromeMode.Compact
+            ? baseTextSize
+            : Math.Min(SettingsService.MaxTextSize + 2, baseTextSize + 3);
+        return WidgetTitleBarMetricsCalculator.Create(
+            titleIconSize,
+            titleTextSize,
+            includeInnerPadding: false,
+            chromeMode);
+    }
 
+    internal static Grid BuildTitleRow(string title, out DeskBox.Controls.WidgetTitleIcon titleIcon, out TextBlock titleText)
+    {
         var head = new Grid
         {
             ColumnSpacing = 8,
@@ -1528,6 +1510,36 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
         head.Children.Add(titleIcon);
         Grid.SetColumn(titleText, 1);
         head.Children.Add(titleText);
+        return head;
+    }
+
+    internal Border CreateWidgetFrame(
+        string emoji,
+        string title,
+        CustomWidgetContent content,
+        CustomWidgetSizeSpec size,
+        bool clipViewport,
+        out DeskBox.Controls.WidgetTitleIcon titleIcon,
+        out TextBlock titleText,
+        string? existingWidgetId = null,
+        ElementTheme? previewTheme = null)
+    {
+        var frame = new Border
+        {
+            Width = Math.Clamp(size.Width, 160, 640),
+            Height = Math.Clamp(size.Height, 96, 900),
+            BorderThickness = new Thickness(0)
+        };
+        if (!clipViewport)
+        {
+            WidgetTextShadow.SetScope(frame, true);
+        }
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var head = BuildTitleRow(title, out titleIcon, out titleText);
 
         FontIcon? editGlyph = null;
         FrameworkElement headerHost;
@@ -1641,8 +1653,7 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
                 e.Handled = true;
                 if (!_session.IsCapsulePreviewMode)
                 {
-                    _session.IsCapsulePreviewMode = true;
-                    _shell.StageViewport.RefreshStageViewportModeVisuals(animateTransition: true);
+                    _shell.StageViewport.SetViewport(true);
                 }
             };
             Grid.SetRowSpan(overlayGripHandle, 3);

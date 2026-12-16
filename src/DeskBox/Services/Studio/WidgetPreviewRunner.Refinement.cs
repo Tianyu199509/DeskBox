@@ -22,7 +22,7 @@ internal static partial class WidgetPreviewRunner
         {
             ["original"] = WidgetVisualPlanner.Describe(reading),
             ["variants"] = alternatives, ["selection"] = "original",
-            ["scope"] = "current actions + independent light/dark layouts at 280 and 480 DIP"
+            ["scope"] = "current actions and independent light/dark layouts at 280 and 480 DIP"
         };
         result["refinement"] = summary;
         var variants = WidgetAdaptiveLayout.Propose(bundle.Manifest,reading,original.VisualFindings,plan.Focus,initial.Height)
@@ -55,8 +55,14 @@ internal static partial class WidgetPreviewRunner
         foreach (int width in new[] {280,480})
         foreach (string theme in new[] {"light","dark"})
         {
+            // The primary run already exercises the full interaction. Also measure a populated
+            // narrow/dark layout whenever an interaction can reveal controls or grow a list.
+            bool checkPopulated = width == 280 && theme == "dark" && plan.Steps.Count is > 0 and <= 12 &&
+                !plan.Steps.Any(step => step.Op is "resize" or "advance_time");
             var view = plan with { Width = width, Height = height, Theme = theme, Repair = false,
-                ReviewMatrix = false, Refine = false, Steps = [], Focus = null, Reference = null, AutoTest=false };
+                ReviewMatrix = false, Refine = false, Steps = checkPopulated ? plan.Steps : [], Focus = null,
+                Reference = null, AutoTest=false, CaptureInferred=null };
+            if (checkPopulated) summary["populatedComparison"] = "280/dark";
             var baseline = await run(bundle,view);
             if (baseline.Trial.Failure is not null || baseline.Trial.Partial || baseline.Runtime.SkippedVisuals.Count > 0)
             {

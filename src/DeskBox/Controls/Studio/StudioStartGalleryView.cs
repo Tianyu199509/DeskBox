@@ -462,14 +462,8 @@ internal sealed class StudioStartGalleryView : IDisposable
         var startMoreFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
         startHeroActions.Children.Add(startMoreBtn);
 
-        var plan = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE9D5", _loc.T("CustomWidget.Workshop.Plan.Title"), 860);
-        plan.Click += (_, _) => _shell.StageViewport.OpenWorkPlan(_shell.ComposerBuilder.StartIdeaTextBox?.Text);
-        startHeroActions.Children.Add(plan);
-
-        var import = StudioUiPrimitives.CreateHeaderAction(startHeroRow, "\uE8E5", _loc.T("CustomWidget.Workshop.ImportPackageButton"), 860);
-        import.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
-            _shell, "StudioImport", _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
-        startHeroActions.Children.Add(import);
+        _shell.AddMenuItem(startMoreFlyout, "\uE8E5", "CustomWidget.Workshop.ImportPackageButton",
+            _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
 
         var chooseIcon = new MenuFlyoutItem
         {
@@ -481,18 +475,6 @@ internal sealed class StudioStartGalleryView : IDisposable
             if (startMoreBtn.IsLoaded) _shell.ComposerBuilder.ShowStartIconPicker(startMoreBtn);
         });
         startMoreFlyout.Items.Add(chooseIcon);
-        _shell.AddMenuItem(startMoreFlyout,"\uE8A1","CustomWidget.ApiDocs.Button",async ()=>
-        {
-            if (!_shell.IsApiDocsDrawerOpen) await _shell.ShowApiDocsDialogInStudioAsync();
-        });
-        startMoreFlyout.Items.Add(new MenuFlyoutSeparator());
-        var startGuideItem = new MenuFlyoutItem
-        {
-            Text = _loc.T("CustomWidget.Workshop.GuideButton"),
-            Icon = new FontIcon { Glyph = "\uE897" }
-        };
-        startGuideItem.Click += (_, _) => _shell.ChannelOnboarding.StartChannelStepTour(_session.ResolveEffectiveStudioChannel(out _));
-        startMoreFlyout.Items.Add(startGuideItem);
         startMoreBtn.Flyout = startMoreFlyout;
 
 
@@ -1875,12 +1857,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 vm.AllowPreviewHostStandIns = false;
             }
             vm.ApplyPreviewBundle(job.ManifestJson, job.LogicJs, job.Locales, preserveRuntimeData: false);
-            CustomWidgetSizeSpec rawSize = vm.ManifestInternal.DefaultSize;
-            var thumbSize = new CustomWidgetSizeSpec
-            {
-                Width = Math.Clamp(rawSize.Width, 300, 356),
-                Height = Math.Clamp(rawSize.Height, 224, 268)
-            };
+            var thumbSize = StudioGalleryThumbnailCache.FrameSize(vm.ManifestInternal.DefaultSize);
             thumbConfig.Width = thumbSize.Width;
             thumbConfig.Height = thumbSize.Height;
             content = new CustomWidgetContent(vm);
@@ -1898,7 +1875,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             var previewViewbox = new Viewbox
             {
                 Stretch = Stretch.Uniform,
-                Margin = new Thickness(14, 12, 14, 12),
+                Margin = StudioGalleryThumbnailCache.ThumbnailMargin,
                 Opacity = 0,
                 OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) },
                 Child = thumbFrame
@@ -2253,12 +2230,7 @@ internal sealed class StudioStartGalleryView : IDisposable
         }
 
         var myCardMenu = new MenuFlyout();
-        myCardMenu.Opening += (_, _) =>
-        {
-            var presenterStyle = new Style(typeof(MenuFlyoutPresenter));
-            presenterStyle.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, StudioUiPrimitives.GetStudioExplicitTheme(_shell)));
-            myCardMenu.MenuFlyoutPresenterStyle = presenterStyle;
-        };
+        StudioUiPrimitives.BindMenuFlyoutToStudioTheme(_shell, myCardMenu);
         AddCardContextItem(myCardMenu, "\uE70F", _loc.T("CustomWidget.Action.EditInStudio"), OpenWidgetInStudio);
         AddCardContextItem(myCardMenu, "\uE8C8", _loc.T("CustomWidget.Action.ForkInStudio"), ForkWidgetInStudio);
         AddCardContextItem(myCardMenu, "\uE8A7", _loc.T("CustomWidget.MyWidgets.LocateButton"),

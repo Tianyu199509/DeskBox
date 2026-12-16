@@ -33,7 +33,7 @@ DEAD_PREFIXES = (
 KEEP_KEYS = {"CustomWidget.AiWizard.Step3.CopyRepairButton"}
 
 RENAMES = {
-    "CustomWidget.Workshop.AgentMcp.GuideButton": "CustomWidget.Workshop.GuideButton",
+    "CustomWidget.Workshop.AgentMcp.Step2": "CustomWidget.Workshop.AgentMcp.PasteHint",
 }
 
 STAGE_KEYS = (

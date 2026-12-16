@@ -61,51 +61,6 @@ internal static class StudioUiPrimitives
         box.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
     }
 
-    internal static UIElement CreateStepRow(CustomWidgetStudioWindow shell, string badge, string text)
-    {
-        var row = new Grid { ColumnSpacing = 12 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.Children.Add(new Border
-        {
-            Width = 24,
-            Height = 24,
-            CornerRadius = new CornerRadius(12),
-            Background = ThemeBrush(shell, "AccentFillColorDefaultBrush"),
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = badge,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = ThemeBrush(shell, "TextOnAccentFillColorPrimaryBrush"),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        });
-        var label = new TextBlock
-        {
-            Text = text,
-            Style = TextStyle("BodyTextBlockStyle"),
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(label, 1);
-        row.Children.Add(label);
-        return row;
-    }
-
-    internal static Border CreateSolidStopSquareIcon(CustomWidgetStudioWindow shell, double size = 10.5) =>
-        new()
-        {
-            Width = size,
-            Height = size,
-            CornerRadius = new CornerRadius(2),
-            Background = ThemeBrush(shell, "SystemFillColorCriticalBrush"),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
     internal static Windows.UI.Color ResolveAccentColor(CustomWidgetStudioWindow shell)
     {
         if (ThemeBrush(shell, "AccentFillColorDefaultBrush") is SolidColorBrush scb && scb.Color.A > 0)
@@ -129,18 +84,19 @@ internal static class StudioUiPrimitives
     {
         Windows.UI.Color accent = ResolveAccentColor(shell);
         bool isDark = GetStudioExplicitTheme(shell) == ElementTheme.Dark;
-        byte fillAlpha = (byte)(isDark ? 46 : 28);
-        byte strokeAlpha = (byte)(isDark ? 120 : 96);
+        byte fillAlpha = (byte)(isDark ? 36 : 22);
 
         return new Border
         {
-            MaxWidth = 480,
+            MaxWidth = 540,
             HorizontalAlignment = HorizontalAlignment.Right,
-            CornerRadius = new CornerRadius(10, 10, 2, 10),
-            Padding = new Thickness(12, 8, 12, 9),
+            CornerRadius = new CornerRadius(14,14,4,14),
+            Padding = new Thickness(15,10,15,11),
             BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(strokeAlpha, accent.R, accent.G, accent.B)),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(fillAlpha, accent.R, accent.G, accent.B)),
+            BorderBrush = ThemeBrush(shell,"CardStrokeColorDefaultBrush"),
+            Background = WindowsCompatibilityService.IsHighContrast
+                ? ThemeBrush(shell,"CardBackgroundFillColorDefaultBrush")
+                : new SolidColorBrush(Windows.UI.Color.FromArgb(fillAlpha, accent.R, accent.G, accent.B)),
             Opacity = opacity,
             Child = child
         };
@@ -332,23 +288,6 @@ internal static class StudioUiPrimitives
         return row;
     }
 
-    internal static Button CreateHeaderAction(Grid header, string glyph, string title, double compactBelow)
-    {
-        var icon = new FontIcon { Glyph = glyph, FontSize = 14 };
-        var caption = new TextBlock { Text = title, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis };
-        var content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 6,
-            Children = { icon, caption }
-        };
-        var button = new Button { Content = content, Height = 32, Padding = new Thickness(10, 0, 10, 0) };
-        ToolTipService.SetToolTip(button, title);
-        AutomationProperties.SetName(button, title);
-        header.SizeChanged += (_, e) => caption.Visibility = e.NewSize.Width < compactBelow
-            ? Visibility.Collapsed : Visibility.Visible;
-        return button;
-    }
-
     internal static Grid CreateSmallIconLabel(string glyph, string text)
     {
         var row = new Grid { ColumnSpacing = 6 };
@@ -409,6 +348,23 @@ internal static class StudioUiPrimitives
 
         style.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, explicitTheme));
         return style;
+    }
+
+    internal static void BindMenuFlyoutToStudioTheme(CustomWidgetStudioWindow shell, MenuFlyout menu)
+    {
+        // A preview can have a different theme from the window hosting its popup.
+        // Match presenter and items so popups remain readable in either combination.
+        void SyncTheme()
+        {
+            ElementTheme theme = GetStudioExplicitTheme(shell);
+            var style = new Style(typeof(MenuFlyoutPresenter));
+            style.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, theme));
+            menu.MenuFlyoutPresenterStyle = style;
+            foreach (var item in menu.Items) item.RequestedTheme = theme;
+        }
+
+        SyncTheme();
+        menu.Opening += (_, _) => SyncTheme();
     }
 
     internal static void BindFlyoutToStudioTheme(CustomWidgetStudioWindow shell, Flyout flyout, FrameworkElement? contentRoot = null)

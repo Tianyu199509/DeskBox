@@ -5,16 +5,6 @@ namespace DeskBox.Tests;
 public class StudioWorkspaceLayoutTests
 {
     [Theory]
-    [InlineData(0, 1)]
-    [InlineData(280, 1)]
-    [InlineData(360, 2)]
-    [InlineData(639, 2)]
-    [InlineData(640, 4)]
-    [InlineData(872, 4)]
-    public void ComponentPaletteAdaptsToTheInspectorWidth(double width, int columns) =>
-        Assert.Equal(columns, StudioWorkspaceLayout.PaletteColumns(width));
-
-    [Theory]
     [InlineData(true, false, false, false, true)]
     [InlineData(false, false, false, false, false)]
     [InlineData(true, true, false, false, true)]
@@ -31,13 +21,14 @@ public class StudioWorkspaceLayoutTests
     [Fact]
     public void RememberedWidthScalesWithoutStarvingTheConversationOrOverridingReset()
     {
-        Assert.Equal(441, StudioWorkspaceLayout.StageWidth(1336, 300));
+        Assert.Equal(468, StudioWorkspaceLayout.StageWidth(1336, 300));
+        Assert.Equal(468, StudioWorkspaceLayout.StageWidth(1336, 800));
         Assert.Equal(574, StudioWorkspaceLayout.StageWidth(1336, 300, .43));
         Assert.Equal(430, StudioWorkspaceLayout.StageWidth(1000, 300, .43));
         Assert.Equal(304, StudioWorkspaceLayout.StageWidth(728, 640, .80));
         Assert.Equal(300, StudioWorkspaceLayout.StageWidth(960, 320, .10));
         Assert.Equal(840, StudioWorkspaceLayout.StageWidth(2500, 640, .50));
-        Assert.Equal(380, StudioWorkspaceLayout.StageWidth(double.NaN, double.NaN));
+        Assert.Equal(385, StudioWorkspaceLayout.StageWidth(double.NaN, double.NaN));
     }
 
     [Fact]

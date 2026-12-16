@@ -7,7 +7,19 @@ namespace DeskBox.Tests;
 
 public sealed class StudioBuilderTests
 {
-    private static WidgetVisualEdit Blank()=>new(WidgetVisualEdit.Blank("Builder"));
+    private static WidgetPreviewBundle EmptyBundle(string name)
+    {
+        var document=new JsonObject
+        {
+            ["schemaVersion"]=1,["id"]="custom.canvas-"+Guid.NewGuid().ToString("N")[..8],["name"]=name,
+            ["defaultSize"]=new JsonObject { ["width"]=360,["height"]=360 },
+            ["root"]="body",["elements"]=new JsonObject { ["body"]=new JsonObject
+                { ["type"]="Stack",["padding"]="md",["spacing"]="sm",["children"]=new JsonArray() } }
+        };
+        return new(document.ToJsonString(),null,null);
+    }
+
+    private static WidgetVisualEdit Blank() => new(EmptyBundle("Builder"));
     private const string Counter="""
         {"operations":[
           {"op":"add","parent":"body","type":"Card","id":"first"},
@@ -20,51 +32,48 @@ public sealed class StudioBuilderTests
         """;
 
     [Fact]
-    public void BlankEditor_CanRenderBeforeAnyEdit_AndUndoBackToAnEmptyDraft()
+    public void BlankGraph_CompilesAndRemovingOnlyChildPreservesAnEmptyDraft()
     {
         var edit = Blank();
-        var original = edit.Document.DeepClone().AsObject();
         var initial = edit.Build(null);
         Assert.NotNull(CustomWidgetManifestParser.Parse(initial.Manifest).Manifest);
         Assert.Empty(edit.Children(edit.Root));
         Assert.Empty(edit.Changes());
-        Assert.Equal((null, -1, 0), edit.SiblingPosition(edit.Root));
 
         string child = edit.Add(edit.Root, "Text", text: "今日阅读");
-        Assert.Equal((edit.Root, 0, 1), edit.SiblingPosition(child));
+        Assert.Equal([child], edit.Children(edit.Root));
         Assert.NotEmpty(edit.Changes());
         Assert.NotNull(CustomWidgetManifestParser.Parse(edit.Build(null).Manifest).Manifest);
-        edit.Restore(original);
+        edit.Remove(child);
         Assert.Empty(edit.Children(edit.Root));
         Assert.Empty(edit.Changes());
     }
 
     [Fact]
-    public void InspectorMove_StaysInTheSameGroupAndPreservesButtonActions()
+    public void Reorder_StaysInTheSameGroupAndPreservesButtonActions()
     {
         var edit = Blank();
         edit.Apply(JsonNode.Parse(Counter)!.AsObject());
-        Assert.Equal(("first", 1, 2), edit.SiblingPosition("plus"));
-        Assert.Equal("plus", edit.MoveSibling("plus", -1));
+        edit.Reorder("first", ["plus", "amount"]);
         Assert.Equal(["plus", "amount"], edit.Children("first"));
-        Assert.Throws<ArgumentException>(() => edit.MoveSibling("plus", -1));
-        Assert.Throws<ArgumentException>(() => edit.MoveSibling("body", 1));
+        Assert.Throws<ArgumentException>(() => edit.Reorder("first", ["plus", "second"]));
+        Assert.Throws<ArgumentException>(() => edit.Reorder("body", ["plus", "amount"]));
         Assert.Equal(["first", "second"], edit.Children(edit.Root));
         var plus = CustomWidgetManifestParser.Parse(edit.Build(null).Manifest).Manifest!.EnumerateAllNodes()
             .Single(n => n.Id == "plus");
         Assert.Equal("state.count", plus.OnClick.Single().Key);
-        edit.MoveSibling("plus", 1);
+        edit.Reorder("first", ["amount", "plus"]);
         Assert.Equal(["amount", "plus"], edit.Children("first"));
     }
 
     [Fact]
-    public void InspectorMove_InGridKeepsCoordinatesWithTheirSlots()
+    public void Reorder_InGridKeepsCoordinatesWithTheirSlots()
     {
         var edit = Blank();
         string grid = edit.Add(edit.Root, "Grid");
         string left = edit.Add(grid, "Text");
         string right = edit.Add(grid, "Button");
-        edit.MoveSibling(right, -1);
+        edit.Reorder(grid, [right, left]);
         Assert.Equal([right, left], edit.Children(grid));
         Assert.Equal("0", edit.Node(right)!["column"]!.ToString());
         Assert.Equal("1", edit.Node(left)!["column"]!.ToString());
@@ -104,7 +113,7 @@ public sealed class StudioBuilderTests
         Assert.Throws<ArgumentException>(()=>edit.Move("body","first"));
         Assert.Throws<ArgumentException>(()=>edit.Move("amount","second",44));
         Assert.Equal(["plus"],edit.Children("second"));
-        Assert.Equal("first",edit.Layers().Single(n=>n.Id=="amount").Parent);
+        Assert.Contains("amount", edit.Children("first"));
     }
 
     [Fact]

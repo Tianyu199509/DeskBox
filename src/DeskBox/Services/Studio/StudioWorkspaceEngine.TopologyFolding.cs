@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DeskBox.Models;
@@ -404,6 +405,28 @@ public sealed partial class StudioWorkspaceEngine
         }
 
         return result;
+    }
+
+    // Read only a complete, top-level companion string. The reader is in streaming mode so
+    // an unterminated string, an embedded example or an incomplete escape cannot become code.
+    internal static string? ReadCompletedScript(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || !raw.Contains("\"logicJs\"", StringComparison.Ordinal)) return null;
+        try
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(raw), isFinalBlock: false, state: default);
+            string? complete = null;
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1 ||
+                    !reader.ValueTextEquals("logicJs"u8)) continue;
+                if (complete is not null || !reader.Read() || reader.TokenType != JsonTokenType.String) return null;
+                complete = reader.GetString();
+            }
+            return !string.IsNullOrWhiteSpace(complete) &&
+                Encoding.UTF8.GetByteCount(complete) <= CustomWidgetScriptEngine.MaxSourceUtf8Bytes ? complete : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
     public static bool TrySalvageWriteBundleDetails(

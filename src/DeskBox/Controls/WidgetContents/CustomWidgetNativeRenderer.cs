@@ -32,7 +32,7 @@ public sealed partial class CustomWidgetNativeRenderer
 {
     private enum RenderNodeKind : byte
     {
-        Stack, ZStack, Wrap, ItemsGrid, Spacer, ModuleStack, Grid, Scroll, SplitView, Card,
+        DualInput, Icon, Caption, ItemsWrap, Stack, ZStack, Wrap, ItemsGrid, Spacer, ModuleStack, Grid, Scroll, SplitView, Card,
         Popover, TeachingTip, Expander, Tabs, SelectorBar, FlipView, List, Table, BarList,
         Text, RichText, CodeBlock, Markdown, Image, MediaPlayer, Input, TextArea, AutoSuggestInput,
         Button, SplitButton, DropDownButton, IconButton, Toggle, CheckBox, Select, Segmented,
@@ -48,6 +48,11 @@ public sealed partial class CustomWidgetNativeRenderer
             ["stack"] = RenderNodeKind.Stack,
             ["zstack"] = RenderNodeKind.ZStack,
             ["wrap"] = RenderNodeKind.Wrap,
+            ["rangeslider"] = RenderNodeKind.DualInput,
+            ["xypad"] = RenderNodeKind.DualInput,
+            ["itemswrap"] = RenderNodeKind.ItemsWrap,
+            ["caption"] = RenderNodeKind.Caption,
+            ["icon"] = RenderNodeKind.Icon,
             ["itemsgrid"] = RenderNodeKind.ItemsGrid,
             ["spacer"] = RenderNodeKind.Spacer,
             ["modulestack"] = RenderNodeKind.ModuleStack,
@@ -628,6 +633,10 @@ public sealed partial class CustomWidgetNativeRenderer
                 RenderNodeKind.ZStack => BuildZStack(spec, ctx, isRoot),
                 RenderNodeKind.Wrap => BuildWrap(spec, ctx, isRoot),
                 RenderNodeKind.ItemsGrid => BuildItemsGrid(spec, ctx),
+                RenderNodeKind.DualInput => BuildDualInput(spec, ctx),
+                RenderNodeKind.ItemsWrap => BuildItemsWrap(spec, ctx),
+                RenderNodeKind.Caption => BuildCaption(spec, ctx),
+                RenderNodeKind.Icon => BuildStandaloneIcon(spec, ctx),
                 RenderNodeKind.Spacer => BuildSpacer(spec),
                 RenderNodeKind.ModuleStack => BuildModuleStack(spec, ctx, isRoot),
                 RenderNodeKind.Grid => BuildGrid(spec, ctx, isRoot),
@@ -992,7 +1001,7 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 panel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
                 panel.Spacing = ResolveEffectiveSpacing(spec, !compact);
-            });
+            }, spec.MeasureIntrinsicRow ? panel : null);
         }
         if (isRoot)
         {
@@ -1793,7 +1802,9 @@ public sealed partial class CustomWidgetNativeRenderer
             return null;
         }
 
-        return CustomWidgetManifestParser.NormalizeGlyph(interpolated);
+        string glyph = CustomWidgetManifestParser.NormalizeGlyph(interpolated);
+        // Never paint a missing semantic key as literal text in a glyph slot.
+        return CustomWidgetSemanticIcons.LooksLikeUnresolvedSemanticIconName(glyph) ? null : glyph;
     }
 
     internal static string NormalizeFluentGlyphForOs(string? normalizedGlyph, bool isWindows11OrLater) =>

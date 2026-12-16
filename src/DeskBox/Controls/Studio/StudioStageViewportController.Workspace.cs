@@ -1,3 +1,4 @@
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -12,40 +13,69 @@ namespace DeskBox.Controls.Studio;
 internal sealed partial class StudioStageViewportController
 {
     private Action? _layoutWorkspace;
-    private sealed record EditorSurface(FrameworkElement Header, FrameworkElement Navigation, FrameworkElement Body);
-    private Action<EditorSurface?>? _showEditor;
-    private Func<bool, bool>? _acceptEditor;
-    private Func<bool>? _hasManualChanges;
-    private Action? _cancelEditor;
-    private Action<int>? _travelEditor;
-    private Button? _manualButton;
-    private Button? _planButton;
+    private bool _previewHidden;
 
+    private void EnsureStageVisible()
+    {
+        if (!_previewHidden) return;
+        _previewHidden=false;
+        _layoutWorkspace?.Invoke();
+    }
+
+    private void AttachZoomControls(CustomWidgetWrapPanel bottom, ScrollViewer scroll, Viewbox view)
+    {
+        var button = new DropDownButton { Height=32, Padding=new Thickness(9,0,9,0), FontSize=12 };
+        var menu = new MenuFlyout { Placement=FlyoutPlacementMode.Top };
+        button.Flyout = menu;
+        ToolTipService.SetToolTip(button,UX("Actual"));
+        AutomationProperties.SetName(button,UX("Actual"));
+        int? requested=null;
+        void Refresh()
+        {
+            var frame = _session.IsCapsulePreviewMode ? _shell.PreviewTheme.CapsulePreviewFrame : _widgetFrame;
+            if (requested is int pct && frame is {ActualWidth:>0, ActualHeight:>0})
+            {
+                view.Width=frame.ActualWidth*pct/100;
+                view.Height=frame.ActualHeight*pct/100;
+            }
+            var scale = frame is {ActualWidth:>0, ActualHeight:>0} && view.ActualWidth>0 && view.ActualHeight>0
+                ? Math.Min(1, Math.Min(view.ActualWidth/frame.ActualWidth,view.ActualHeight/frame.ActualHeight)) : 1;
+            int actual=requested ?? Math.Clamp((int)Math.Round(scale*100),1,100);
+            _currentStageZoomPercent=actual==100?null:actual;
+            button.Content=$"{actual}%";
+        }
+        void Zoom(int? percent)
+        {
+            requested=percent;
+            view.Width=view.Height=double.NaN;
+            view.StretchDirection=percent is null ? StretchDirection.DownOnly : StretchDirection.Both;
+            scroll.HorizontalScrollMode=scroll.VerticalScrollMode=percent is null ? ScrollMode.Disabled : ScrollMode.Enabled;
+            scroll.HorizontalScrollBarVisibility=scroll.VerticalScrollBarVisibility=
+                percent is null ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+            Refresh();
+        }
+        foreach (int? percent in new int?[] {null,50,75,100,125,150,200})
+        {
+            var item=new ToggleMenuFlyoutItem
+            {
+                Text=percent is null ? UX("Fit") : percent==100 ? "100%   (1:1)" : $"{percent}%"
+            };
+            menu.Opening+=(_,_)=>item.IsChecked=requested==percent;
+            item.Click+=(_,_)=>Zoom(percent);
+            menu.Items.Add(item);
+        }
+        bottom.Children.Add(button);
+        bottom.Children.Add(_resetPreviewStateButton!);
+        bottom.Children.Add(_stageAppearanceButton!);
+        _refreshStageZoomBadgeAction=Refresh;
+        view.SizeChanged+=(_,_)=>Refresh();
+        if (_widgetFrame is not null) _widgetFrame.SizeChanged+=(_,_)=>Refresh();
+        if (_shell.PreviewTheme.CapsulePreviewFrame is { } cap) cap.SizeChanged+=(_,_)=>Refresh();
+        Refresh();
+    }
     private string UX(string key) => _loc.T("CustomWidget.Workshop.UX." + key);
 
-    internal bool IsManualEditing => _acceptEditor is not null;
-    internal bool HasManualChanges => _hasManualChanges?.Invoke() == true;
-    internal bool SaveManualDraftBeforeLeaving() => _acceptEditor?.Invoke(false) ?? true;
-    internal void StepManualEdit(int step) => _travelEditor?.Invoke(step);
-
-    internal void RefreshWorkspaceCommands()
-    {
-        if (_manualButton is not null)
-            _manualButton.IsEnabled = !_session.IsAnyStudioJobRunning && !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
-        if (_planButton is not null) _planButton.IsEnabled = !_session.IsAnyStudioJobRunning;
-    }
-
-    private void ResetWorkspace()
-    {
-        _cancelEditor?.Invoke();
-        _layoutWorkspace = null;
-        _showEditor = null;
-        _manualButton = null;
-        _planButton = null;
-    }
-
-    private void MountWorkspace(Grid body, FrameworkElement header, Border manualHeader, FrameworkElement banners,
-        ToolkitControls.GridSplitter splitter, Grid stageTop, StackPanel stageBottom, ScrollViewer scroll)
+    private void MountWorkspace(Grid body, ToolkitControls.GridSplitter splitter, ScrollViewer scroll)
     {
         var column = _stageColumn!;
         var stage = _stageBorder!;
@@ -53,7 +83,7 @@ internal sealed partial class StudioStageViewportController
         Grid.SetColumn(splitter, 1);
         body.Children.Add(splitter);
 
-        var side = new Grid { RowSpacing = 8 };
+        var side = new Grid { RowSpacing = 10, Padding = new Thickness(10,0,0,0) };
         side.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         side.RowDefinitions.Add(new RowDefinition());
         Grid.SetColumn(side, 2);
@@ -69,15 +99,10 @@ internal sealed partial class StudioStageViewportController
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0)
         };
         bar.Children.Add(chatLabel);
-        var navigation = new Border { Visibility = Visibility.Collapsed };
-        bar.Children.Add(navigation);
         var tools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 4 };
-        var zoom = new ToggleButton { Content = "1:1", MinWidth = 44, Height = 32 };
-        ToolTipService.SetToolTip(zoom, UX("Actual"));
-        AutomationProperties.SetName(zoom, UX("Actual"));
         var toggle = StudioUiPrimitives.CreateIconButton("\uE7F4", UX("Preview"));
         toggle.Width = toggle.Height = 32;
-        tools.Children.Add(zoom);
+        tools.Children.Add(_shell.ChatPanel.CreateMemoryButton());
         tools.Children.Add(toggle);
         Grid.SetColumn(tools, 1);
         bar.Children.Add(tools);
@@ -85,33 +110,23 @@ internal sealed partial class StudioStageViewportController
         FrameworkElement refine = _shell.ChatPanel.BuildRefinePanel();
         Grid.SetRow(refine, 1);
         side.Children.Add(refine);
-        var editor = new Border { Visibility = Visibility.Collapsed };
-        Grid.SetRow(editor, 1);
-        side.Children.Add(editor);
-
-        bool hidden = false;
+        _previewHidden = false;
         void Layout()
         {
             if (body.ActualWidth <= 0 || !ReferenceEquals(column, _stageColumn)) return;
             double w = body.ActualWidth;
+            bool hidden = _previewHidden;
             column.MinWidth = hidden ? 0 : StudioWorkspaceLayout.MinStage;
             column.MaxWidth = hidden ? 0 : StudioWorkspaceLayout.Maximum(w);
             column.Width = new GridLength(hidden ? 0 : StudioWorkspaceLayout.StageWidth(w, _currentPreviewWidgetWidth, _prefs.StageRatio));
             // GridSplitter can convert a star column to a fixed width during a drag.
             body.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
-            stage.Visibility = splitter.Visibility = zoom.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+            stage.Visibility = splitter.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
             toggle.Content = new FontIcon { Glyph = hidden ? "\uE7F3" : "\uE7F4", FontSize = 14 };
         }
         _layoutWorkspace = Layout;
         body.SizeChanged += (_, _) => Layout();
-        toggle.Click += (_, _) => { hidden = !hidden; Layout(); };
-        zoom.Click += (_, _) =>
-        {
-            bool actual = zoom.IsChecked == true;
-            scroll.HorizontalScrollMode = scroll.VerticalScrollMode = actual ? ScrollMode.Enabled : ScrollMode.Disabled;
-            scroll.HorizontalScrollBarVisibility = scroll.VerticalScrollBarVisibility = actual ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-            view.Stretch = actual ? Stretch.None : Stretch.Uniform;
-        };
+        toggle.Click += (_, _) => { _previewHidden = !_previewHidden; Layout(); };
 
         void Remember(double? ratio)
         {
@@ -126,7 +141,7 @@ internal sealed partial class StudioStageViewportController
             beforeDrag = null;
             _shell.DispatcherQueue.TryEnqueue(() =>
             {
-                if (!hidden && ReferenceEquals(column, _stageColumn) && body.ActualWidth > 0 && Math.Abs(column.ActualWidth - original) > 1)
+                if (!_previewHidden && ReferenceEquals(column, _stageColumn) && body.ActualWidth > 0 && Math.Abs(column.ActualWidth - original) > 1)
                     Remember(column.ActualWidth / body.ActualWidth);
             });
         }
@@ -146,27 +161,5 @@ internal sealed partial class StudioStageViewportController
             if (e.Key is Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Right && body.ActualWidth > 0)
                 Remember(column.ActualWidth / body.ActualWidth);
         };
-
-        // Never infer an edit decision from control selection. Template application may
-        // change a selection during Measure, where replacing the page is illegal.
-        Visibility previousInspector = Visibility.Collapsed;
-        _showEditor = panel =>
-        {
-            bool manual = panel is not null;
-            refine.Visibility = header.Visibility = banners.Visibility = chatLabel.Visibility =
-                stageTop.Visibility = stageBottom.Visibility = manual ? Visibility.Collapsed : Visibility.Visible;
-            if (_shell.StageInspector.StageInspectorBarBorder is { } inspector)
-            {
-                if (manual) previousInspector = inspector.Visibility;
-                inspector.Visibility = manual ? Visibility.Collapsed : previousInspector;
-            }
-            manualHeader.Child = panel?.Header;
-            navigation.Child = panel?.Navigation;
-            editor.Child = panel?.Body;
-            manualHeader.Visibility = navigation.Visibility = editor.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
-            if (manual && hidden) { hidden = false; Layout(); }
-            RefreshWorkspaceCommands();
-        };
-        RefreshWorkspaceCommands();
     }
 }

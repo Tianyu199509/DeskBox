@@ -54,6 +54,7 @@ public sealed record CustomWidgetEvaluationContext
     public string? EventText { get; init; }
     public IReadOnlyList<CustomWidgetDropItemRecord>? EventDropItems { get; init; }
     public string? EventValue { get; init; }
+    internal JsonValueKind EventValueKind { get; init; } = JsonValueKind.String;
     public string? EventId { get; init; }
     public double? EventX { get; init; }
     public double? EventY { get; init; }
@@ -161,8 +162,19 @@ public sealed record CustomWidgetEvaluationContext
         this with
         {
             _snapshotCache = _snapshotCache ??= new SnapshotCache(),
-            EventValue = eventValue
+            EventValue = eventValue,
+            EventValueKind = JsonValueKind.String
         };
+
+    internal static JsonValueKind ControlValueKind(string type, string value) => type switch
+    {
+        "Toggle" or "CheckBox" => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) ? JsonValueKind.True : JsonValueKind.False,
+        "Slider" or "NumberBox" or "Rating" => JsonValueKind.Number,
+        _ => JsonValueKind.String
+    };
+
+    internal CustomWidgetEvaluationContext WithControlValue(string type, string value) =>
+        WithEventValue(value) with { EventValueKind = ControlValueKind(type, value) };
 
     public CustomWidgetEvaluationContext WithPointerEvent(
         string? id,

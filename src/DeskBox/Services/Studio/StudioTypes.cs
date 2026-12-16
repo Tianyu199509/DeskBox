@@ -107,4 +107,22 @@ internal sealed record StudioShellVisualSettings(
     string WidgetBorderColorMode,
     string WidgetTitleIconMode,
     double TextSize,
-    double IconSize);
+    double IconSize)
+{
+    internal static StudioShellVisualSettings From(WidgetShellSettingsSlice shell)
+    {
+        return new StudioShellVisualSettings(
+            DefaultWidgetWidth: shell.DefaultWidgetWidth,
+            DefaultWidgetHeight: shell.DefaultWidgetHeight,
+            WidgetMaterialType: shell.WidgetMaterialType,
+            WidgetOpacity: shell.WidgetOpacity,
+            WidgetMaterialIntensity: shell.WidgetMaterialIntensity,
+            WidgetCornerPreference: shell.WidgetCornerPreference,
+            WidgetTextShadowEnabled: shell.WidgetTextShadowEnabled,
+            WidgetBorderStyle: shell.WidgetBorderStyle,
+            WidgetBorderColorMode: shell.WidgetBorderColorMode,
+            WidgetTitleIconMode: shell.WidgetTitleIconMode,
+            TextSize: shell.TextSize,
+            IconSize: shell.IconSize);
+    }
+}

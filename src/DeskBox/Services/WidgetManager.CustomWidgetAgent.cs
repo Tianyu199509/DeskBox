@@ -1433,7 +1433,7 @@ public sealed partial class WidgetManager
         }
     }
 
-    private static async Task<(byte[]? PngBytes, int Width, int Height, string? Error)> RenderElementToPngAsync(
+    internal static async Task<(byte[]? PngBytes, int Width, int Height, string? Error)> RenderElementToPngAsync(
         FrameworkElement fe,
         bool isDarkTheme,
         bool compositeOpaqueBackdrop)

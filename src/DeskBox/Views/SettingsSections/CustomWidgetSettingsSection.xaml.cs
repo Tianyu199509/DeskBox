@@ -652,7 +652,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             string hash = StudioGalleryThumbnailCache.ComputeUserWidgetContentHash(raw, meta.LogicJs, meta.Locales, culture);
             string path = StudioGalleryThumbnailCache.ResolveUserWidgetThumbCachePath(
                 widgetId, hash, ActualTheme, culture, material);
-            _galleryThumbnails.Attach(card.Preview, widgetId, widgetName, raw, meta.Locales, path, localization);
+            _galleryThumbnails.Attach(card.Preview, widgetId, widgetName, raw, meta.Locales, path, localization, _settingsService);
         }
         return card.Root;
     }

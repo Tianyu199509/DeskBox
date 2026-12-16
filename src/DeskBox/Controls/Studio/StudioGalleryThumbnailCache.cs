@@ -24,7 +24,12 @@ internal static class StudioGalleryThumbnailCache
     internal const string CacheSchemaVersionTag = "v2";
     internal const int DefaultMaxCachedFiles = 120;
     internal const long DefaultMaxCachedTotalBytes = 24L * 1024L * 1024L;
-    internal const int ThumbnailDecodePixelWidth = 480;
+    internal static Thickness ThumbnailMargin => new(8, 7, 8, 7);
+    internal static CustomWidgetSizeSpec FrameSize(CustomWidgetSizeSpec size) => new()
+    {
+        Width = Math.Clamp(size.Width, 300, 356),
+        Height = Math.Clamp(size.Height, 224, 268)
+    };
     internal const double GalleryCardRowHeight = 254.0;
 
     internal static int ComputeRowCount(int itemCount, int columns)
@@ -106,20 +111,27 @@ internal static class StudioGalleryThumbnailCache
         }
     }
 
-    internal static async Task<Image?> CreateStaticThumbnailImageAsync(byte[] pngBytes, bool fadeIn = false)
+    internal static async Task<Image?> CreateStaticThumbnailImageAsync(byte[] pngBytes, bool fadeIn = false, int decodeHeight = 0)
     {
         using var stream = new InMemoryRandomAccessStream();
         await stream.WriteAsync(pngBytes.AsBuffer());
         stream.Seek(0);
 
-        var bmp = new BitmapImage { DecodePixelWidth = StudioGalleryThumbnailCache.ThumbnailDecodePixelWidth };
+        // Fit the settings well during decoding. The Studio gallery keeps the original
+        // resolution for its zoom animation without forcing an intermediate upscale.
+        var bmp = new BitmapImage();
+        if (decodeHeight > 0)
+        {
+            bmp.DecodePixelType = DecodePixelType.Physical;
+            bmp.DecodePixelHeight = Math.Min(768, decodeHeight);
+        }
         await bmp.SetSourceAsync(stream);
 
         var img = new Image
         {
             Source = bmp,
             Stretch = Stretch.Uniform,
-            Margin = new Thickness(14, 12, 14, 12),
+            Margin = ThumbnailMargin,
             Opacity = fadeIn ? 0 : 1
         };
         if (fadeIn)

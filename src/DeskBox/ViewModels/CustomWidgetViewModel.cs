@@ -808,6 +808,11 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             normalizedMode = "toggle";
         }
 
+        if (PreviewRuntime is { } trial)
+        {
+            trial.Navigate(_manifest, normalizedMode, popoverId.Trim());
+            return;
+        }
         PopoverCommandRequested?.Invoke(normalizedMode, popoverId.Trim());
     }
 
@@ -2759,7 +2764,8 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         string? eventKind = null,
         string? eventText = null,
         IReadOnlyList<CustomWidgetDropItemRecord>? eventItems = null,
-        IReadOnlyDictionary<string, JsonElement>? argsJson = null) =>
+        IReadOnlyDictionary<string, JsonElement>? argsJson = null,
+        JsonValueKind eventValueKind = JsonValueKind.String) =>
         _scriptRuntime.InvokeScriptCore(
             functionName,
             arg,
@@ -2790,7 +2796,8 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             eventKind,
             eventText,
             eventItems,
-            argsJson);
+            argsJson,
+            eventValueKind);
     internal void InvalidateComputedRecordCacheKeys(HashSet<string>? changedRootKeys) =>
         _computedView.InvalidateKeys(changedRootKeys);
 

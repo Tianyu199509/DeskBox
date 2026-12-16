@@ -458,9 +458,81 @@ internal sealed class StudioStageDialogsAndFlyouts
         return flyout;
     }
 
-    internal Flyout BuildSettingsPreviewFlyout()
+    internal void ShowPickedEdit(Button anchor, StudioPickedEdit edit)
     {
-        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        if (!anchor.IsLoaded || _shell.IsClosed || _session.ResolvePickedEdit() != edit) return;
+        if (edit.SettingKey is { } setting)
+        {
+            BuildSettingsPreviewFlyout(setting).ShowAt(anchor);
+            return;
+        }
+
+        string culture = _session.EffectivePreviewCultureName;
+        string? target = _session.TargetWidgetId;
+        string? revision = _session.ActiveRevision;
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.TopEdgeAlignedRight };
+        var panel = new StackPanel { Spacing = 10, Width = 284 };
+        var field = new TextBox
+        {
+            Header = _loc.T(edit.Property == "placeholder" ? "CustomWidget.Workshop.UX.Placeholder" :
+                "CustomWidget.Workshop.Pick.Text") + (edit.LocaleKey is null ? "" : " · " + culture),
+            Text = edit.Value, MaxLength = StudioPickedEdit.MaxLength, TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 176, AcceptsReturn = edit.Value.Contains('\n')
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button { Content = _loc.T("Common.Cancel") };
+        var done = new Button { Content = _loc.T("Common.Done"), Style = StudioUiPrimitives.AccentButtonStyle(), IsEnabled = false };
+        field.TextChanged += (_, _) => done.IsEnabled = field.Text != edit.Value && StudioPickedEdit.IsLiteral(field.Text);
+        cancel.Click += (_, _) => flyout.Hide();
+        void Apply()
+        {
+            if (!done.IsEnabled || _shell.IsClosed) return;
+            bool applied = false;
+            try
+            {
+                applied = _session.TryApplyPickedText(edit, field.Text, revision, target, culture);
+            }
+            catch (Exception ex)
+            {
+                _hostBridge.Log($"[Studio] Could not edit label ({ex.GetType().Name}).");
+            }
+            flyout.Hide();
+            if (!applied)
+            {
+                _shell.ShowPageMessage(InfoBarSeverity.Warning, _loc.T("CustomWidget.Workshop.Creative.Conflict"), "", null);
+                return;
+            }
+            _shell.StageViewport.SetInspectorMode(false);
+            _shell.StageViewport.ApplyLivePreviewUpdateInPlace();
+        }
+        done.Click += (_, _) => Apply();
+        field.KeyDown += (_, e) =>
+        {
+            if (e.Key != VirtualKey.Enter || field.AcceptsReturn || ImeCompositionGuard.IsImeCompositionKeyEvent(e) ||
+                ImeCompositionGuard.IsActivelyComposing(field) || ImeCompositionGuard.IsComposingOrWithinGrace()) return;
+            e.Handled = true;
+            Apply();
+        };
+        actions.Children.Add(cancel);
+        actions.Children.Add(done);
+        panel.Children.Add(field);
+        panel.Children.Add(actions);
+        BindFlyoutToStudioTheme(flyout, panel);
+        flyout.Content = panel;
+        flyout.Opened += (_, _) => { field.Focus(FocusState.Programmatic); field.SelectAll(); };
+        flyout.ShowAt(anchor);
+    }
+
+    internal Flyout BuildSettingsPreviewFlyout(string? onlySetting = null)
+    {
+        var flyout = new Flyout { Placement = onlySetting is null
+            ? FlyoutPlacementMode.BottomEdgeAlignedLeft : FlyoutPlacementMode.TopEdgeAlignedRight };
+        bool settingChanged = false;
+        flyout.Closed += (_, _) =>
+        {
+            if (settingChanged && !_shell.IsClosed && _session.SelectedTargetNode is not null)
+                _shell.StageViewport.SetInspectorMode(false);
+        };
         var hostScroll = new ScrollViewer
         {
             MaxHeight = 440,
@@ -487,68 +559,75 @@ internal sealed class StudioStageDialogsAndFlyouts
 
             IReadOnlyList<CustomWidgetSettingDefinition> localizedSettings =
                 vm.Manifest.ResolveLocalizedSettings(_session.EffectivePreviewCultureName);
+            if (onlySetting is not null)
+                localizedSettings = localizedSettings.Where(d => d.Key == onlySetting &&
+                    !string.Equals(d.Type, "secret", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (localizedSettings.Count == 0)
             {
                 return;
             }
 
-            var headerGrid = new Grid { ColumnSpacing = 8 };
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            string? revision = _session.ActiveRevision;
+            string? target = _session.TargetWidgetId;
+            bool CanChange() => !_shell.IsClosed && !_session.IsAnyStudioJobRunning &&
+                revision == _session.ActiveRevision && target == _session.TargetWidgetId &&
+                ReferenceEquals(vm, _shell.StageViewport.PreviewVm);
 
-            var titleStack = new StackPanel { Spacing = 2 };
-            titleStack.Children.Add(new TextBlock
+            if (onlySetting is null)
             {
-                Text = _loc.T("CustomWidget.Workshop.Stage.SettingsFlyoutTitle"),
-                Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle")
-            });
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = _loc.T("CustomWidget.Workshop.Stage.SettingsFlyoutSubtitle"),
-                Style = StudioUiPrimitives.TextStyle("CaptionTextBlockStyle"),
-                Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap
-            });
-            headerGrid.Children.Add(titleStack);
+                var headerGrid = new Grid { ColumnSpacing = 8 };
+                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var resetBtn = new Button
-            {
-                Height = 26,
-                Padding = new Thickness(8, 0, 8, 0),
-                CornerRadius = new CornerRadius(5),
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Top,
-                Content = _loc.T("CustomWidget.Workshop.Stage.SettingsResetDefaults")
-            };
-            resetBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "StageSettingsResetDefaults", async () =>
-            {
-                _session.SessionSettingOverrides.Clear();
-                _session.SessionSecretOverrides.Clear();
-                _session.HasDirtySettingOverrides = true;
-                _session.Committed = false;
-                foreach (CustomWidgetSettingDefinition def in localizedSettings)
+                var titleStack = new StackPanel { Spacing = 2 };
+                titleStack.Children.Add(new TextBlock
                 {
-                    if (string.Equals(def.Type, "secret", StringComparison.OrdinalIgnoreCase))
-                    {
-                        await vm.SetSecretValueAsync(def.Key, string.Empty);
-                    }
-                    else
-                    {
-                        await vm.SetSettingValueAsync(def.Key, def.DefaultValue);
-                    }
-                }
+                    Text = _loc.T("CustomWidget.Workshop.Stage.SettingsFlyoutTitle"),
+                    Style = StudioUiPrimitives.TextStyle("BodyStrongTextBlockStyle")
+                });
+                titleStack.Children.Add(new TextBlock
+                {
+                    Text = _loc.T("CustomWidget.Workshop.Stage.SettingsFlyoutSubtitle"),
+                    Style = StudioUiPrimitives.TextStyle("CaptionTextBlockStyle"),
+                    Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                headerGrid.Children.Add(titleStack);
 
-                RebuildControls();
-            });
-            Grid.SetColumn(resetBtn, 1);
-            headerGrid.Children.Add(resetBtn);
-            rootStack.Children.Add(headerGrid);
+                var resetBtn = new Button
+                {
+                    Height = 26,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    CornerRadius = new CornerRadius(5),
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Content = _loc.T("CustomWidget.Workshop.Stage.SettingsResetDefaults")
+                };
+                resetBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "StageSettingsResetDefaults", async () =>
+                {
+                    if (!CanChange()) return;
+                    var defaults = localizedSettings.Where(def => !def.Type.Equals("secret", StringComparison.OrdinalIgnoreCase))
+                        .ToDictionary(def => def.Key, def => def.DefaultValue, StringComparer.Ordinal);
+                    if (!_session.ChangePreviewSettings(defaults)) return;
+                    settingChanged = true;
+                    foreach (var (key, value) in defaults)
+                    {
+                        if (!CanChange()) return;
+                        await vm.SetSettingValueAsync(key, value);
+                    }
+                    _shell.ChatPanel.RefreshRevisionChrome();
+                    RebuildControls();
+                });
+                Grid.SetColumn(resetBtn, 1);
+                headerGrid.Children.Add(resetBtn);
+                rootStack.Children.Add(headerGrid);
 
-            rootStack.Children.Add(new Border
-            {
-                Height = 1,
-                Background = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush")
-            });
+                rootStack.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = StudioUiPrimitives.ThemeBrush(_shell, "DividerStrokeColorDefaultBrush")
+                });
+            }
 
             var formOptions = new CustomWidgetSettingsFormOptions
             {
@@ -558,14 +637,16 @@ internal sealed class StudioStageDialogsAndFlyouts
                 ThemeScope = rootStack,
                 CommitSettingAsync = async (key, nextVal) =>
                 {
-                    _session.SessionSettingOverrides[key] = nextVal;
-                    _session.HasDirtySettingOverrides = true;
-                    _session.Committed = false;
+                    if (!CanChange() || !_session.ChangePreviewSettings(
+                        new Dictionary<string, string>(StringComparer.Ordinal) { [key] = nextVal })) return;
+                    settingChanged = true;
                     await vm.SetSettingValueAsync(key, nextVal);
+                    _shell.ChatPanel.RefreshRevisionChrome();
                 },
                 ReadSecret = key => vm.Secrets.TryGetValue(key, out string? sVal) ? sVal : string.Empty,
                 CommitSecretAsync = async (key, nextSecret) =>
                 {
+                    if (!CanChange()) return;
                     _session.SessionSecretOverrides[key] = nextSecret;
                     _session.HasDirtySettingOverrides = true;
                     _session.Committed = false;
@@ -589,7 +670,7 @@ internal sealed class StudioStageDialogsAndFlyouts
         }
 
         BindFlyoutToStudioTheme(flyout, hostScroll);
-        flyout.Opening += (_, _) => RebuildControls();
+        flyout.Opening += (_, _) => { settingChanged = false; RebuildControls(); };
         flyout.Content = hostScroll;
         return flyout;
     }
