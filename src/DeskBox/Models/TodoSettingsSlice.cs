@@ -67,6 +67,18 @@ public sealed class TodoSettingsSlice
     /// <summary>Local time-of-day in minutes from midnight (0..1439) for all-day Todo reminders. Default 540 (09:00).</summary>
     public int TodoAllDayReminderTimeMinutes { get; set; } = 9 * 60;
 
+    public bool TodoRecognizeTime { get; set; } = true;
+
+    public int TodoMorningMinutes { get; set; } = 540;
+
+    public int TodoNoonMinutes { get; set; } = 720;
+
+    public int TodoAfternoonMinutes { get; set; } = 900;
+
+    public int TodoEveningMinutes { get; set; } = 1200;
+
+    public int TodoBedtimeMinutes { get; set; } = 1320;
+
     public bool TodoUseWideDetailPane { get; set; } = true;
 
     /// <summary>

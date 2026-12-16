@@ -2364,7 +2364,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             ShowNoResults: showNoResultsOrEmptyTab,
             ShowFooter: FooterBar.Visibility == Visibility.Visible,
             ShowDetailsPane: showDetailsPane,
-            PopupWidthLogical: desiredLogicalWidth);
+            PopupWidthLogical: desiredLogicalWidth,
+            ShowTodoSchedule: TodoScheduleHost.Visibility == Visibility.Visible);
 
         int maxLogicalHeight = SearchPopupSurfacePolicy.ComputeMaxLogicalHeight(workAreaLogicalHeight);
         int desiredLogicalHeight = SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(
@@ -2786,6 +2787,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         if (SearchTextBox.Text.Length == 0 && !HasInputPrefix)
         {
+            _viewModel.SuppressNaturalTodo = false;
             _restoredDetails = null;
             _restoredSortHeader = null;
         }

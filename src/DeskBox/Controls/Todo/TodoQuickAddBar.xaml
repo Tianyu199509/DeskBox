@@ -59,6 +59,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <TextBox
@@ -95,7 +96,10 @@
                     </TextBox.Resources>
                 </TextBox>
 
-                <Grid Grid.Row="1" ColumnSpacing="4">
+                <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="28" Margin="0"
+                    Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                    VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
+                <Grid Grid.Row="2" ColumnSpacing="4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />

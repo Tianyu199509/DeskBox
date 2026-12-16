@@ -126,6 +126,51 @@ public sealed class SearchPopupQuickCreateTests : IDisposable
             SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(layout, 1080));
     }
 
+    [Fact]
+    public void ClearRequestEntersTodoButSearchAndNoteKeepTheirIntent()
+    {
+        using var popup = CreatePopup(out var settings);
+        const string input = "明天下午3点提醒我开会，sallo周会";
+        Assert.False(popup.TryBeginQuickCreate("明天下午3点会议纪要", out _));
+        Assert.False(popup.TryBeginQuickCreate("今天的提醒", out _));
+        Assert.False(popup.TryBeginQuickCreate("今天提醒设置", out _));
+        Assert.False(popup.TryBeginQuickCreate("明天开会不用提醒", out _));
+        Assert.False(popup.TryBeginQuickCreate("明天3点提醒我开会.docx", out _));
+        Assert.True(popup.TryBeginQuickCreate("随记 " + input, out _));
+        Assert.Equal(WidgetKind.QuickCapture, popup.QuickCreateKind);
+        popup.EndQuickCreate();
+        Assert.True(popup.TryBeginQuickCreate(input, out string body));
+        Assert.Equal(input, body);
+        Assert.Equal(WidgetKind.Todo, popup.QuickCreateKind);
+        Assert.Equal("sallo 周会", popup.ScheduleDraft.Current.Title);
+        Assert.True(popup.CanSubmitQuickCreate(body));
+        popup.EndQuickCreate();
+        settings.Settings.Todo.TodoRecognizeTime = false;
+        Assert.False(popup.TryBeginQuickCreate(input, out _));
+        Assert.True(popup.TryBeginQuickCreate("+ " + input, out _));
+        Assert.False(popup.ScheduleDraft.Current.Visible);
+    }
+
+    [Fact]
+    public void DraftResumeRetainsChoicesAndDoesNotSilentlySubmitAnAmbiguousTime()
+    {
+        using var popup = CreatePopup(out _);
+        Assert.True(popup.TryBeginQuickCreate("明天3点提醒我开会", out var body));
+        Assert.False(popup.TrySubmitQuickCreate(body, false));
+        var later = popup.ScheduleDraft.Current.Alternative;
+        Assert.Equal(15, later!.Value.Hour);
+        popup.ScheduleDraft.SetDue(later, true);
+        popup.ScheduleDraft.SetReminder(45);
+        popup.RememberDraft(body, 5);
+        popup.EndQuickCreate();
+        Assert.True(popup.ResumeDraft(popup.Session.Draft!));
+        Assert.True(popup.CanSubmitQuickCreate(body + "！"));
+        Assert.Equal(later, popup.ScheduleDraft.Current.Due);
+        Assert.Equal(45, popup.ScheduleDraft.Current.Offset);
+        Assert.True(popup.TrySubmitQuickCreate(body, true));
+        Assert.Null(popup.Session.Draft);
+    }
+
     private SearchEngineService? _engine;
     private readonly FileMetaService _meta = new();
 

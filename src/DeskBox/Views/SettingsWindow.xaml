@@ -2077,6 +2077,51 @@
                                     Margin="0,12,0,0"
                                     IsExpanded="False"
                                     HorizontalContentAlignment="Stretch"
+                                    svc:Localized.HeaderKey="Settings.Todo.Recognition">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE823;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <ToggleSwitch MinWidth="0" OnContent="" OffContent=""
+                                        svc:Localized.AutomationNameKey="Settings.Todo.Recognition"
+                                        IsOn="{Binding RecognizeTime, Mode=TwoWay}" />
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Morning">
+                                            <TimePicker Time="{x:Bind MorningTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Morning" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Noon">
+                                            <TimePicker Time="{x:Bind NoonTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Noon" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Afternoon">
+                                            <TimePicker Time="{x:Bind AfternoonTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Afternoon" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Evening">
+                                            <TimePicker Time="{x:Bind EveningTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Evening" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Bedtime">
+                                            <TimePicker Time="{x:Bind BedtimeTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Bedtime" />
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+
+                                <toolkit:SettingsExpander
+                                    Margin="0,12,0,0"
+                                    IsExpanded="False"
+                                    HorizontalContentAlignment="Stretch"
                                     svc:Localized.DescriptionKey="Settings.Todo.Group.Data.Description"
                                     svc:Localized.HeaderKey="Settings.Todo.Group.Data">
                                     <toolkit:SettingsExpander.HeaderIcon>

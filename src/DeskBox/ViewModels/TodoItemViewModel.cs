@@ -519,7 +519,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
     public string RecurrenceMode => TodoRecurrenceMode.Normalize(Recurrence?.Mode);
 
     public string RecurrenceSummaryText => HasRecurrence
-        ? LocalizedText(TodoRecurrenceService.GetLocalizationKey(RecurrenceMode))
+        ? TodoRecurrenceService.Describe(Recurrence!, LocalizedText)
         : string.Empty;
 
     public string DueStatusText
@@ -1010,6 +1010,8 @@ public sealed partial class TodoItemViewModel : ObservableObject
         string leftMode = TodoRecurrenceMode.Normalize(left?.Mode);
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);
         return string.Equals(leftMode, rightMode, StringComparison.Ordinal) &&
+               left?.IntervalDays == right?.IntervalDays &&
+               left?.WeekdayMask == right?.WeekdayMask &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }
 }

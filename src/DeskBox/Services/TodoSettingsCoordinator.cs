@@ -519,13 +519,43 @@ public sealed class TodoSettingsCoordinator : ITodoSettings
         SavePreference(checkNow: false);
     }
 
+    public TodoRecognitionSettings ReadRecognition()
+    {
+        var todo = _settings.Settings.Todo;
+        return new(todo.TodoRecognizeTime,
+            Math.Clamp(todo.TodoMorningMinutes, 0, 1439),
+            Math.Clamp(todo.TodoNoonMinutes, 0, 1439),
+            Math.Clamp(todo.TodoAfternoonMinutes, 0, 1439),
+            Math.Clamp(todo.TodoEveningMinutes, 0, 1439),
+            Math.Clamp(todo.TodoBedtimeMinutes, 0, 1439));
+    }
+
+    public void SetRecognition(TodoRecognitionSettings value)
+    {
+        ObjectDisposedException.ThrowIf(_stopped, this);
+        if (ReadRecognition() == value) return;
+        ApplyRecognition(value);
+        SavePreference(checkNow: false);
+    }
+
+    private void ApplyRecognition(TodoRecognitionSettings value)
+    {
+        var todo = _settings.Settings.Todo;
+        todo.TodoRecognizeTime = value.Enabled;
+        todo.TodoMorningMinutes = Math.Clamp(value.Morning, 0, 1439);
+        todo.TodoNoonMinutes = Math.Clamp(value.Noon, 0, 1439);
+        todo.TodoAfternoonMinutes = Math.Clamp(value.Afternoon, 0, 1439);
+        todo.TodoEveningMinutes = Math.Clamp(value.Evening, 0, 1439);
+        todo.TodoBedtimeMinutes = Math.Clamp(value.Bedtime, 0, 1439);
+    }
+
     public void ResetReminderPreferences(bool scheduleSave = true)
     {
         ObjectDisposedException.ThrowIf(_stopped, this);
         TodoSettingsSlice todo = _settings.Settings.Todo;
         bool wasEnabled = todo.TodoReminderEnabled;
         bool wasAllDayEnabled = todo.TodoAllDayReminderEnabled;
-        if (wasEnabled &&
+        if (ReadRecognition() == TodoRecognitionSettings.Default && wasEnabled &&
             wasAllDayEnabled &&
             todo.TodoDefaultReminderOffsetMinutes ==
                 SettingsService.DefaultTodoReminderOffsetMinutes &&
@@ -535,6 +565,7 @@ public sealed class TodoSettingsCoordinator : ITodoSettings
             return;
         }
 
+        ApplyRecognition(TodoRecognitionSettings.Default);
         todo.TodoReminderEnabled = true;
         todo.TodoDefaultReminderOffsetMinutes =
             SettingsService.DefaultTodoReminderOffsetMinutes;

@@ -28,7 +28,8 @@ internal readonly record struct SearchPopupLayoutState(
     bool ShowNoResults,
     bool ShowFooter,
     bool ShowDetailsPane = false,
-    int PopupWidthLogical = SearchPopupSurfacePolicy.DefaultPopupWidthLogical);
+    int PopupWidthLogical = SearchPopupSurfacePolicy.DefaultPopupWidthLogical,
+    bool ShowTodoSchedule = false);
 
 internal readonly record struct SearchPopupHeightSpringStep(
     double Height,
@@ -232,7 +233,7 @@ internal static class SearchPopupSurfacePolicy
         int workAreaLogicalHeight)
     {
         int maxLogicalHeight = ComputeMaxLogicalHeight(workAreaLogicalHeight);
-        int height = CapsuleOnlyHeightLogical;
+        int height = CapsuleOnlyHeightLogical + (state.ShowTodoSchedule ? 44 : 0);
 
         if (state.ShowEverythingBanner)
         {

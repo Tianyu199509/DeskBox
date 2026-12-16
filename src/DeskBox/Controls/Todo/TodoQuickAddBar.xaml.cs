@@ -96,7 +96,8 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         }
     }
 
-    public bool CanSaveDraft => !string.IsNullOrWhiteSpace(_viewModel?.InputText);
+    public bool CanSaveDraft => !string.IsNullOrWhiteSpace(_viewModel?.InputText)
+        && _viewModel.ScheduleDraft.Current.Issue == Helpers.ScheduleIssue.None;
 
     public double SaveButtonOpacity => CanSaveDraft ? 1.0 : 0.38;
 
@@ -163,6 +164,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
     public void OpenComposer(bool focus = true)
     {
         EnsureInlineComposerRealized();
+        UpdateSchedule();
         if (!_isComposerOpen)
         {
             _isComposerOpen = true;
@@ -229,6 +231,17 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         ViewModel = null;
     }
 
+    private void UpdateSchedule()
+    {
+        if (_viewModel is not { } model || InlineComposerCard is null) return;
+        TodoSchedulePresenter.Update(TodoScheduleHost, model.ScheduleDraft, model.Localization,
+            model.SettingsService?.Settings.Todo, () =>
+            {
+                model.RefreshScheduleDraft();
+                InlineComposerTextBox.Focus(FocusState.Programmatic);
+            }, native: true);
+    }
+
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         switch (e.PropertyName)
@@ -236,6 +249,11 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
             case null:
             case "":
                 RaiseAllBindings();
+                break;
+            case nameof(TodoWidgetViewModel.ScheduleDraft):
+                UpdateSchedule();
+                RaisePropertyChanged(nameof(CanSaveDraft));
+                RaisePropertyChanged(nameof(SaveButtonOpacity));
                 break;
             case nameof(TodoWidgetViewModel.InputText):
                 RaisePropertyChanged(nameof(InputText));
@@ -333,6 +351,8 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 e.Handled = true;
                 if (!string.IsNullOrWhiteSpace(InlineComposerTextBox.Text))
                 {
+                    if (_viewModel?.ScheduleDraft.Current.Issue != Helpers.ScheduleIssue.None &&
+                        TodoSchedulePresenter.FocusChoice(TodoScheduleHost)) return;
                     SubmitRequested?.Invoke(this, EventArgs.Empty);
                 }
 

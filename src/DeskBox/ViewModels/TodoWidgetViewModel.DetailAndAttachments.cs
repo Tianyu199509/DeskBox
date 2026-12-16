@@ -79,7 +79,9 @@ public sealed partial class TodoWidgetViewModel
             out bool hasDueTime,
             out string? colorMarker,
             out string recurrenceMode);
-        string initialTitle = InputText ?? string.Empty;
+        var schedule = ScheduleDraft.Current;
+        string initialTitle = schedule.CanSave && schedule.Title != schedule.Source
+            ? schedule.Title : InputText ?? string.Empty;
 
         _suppressDraftManualOverrideTracking = true;
         try
@@ -120,6 +122,11 @@ public sealed partial class TodoWidgetViewModel
                 ? Items.Count
                 : 0
         };
+        if (schedule.CanSave)
+        {
+            schedule.ApplyTo(item);
+            item.Text = string.Empty;
+        }
         var viewModel = CreateItemViewModel(item);
         viewModel.BeginEdit();
         if (!string.IsNullOrEmpty(initialTitle))

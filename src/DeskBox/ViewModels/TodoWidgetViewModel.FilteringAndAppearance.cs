@@ -988,6 +988,8 @@ public sealed partial class TodoWidgetViewModel
         string leftMode = TodoRecurrenceMode.Normalize(left?.Mode);
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);
         return string.Equals(leftMode, rightMode, StringComparison.Ordinal) &&
+               left?.IntervalDays == right?.IntervalDays &&
+               left?.WeekdayMask == right?.WeekdayMask &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }
 

@@ -48,7 +48,9 @@ public sealed partial class TodoWidgetViewModel
             out bool hasDueTime,
             out string? colorMarker,
             out string recurrenceMode);
-        var item = await AddItemAsync(InputText, isImportant, dueDate, colorMarker, hasDueTime, recurrenceMode);
+        var schedule = ScheduleDraft.Current;
+        if (schedule.Issue != Helpers.ScheduleIssue.None) return null;
+        var item = await AddItemCoreAsync(InputText, isImportant, dueDate, colorMarker, hasDueTime, recurrenceMode, schedule);
         if (item is not null)
         {
             _suppressDraftManualOverrideTracking = true;
@@ -77,13 +79,18 @@ public sealed partial class TodoWidgetViewModel
         return item;
     }
 
-    public async Task<TodoItemViewModel?> AddItemAsync(
+    public Task<TodoItemViewModel?> AddItemAsync(
         string? text,
         bool isImportant = false,
         DateTimeOffset? dueDate = null,
         string? colorMarker = null,
         bool hasDueTime = true,
-        string? recurrenceMode = null)
+        string? recurrenceMode = null) =>
+        AddItemCoreAsync(text, isImportant, dueDate, colorMarker, hasDueTime, recurrenceMode, null);
+
+    private async Task<TodoItemViewModel?> AddItemCoreAsync(
+        string? text, bool isImportant, DateTimeOffset? dueDate, string? colorMarker,
+        bool hasDueTime, string? recurrenceMode, Helpers.TodoSchedule? schedule)
     {
         string normalizedText = NormalizeText(text);
         if (string.IsNullOrWhiteSpace(normalizedText))
@@ -118,6 +125,7 @@ public sealed partial class TodoWidgetViewModel
             UpdatedAt = now,
             SortOrder = 0
         };
+        schedule?.ApplyTo(item);
         var viewModel = CreateItemViewModel(item);
 
         if (NewTaskPosition == SettingsService.TodoNewTaskPositionBottom)

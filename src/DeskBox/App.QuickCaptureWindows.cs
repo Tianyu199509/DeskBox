@@ -316,9 +316,21 @@ public partial class App
         }
     }
 
-    private async Task QuickCreateTodoFromSearchAsync(string todoText, bool openAfterSave = false)
+    private Task QuickCreateTodoFromSearchAsync(string todoText, bool openAfterSave = false)
     {
-        var result = await CreateTodoItemWithResultFromTextAsync(todoText);
+        var schedule = Helpers.TodoNaturalDateParser.Parse(todoText, DateTimeOffset.Now, SettingsService.Settings.Todo);
+        if (!schedule.CanSave && schedule.Visible)
+        {
+            // Finish closing the selected result before reopening the unresolved draft.
+            UiDispatcherQueue.TryEnqueue(() => OpenSearchPopupWithQuery("+ " + todoText));
+            return Task.CompletedTask;
+        }
+        return SaveSearchTodoAsync(schedule, openAfterSave);
+    }
+
+    private async Task SaveSearchTodoAsync(Helpers.TodoSchedule schedule, bool openAfterSave)
+    {
+        var result = await CreateTodoItemWithResultFromTextAsync(schedule.Title, schedule);
         if (!result.Succeeded)
         {
             return;
@@ -523,7 +535,7 @@ public partial class App
         return result.Succeeded;
     }
 
-    internal async Task<(bool Succeeded, string? WidgetId, string? ItemId, string NormalizedText)> CreateTodoItemWithResultFromTextAsync(string todoText)
+    internal async Task<(bool Succeeded, string? WidgetId, string? ItemId, string NormalizedText)> CreateTodoItemWithResultFromTextAsync(string todoText, Helpers.TodoSchedule? schedule = null)
     {
         if (WidgetManager is null ||
             string.IsNullOrWhiteSpace(todoText) ||
@@ -570,12 +582,11 @@ public partial class App
         }
 
         string newItemId = Guid.NewGuid().ToString("N");
-        bool? liveAdded = await WidgetManager.TryAddExternalTodoItemAsync(
-            todoConfig.Id,
-            normalized,
-            dueDate: null,
-            DeskBox.ViewModels.TodoPriority.Normal,
-            newItemId);
+        if (schedule is not null) schedule = schedule with { Title = normalized };
+        bool? liveAdded = schedule is { Due: not null }
+            ? await WidgetManager.TryAddScheduledTodoItemAsync(todoConfig.Id, schedule, newItemId)
+            : await WidgetManager.TryAddExternalTodoItemAsync(
+                todoConfig.Id, normalized, dueDate: null, DeskBox.ViewModels.TodoPriority.Normal, newItemId);
         if (liveAdded is not null)
         {
             return liveAdded.Value
@@ -600,6 +611,7 @@ public partial class App
             CreatedAt = now,
             UpdatedAt = now
         };
+        schedule?.ApplyTo(item);
         if (addToBottom)
         {
             data.Items.Add(item);

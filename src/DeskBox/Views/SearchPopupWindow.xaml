@@ -553,6 +553,10 @@
                     Visibility="Collapsed" IsHitTestVisible="False"/>
         </Grid>
 
+        <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="28" Margin="14,8,14,8"
+                    Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                    VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
+
         <!-- ── Row 1: Everything connection guidance banner ── -->
         <Border x:Name="EverythingPromptBanner" Grid.Row="1" Visibility="Collapsed"
                 Margin="12,10,12,6" Padding="12,7" CornerRadius="8"

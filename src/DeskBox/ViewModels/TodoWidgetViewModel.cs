@@ -105,10 +105,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     private DateTimeOffset? _draftDueDate;
     private bool _draftHasDueTime;
     private string _draftRecurrenceMode = TodoRecurrenceMode.None;
-    private bool _userManuallyOverrodeDraftDue;
-    private bool _userManuallyOverrodeDraftRecurrence;
-    private bool _autoAppliedDraftDue;
-    private bool _autoAppliedDraftRecurrence;
+    internal TodoScheduleDraft ScheduleDraft { get; private set; } = new();
     private bool _suppressDraftManualOverrideTracking;
     private string _searchQuery = string.Empty;
     private bool _isSearchOpen;
@@ -127,6 +124,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     internal IEnumerable<TodoItem> SyncItems => Items.Select(i => i.Item).Concat(_tombstones);
     internal bool SyncReadOnly => _store.IsReadOnly;
     internal bool IsDisposed => _isDisposed;
+    internal LocalizationService Localization => _localizationService;
     internal SettingsService? SettingsService => _settingsService;
     internal string PreviewCacheScope => TodoAttachmentViewModel.GetTodoPreviewCacheScope(_config.Id);
     private readonly HashSet<string> _expandedRecurringHistoryGroupKeys = new(StringComparer.Ordinal);
@@ -290,8 +288,8 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     {
         if (!_suppressDraftManualOverrideTracking)
         {
-            _userManuallyOverrodeDraftDue = true;
-            _autoAppliedDraftDue = false;
+            ScheduleDraft.SetDue(dueDate, hasDueTime);
+            OnPropertyChanged(nameof(ScheduleDraft));
         }
 
         bool effectiveHasTime = dueDate is not null && hasDueTime;
@@ -318,8 +316,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         {
             if (!_suppressDraftManualOverrideTracking)
             {
-                _userManuallyOverrodeDraftRecurrence = true;
-                _autoAppliedDraftRecurrence = false;
+                ScheduleDraft.SetRecurrence(TodoRecurrenceMode.None);
             }
 
             _draftRecurrenceMode = TodoRecurrenceMode.None;
@@ -336,7 +333,9 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         !string.Equals(_draftRecurrenceMode, TodoRecurrenceMode.None, StringComparison.Ordinal);
 
     public string DraftRecurrenceText => DraftRecurrenceActive
-        ? _localizationService.T(TodoRecurrenceService.GetLocalizationKey(_draftRecurrenceMode))
+        ? ScheduleDraft.Current.Recurrence is { } rule
+            ? TodoRecurrenceService.Describe(rule, key => _localizationService.T(key))
+            : _localizationService.T(TodoRecurrenceService.GetLocalizationKey(_draftRecurrenceMode))
         : _localizationService.T("Todo.Menu.Recurrence");
 
     public string DraftRecurrenceTooltipText => DraftRecurrenceText;
@@ -345,8 +344,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     {
         if (!_suppressDraftManualOverrideTracking)
         {
-            _userManuallyOverrodeDraftRecurrence = true;
-            _autoAppliedDraftRecurrence = false;
+            ScheduleDraft.SetRecurrence(mode);
         }
 
         string normalized = TodoRecurrenceMode.Normalize(mode);
@@ -363,6 +361,13 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
             {
                 _suppressDraftManualOverrideTracking = previousSuppress;
             }
+        }
+
+        if (!_suppressDraftManualOverrideTracking)
+        {
+            if (ScheduleDraft.Current.Due is null && _draftDueDate.HasValue)
+                ScheduleDraft.SetDue(_draftDueDate, _draftHasDueTime);
+            OnPropertyChanged(nameof(ScheduleDraft));
         }
 
         if (SetProperty(ref _draftRecurrenceMode, normalized, nameof(DraftRecurrenceMode)))
@@ -390,90 +395,31 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
             _suppressDraftManualOverrideTracking = false;
         }
 
-        _userManuallyOverrodeDraftDue = false;
-        _userManuallyOverrodeDraftRecurrence = false;
-        _autoAppliedDraftDue = false;
-        _autoAppliedDraftRecurrence = false;
+        ScheduleDraft = new();
+        OnPropertyChanged(nameof(ScheduleDraft));
     }
 
     private void ApplyNaturalDateRecognitionForCurrentDraft(string? text)
     {
-        if (_suppressDraftManualOverrideTracking)
-        {
-            return;
-        }
+        if (_suppressDraftManualOverrideTracking) return;
+        ScheduleDraft.Update(text, _clock(), _settingsService?.Settings.Todo);
+        RefreshScheduleDraft();
+    }
 
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            _suppressDraftManualOverrideTracking = true;
-            try
-            {
-                if (_autoAppliedDraftRecurrence)
-                {
-                    SetDraftRecurrenceMode(TodoRecurrenceMode.None);
-                    _autoAppliedDraftRecurrence = false;
-                }
-
-                if (_autoAppliedDraftDue)
-                {
-                    SetDraftDueDate(null, hasDueTime: false);
-                    _autoAppliedDraftDue = false;
-                }
-            }
-            finally
-            {
-                _suppressDraftManualOverrideTracking = false;
-            }
-
-            if (_draftDueDate is null)
-            {
-                _userManuallyOverrodeDraftDue = false;
-            }
-
-            if (!DraftRecurrenceActive)
-            {
-                _userManuallyOverrodeDraftRecurrence = false;
-            }
-
-            return;
-        }
-
-        bool parsed = TodoNaturalDateParser.TryParse(text, _clock(), out TodoNaturalDateMatch match);
+    internal void RefreshScheduleDraft()
+    {
+        var schedule = ScheduleDraft.Current;
         _suppressDraftManualOverrideTracking = true;
         try
         {
-            if (!_userManuallyOverrodeDraftDue)
-            {
-                if (parsed && match.HasDueDate)
-                {
-                    SetDraftDueDate(match.DueDate, match.HasDueTime);
-                    _autoAppliedDraftDue = true;
-                }
-                else if (_autoAppliedDraftDue)
-                {
-                    SetDraftDueDate(null, hasDueTime: false);
-                    _autoAppliedDraftDue = false;
-                }
-            }
-
-            if (!_userManuallyOverrodeDraftRecurrence)
-            {
-                if (parsed && match.HasRecurrence)
-                {
-                    SetDraftRecurrenceMode(match.RecurrenceMode);
-                    _autoAppliedDraftRecurrence = true;
-                }
-                else if (_autoAppliedDraftRecurrence)
-                {
-                    SetDraftRecurrenceMode(TodoRecurrenceMode.None);
-                    _autoAppliedDraftRecurrence = false;
-                }
-            }
+            SetDraftDueDate(schedule.Due, schedule.Timed);
+            SetDraftRecurrenceMode(schedule.Due.HasValue ? schedule.Mode : TodoRecurrenceMode.None);
         }
         finally
         {
             _suppressDraftManualOverrideTracking = false;
         }
+        OnPropertyChanged(nameof(ScheduleDraft));
     }
 
     public string DraftImportantGlyph => _draftImportant ? "\uE735" : "\uE734";

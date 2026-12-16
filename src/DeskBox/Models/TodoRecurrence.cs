@@ -37,6 +37,13 @@ public sealed class TodoRecurrence
 
     public DateTimeOffset? AnchorDueDate { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int IntervalDays { get; set; }
+
+    // Sunday is bit zero, matching DayOfWeek. Zero retains the legacy weekly anchor.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int WeekdayMask { get; set; }
+
     public static TodoRecurrence? Normalize(TodoRecurrence? recurrence, DateTimeOffset? dueDate)
     {
         if (dueDate is not { } normalizedDueDate || recurrence is null)
@@ -51,6 +58,10 @@ public sealed class TodoRecurrence
         }
 
         recurrence.Mode = normalizedMode;
+        recurrence.IntervalDays = normalizedMode == TodoRecurrenceMode.Daily &&
+            recurrence.IntervalDays is >= 2 and <= 365 ? recurrence.IntervalDays : 0;
+        recurrence.WeekdayMask = normalizedMode == TodoRecurrenceMode.Weekly
+            ? recurrence.WeekdayMask & 127 : 0;
         recurrence.AnchorDueDate = NormalizeDueDate(recurrence.AnchorDueDate) ?? normalizedDueDate;
         return recurrence;
     }
@@ -60,6 +71,8 @@ public sealed class TodoRecurrence
         return new TodoRecurrence
         {
             Mode = TodoRecurrenceMode.Normalize(Mode),
+            IntervalDays = IntervalDays,
+            WeekdayMask = WeekdayMask,
             AnchorDueDate = NormalizeDueDate(AnchorDueDate)
         };
     }

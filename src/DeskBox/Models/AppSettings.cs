@@ -308,6 +308,18 @@ public sealed class AppSettings
     /// <inheritdoc cref="TodoSettingsSlice.TodoAllDayReminderTimeMinutes"/>
     public int TodoAllDayReminderTimeMinutes { get => Todo.TodoAllDayReminderTimeMinutes; set => Todo.TodoAllDayReminderTimeMinutes = value; }
 
+    public bool TodoRecognizeTime { get => Todo.TodoRecognizeTime; set => Todo.TodoRecognizeTime = value; }
+
+    public int TodoMorningMinutes { get => Todo.TodoMorningMinutes; set => Todo.TodoMorningMinutes = value; }
+
+    public int TodoNoonMinutes { get => Todo.TodoNoonMinutes; set => Todo.TodoNoonMinutes = value; }
+
+    public int TodoAfternoonMinutes { get => Todo.TodoAfternoonMinutes; set => Todo.TodoAfternoonMinutes = value; }
+
+    public int TodoEveningMinutes { get => Todo.TodoEveningMinutes; set => Todo.TodoEveningMinutes = value; }
+
+    public int TodoBedtimeMinutes { get => Todo.TodoBedtimeMinutes; set => Todo.TodoBedtimeMinutes = value; }
+
     /// <inheritdoc cref="TodoSettingsSlice.TodoUseWideDetailPane"/>
     public bool TodoUseWideDetailPane { get => Todo.TodoUseWideDetailPane; set => Todo.TodoUseWideDetailPane = value; }
 

@@ -18,13 +18,20 @@ public sealed partial class SearchPopupViewModel
         if (string.IsNullOrWhiteSpace(body) || !CanBeginQuickCreate(kind))
             Session.DiscardDraft(kind);
         else
-            Session.RememberDraft(kind, body, caret);
+        {
+            UpdateSchedule(body);
+            Session.RememberDraft(kind, body, caret, kind == WidgetKind.Todo ? ScheduleDraft : null);
+        }
     }
 
     internal bool ResumeDraft(SearchDraft draft)
     {
         if (draft != Session.Draft || !CanBeginQuickCreate(draft.Kind)) return false;
         QuickCreateKind = draft.Kind;
+        _completedAction = false;
+        ScheduleDraft = _settingsService.Settings.Todo.TodoRecognizeTime
+            ? draft.Schedule?.Snapshot() ?? new() : new();
+        UpdateSchedule(draft.Body);
         ClearSearch();
         return true;
     }

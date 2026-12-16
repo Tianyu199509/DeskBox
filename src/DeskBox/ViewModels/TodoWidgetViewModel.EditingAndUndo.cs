@@ -515,6 +515,8 @@ public sealed partial class TodoWidgetViewModel
                 item.Recurrence = new TodoRecurrence
                 {
                     Mode = item.Recurrence.Mode,
+                    IntervalDays = item.Recurrence.IntervalDays,
+                    WeekdayMask = item.Recurrence.WeekdayMask,
                     AnchorDueDate = nextDueDate
                 };
             }
@@ -718,14 +720,22 @@ public sealed partial class TodoWidgetViewModel
         _tombstones.Add(item.Item);
     }
 
-    public async Task<bool> AddExternalItemAsync(
+    public Task<bool> AddExternalItemAsync(
         string title,
         DateTimeOffset? dueDate,
         TodoPriority priority,
         string? explicitItemId = null,
         string? externalSource = null,
         string? externalId = null,
-        bool completed = false)
+        bool completed = false) =>
+        AddExternalCoreAsync(title, dueDate, priority, explicitItemId, externalSource, externalId, completed, null);
+
+    internal Task<bool> AddScheduledItemAsync(Helpers.TodoSchedule schedule, string itemId) =>
+        AddExternalCoreAsync(schedule.Title, null, TodoPriority.Normal, itemId, null, null, false, schedule);
+
+    private async Task<bool> AddExternalCoreAsync(
+        string title, DateTimeOffset? dueDate, TodoPriority priority, string? explicitItemId,
+        string? externalSource, string? externalId, bool completed, Helpers.TodoSchedule? schedule)
     {
         string normalizedText = NormalizeText(title);
         if (string.IsNullOrWhiteSpace(normalizedText))
@@ -759,6 +769,7 @@ public sealed partial class TodoWidgetViewModel
             DeviceId = DeviceIdentity.Id,
             SortOrder = 0
         };
+        schedule?.ApplyTo(item);
         TodoItemViewModel viewModel = CreateItemViewModel(item);
         if (string.Equals(effectivePosition, SettingsService.TodoNewTaskPositionBottom, StringComparison.Ordinal))
         {

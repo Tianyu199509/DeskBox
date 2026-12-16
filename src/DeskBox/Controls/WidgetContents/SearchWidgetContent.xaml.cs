@@ -134,6 +134,7 @@ public sealed partial class SearchWidgetContent : UserControl
 
         SearchInputBox.TextCompositionEnded -= SearchInputBox_TextCompositionEnded;
         InlineList.SelectionChanged -= InlineList_SelectionChanged;
+        _compactScheduleMenu?.Hide();
         _viewModel.InlineResultsChanged -= OnInlineResultsChanged;
         _viewModel.InlineIconsChanged -= RefreshInlineIcons;
         _viewModel.SetInlineSurfaceAvailable(false);
@@ -151,6 +152,65 @@ public sealed partial class SearchWidgetContent : UserControl
     private void ViewModel_StateRefreshed()
     {
         SyncFromResidentViewModel();
+    }
+
+    private Flyout? _compactScheduleMenu;
+
+    private void UpdateTodoSchedule(bool compact)
+    {
+        var draft = _viewModel.ActiveQuickMode == SearchQuickMode.Todo ? _viewModel.ScheduleDraft : null;
+        bool showButton = compact && draft?.Current.Visible == true;
+        CompactScheduleButton.Visibility = showButton ? Visibility.Visible : Visibility.Collapsed;
+        if (showButton)
+        {
+            var current = draft!.Current;
+            bool choose = current.Issue != ScheduleIssue.None;
+            string label = choose ? _localization.T("Todo.Schedule.Choose")
+                : current.Due!.Value.ToString(current.Timed ? "g" : "d");
+            CompactScheduleIcon.Glyph = choose ? "\uE7BA" : "\uE823";
+            AutomationProperties.SetName(CompactScheduleButton, label);
+            ToolTipService.SetToolTip(CompactScheduleButton, label);
+        }
+        else _compactScheduleMenu?.Hide();
+
+        Todo.TodoSchedulePresenter.Update(TodoScheduleHost, compact ? null : draft,
+            _localization, _viewModel.TodoPreferences, OnScheduleChanged);
+    }
+
+    private void OnScheduleChanged()
+    {
+        _compactScheduleMenu?.Hide();
+        UpdateTierVisuals();
+        SearchInputBox.Focus(FocusState.Programmatic);
+    }
+
+    private void CompactScheduleButton_Click(object sender, RoutedEventArgs e) => ShowCompactSchedule();
+
+    private void ShowCompactSchedule()
+    {
+        var host = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            HorizontalScrollMode = ScrollMode.Enabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxWidth = 480
+        };
+        Todo.TodoSchedulePresenter.Update(host, _viewModel.ScheduleDraft,
+            _localization, _viewModel.TodoPreferences, OnScheduleChanged);
+        var menu = new Flyout { Content = host, ShouldConstrainToRootBounds = false };
+        menu.Opened += (_, _) => Todo.TodoSchedulePresenter.FocusChoice(host);
+        menu.Closed += (_, _) => { if (_compactScheduleMenu == menu) _compactScheduleMenu = null; };
+        _compactScheduleMenu = menu;
+        menu.ShowAt(CompactScheduleButton);
+    }
+
+    private bool NeedsScheduleChoice()
+    {
+        if (_viewModel.ActiveQuickMode != SearchQuickMode.Todo ||
+            _viewModel.ScheduleDraft.Current.Issue == ScheduleIssue.None) return false;
+        if (CompactScheduleButton.Visibility == Visibility.Visible) ShowCompactSchedule();
+        else Todo.TodoSchedulePresenter.FocusChoice(TodoScheduleHost);
+        return true;
     }
 
     private void ViewModel_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -324,6 +384,7 @@ public sealed partial class SearchWidgetContent : UserControl
             }
             e.Handled = true;
             _instantHandoffTimer?.Stop();
+            if (NeedsScheduleChoice()) return;
             await _viewModel.SubmitAsync();
             return;
         }
@@ -418,6 +479,7 @@ public sealed partial class SearchWidgetContent : UserControl
     private async void SubmitButton_Click(object sender, RoutedEventArgs e)
     {
         _instantHandoffTimer?.Stop();
+        if (NeedsScheduleChoice()) return;
         await _viewModel.SubmitAsync();
     }
 
@@ -680,6 +742,7 @@ public sealed partial class SearchWidgetContent : UserControl
             : (ActualHeight > 0 ? ActualHeight : _viewModel.Config.Height);
         _currentTier = SearchWidgetViewModel.ResolveLayoutTier(width, height);
 
+        UpdateTodoSchedule(height < 88);
         bool isMicroTile = _currentTier == SearchWidgetLayoutTier.MicroTile;
         MicroTileButton.Visibility = isMicroTile ? Visibility.Visible : Visibility.Collapsed;
         ExpandedRootGrid.Visibility = isMicroTile ? Visibility.Collapsed : Visibility.Visible;
@@ -720,7 +783,8 @@ public sealed partial class SearchWidgetContent : UserControl
         {
             ExpandedRootGrid.Padding = new Thickness(10, 10, 10, 8);
             ExpandedRootGrid.RowSpacing = height < 96 ? 5 : 6;
-            PillsAndStripRow.Visibility = Visibility.Visible;
+            PillsAndStripRow.Visibility = TodoScheduleHost.Visibility == Visibility.Visible
+                ? Visibility.Collapsed : Visibility.Visible;
             bool showStrip = _viewModel.ShowHistory && _viewModel.WideStripItems.Count > 0;
             WideStripScroller.Visibility = showStrip ? Visibility.Visible : Visibility.Collapsed;
             WideStripStatusDot.Visibility = Visibility.Visible;
@@ -755,7 +819,8 @@ public sealed partial class SearchWidgetContent : UserControl
 
         ExpandedRootGrid.Padding = new Thickness(10, 10, 10, 8);
         ExpandedRootGrid.RowSpacing = 8;
-        PillsAndStripRow.Visibility = Visibility.Visible;
+        PillsAndStripRow.Visibility = TodoScheduleHost.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
         WideStripScroller.Visibility = Visibility.Collapsed;
         WideStripStatusDot.Visibility = Visibility.Collapsed;
 

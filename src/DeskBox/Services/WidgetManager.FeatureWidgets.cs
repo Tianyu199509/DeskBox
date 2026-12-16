@@ -1968,6 +1968,13 @@ public sealed partial class WidgetManager
         return (null, null);
     }
 
+    internal Task<bool?> TryAddScheduledTodoItemAsync(
+        string widgetId, Helpers.TodoSchedule schedule, string itemId) =>
+        RunLiveTodoMutationOnUiAsync(
+            widgetId,
+            adapter => adapter.ViewModel.AddScheduledItemAsync(schedule, itemId),
+            result => result);
+
     internal Task<bool?> TryAddExternalTodoItemAsync(
         string widgetId,
         string title,

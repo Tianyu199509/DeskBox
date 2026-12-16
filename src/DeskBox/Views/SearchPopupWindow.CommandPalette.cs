@@ -93,6 +93,11 @@ public sealed partial class SearchPopupWindow
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
+                    if (IsPopupVisible && !_isWindowClosed && IsQuickCreating)
+                    {
+                        UpdateQuickCreateInputState();
+                        return;
+                    }
                     if (IsPopupVisible && !_isWindowClosed && SearchTextBox is not null &&
                         TryLatchInlineScopeFromInput(SearchTextBox.Text))
                     {
@@ -117,7 +122,8 @@ public sealed partial class SearchPopupWindow
             _searchDebounceTimer?.Stop();
             RecommendedAppsGrid.CancelSkeletonDelayAndHide();
             ResetSearchSessionVisualFlags();
-            SetInputAfterPrefix(body);
+            if (rawInput != body) SetInputAfterPrefix(body);
+            else SyncScopeHeaderVisuals(body);
             return true;
         }
 
@@ -166,7 +172,9 @@ public sealed partial class SearchPopupWindow
         _viewModel.RememberDraft(SearchTextBox.Text, SearchTextBox.SelectionStart);
         _enterRequest++;
         _searchDebounceTimer?.Stop();
+        bool wasTodo = _viewModel.QuickCreateKind == WidgetKind.Todo;
         ResetLatchedScopeState();
+        _viewModel.SuppressNaturalTodo = wasTodo && SearchTextBox.Text.Length != 0;
         ApplySearchInput();
         if (!HasActiveSearchOrScope && !_viewModel.HasRecommendationCache)
             _ = _viewModel.LoadRecommendationsAsync();
@@ -975,8 +983,21 @@ public sealed partial class SearchPopupWindow
         bool canClear = IsQuickCreating && !string.IsNullOrEmpty(SearchTextBox.Text);
         ClearQuickCreateButton.Visibility = canClear ? Visibility.Visible : Visibility.Collapsed;
         ClosePopupButton.Visibility = canClear ? Visibility.Collapsed : Visibility.Visible;
+        if (IsQuickCreating && ImeCompositionGuard.IsActivelyComposing(SearchTextBox)) return;
         CmdBarPrimaryButton.IsEnabled = CmdBarSecondaryButton.IsEnabled =
             !IsQuickCreating || _viewModel.CanSubmitQuickCreate(SearchTextBox.Text);
+        CmdBarPrimaryButton.Opacity = CmdBarSecondaryButton.Opacity =
+            CmdBarPrimaryButton.IsEnabled ? 1 : 0.42;
+        bool wasVisible = TodoScheduleHost.Visibility == Visibility.Visible;
+        Controls.Todo.TodoSchedulePresenter.Update(TodoScheduleHost,
+            _viewModel.QuickCreateKind == WidgetKind.Todo ? _viewModel.ScheduleDraft : null,
+            _localizationService, _settingsService.Settings.Todo, () =>
+            {
+                UpdateQuickCreateInputState();
+                SearchTextBox.Focus(FocusState.Programmatic);
+            });
+        if (IsPopupVisible && wasVisible != (TodoScheduleHost.Visibility == Visibility.Visible))
+            UpdatePopupDynamicBounds();
     }
 
     private void UpdateCommandBarForSelectedItem()
@@ -1158,6 +1179,12 @@ public sealed partial class SearchPopupWindow
             return false;
         }
 
+        if (isTodo && _viewModel.QuickCreateKind == WidgetKind.Todo)
+        {
+            SubmitQuickCreate(openAfterSave);
+            return true;
+        }
+
         string text = GetEffectiveQuickCreateText();
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -1285,10 +1312,14 @@ public sealed partial class SearchPopupWindow
 
     private void SubmitQuickCreate(bool openAfterSave)
     {
-        if (IsPopupVisible && !_isWindowClosed && !ImeCompositionGuard.IsActivelyComposing(SearchTextBox) &&
-            _viewModel.TrySubmitQuickCreate(SearchTextBox.Text, openAfterSave))
+        if (!IsPopupVisible || _isWindowClosed || ImeCompositionGuard.IsActivelyComposing(SearchTextBox)) return;
+        if (_viewModel.TrySubmitQuickCreate(SearchTextBox.Text, openAfterSave))
         {
             HidePopup();
+        }
+        else if (_viewModel.QuickCreateKind == WidgetKind.Todo)
+        {
+            Controls.Todo.TodoSchedulePresenter.FocusChoice(TodoScheduleHost);
         }
     }
 

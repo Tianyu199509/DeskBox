@@ -2,7 +2,7 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
-internal sealed record SearchDraft(WidgetKind Kind, string Body, int Caret);
+internal sealed record SearchDraft(WidgetKind Kind, string Body, int Caret, Helpers.TodoScheduleDraft? Schedule = null);
 
 internal sealed record SearchPosition(
     string Query, string TabId, ResultSortColumn Sort, bool Ascending, SearchResultFilter Filter,
@@ -69,12 +69,12 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
     internal bool MatchesDraft(string? text) =>
         Draft is { } draft && string.Equals(draft.Body.Trim(), text?.Trim(), StringComparison.Ordinal);
 
-    internal void RememberDraft(WidgetKind kind, string body, int caret)
+    internal void RememberDraft(WidgetKind kind, string body, int caret, Helpers.TodoScheduleDraft? schedule = null)
     {
         if (kind is not (WidgetKind.Todo or WidgetKind.QuickCapture) || IsPrivate(body)) return;
         lock (_gate)
         {
-            _draft = new(kind, body, Math.Clamp(caret, 0, body.Length));
+            _draft = new(kind, body, Math.Clamp(caret, 0, body.Length), schedule?.Snapshot());
             _draftUntil = Until(DraftLifetime);
             Schedule();
         }

@@ -161,7 +161,7 @@ public partial class App
             SettingsService,
             LocalizationService,
             _searchHistoryService,
-            _fileMetaService);
+            _fileMetaService) { SaveScheduledTodo = SaveSearchTodoAsync };
         var popup = new SearchPopupWindow(viewModel, SettingsService, LocalizationService);
         _searchPopupWindow = popup;
         EventHandler popupShownHandler = (_, _) => CancelBackgroundMemoryCleanup();
@@ -548,7 +548,7 @@ public partial class App
                 {
                     dq.TryEnqueue(() => action());
                 }
-            });
+            }) { SaveScheduledTodo = SaveSearchTodoAsync };
     }
 
     private void DisposeSearchServices()

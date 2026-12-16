@@ -259,6 +259,6 @@ public sealed class SearchWidgetContentAdapter :
             uiDispatch: callbacks.UiDispatch,
             searchInline: callbacks.SearchInline,
             openResult: callbacks.OpenResult,
-            loadResultIcons: callbacks.LoadResultIcons);
+            loadResultIcons: callbacks.LoadResultIcons) { SaveScheduledTodo = callbacks.SaveScheduledTodo };
     }
 }

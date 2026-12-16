@@ -1400,7 +1400,8 @@ public sealed class SearchEngineService : IDisposable
         double relevanceScore,
         bool isFallback)
     {
-        string displayTodo = TruncateText(todoText, 80);
+        var schedule = Helpers.TodoNaturalDateParser.Parse(todoText, DateTimeOffset.Now, _settingsService.Settings.Todo);
+        string displayTodo = TruncateText(schedule.Title, 80);
         string template = _localizationService.T("Search.QuickTodo.Format");
         string title = string.IsNullOrWhiteSpace(template) ||
                        string.Equals(template, "Search.QuickTodo.Format", StringComparison.Ordinal)
@@ -1418,7 +1419,8 @@ public sealed class SearchEngineService : IDisposable
         {
             Kind = SearchResultKind.Action,
             Title = title,
-            Subtitle = subtitle,
+            Subtitle = schedule is { Due: { } date, Issue: Helpers.ScheduleIssue.None }
+                ? $"{(schedule.Timed ? date.ToString("g") : date.ToString("d"))} · {subtitle}" : subtitle,
             ActionId = $"quick-todo:{todoText}",
             Glyph = "\uE9D5",
             RelevanceScore = relevanceScore,

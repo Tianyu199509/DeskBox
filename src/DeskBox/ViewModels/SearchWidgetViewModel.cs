@@ -171,6 +171,11 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         return SearchWidgetLayoutTier.MediumCard;
     }
 
+    internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }
+    internal Helpers.TodoScheduleDraft ScheduleDraft { get; private set; } = new();
+    internal TodoSettingsSlice TodoPreferences => _settings.Settings.Todo;
+    private bool _suppressNaturalTodo;
+
     public string QueryText
     {
         get => _queryText;
@@ -185,8 +190,13 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             _queryText = next;
             if (_activeQuickMode == SearchQuickMode.None)
             {
+                if (next.Length == 0) _suppressNaturalTodo = false;
                 TryAutoLatchPrefix();
+                if (_activeQuickMode != SearchQuickMode.None)
+                    OnPropertyChanged(nameof(ActiveQuickMode));
             }
+            if (_activeQuickMode == SearchQuickMode.Todo)
+                ScheduleDraft.Update(_queryText, DateTimeOffset.Now, TodoPreferences);
 
             EvaluateCalculator();
             RefreshInlineQuery();
@@ -209,7 +219,14 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
                 return;
             }
 
+            if (_activeQuickMode == SearchQuickMode.Todo)
+            {
+                ScheduleDraft = new();
+                _suppressNaturalTodo = _queryText.Length != 0;
+            }
             _activeQuickMode = value;
+            if (value == SearchQuickMode.Todo)
+                ScheduleDraft.Update(_queryText, DateTimeOffset.Now, TodoPreferences);
             EvaluateCalculator();
             RefreshInlineQuery();
             OnPropertyChanged();
@@ -650,6 +667,16 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        if (SaveScheduledTodo is { } save && (_isTodoEnabled?.Invoke() ?? true))
+        {
+            ScheduleDraft.Update(todoText, DateTimeOffset.Now, TodoPreferences);
+            var plan = ScheduleDraft.Current;
+            if (!plan.CanSave) return;
+            ClearQueryAndMode();
+            await save(plan, false);
+            return;
+        }
+
         if (_executeSearchAction is not null && (_isTodoEnabled?.Invoke() ?? true))
         {
             ClearQueryAndMode();
@@ -697,6 +724,26 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         {
             _activeQuickMode = SearchQuickMode.Command;
             _queryText = _queryText[2..];
+        }
+        else if (_settings.Settings.Search.SearchQuickCreateTodoEnabled && (_isTodoEnabled?.Invoke() ?? true))
+        {
+            if (SearchQuerySyntaxParser.SplitQuickCreateInput(_queryText, out var rest) == WidgetKind.Todo)
+            {
+                _activeQuickMode = SearchQuickMode.Todo;
+                _queryText = rest;
+            }
+            else if (!_suppressNaturalTodo && TodoPreferences.TodoRecognizeTime &&
+                Helpers.TodoNaturalDateParser.HasRequest(_queryText) &&
+                !SearchQuerySyntaxParser.Parse(_queryText).HasScopeFilter)
+            {
+                var draft = new Helpers.TodoScheduleDraft();
+                draft.Update(_queryText, DateTimeOffset.Now, TodoPreferences);
+                if (draft.Current.ShouldLatch)
+                {
+                    _activeQuickMode = SearchQuickMode.Todo;
+                    ScheduleDraft = draft;
+                }
+            }
         }
     }
 

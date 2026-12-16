@@ -2265,33 +2265,70 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     // provider refreshes, result selection and the search history.
     internal WidgetKind? QuickCreateKind { get; private set; }
 
+    internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }
+    internal Helpers.TodoScheduleDraft ScheduleDraft { get; private set; } = new();
+    internal bool SuppressNaturalTodo { get; set; }
+
     internal bool TryBeginQuickCreate(string input, out string body)
     {
         body = input;
-        if (QuickCreateKind is not null ||
-            Services.SearchQuerySyntaxParser.SplitQuickCreateInput(input, out string remainder) is not { } kind ||
-            !CanBeginQuickCreate(kind))
+        if (QuickCreateKind.HasValue) return false;
+        var kind = Services.SearchQuerySyntaxParser.SplitQuickCreateInput(input, out string remainder);
+        var draft = new Helpers.TodoScheduleDraft();
+        if (!kind.HasValue)
         {
-            return false;
+            if (SuppressNaturalTodo || !_settingsService.Settings.Todo.TodoRecognizeTime ||
+                !Helpers.TodoNaturalDateParser.HasRequest(input) || !CanBeginQuickCreate(WidgetKind.Todo) ||
+                Services.SearchQuerySyntaxParser.Parse(input).HasScopeFilter) return false;
+            draft.Update(input, DateTimeOffset.Now, _settingsService.Settings.Todo);
+            if (!draft.Current.ShouldLatch) return false;
+            kind = WidgetKind.Todo;
         }
+        else if (!CanBeginQuickCreate(kind.Value)) return false;
+        else if (kind == WidgetKind.Todo)
+            draft.Update(remainder, DateTimeOffset.Now, _settingsService.Settings.Todo);
 
         _completedAction = false;
+        ScheduleDraft = draft;
         QuickCreateKind = kind;
         body = remainder;
         ClearSearch();
         return true;
     }
 
-    internal void EndQuickCreate() => QuickCreateKind = null;
+    internal void EndQuickCreate()
+    {
+        QuickCreateKind = null;
+        ScheduleDraft = new();
+        SuppressNaturalTodo = false;
+    }
+
+    internal void UpdateSchedule(string? body)
+    {
+        if (QuickCreateKind == WidgetKind.Todo)
+            ScheduleDraft.Update(body, DateTimeOffset.Now, _settingsService.Settings.Todo);
+    }
 
     internal bool CanBeginQuickCreate(WidgetKind kind) => _searchEngine.CanQuickCreate(kind, isExplicitPrefix: true);
 
-    internal bool CanSubmitQuickCreate(string? body) =>
-        QuickCreateKind is { } kind && !string.IsNullOrWhiteSpace(body) && CanBeginQuickCreate(kind);
+    internal bool CanSubmitQuickCreate(string? body)
+    {
+        UpdateSchedule(body);
+        return QuickCreateKind is { } kind && !string.IsNullOrWhiteSpace(body) && CanBeginQuickCreate(kind)
+            && (kind != WidgetKind.Todo || ScheduleDraft.Current.CanSave);
+    }
 
     internal bool TrySubmitQuickCreate(string body, bool openAfterSave)
     {
         if (!CanSubmitQuickCreate(body)) return false;
+
+        if (QuickCreateKind == WidgetKind.Todo && SaveScheduledTodo is { } save)
+        {
+            _completedAction = true;
+            Session.DiscardDraft(WidgetKind.Todo);
+            _ = save(ScheduleDraft.Current, openAfterSave);
+            return true;
+        }
 
         // The body is literal, even if it starts with another command.
         string command = QuickCreateKind == WidgetKind.Todo ? "quick-todo" : "quick-note";
