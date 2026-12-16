@@ -47,7 +47,7 @@ internal sealed class WidgetPreviewFixtures
                 item["sampleIntervalMs"]=SampleInterval;
                 item["contract"]="ctx.env.sys flat values are display strings. cpu.percent, memory.percent and gpu.percent on that object are numbers. onSourceData is not a system metrics callback. Use live bindings or read the snapshot on a tick. Visual ticks may be faster than new samples.";
             }
-            Sources.Add(item);
+            Sources.Add((JsonNode)item);
         }
     }
 

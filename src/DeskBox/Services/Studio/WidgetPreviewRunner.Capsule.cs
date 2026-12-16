@@ -90,7 +90,7 @@ internal static partial class WidgetPreviewRunner
             }
             if (runtime.Blocked is not null) failure="blocked:"+runtime.Blocked;
             if (vm.LastScriptError is not null) failure="script_error";
-            steps.Add(new JsonObject { ["op"]=step.Op, ["id"]=step.Id, ["ok"]=failure is null, ["effectAssertion"]=acted && step.Op=="assert" && failure is null && !unchanged.Contains(step), ["reason"]=failure });
+            steps.Add((JsonNode)new JsonObject { ["op"]=step.Op, ["id"]=step.Id, ["ok"]=failure is null, ["effectAssertion"]=acted && step.Op=="assert" && failure is null && !unchanged.Contains(step), ["reason"]=failure });
             if (failure is not null) break;
         }
         if (acted && !await Measure(false)) return Unmeasured("capsule_unavailable");
@@ -98,7 +98,7 @@ internal static partial class WidgetPreviewRunner
             !initialLabels.SequenceEqual(new[] {vm.CapsuleTitle??"",vm.CapsuleSummary??"",vm.CapsuleBadge??""}))
         {
             assertions++;
-            steps.Add(new JsonObject{["op"]="assert",["ok"]=true,["effectAssertion"]=true,["scope"]="capsule_projection_changed"});
+            steps.Add((JsonNode)new JsonObject{["op"]="assert",["ok"]=true,["effectAssertion"]=true,["scope"]="capsule_projection_changed"});
         }
         var report = new JsonObject
         {

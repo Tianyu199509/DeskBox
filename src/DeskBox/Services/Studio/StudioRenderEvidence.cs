@@ -64,10 +64,13 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
             var row = new JsonArray(Short(n.Id), n.Type, (int)n.Bounds.X, (int)n.Bounds.Y,
                 (int)n.Bounds.Width, (int)n.Bounds.Height);
             if (!n.Visible || !n.Enabled || n.Clipped || n.Trimmed || n.CoveredBy is not null)
-                row.Add((!n.Visible ? "hidden " : "")+(!n.Enabled ? "disabled " : "")+(n.Clipped ? "clipped " : "")+
-                    (n.Trimmed ? "trimmed " : "")+(n.CoveredBy is null ? "" : "covered by "+Short(n.CoveredBy)));
-            if (content && n.Visible && !string.IsNullOrEmpty(n.Text)) row.Add(Short(n.Text));
-            elements.Add(row);
+            {
+                var flags = (!n.Visible ? "hidden " : "")+(!n.Enabled ? "disabled " : "")+(n.Clipped ? "clipped " : "")+
+                    (n.Trimmed ? "trimmed " : "")+(n.CoveredBy is null ? "" : "covered by "+Short(n.CoveredBy));
+                row.Add((JsonNode?)flags);
+            }
+            if (content && n.Visible && !string.IsNullOrEmpty(n.Text)) row.Add((JsonNode?)Short(n.Text));
+            elements.Add((JsonNode)row);
         }
         _facts["frame"]=new JsonObject { ["w"]=(int)view.Width, ["h"]=(int)view.Height,
             ["id_type_x_y_w_h_flags_text"]=elements, ["partial"]=view.Incomplete || view.Nodes.Count>elements.Count };
@@ -90,7 +93,7 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
                 if (parts.Count>0 && targets.Length==0)
                     row["warning"]="No shape has an id. onItemClick cannot fire. Give interactive shapes stable IDs or use onPointerDown for positions.";
             }
-            scenes.Add(row);
+            scenes.Add((JsonNode)row);
         }
         if (scenes.Count>0) _facts["scenes"]=scenes;
     }
@@ -112,10 +115,10 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
             if (old is not null && old.Visible==node.Visible && old.Enabled==node.Enabled && old.Text==node.Text &&
                 old.Trimmed==node.Trimmed && old.Clipped==node.Clipped) continue;
             string value = !node.Visible ? "hidden" : !node.Enabled ? "disabled" : content ? Short(node.Text) : "changed";
-            changed.Add(new JsonArray(Short(node.Id),value));
+            changed.Add((JsonNode)new JsonArray(Short(node.Id),value));
             if (changed.Count>=5) break;
         }
-        _changes.Add(new JsonObject { ["op"]=step.Op,["id"]=Short(step.Id),["visibleChanges"]=changed });
+        _changes.Add((JsonNode)new JsonObject { ["op"]=step.Op,["id"]=Short(step.Id),["visibleChanges"]=changed });
     }
 
     internal async Task PixelsAsync(byte[]? bytes, bool initial, CancellationToken token)
@@ -165,7 +168,7 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
                 foreach(var issue in source.OfType<JsonObject>().Take(5))
                 {
                     if (issues.Count>=10) return;
-                    issues.Add(new JsonArray(frame, Short(issue["id"]?.ToString()),issue["code"]?.ToString(),
+                    issues.Add((JsonNode)new JsonArray(frame, Short(issue["id"]?.ToString()),issue["code"]?.ToString(),
                         issue["blocking"]?.DeepClone(),Short(issue["hint"]?.ToString(),120)));
                 }
         }
