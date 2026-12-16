@@ -33,6 +33,7 @@ namespace DeskBox.Features.Todo;
     nameof(ListTextSize),
     nameof(ListTextSizeValueText),
     nameof(NewTaskPosition),
+    nameof(RecognizeTime),
     nameof(ReminderSummaryText),
     nameof(RemindersEnabled),
     nameof(SelectedDefaultFilter),
