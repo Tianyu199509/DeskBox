@@ -69,7 +69,7 @@ internal sealed class SettingsWidgetThumbnail
     }
 
     internal void Attach(Border well, string id, string name, string raw, CustomWidgetLocaleCatalog? locales,
-        string cachePath, LocalizationService localization, SettingsService? settings)
+        string cachePath, LocalizationService localization, SettingsService? settings, Windows.UI.Color? accent = null)
     {
         int generation = 0;
         bool requested = false;
@@ -109,8 +109,8 @@ internal sealed class SettingsWidgetThumbnail
         void RefreshCache()
         {
             if (!well.IsLoaded) return;
-            dirty = true;
-            if (!loading) Start(refreshOnly: true);
+            if (loading) dirty = true;
+            else Start(refreshOnly: true);
         }
 
         async void Start(bool refreshOnly = false)
@@ -126,6 +126,7 @@ internal sealed class SettingsWidgetThumbnail
                 if (!Current()) return;
                 if (await TryUseWorkshopThumbnailAsync(well, cachePath, Current))
                 {
+                    dirty=false;
                     Unwatch(cachePath, RefreshCache);
                     return;
                 }
@@ -139,7 +140,8 @@ internal sealed class SettingsWidgetThumbnail
                     if (await TryUseWorkshopThumbnailAsync(well, cachePath, Current))
                         Unwatch(cachePath, RefreshCache);
                     else if (Current())
-                        await CaptureLayoutAsync(well, id, name, raw, locales, localization, settings, Current);
+                        await CaptureLayoutAsync(well, id, name, raw, locales, localization, settings,
+                            accent ?? AccentColorHelper.DefaultAccentColor, Current);
                 }
                 finally { _captureGate.Release(); }
             }
@@ -184,7 +186,7 @@ internal sealed class SettingsWidgetThumbnail
     }
 
     private static async Task CaptureLayoutAsync(Border well, string id, string name, string raw,
-        CustomWidgetLocaleCatalog? locales, LocalizationService localization, SettingsService? settings, Func<bool> current)
+        CustomWidgetLocaleCatalog? locales, LocalizationService localization, SettingsService? settings, Windows.UI.Color accent, Func<bool> current)
     {
         var config = new WidgetConfig { Id = "__studio_mywidget_" + id, Name = name, WidgetKind = WidgetKind.Custom };
         using var vm = new CustomWidgetViewModel(config, localization, isPreviewOnly: true)
@@ -205,7 +207,6 @@ internal sealed class SettingsWidgetThumbnail
             bool dark = well.ActualTheme==ElementTheme.Dark;
             var visual = settings is null ? NullStudioHostBridge.DefaultShellVisualSettings
                 : StudioShellVisualSettings.From(settings.Settings.WidgetShell);
-            var accent = App.Current?.ThemeService?.GetEffectiveAccentColor() ?? AccentColorHelper.DefaultAccentColor;
             var chrome = settings is null ? WidgetChromeMode.Standard :
                 StudioPreviewAppearance.ResolveChrome(settings,vm.ManifestInternal,id,localization);
             var border = settings is null ? WidgetBorderVisualCalculator.Resolve(

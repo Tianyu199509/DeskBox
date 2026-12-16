@@ -69,7 +69,9 @@ public sealed class SettingsPersonalizationTests
         var groups = panel.Elements().Where(e => e.Name.LocalName == "SettingsExpander").ToList();
         Assert.Equal(new[] { "Settings.Material.Title", "Settings.Theme.Title", "Settings.CornerAndBorder.Title",
             "Settings.Density.Title", "Settings.Group.Animation.Title" }, groups.Select(g => g.Attribute(Header)!.Value));
-        Assert.All(groups, g => Assert.Equal("False", (string?)g.Attribute("IsExpanded")));
+        Assert.All(groups, g => Assert.Equal(
+            (string?)g.Attribute(Header) == "Settings.Material.Title" ? "True" : "False",
+            (string?)g.Attribute("IsExpanded")));
 
         foreach (var (key, gate) in new (string, string)[]
         {

@@ -172,7 +172,7 @@ public sealed partial class SettingsWindow
                 glanceSettings.Configure(_widgetActions, _hWnd);
                 break;
             case CustomWidgetSettingsSection customWidgetSettings:
-                customWidgetSettings.Configure(_widgetActions, _hWnd, _localizationService, _settingsService);
+                customWidgetSettings.Configure(_widgetActions, _hWnd, _localizationService, _settingsService, _themeService);
                 customWidgetSettings.InstanceCountUpdated -= UpdateCustomWidgetsTabCount;
                 customWidgetSettings.InstanceCountUpdated += UpdateCustomWidgetsTabCount;
                 customWidgetSettings.SubPageChanged -= OnCustomWidgetSubPageChanged;

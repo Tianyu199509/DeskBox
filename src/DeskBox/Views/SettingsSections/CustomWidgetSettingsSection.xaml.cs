@@ -57,6 +57,7 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
     private bool _isDialogOpen;
     private readonly SettingsWidgetThumbnail _galleryThumbnails = new();
     private SettingsService? _settingsService;
+    private ThemeService? _themeService;
 
     public CustomWidgetSettingsSection()
     {
@@ -87,9 +88,10 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
     private LocalizationAccess Localization => new(this);
 
     public void Configure(ISettingsWidgetActions widgetActions, IntPtr ownerWindow,
-        LocalizationService? localization = null, SettingsService? settingsService = null)
+        LocalizationService? localization = null, SettingsService? settingsService = null, ThemeService? themeService = null)
     {
         _settingsService = settingsService;
+        _themeService = themeService;
         _widgetActions = widgetActions;
         _ownerWindow = ownerWindow;
         if (localization is not null && !ReferenceEquals(_localization, localization))
@@ -652,7 +654,8 @@ public sealed partial class CustomWidgetSettingsSection : UserControl
             string hash = StudioGalleryThumbnailCache.ComputeUserWidgetContentHash(raw, meta.LogicJs, meta.Locales, culture);
             string path = StudioGalleryThumbnailCache.ResolveUserWidgetThumbCachePath(
                 widgetId, hash, ActualTheme, culture, material);
-            _galleryThumbnails.Attach(card.Preview, widgetId, widgetName, raw, meta.Locales, path, localization, _settingsService);
+            _galleryThumbnails.Attach(card.Preview, widgetId, widgetName, raw, meta.Locales, path, localization,
+                _settingsService, _themeService?.GetEffectiveAccentColor());
         }
         return card.Root;
     }
