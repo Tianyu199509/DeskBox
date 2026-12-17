@@ -46,7 +46,16 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
             WindowsCompatibilityService.ResolveEffectiveWidgetCornerPreference(
                 shell.WidgetCornerPreference),
             WidgetBorderKinds.NormalizeColorMode(shell.WidgetBorderColorMode),
-            WidgetBorderKinds.NormalizeStyle(shell.WidgetBorderStyle));
+            WidgetBorderKinds.NormalizeStyle(shell.WidgetBorderStyle),
+            MicaSourceKinds.Normalize(shell.WidgetMicaSource));
+    }
+
+    public FileIconProfile? ReadFileProfile() => _settings.Settings.FileWidget.FileIconProfile;
+
+    public void SetFileProfile(FileIconProfile? profile)
+    {
+        ThrowIfStopped();
+        _settings.Settings.FileWidget.FileIconProfile = profile?.Normalized();
     }
 
     public AppearanceDensitySettings ReadDensity()
@@ -60,7 +69,8 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
                 shell.LayoutDensityScale,
                 shell.HorizontalSpacingScale,
                 shell.VerticalSpacingScale,
-                fileWidget.FileNameWidthScale),
+                fileWidget.FileNameWidthScale,
+                fileWidget.FileNameLineCount),
             shell.IconSize,
             shell.TextSize,
             shell.LayoutDensityScale,
@@ -83,7 +93,8 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
             WidgetChromeModeNames.NormalizeSettingValue(
                 shell.InteractiveWidgetChromeMode,
                 WidgetChromeMode.Standard),
-            WidgetTitleIconModeNames.NormalizeSettingValue(shell.WidgetTitleIconMode));
+            WidgetTitleIconModeNames.NormalizeSettingValue(shell.WidgetTitleIconMode),
+            WidgetTitleStyle.Read(shell));
     }
 
     public AppearanceAnimationSettings ReadAnimation()
@@ -289,6 +300,17 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
         shell.WidgetMaterialType = normalized;
         // Same order the settings page used: preview the new backdrop, then
         // schedule the debounced save.
+        _settings.RequestAppearancePreview();
+        _settings.SaveDebounced();
+    }
+
+    public void SetWidgetMicaSource(string? source)
+    {
+        ThrowIfStopped();
+        WidgetShellSettingsSlice shell = _settings.Settings.WidgetShell;
+        string? stored = MicaSourceKinds.Stored(source);
+        if (shell.WidgetMicaSource == stored) return;
+        shell.WidgetMicaSource = stored;
         _settings.RequestAppearancePreview();
         _settings.SaveDebounced();
     }
@@ -519,6 +541,16 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
         // Writes the seven preset fields without scheduling a save; the shell
         // runs its single preview+save pass once the preset application and
         // its slider bindings settle.
+        if (LayoutDensityKinds.IsDesktop(preset))
+        {
+            var oldProfile = ReadFileProfile();
+            var newProfile = FileIconProfile.FromPreset(preset);
+            SetFileProfile(newProfile);
+            return () =>
+            {
+                if (ReadFileProfile() == newProfile) SetFileProfile(oldProfile);
+            };
+        }
         var previous = ReadDensity();
         SettingsService.ApplyLayoutDensityPreset(_settings.Settings, preset);
         var applied = ReadDensity();
@@ -609,6 +641,16 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
         string normalized = SettingsService.NormalizeWidgetChromeModeSetting(mode, fallback);
         store(normalized);
         _settings.SaveDebounced();
+    }
+
+    public void SetTitleText(TitleTextSettings text)
+    {
+        ThrowIfStopped();
+        var shell = _settings.Settings.WidgetShell;
+        var normalized = text.Normalized();
+        shell.WidgetTitleAlignment = normalized.Alignment;
+        shell.WidgetTitleFontSize = normalized.FontSize;
+        shell.WidgetTitleOpacity = normalized.Opacity;
     }
 
     public void SetWidgetTitleIconMode(string? mode)

@@ -56,6 +56,9 @@ internal static class StudioClarifyCardBuilder
         Windows.UI.Color accent = StudioUiPrimitives.ResolveAccentColor(shell);
         bool isDark = StudioUiPrimitives.GetStudioExplicitTheme(shell) == ElementTheme.Dark;
 
+        if (StudioDiscussionTurn.HasOptions(message))
+            return BuildDirections(shell,message);
+
         // Compact receipt state once submitted, superseded, or bypassed by a newer user turn
         if (!string.IsNullOrWhiteSpace(message.SubmittedSummary) || message.IsSuperseded || isFollowedByNewerTurn)
         {
@@ -621,6 +624,81 @@ internal static class StudioClarifyCardBuilder
         loc is not null
             ? loc.Format(key, arg0)
             : string.Format(System.Globalization.CultureInfo.CurrentCulture, LocalizationService.TranslateForCulture(cultureName, key), arg0);
+
+    private static UIElement BuildDirections(CustomWidgetStudioWindow shell, StudioChatMessage message)
+    {
+        var loc=shell.Localization;
+        var stack=new StackPanel { Spacing=8, HorizontalAlignment=HorizontalAlignment.Stretch };
+        var choices=new List<QuestionSelectionState>();
+        var make=new Button { Content=loc.T("CustomWidget.Workshop.Discussion.BuildSelected"),
+            IsEnabled=false, Style=StudioUiPrimitives.AccentButtonStyle() };
+        var discuss=new Button { Content=loc.T("CustomWidget.Workshop.Discussion.DiscussSelected"), IsEnabled=false };
+        bool available=!shell.Session.IsAnyStudioJobRunning && !message.IsSuperseded;
+        int number=0;
+        foreach (var group in message.ClarifyQuestions)
+        {
+            var state=new QuestionSelectionState { Spec=group };
+            choices.Add(state);
+            if (message.ClarifyQuestions.Count>1)
+                stack.Children.Add(new TextBlock { Text=group.Header,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap });
+            for (int i=0;i<group.Options.Count;i++)
+            {
+                int index=i;
+                var option=group.Options[index];
+                string title=$"{++number}. {option.Label}";
+                var body=new StackPanel { Spacing=4 };
+                body.Children.Add(new TextBlock { Text=title, FontWeight=FontWeights.SemiBold, TextWrapping=TextWrapping.Wrap });
+                if (option.Value.Length>0 && option.Value!=option.Label)
+                    body.Children.Add(new TextBlock { Text=option.Value, TextWrapping=TextWrapping.Wrap,
+                        FontSize=13, Foreground=StudioUiPrimitives.ThemeBrush(shell,"TextFillColorSecondaryBrush") });
+                var pick=new CheckBox { Content=body, HorizontalAlignment=HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment=HorizontalAlignment.Stretch, IsEnabled=available, MinWidth=0 };
+                AutomationProperties.SetName(pick,title);
+                AutomationProperties.SetHelpText(pick,option.Value);
+                void Changed(object sender,RoutedEventArgs args)
+                {
+                    if (pick.IsChecked==true) state.SelectedOptionIndices.Add(index);
+                    else state.SelectedOptionIndices.Remove(index);
+                    discuss.IsEnabled=make.IsEnabled=available && choices.Any(s=>s.SelectedOptionIndices.Count>0);
+                }
+                pick.Checked+=Changed;
+                pick.Unchecked+=Changed;
+                stack.Children.Add(new Border { Child=pick, Padding=new Thickness(12,8,12,8),CornerRadius=new CornerRadius(6),
+                    BorderThickness=new Thickness(1),BorderBrush=StudioUiPrimitives.ThemeBrush(shell,"CardStrokeColorDefaultBrush"),
+                    Background=StudioUiPrimitives.ThemeBrush(shell,"CardBackgroundFillColorDefaultBrush") });
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(message.SubmittedSummary))
+            stack.Children.Add(new TextBlock { Text=message.SubmittedSummary,TextWrapping=TextWrapping.Wrap,FontSize=12 });
+        if (!message.IsSuperseded)
+        {
+            var actions=new CustomWidgetWrapPanel { HorizontalSpacing=8,VerticalSpacing=6 };
+            actions.Children.Add(discuss);
+            actions.Children.Add(make);
+            stack.Children.Add(actions);
+            discuss.Click+=(_,_) =>
+            {
+                if (shell.Session.IsAnyStudioJobRunning || shell.ChatPanel.RefineTextBox is not { } editor) return;
+                var selected=choices.SelectMany(q=>q.SelectedOptionIndices.Order().Select(i=>q.Spec.Options[i]));
+                string text=loc.Format("CustomWidget.Workshop.Discussion.DiscussPrompt",
+                    string.Join(" / ",selected.Select(o=>o.Label)));
+                editor.Text=string.IsNullOrWhiteSpace(editor.Text) ? text : editor.Text.TrimEnd()+"\n"+text;
+                editor.SelectionStart=editor.Text.Length;
+                editor.Focus(FocusState.Programmatic);
+            };
+            make.Click+=(_,_)=>_ = StudioUiPrimitives.SafeInvokeAsync(shell,"MakeProposal",async () =>
+            {
+                if (shell.Session.IsAnyStudioJobRunning || !shell.Session.ChatMessages.Any(m=>m.Id==message.Id && !m.IsSuperseded)) return;
+                var selected=choices.Where(s=>s.SelectedOptionIndices.Count>0).ToArray();
+                if (selected.Length==0) return;
+                var (prompt,summary)=ComposeConfirmedPlanPrompt(selected,"",loc.CurrentCultureName,loc,includeOptionValues:true);
+                MarkClarifyMessageSubmitted(shell,message.Id,summary);
+                await shell.Generation.BeginClarifiedGenerationAsync(message,prompt,summary,[]);
+            });
+        }
+        shell.HostBridge.Log($"[StudioAI] DiscussionView id={message.Id} options={number} chars={message.Text.Length}");
+        return stack;
+    }
 
     private static void MarkClarifyMessageSubmitted(
         CustomWidgetStudioWindow shell,

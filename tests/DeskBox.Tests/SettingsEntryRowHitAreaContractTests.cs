@@ -96,29 +96,32 @@ public sealed class SettingsEntryRowHitAreaContractTests
         Assert.Contains("FeatureWidgetList.Children.Add(row.Card)", builtIn);
         Assert.DoesNotContain("BuiltInWidgetPreview", builtIn);
         Assert.DoesNotContain("SettingsWidgetGalleryCard", builtIn);
-        Assert.Contains("SettingsWidgetGalleryCard.CreatePanel()", custom);
-        Assert.Contains("new SettingsWidgetGalleryCard(", custom);
-        Assert.Contains("card.Open.Click +=", custom);
-        foreach (string source in new[] { builtIn, custom })
+        string gallery = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.Gallery.cs");
+        Assert.Contains("GalleryRows.ElementPrepared", gallery);
+        Assert.Contains("new SettingsWidgetGalleryCard(", gallery);
+        Assert.Contains("card.Open.Click +=", gallery);
+        Assert.DoesNotContain("MyWidgetsListPanel.Children.Clear()", custom);
+        foreach (string source in new[] { builtIn, shell })
         {
             Assert.Contains("WidgetVisibilitySwitch.Create(", source);
             Assert.Contains("WidgetVisibilitySwitch.SetLabel(", source);
             Assert.DoesNotContain("Glyph = \"\\uE76C\"", source, StringComparison.Ordinal);
         }
-        Assert.Contains("Grid.SetRowSpan(Open, 3)", shell, StringComparison.Ordinal);
-        Assert.Contains("Root.Children.Add(Open)", shell, StringComparison.Ordinal);
-        Assert.Contains("Root.Children.Add(commands)", shell, StringComparison.Ordinal);
-        Assert.Contains("meta.Children.Add(toggle)", shell, StringComparison.Ordinal);
-        Assert.Contains("Grid.SetColumn(toggle, 2)", shell);
-        Assert.DoesNotContain("card.Open.BorderBrush", custom);
-        Assert.Contains("locateBtn.Visibility = lastEnabled ? Visibility.Visible : Visibility.Collapsed", custom);
+        Assert.Contains("Grid.SetRowSpan(Open, 2)", shell);
+        Assert.Contains("Root.Children.Add(Open)", shell);
+        Assert.Contains("footer.Children.Add(Toggle)", shell);
+        Assert.Contains("footer.Children.Add(More)", shell);
+        Assert.Contains("card.More.Flyout = menu;", gallery);
+        Assert.Contains("card.Root.ContextFlyout = menu;", gallery);
+        Assert.DoesNotContain("card.Open.BorderBrush", gallery);
+        Assert.Contains("IsEnabled = isEnabled", custom);
         Assert.DoesNotContain("ToggleLabel", builtIn);
         Assert.Contains("AutomationProperties.SetName(Open, title)", shell, StringComparison.Ordinal);
         Assert.Contains("entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag)", builtIn);
         Assert.Contains("card.Click += FeatureWidgetSettingsButton_Click;", builtIn);
         Assert.Contains("OpenWidgetDetailAsync(widgetId)", custom);
         Assert.Contains("LocateCustomWidgetAsync(widgetId)", custom);
-        Assert.Contains("BuildCardMoreFlyout(widgetId, widgetName, includeRename: true)", custom);
+        Assert.Contains("PopulateCardMenu(menu, widgetId, item.Name", gallery);
         Assert.Contains("OpenWidgetStudioWindowAsync(widgetId, null)", custom);
     }
 
@@ -135,7 +138,10 @@ public sealed class SettingsEntryRowHitAreaContractTests
         Assert.Contains("new RenderTargetBitmap()", preview);
         Assert.Contains("ResolveStaticThumbnailSurfaceColor", preview);
         Assert.Contains("StudioGalleryThumbnailCache.FrameSize(", preview);
-        Assert.Contains("Unwatch(cachePath, RefreshCache)", preview);
+        Assert.Contains("Unwatch(Target.Path, CachePublished)", preview);
+        Assert.Contains("stage.Children.Add(box);", preview);
+        Assert.DoesNotContain("well.Child = box", preview);
+        Assert.Contains("ReferenceEquals(_card.Picture.Source, source)", preview);
         Assert.DoesNotContain("LayerFillColorDefaultBrush", preview);
         Assert.DoesNotContain("WriteCachedThumbnailPngAtomicallyAsync", preview);
         Assert.DoesNotContain("CustomWidgetDataStore.ForWidget", preview);
@@ -153,12 +159,11 @@ public sealed class SettingsEntryRowHitAreaContractTests
     }
 
     [Fact]
-    public void CustomWidgetQuickDelete_UsesTheExistingConfirmationForTheSameInstance()
+    public void CustomWidgetMenuDelete_UsesTheExistingConfirmationForTheSameInstance()
     {
         string code = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml.cs");
-        Assert.Contains("var deleteBtn = AddCommand(2, \"\\uE74D\", \"Common.Delete\")", code);
-        Assert.Contains("var moreBtn = AddCommand(3,", code);
-        Assert.Contains("deleteBtn.Click += async (_, _) => await ConfirmAndDeleteWidgetAsync(widgetId, widgetName)", code);
+        Assert.DoesNotContain("deleteBtn.Click", code);
+        Assert.Contains("WidgetDangerActionStyle.Apply(deleteItem);", code);
         Assert.Contains("deleteItem.Click += async (_, _) => await ConfirmAndDeleteWidgetAsync(widgetId, widgetName)", code);
         int confirmation = code.IndexOf("private async Task ConfirmAndDeleteWidgetAsync(", StringComparison.Ordinal);
         Assert.True(confirmation >= 0);

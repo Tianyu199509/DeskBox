@@ -49,7 +49,7 @@ internal static partial class TodoNaturalDateParser
     }
 
     internal static TodoSchedule Parse(string? input, DateTimeOffset now, TodoSettingsSlice? prefs = null,
-        CultureInfo? culture = null)
+        CultureInfo? culture = null, DateTimeOffset? existingDue = null, bool existingTimed = false)
     {
         string source = input?.Trim() ?? "";
         if (source.Length is 0 or > 1000 || source.Contains('\n') || prefs?.TodoRecognizeTime == false)
@@ -58,7 +58,7 @@ internal static partial class TodoNaturalDateParser
         {
             if (Arithmetic.IsMatch(source) && source.IndexOfAny(['+', '*', '×', '÷', '=']) >= 0)
                 return new(source, source);
-            return new Reader(source, now.ToLocalTime(), prefs).Read(culture ?? CultureInfo.CurrentCulture);
+            return new Reader(source, now.ToLocalTime(), prefs, existingDue, existingTimed).Read(culture ?? CultureInfo.CurrentCulture);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -84,6 +84,8 @@ internal static partial class TodoNaturalDateParser
         private readonly string _source;
         private readonly char[] _title;
         private readonly DateTimeOffset _now;
+        private readonly DateTimeOffset? _existingDue;
+        private readonly bool _existingTimed;
         private readonly TodoSettingsSlice? _prefs;
         private string _text;
         private ScheduleIssue _issue;
@@ -95,8 +97,10 @@ internal static partial class TodoNaturalDateParser
         private DateTimeOffset? _alternative;
         private bool _timed;
 
-        internal Reader(string source, DateTimeOffset now, TodoSettingsSlice? prefs)
+        internal Reader(string source, DateTimeOffset now, TodoSettingsSlice? prefs, DateTimeOffset? existingDue, bool existingTimed)
         {
+            _existingDue = existingDue?.ToLocalTime();
+            _existingTimed = existingTimed;
             _source = source;
             _title = source.ToCharArray();
             _now = now;
@@ -156,7 +160,13 @@ internal static partial class TodoNaturalDateParser
                 _alternative = Local(_otherDate.Value + _due.Value.TimeOfDay);
                 _issue = _issue == ScheduleIssue.None ? ScheduleIssue.Choice : ScheduleIssue.Conflict;
             }
-            if (_due == null && _issue == ScheduleIssue.None && _offset > 0)
+            if (_due is null && _issue == ScheduleIssue.None && (_offset > 0 || _off) &&
+                _existingDue is { } current)
+            {
+                _due = current;
+                _timed = _existingTimed;
+            }
+            if (_due is null && _issue == ScheduleIssue.None && _offset > 0)
                 _issue = ScheduleIssue.Invalid;
 
             if (_due == null && _issue == ScheduleIssue.None) return new(_source, _source);
@@ -311,7 +321,14 @@ internal static partial class TodoNaturalDateParser
                 else _issue = ScheduleIssue.Conflict;
             }
             if (ambiguousTime && times.Count > 1) _issue = ScheduleIssue.Conflict;
-            var target = _date ?? _now.Date;
+            // During rescheduling, changing only the date or clock keeps the other half.
+            // Relative durations still use the actual current instant.
+            var target = _date ?? _existingDue?.Date ?? _now.Date;
+            if (!_timed && _existingTimed && _existingDue is { } original)
+            {
+                _timed = true;
+                minutes = original.Hour * 60 + original.Minute;
+            }
             if (_timed && !_fixedDay && _mode != TodoRecurrenceMode.None && target.AddMinutes(minutes) <= _now.DateTime)
                 target = NextOccurrence(target);
             _due = Local(target.AddMinutes(minutes));

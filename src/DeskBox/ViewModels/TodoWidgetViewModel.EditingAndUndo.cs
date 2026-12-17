@@ -677,6 +677,9 @@ public sealed partial class TodoWidgetViewModel
             }
         }
 
+        foreach (var entries in AssistantUndo.Snapshots)
+            foreach (var copy in entries) AddAttachmentPaths(copy.Attachments);
+
         foreach (TodoItemViewModel liveItem in Items)
         {
             AddAttachmentPaths(liveItem.Item.Attachments);
@@ -851,7 +854,9 @@ public sealed partial class TodoWidgetViewModel
         return true;
     }
 
-    public async Task<bool> RemoveExternalItemAsync(string itemId)
+    public Task<bool> RemoveExternalItemAsync(string itemId) => RemoveExternalItemAsync(itemId, null);
+
+    private async Task<bool> RemoveExternalItemAsync(string itemId, List<TodoItem>? undo)
     {
         TodoItemViewModel? item = FindLiveItemByIdCaseInsensitive(itemId);
         if (item is null)
@@ -890,6 +895,7 @@ public sealed partial class TodoWidgetViewModel
         RefreshVisibleItems();
         RefreshCountProperties();
         await SaveAsync();
+        if (undo is not null) AssistantUndo.Keep(item.Id, item.Item.UpdatedAt, undo);
         await ReclaimUnreferencedAttachmentsAsync();
         return true;
     }

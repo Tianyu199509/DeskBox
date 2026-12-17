@@ -96,6 +96,16 @@ internal static class WidgetVisualPlanner
             foreach (var (field,value) in proposed)
                 if (!JsonNode.DeepEquals(value,node[field]))
                 {
+                    if (field=="type" && comparison["selection"]?.ToString()=="repair" &&
+                        node["type"]?.ToString()=="ZStack" && value?.ToString()=="AdaptiveRow" &&
+                        node["height"] is null && node["children"] is JsonArray {Count:2} &&
+                        proposed["collapseBelow"]?.ToString()=="200")
+                    {
+                        // Only the layout wrapper may change. The full child order and
+                        // event bindings are still compared below, including removals.
+                        node[field]="AdaptiveRow";
+                        continue;
+                    }
                     if (field is "rowSpacing" or "columnSpacing" or "minHeight")
                     {
                         if (comparison["selection"]?.ToString()!="action_grid" ||

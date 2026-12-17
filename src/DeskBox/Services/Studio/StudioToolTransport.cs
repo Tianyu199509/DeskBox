@@ -8,7 +8,7 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
-internal enum StudioToolScope { Full, LocalAuthoring, FirstDraft, Appearance }
+internal enum StudioToolScope { Full, LocalAuthoring, FirstDraft, Appearance, HostReview, FinishDiscussion }
 
 public sealed record AiToolCallSpec(
     string Id,
@@ -830,16 +830,28 @@ public static partial class StudioToolTransport
 
     private static readonly Lazy<byte[]> FirstDraftTools = new(() => SelectTools(StudioToolScope.FirstDraft));
     private static readonly Lazy<byte[]> LocalAuthoringTools = new(() => SelectTools(StudioToolScope.LocalAuthoring));
+    private static readonly Lazy<byte[]> FinishDiscussionTools = new(() => SelectTools(StudioToolScope.FinishDiscussion));
+    private static readonly Lazy<byte[]> HostReviewTools = new(() => SelectTools(StudioToolScope.HostReview));
     private static readonly Lazy<byte[]> AppearanceTools = new(() => SelectTools(StudioToolScope.Appearance));
 
     // Derive each profile from the canonical schemas so protocol changes cannot drift between paths.
     private static byte[] SelectTools(StudioToolScope scope)
     {
-        var tools = JsonNode.Parse(s_cachedOpenAiToolsArrayUtf8.Value)!.AsArray();
+        var tools = JsonNode.Parse(scope==StudioToolScope.FinishDiscussion ? s_readOnlyTools.Value : s_cachedOpenAiToolsArrayUtf8.Value)!.AsArray();
         for (int i = tools.Count - 1; i >= 0; i--)
         {
             var function = tools[i]!["function"]!;
             string name = function["name"]!.GetValue<string>();
+            if (scope == StudioToolScope.FinishDiscussion)
+            {
+                if (name != ToolFinishTurn) tools.RemoveAt(i);
+                continue;
+            }
+            if (scope == StudioToolScope.HostReview)
+            {
+                if (name is ToolTestWidget or ToolProbeHttp) tools.RemoveAt(i);
+                continue;
+            }
             if (scope == StudioToolScope.FirstDraft)
             {
                 // No workspace to read or patch yet. write_bundle keeps the complete schema,
@@ -875,11 +887,12 @@ public static partial class StudioToolTransport
     }
 
     private static byte[] ToolBytes(bool readOnly, StudioToolScope scope) =>
-        readOnly ? s_readOnlyTools.Value : scope switch
+        readOnly ? scope == StudioToolScope.FinishDiscussion ? FinishDiscussionTools.Value : s_readOnlyTools.Value : scope switch
         {
             StudioToolScope.FirstDraft => FirstDraftTools.Value,
             StudioToolScope.LocalAuthoring => LocalAuthoringTools.Value,
             StudioToolScope.Appearance => AppearanceTools.Value,
+        StudioToolScope.HostReview => HostReviewTools.Value,
             _ => s_cachedOpenAiToolsArrayUtf8.Value
         };
 
@@ -962,7 +975,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolPatchScript,
-            "Create, replace, or patch logic.js. Pass 'hunks' for targeted SEARCH/REPLACE edits on existing logic.js, or 'content' when creating a brand-new logic.js.");
+            "Create or replace logic.js with 'content', or use 'hunks' for atomic edits. " + StudioTurnRecovery.PartGuide);
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         writer.WriteStartObject("hunks");
@@ -981,7 +994,12 @@ public static partial class StudioToolTransport
         writer.WriteBoolean("additionalProperties", false);
         writer.WriteEndObject();
         writer.WriteEndObject();
-        WriteStringProperty(writer, "content", "Complete ES2023 logic.js module source when creating logic.js from scratch (prefer 'hunks' when editing an existing script).");
+        WriteStringProperty(writer, "content", "Complete ES2023 module, or complete declarations when 'part' is set.");
+        WriteStringProperty(writer, "part", "Optional stable part name such as helpers or a handler name. Reuse to correct only that part.");
+        writer.WriteStartObject("final");
+        writer.WriteString("type", "boolean");
+        writer.WriteString("description", "With part only. Merge and check all staged declarations on the last part.");
+        writer.WriteEndObject();
         writer.WriteEndObject();
         WriteRequiredArray(writer, []);
         WriteToolFunctionFooter(writer);
@@ -1090,7 +1108,7 @@ public static partial class StudioToolTransport
             "kind",
             "Turn outcome kind: 'edit' after mutating workspace; 'clarify' for Turn-0 multi-dimension confirmation; 'answer' for pure Q&A/consultation without editing; 'unsupported' when the request exceeds DeskBox capabilities (always explain why and provide 1-3 feasible alternatives in suggestions).",
             readOnly ? ["clarify", "answer", "unsupported"] : ["edit", "clarify", "answer", "unsupported"]);
-        WriteStringProperty(writer, "reply", readOnly ? "Answer in the user's language. For design options, compare the use and trade-off of each."
+        WriteStringProperty(writer, "reply", readOnly ? "Complete user-visible answer in the requested language. Include the content itself. For design alternatives use questions.options for fully described, selectable cards."
             : "Friendly 1-2 sentence explanation in the user's language.");
         if (!readOnly) StudioOutcomeChecks.WriteSchema(writer);
         WriteStringProperty(writer, "changeSummary", "Concise revision summary <= 24 chars.");
@@ -1107,7 +1125,9 @@ public static partial class StudioToolTransport
         WriteStringArrayProperty(writer, "suggestions", "Optional 1-3 short quick-action pills (<= 18 chars each).");
         writer.WriteStartObject("questions");
         writer.WriteString("type", "array");
-        writer.WriteString("description", "For kind='clarify': 1-3 structured multi-dimension confirmation questions with preselected recommended options.");
+        writer.WriteString("description", readOnly
+            ? "Optional choices in answer or clarify. For alternatives use one group with header and options. Each option has a short label and a useful, visible description in value."
+            : "For kind='clarify': structured confirmation questions with recommended options.");
         writer.WriteStartObject("items");
         writer.WriteString("type", "object");
         writer.WriteStartObject("properties");
@@ -1122,7 +1142,7 @@ public static partial class StudioToolTransport
         writer.WriteStartObject("items");
         writer.WriteString("type", "object");
         writer.WriteStartObject("properties");
-        WriteStringProperty(writer, "value", "Concrete choice value.");
+        WriteStringProperty(writer, "value", readOnly ? "The visible details of this choice. Include the main interaction and trade-off, without repeating the title." : "Concrete choice value.");
         WriteStringProperty(writer, "label", "Short button label <= 14 chars.");
         writer.WriteStartObject("recommended");
         writer.WriteString("type", "boolean");
@@ -1719,6 +1739,20 @@ public static partial class StudioToolTransport
         out string? fullScriptContent,
         out string? error)
     {
+        if (!TryParsePatchScriptArgs(argsJson, out hunks, out fullScriptContent, out var part, out error)) return false;
+        if (part is null) return true;
+        error = "Named parts require a Studio assembly session.";
+        return false;
+    }
+
+    internal static bool TryParsePatchScriptArgs(
+        string argsJson,
+        out List<StudioScriptPatchHunk> hunks,
+        out string? fullScriptContent,
+        out StudioScriptPart? part,
+        out string? error)
+    {
+        part = null;
         hunks = [];
         fullScriptContent = null;
         error = null;
@@ -1733,6 +1767,20 @@ public static partial class StudioToolTransport
             }
             else if (root.ValueKind == JsonValueKind.Object)
             {
+                if (root.TryGetProperty("part", out var name) || root.TryGetProperty("final", out _))
+                {
+                    var fields = new HashSet<string>(["part","content","final","thoughtTitle"], StringComparer.Ordinal);
+                    bool hasFinal = root.TryGetProperty("final", out var final);
+                    if (name.ValueKind != JsonValueKind.String || !root.TryGetProperty("content", out var content) ||
+                        content.ValueKind != JsonValueKind.String || root.EnumerateObject().Any(p => !fields.Remove(p.Name)) ||
+                        hasFinal && final.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    {
+                        error = "A script part requires part, content and optional boolean final. Do not mix modes.";
+                        return false;
+                    }
+                    part = new(name.GetString()!,content.GetString()!,hasFinal && final.GetBoolean());
+                    return true;
+                }
                 bool hasHunksProp = root.TryGetProperty("hunks", out JsonElement hp) &&
                                     hp.ValueKind == JsonValueKind.Array;
                 if (hasHunksProp && hp.GetArrayLength() > 0)

@@ -300,7 +300,7 @@ public sealed class TodoSettingsEditorTests : IDisposable
         editor.ContentTextSize = 13.0;
         Assert.Equal(2, commits);
         Assert.Equal(13.0, settings.Settings.Todo.TodoContentTextSize);
-        Assert.Equal($"{12.5:0.#}pt", editor.ListTextSizeValueText);
+        Assert.Equal($"{12.5:0.#}px", editor.ListTextSizeValueText);
     }
 
     [Fact]

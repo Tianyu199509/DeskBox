@@ -784,6 +784,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.CompactPlayPauseRequested += WidgetShellControl_CompactPlayPauseRequested;
         WidgetShellControl.CompactNextRequested += WidgetShellControl_CompactNextRequested;
         SettingsService.SettingsChanged += CollapseSettingsChanged;
+        WindowsCompatibilityService.TextScaleFactorChanged += OnCapsuleTextScaleChanged;
         App.Current.LocalizationService.LanguageChanged += CollapseLanguageChanged;
 
         RefreshCompactPresentation();
@@ -854,6 +855,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.CompactPlayPauseRequested -= WidgetShellControl_CompactPlayPauseRequested;
         WidgetShellControl.CompactNextRequested -= WidgetShellControl_CompactNextRequested;
         SettingsService.SettingsChanged -= CollapseSettingsChanged;
+        WindowsCompatibilityService.TextScaleFactorChanged -= OnCapsuleTextScaleChanged;
         App.Current.LocalizationService.LanguageChanged -= CollapseLanguageChanged;
     }
 
@@ -2476,6 +2478,18 @@ public abstract partial class WidgetWindowBase
             _compactExpandHintText,
             localization.T("Widget.Compact.Reorder"),
             localization.T("Widget.Compact.Expand"));
+    }
+
+    private void OnCapsuleTextScaleChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (IsClosing || !_collapseInitialized) return;
+            WidgetShellControl.RefreshCompactTypography(
+                WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell));
+            ApplyCollapseSettingsChanged(appearanceOnly: false);
+            App.Current?.WidgetManager?.RefreshCapsuleBarLayout();
+        });
     }
 
     private void CollapseSettingsChanged()
@@ -4717,13 +4731,14 @@ public abstract partial class WidgetWindowBase
         // Resize keeps its specialized anchor capture above; this commit only
         // updates the surface home / entry authority (usually a no-op for
         // home since a resize rarely crosses displays).
-        App.Current?.WidgetManager?.CommitUserPlacement(
+        var manager = App.Current?.WidgetManager;
+        manager?.CommitUserPlacement(
             Config,
             CollapseHostBoundsToContent(bounds),
             bounds,
             WidgetPlacementSource.Resize,
             captureIntent: false);
-        App.Current?.WidgetManager?.RefreshCapsuleBarLayout();
+        manager?.RefreshCapsuleBarLayout();
     }
 
     protected RectInt32 AnchorExpandedResizeBounds(RectInt32 proposedBounds)
@@ -4798,6 +4813,7 @@ public abstract partial class WidgetWindowBase
             Config.WidgetKind,
             compactWidth,
             clampCustomWidth: !aligned,
+            compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell),
             heightContentMode: SettingsService.Settings.WidgetCompactContentMode);
         CaptureCompactPlacement(compactBounds, persist: false);
         _compactExpansionAnchor = anchor;
@@ -5064,6 +5080,7 @@ public abstract partial class WidgetWindowBase
             scale,
             contentMode,
             alignToExpandedWidth: UsesAlignedCompactWidth(),
+            compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell),
             heightContentMode: SettingsService.Settings.WidgetCompactContentMode,
             expansionDirection: EffectiveCompactExpansionDirection);
         if (_compactArrangementSizeOverride is { } arrangedSize)

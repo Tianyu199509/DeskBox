@@ -381,6 +381,19 @@ public static class CustomWidgetAgentConnectorService
         return $"vscode:mcp/install?{Uri.EscapeDataString(json)}";
     }
 
+    internal static string BuildCliRegistration(string client, string executable)
+    {
+        string command = string.Equals(executable, StoreExecutionAlias, StringComparison.OrdinalIgnoreCase)
+            ? StoreExecutionAlias : $"\"{executable}\"";
+        return client switch
+        {
+            "claude-code" => $"claude mcp add -s user deskbox -- {command} --mcp",
+            "codex" => $"codex mcp add deskbox -- {command} --mcp",
+            "gemini" => $"gemini mcp add -s user deskbox {command} --mcp",
+            _ => throw new ArgumentOutOfRangeException(nameof(client))
+        };
+    }
+
     public static string BuildMcpSnippet(
         McpConfigFormat format,
         string? exePathOverride = null,
@@ -463,18 +476,15 @@ public static class CustomWidgetAgentConnectorService
 
             case McpConfigFormat.CliRegistration:
             {
-                string quotedOrAlias = string.Equals(exePath, StoreExecutionAlias, StringComparison.OrdinalIgnoreCase)
-                    ? StoreExecutionAlias
-                    : $"\"{exePath}\"";
                 var sb = new StringBuilder();
                 sb.AppendLine("# Claude Code");
-                sb.AppendLine($"claude mcp add -s user deskbox -- {quotedOrAlias} --mcp");
+                sb.AppendLine(BuildCliRegistration("claude-code", exePath));
                 sb.AppendLine();
                 sb.AppendLine("# OpenAI Codex CLI");
-                sb.AppendLine($"codex mcp add deskbox -- {quotedOrAlias} --mcp");
+                sb.AppendLine(BuildCliRegistration("codex", exePath));
                 sb.AppendLine();
                 sb.AppendLine("# Google Gemini CLI");
-                sb.AppendLine($"gemini mcp add -s user deskbox {quotedOrAlias} --mcp");
+                sb.AppendLine(BuildCliRegistration("gemini", exePath));
                 return sb.ToString().TrimEnd();
             }
 

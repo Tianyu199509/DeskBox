@@ -1,12 +1,16 @@
+using System.Globalization;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Windows.System;
 
 namespace DeskBox.Controls.Todo;
+
+internal enum TodoSchedulePart { All, Quick, Date, Reminder, Repeat, Suggestion }
 
 internal sealed partial class TodoSchedulePresenter
 {
@@ -18,12 +22,17 @@ internal sealed partial class TodoSchedulePresenter
     private readonly LocalizationService _loc;
     private readonly TodoSettingsSlice? _prefs;
     private readonly Action _changed;
-    private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal, Spacing = 5 };
+    private readonly Panel _row;
+    private readonly bool _compact;
     private readonly DateTimeOffset _now = DateTimeOffset.Now;
 
     private TodoSchedulePresenter(ScrollViewer host, TodoScheduleDraft draft, LocalizationService loc,
-        TodoSettingsSlice? prefs, Action changed, Action? editorChanged, object key)
+        TodoSettingsSlice? prefs, Action changed, Action? editorChanged, object key, TodoSchedulePart part)
     {
+        _compact = part != TodoSchedulePart.All;
+        _row = part == TodoSchedulePart.Quick
+            ? new OrganizationWrapPanel { HorizontalSpacing = 5, VerticalSpacing = 4 }
+            : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         _host = host;
         _editorChanged = editorChanged;
         _key = key;
@@ -34,11 +43,14 @@ internal sealed partial class TodoSchedulePresenter
     }
 
     internal static void Update(ScrollViewer? host, TodoScheduleDraft? draft, LocalizationService loc,
-        TodoSettingsSlice? prefs, Action changed, bool native = false, Action? editorChanged = null)
+        TodoSettingsSlice? prefs, Action changed, TodoSchedulePart part = TodoSchedulePart.All,
+        Action? editorChanged = null)
     {
         if (host is null) return;
         var previous = host.Tag as TodoSchedulePresenter;
-        if (draft is null || (!draft.Current.Visible && (native || !draft.CanChooseDate)))
+        if (draft is null || (!draft.Current.Visible && !draft.CanChooseDate) ||
+            (part is TodoSchedulePart.Reminder or TodoSchedulePart.Repeat &&
+             (draft.Current.Due is null || draft.Current.Issue != ScheduleIssue.None)))
         {
             previous?.CloseMenu();
             host.Visibility = Visibility.Collapsed;
@@ -48,16 +60,34 @@ internal sealed partial class TodoSchedulePresenter
         }
 
         var schedule = draft.Current;
-        var key = (draft, schedule with { Source = "", Title = "" },
+        var key = (part, draft, schedule with { Source = "", Title = "" },
             schedule.IsPast(DateTimeOffset.Now, prefs), prefs?.TodoReminderEnabled, prefs?.TodoAllDayReminderEnabled,
             prefs?.TodoDefaultReminderOffsetMinutes, prefs?.TodoAllDayReminderTimeMinutes, loc.CurrentCultureName);
         if (previous is not null && key.Equals(previous._key)) return;
         previous?.CloseMenu();
-        var presenter = new TodoSchedulePresenter(host, draft, loc, prefs, changed, editorChanged, key);
-        presenter.Build(schedule, native);
+        var presenter = new TodoSchedulePresenter(host, draft, loc, prefs, changed, editorChanged, key, part);
+        presenter.Build(schedule, part);
         host.Tag = presenter;
-        host.Content = presenter._row;
+        if (part is TodoSchedulePart.All or TodoSchedulePart.Quick) host.Content = presenter._row;
+        else
+        {
+            var chip = presenter._row.Children[0];
+            presenter._row.Children.Clear();
+            host.Content = chip;
+        }
         host.Visibility = Visibility.Visible;
+        if (previous is null && schedule.Visible && editorChanged is null) Emphasize(host);
+    }
+
+    private static void Emphasize(FrameworkElement host)
+    {
+        if (!host.IsLoaded || !WindowsCompatibilityService.ShouldAnimate) return;
+        var visual = ElementCompositionPreview.GetElementVisual(host);
+        var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(0, 0.55f);
+        fade.InsertKeyFrame(1, 1);
+        fade.Duration = TimeSpan.FromMilliseconds(160);
+        visual.StartAnimation("Opacity", fade);
     }
 
     internal static bool FocusChoice(ScrollViewer? host)
@@ -74,32 +104,46 @@ internal sealed partial class TodoSchedulePresenter
 
     private string T(string key) => _loc.T(key);
 
-    private void Build(TodoSchedule value, bool native)
+    private void Build(TodoSchedule value, TodoSchedulePart part)
     {
         if (value.Issue != ScheduleIssue.None || value.Due is not { } due)
         {
-            DueChip(T("Todo.Schedule.Choose"), removable: value.Issue != ScheduleIssue.None);
+            DueChip(T("Todo.Schedule.Choose"), removable: value.Issue != ScheduleIssue.None && part != TodoSchedulePart.Suggestion);
             return;
         }
 
         bool past = value.IsPast(_now, _prefs);
-        if (!native)
+        if (part is TodoSchedulePart.All or TodoSchedulePart.Quick or TodoSchedulePart.Date or TodoSchedulePart.Suggestion)
         {
-            string label = DateLabel(due, value.Timed);
-            DueChip(past ? $"{label} · {T("Todo.Schedule.Past")}" : label, removable: true);
+            string label = _compact ? CompactDate(due, value.Timed) : DateLabel(due, value.Timed);
+            if (part == TodoSchedulePart.Suggestion)
+            {
+                if (value.Offset is not null) label += " · " + ReminderLabel(value, _prefs, _loc.CurrentCultureName);
+                if (value.Recurrence is { } recurrence) label += " · " + TodoRecurrenceService.Describe(recurrence, T);
+            }
+            DueChip(past ? $"{label} · {T("Todo.Schedule.Past")}" : label, removable: part != TodoSchedulePart.Suggestion);
         }
-        string reminder = ReminderLabel(value, _prefs, _loc.CurrentCultureName);
-        Chip("\uE916", reminder, ShowAlarm, clearKey: value.Offset == TodoReminderOptions.ReminderOff
-            ? null : "Todo.Reminder.Off", clear: () => ChangeReminder(TodoReminderOptions.ReminderOff));
-        if (!native)
+        if (part is TodoSchedulePart.All or TodoSchedulePart.Quick or TodoSchedulePart.Reminder)
+        {
+            string reminder = ReminderLabel(value, _prefs, _loc.CurrentCultureName);
+            Chip("\uE916", reminder, ShowAlarm, clearKey: value.Offset == TodoReminderOptions.ReminderOff
+                ? null : "Todo.Reminder.Off", clear: () => ChangeReminder(TodoReminderOptions.ReminderOff));
+        }
+        if (part is TodoSchedulePart.All or TodoSchedulePart.Quick or TodoSchedulePart.Repeat)
         {
             string repeat = value.Recurrence is { } rule
                 ? TodoRecurrenceService.Describe(rule, T) : T("Todo.Menu.Recurrence");
+            if (_compact && value.Mask != 0 && _loc.IsChinese)
+            {
+                string days = string.Concat(Enumerable.Range(1, 7)
+                    .Where(i => (value.Mask & (1 << (i % 7))) != 0)
+                    .Select(i => "日一二三四五六"[i % 7]));
+                repeat = (_loc.IsTraditionalChinese ? "週" : "周") + days;
+            }
             Chip("\uE8EE", repeat, ShowRepeat,
                 clearKey: value.Recurrence is null ? null : "Todo.Recurrence.None",
                 clear: () => ChangeRepeat(TodoRecurrenceMode.None));
         }
-        if (native && past) DueChip(T("Todo.Schedule.Past"), removable: false);
     }
 
     internal static string ReminderLabel(TodoSchedule value, TodoSettingsSlice? prefs, string cultureName)
@@ -127,6 +171,22 @@ internal sealed partial class TodoSchedulePresenter
         return value.Offset.HasValue ? label : string.Format(Text("Todo.Reminder.Default"), label);
     }
 
+    private string CompactDate(DateTimeOffset date, bool timed)
+    {
+        var culture = LocalizationService.GetGregorianCulture(_loc.CurrentCultureName);
+        var format = culture.DateTimeFormat;
+        string day = (date.Date - _now.Date).Days switch
+        {
+            0 => T("Todo.Due.Today"),
+            1 => T("Todo.Due.Tomorrow"),
+            >= 2 and <= 6 => format.GetAbbreviatedDayName(date.DayOfWeek),
+            _ when date.Year == _now.Year => date.ToString(
+                format.ShortDatePattern.IndexOf('M') < format.ShortDatePattern.IndexOf('d') ? "M/d" : "d/M", culture),
+            _ => date.ToString("d", culture)
+        };
+        return timed ? $"{day} {date.ToString("t", culture)}" : day;
+    }
+
     private string DateLabel(DateTimeOffset date, bool timed)
     {
         string day = date.Date == _now.Date ? T("Todo.Due.Today") :
@@ -137,7 +197,10 @@ internal sealed partial class TodoSchedulePresenter
     private void Chip(string glyph, string label, Action<Button> open, string? clearKey = null, Action? clear = null)
     {
         bool removable = clearKey is not null && clear is not null;
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        var content = new Grid { ColumnSpacing = _compact ? 3 : 5 };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
         content.Children.Add(new TextBlock
         {
@@ -149,10 +212,13 @@ internal sealed partial class TodoSchedulePresenter
             Glyph = "\uE70D", FontSize = 8, Opacity = 0.68,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(1, 1, 1, 0)
         });
+        Grid.SetColumn((FrameworkElement)content.Children[1], 1);
+        Grid.SetColumn((FrameworkElement)content.Children[2], 2);
         var button = new Button
         {
             Content = content, Height = 28, MinHeight = 0,
-            Padding = new Thickness(9, 0, removable ? 6 : 9, 0),
+            Padding = _compact ? new Thickness(7, 0, removable ? 4 : 7, 0)
+                : new Thickness(9, 0, removable ? 6 : 9, 0),
             BorderThickness = removable ? new Thickness(1, 1, 0, 1) : new Thickness(1),
             CornerRadius = removable ? new CornerRadius(8, 0, 0, 8) : new CornerRadius(8)
         };
@@ -182,7 +248,9 @@ internal sealed partial class TodoSchedulePresenter
         if (removable)
         {
             // Siblings keep the dismiss target out of the edit button's click route.
-            var group = new StackPanel { Orientation = Orientation.Horizontal };
+            var group = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+            group.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            group.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var remove = new Button
             {
                 Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Opacity = 0.78 },
@@ -191,6 +259,8 @@ internal sealed partial class TodoSchedulePresenter
             };
             NameControl(remove, T(clearKey!));
             remove.Click += (_, _) => clear!();
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            Grid.SetColumn(remove, 1);
             group.Children.Add(button);
             group.Children.Add(remove);
             _row.Children.Add(group);

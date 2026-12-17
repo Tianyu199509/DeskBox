@@ -64,7 +64,8 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
             _settings.Settings.FileWidget.DoubleClickToOpen,
             shell.KeepWidgetsVisibleOnShowDesktop,
             _settings.Settings.FileWidget.FileItemSystemContextMenuEnabled,
-            _settings.Settings.Core.EnableShellContextMenu);
+            _settings.Settings.Core.EnableShellContextMenu,
+            shell.FileGridSnapEnabled);
     }
 
     public void SetAutoStart(bool value)
@@ -168,6 +169,20 @@ public sealed class InteractionSettingsCoordinator : IInteractionSettings
         if (shell.ResizeSnapEnabled == value) return;
         shell.ResizeSnapEnabled = value;
         _settings.SaveDebounced();
+    }
+
+    public void SetFileGridSnap(bool value)
+    {
+        ThrowIfStopped();
+        SetFileGridSnap(_settings, value);
+    }
+
+    internal static void SetFileGridSnap(SettingsService owner, bool value)
+    {
+        var shell = owner.Settings.WidgetShell;
+        if (shell.FileGridSnapEnabled == value) return;
+        shell.FileGridSnapEnabled = value;
+        owner.SaveDebounced();
     }
 
     public void SetWidgetSnapSpacing(double value)

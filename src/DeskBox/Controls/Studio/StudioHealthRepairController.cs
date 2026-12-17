@@ -551,8 +551,9 @@ internal sealed partial class StudioHealthRepairController : IDisposable
                 _shell.ChatPanel.RefreshSuggestionChips();
 
                 string? revisionBefore = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.RevisionId;
-                var priorProof = revisionBefore==_verifiedRevisionId && _lastProof is {Behavior:"failed", Replay.Count:>0}
+                var priorProof = revisionBefore==_verifiedRevisionId && _lastProof is {Reason:"failed" or "expectation_mismatch", Replay.Count:>0}
                     ? _lastProof : null;
+                requestBudget.Trials.Carry(priorProof);
                 _repairCandidateId = null;
                 string? manifestBefore = _session.CurrentManifestJson;
                 var previousManifest = _shell.StageViewport.PreviewVm?.Manifest;
@@ -562,7 +563,7 @@ internal sealed partial class StudioHealthRepairController : IDisposable
                 IReadOnlyList<CustomWidgetValidationDiagnostic> diagnosticsBefore = _session.LastDiagnostics.ToList();
 
                 string prompt = _shell.Generation.BuildCombinedHealthAndDiagnosticsRepairPrompt(null, diagnosticsForCurrentRevisionOnly: true);
-                if (before.Any(i => i.Overflow is not null) && beforeViewport is not null)
+                if (before.Any(i => i.Overflow is not null || i.Code.StartsWith("layout.", StringComparison.Ordinal)) && beforeViewport is not null)
                 {
                     prompt += $"\nPreview under repair: {beforeViewport.Width}×{beforeViewport.Height}, tabs={beforeViewport.Tabs}. " +
                         "Fix the affected pane first. Keep the header and tabs accessible; constrain or scroll secondary content if needed. " +
@@ -594,6 +595,7 @@ internal sealed partial class StudioHealthRepairController : IDisposable
                 var after = review.Issues;
                 int issueCountAfter = after.Count;
                 var afterViewport = review.Viewport;
+                if (issueCountAfter < issueCountBefore) requestBudget.Progress("issues/"+issueCountAfter);
                 string? lostBinding = StudioHealthRepairPlanner.FindLostBarListBinding(previousManifest, _shell.StageViewport.PreviewVm?.Manifest);
                 var removedFeatures = FindRemovedFeatures(manifestBefore, logicBefore, revision);
                 bool layoutSensitive = before.Concat(after).Any(issue=>issue.Overflow is not null ||

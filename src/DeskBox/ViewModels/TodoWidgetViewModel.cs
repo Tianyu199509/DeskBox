@@ -468,6 +468,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         private set
         {
             TodoItemViewModel? previous = _selectedDetailItem;
+            SetTitleSession(value);
             if (SetProperty(ref _selectedDetailItem, value))
             {
                 if (previous is not null)

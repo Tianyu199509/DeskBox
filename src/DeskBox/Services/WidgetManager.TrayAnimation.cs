@@ -59,12 +59,12 @@ public sealed partial class WidgetManager
     }
 
     private async Task<bool?> RaiseWidgetsFromTrayCoreAsync(
-        string source = "raise-from-tray")
+        string source = "raise-from-tray", CreationReveal? creation = null)
     {
         using var perfScope = PerformanceLogger.Measure("WidgetManager.RaiseWidgetsFromTray");
         // A user reveal ends any open removal grace (spec 5.6): the parked
         // topology restore applies before the widgets are shown.
-        EndRemovalGraceByUserAction?.Invoke();
+        if (creation is null) EndRemovalGraceByUserAction?.Invoke();
         if (WidgetLayerService.UsesDesktopPinnedMode())
         {
             App.LogVerbose("[TrayBatch] Raise redirected to desktop-pinned show");
@@ -95,12 +95,14 @@ public sealed partial class WidgetManager
             string.Equals(source, "tray-icon", StringComparison.Ordinal);
         // A tray raise (tray icon, hotkey, desktop double-click, Quick Reveal)
         // is the first explicit user reveal of a hidden startup session.
-        ClearStartupHiddenSession(source);
+        if (creation is null || creation.CoversAllDisplays)
+            ClearStartupHiddenSession(source);
         try
         {
             CancelActiveTrayAnimationsAndRestorePositions();
             var candidates = _settingsService.Settings.Widgets
                 .Where(IsSessionCandidate)
+                .Where(widget => creation is null || creation.Participants.Contains(widget.Id))
                 .ToList();
             App.LogVerbose($"[TrayBatch] Raise candidates={candidates.Count} widgets={FormatWidgetList(candidates)}");
 
@@ -135,7 +137,13 @@ public sealed partial class WidgetManager
             {
                 try
                 {
-                    if (window.Visible)
+                    if (creation is not null && !creation.Raise(window.Config.Id))
+                    {
+                        if (!window.Visible)
+                            window.ShowPreparedAtDesktopLayer(
+                                persistVisibility: false, deferRevealUntilAnimationReady: true);
+                    }
+                    else if (window.Visible)
                     {
                         window.EnsureRaisedFromTrayTopMost();
                     }
@@ -157,6 +165,10 @@ public sealed partial class WidgetManager
             }
 
             await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);
+            // Single scope still restores the other windows on this display,
+            // but they must not join the foreground band or its delayed check.
+            if (creation is { RaiseOnlyRequested: true })
+                shownWindows.RemoveAll(window => !creation.Raise(window.Config.Id));
 
             // Keep the foreground that originated the request. Capturing after
             // showing the windows observes DeskBox's own temporary activation

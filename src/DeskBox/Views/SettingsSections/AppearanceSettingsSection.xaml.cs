@@ -23,6 +23,15 @@ public sealed partial class AppearanceSettingsSection : UserControl
     internal HyperlinkButton BorderManagementLink => ManageBorderOverrides;
     internal CommunityToolkit.WinUI.Controls.SettingsExpander MaterialGroup => MaterialExpander;
     internal Grid MaterialSamples => MaterialPreviewHost;
+    internal HyperlinkButton PreviewSwitch => MaterialPreviewToggle;
+
+    internal void ShowPreviewSource(string? label, string? action)
+    {
+        MaterialPreviewNote.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+        MaterialPreviewLabel.Text = label ?? string.Empty;
+        MaterialPreviewToggle.Content = action;
+        MaterialPreviewToggle.Visibility = action is null ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     internal void ShowBorderScope(LocalizationService strings, int overrides, bool customBackground)
     {
@@ -52,6 +61,9 @@ public sealed partial class AppearanceSettingsSection : UserControl
         Grid.SetRow(second, compact ? 1 : 0);
         grid.RowSpacing = compact && second.Visibility == Visibility.Visible ? 8 : 0;
     }
+
+    private void UndoFileIcons_Click(object sender, RoutedEventArgs e) =>
+        (DataContext as AppearanceSettingsViewModel)?.UndoFileIcons();
 
     private void UndoDensity_Click(object sender, RoutedEventArgs e) =>
         (DataContext as AppearanceSettingsViewModel)?.UndoDensity();

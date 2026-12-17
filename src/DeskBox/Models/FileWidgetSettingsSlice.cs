@@ -5,6 +5,8 @@ namespace DeskBox.Models;
 /// </summary>
 public sealed class FileWidgetSettingsSlice
 {
+    public Contracts.FileIconProfile? FileIconProfile { get; set; }
+
     /// <summary>Whether to double click to open files.</summary>
     public bool DoubleClickToOpen { get; set; } = true;
 

@@ -5,6 +5,7 @@ namespace DeskBox.Controls;
 public enum SettingsMetricKind
 {
     TextSize,
+    FileFont,
     IconSize,
     LayoutDensityScale,
     HorizontalSpacingScale,
@@ -21,7 +22,8 @@ internal readonly record struct SettingsMetric(
     public static SettingsMetric For(SettingsMetricKind kind) => kind switch
     {
         SettingsMetricKind.TextSize => new(SettingsService.MinTextSize, SettingsService.MaxTextSize,
-            0.5, SettingsService.DefaultTextSize, "pt"),
+            0.5, SettingsService.DefaultTextSize, "px"),
+        SettingsMetricKind.FileFont => new(12, 20, 0.5, 12, "px"),
         SettingsMetricKind.IconSize => new(SettingsService.MinIconSize, SettingsService.MaxIconSize,
             2, SettingsService.DefaultIconSize, "px"),
         SettingsMetricKind.LayoutDensityScale => Percent(SettingsService.DefaultLayoutDensityScale),

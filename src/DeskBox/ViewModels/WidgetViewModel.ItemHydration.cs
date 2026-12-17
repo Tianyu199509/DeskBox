@@ -134,6 +134,12 @@ public partial class WidgetViewModel
                 App.Log(
                     $"[FolderRefresh] Snapshot {result.Status}; retaining existing items for '{folderPath}'");
                 SetFolderUnavailable(folderPath, true);
+                if (result.Status is FolderSnapshotStatus.AccessDenied or FolderSnapshotStatus.Unavailable &&
+                    CanNavigateUp && PathsEqual(folderPath, CurrentFolderPath))
+                {
+                    // Release the refresh gate before attempting another snapshot.
+                    _dispatcherQueue?.TryEnqueue(() => _ = RecoverFolderLocationAsync(folderPath));
+                }
                 return false;
             }
 

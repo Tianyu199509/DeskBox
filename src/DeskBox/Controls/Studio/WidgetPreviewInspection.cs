@@ -21,6 +21,7 @@ internal sealed record PreviewNode(string Id, string Type, string? ParentId, Rec
     bool Visible, bool Enabled, bool HitTest, bool Trimmed, string Text, bool InScroll, bool Clipped, double ScrollRange)
 {
     internal string? CoveredBy { get; init; }
+    internal int? Drawing { get; init; }
     internal WidgetComponentOrigin? Source { get; init; }
     internal JsonObject ToJson() => new()
     {
@@ -127,14 +128,16 @@ internal sealed class WidgetPreviewInspection
                 var node = new PreviewNode(id, spec.Type, parent, box, visible, shown, enabled, hit,
                     trimmed.Contains(id), texts.GetValueOrDefault(id, ""), inScroll, clipped,
                     element is ScrollViewer sv ? sv.ScrollableHeight : 0);
-                bool action = spec.OnClick.Count > 0 || spec.OnSubmit.Count > 0 ||
+                bool action = spec.OnClick.Count > 0 || spec.OnSubmit.Count > 0 || spec.OnPointerDown.Count>0 ||
+                    spec.OnPointerUp.Count>0 || spec.OnPointerMove.Count>0 || spec.OnItemClick.Count>0 ||
+                    spec.Type is "XYPad" or "RangeSlider" or "NumberBox" or "Slider" or "TextArea" or "DatePicker" or "TimePicker" ||
                     spec.Type is "Button" or "IconButton" or "CheckBox" or "Toggle" or "Input" or "Select";
                 if (!visualOnly && action && shown && enabled && hit && !clipped &&
                     FindCoveringElement(element, root, byElement) is { } cover)
                 {
                     node = node with { CoveredBy = cover };
                     report.Issues.Add(new("layout.center_covered", id, parent,
-                        $"Center hit belongs to #{cover}. Check z-order and the overlay's input behavior."));
+                        $"Center hit belongs to #{cover}. Keep both actions reachable. Put overlapping controls in separate rows or move the overlay."));
                 }
                 if (manifest.ComponentOrigins?.GetValueOrDefault(id) is { } origin) node = node with { Source = origin };
                 report.Nodes[id] = node;

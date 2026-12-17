@@ -23,6 +23,30 @@ internal sealed partial class WidgetComputedPlan
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AggregatePattern();
 
+    [GeneratedRegex(@"\.\s*([A-Za-z_][A-Za-z_0-9]*)\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex MemberCall();
+
+    // Only authoring rejects syntax the native expression engine cannot execute.
+    // Literal fragments in interpolated labels and quoted arguments are not code.
+    internal void CheckAuthoring(List<CustomWidgetValidationDiagnostic> diagnostics)
+    {
+        foreach (var (key,formula) in _formulas)
+        {
+            foreach (string expression in CustomWidgetExpressionEvaluator.FormulaExpressions(formula))
+            {
+                if (!expression.Contains('(') || !expression.Contains('.')) continue;
+                var methods = MemberCall().Matches(CustomWidgetScriptValidator.MaskFormulaText(expression));
+                string? unknown = methods.Select(m => m.Groups[1].Value)
+                    .FirstOrDefault(name => !CustomWidgetExpressionEvaluator.SupportsMember(name));
+                if (unknown is null) continue;
+                diagnostics.Add(new("$.computed."+key,
+                    $"Unsupported native formula method '{unknown}'. Move the calculation to logic.js, write the result to ctx.computed and remove that formula. Do not leave empty display values.",
+                    true,"computed.unsupported_method"));
+                break;
+            }
+        }
+    }
+
     internal static WidgetComputedPlan Parse(JsonElement root, bool hasScript,
         IReadOnlyDictionary<string,CustomWidgetCollectionSchema> collections, List<CustomWidgetValidationDiagnostic> diagnostics)
     {
@@ -142,6 +166,25 @@ internal sealed partial class WidgetComputedPlan
 
 public static partial class CustomWidgetExpressionEvaluator
 {
+    // Probe the same pure string dispatcher using an empty literal. No script or widget data is evaluated.
+    internal static bool SupportsMember(string name) =>
+        TryDispatchStringMethod("''",name,"",new CustomWidgetEvaluationContext(),0,out _);
+
+    internal static IEnumerable<string> FormulaExpressions(string text)
+    {
+        if (!text.Contains("${",StringComparison.Ordinal)) { yield return text; yield break; }
+        int start = 0;
+        while (start < text.Length)
+        {
+            int open = text.IndexOf("${",start,StringComparison.Ordinal);
+            if (open < 0) yield break;
+            int end = FindMatchingBrace(text,open+2);
+            if (end < 0) yield break;
+            yield return text[(open+2)..end];
+            start = end+1;
+        }
+    }
+
     private static bool TryAggregate(string name,string expression,int paren,CustomWidgetEvaluationContext ctx,int depth,out string value)
     {
         value = "";

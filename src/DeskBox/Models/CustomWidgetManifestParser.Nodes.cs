@@ -529,6 +529,7 @@ public static partial class CustomWidgetManifestParser
             Style = GetString(el, "style", "body"),
             Color = GetString(el, "color", "default"),
             Variant = GetString(el, "variant", "standard"),
+            HasExplicitVariant = el.TryGetProperty("variant", out _),
             MaxLines = GetInt(el, "maxLines", 0),
             Strikethrough = GetBool(el, "strikethrough", false),
             AnimateChange = GetBool(el, "animateChange", false),

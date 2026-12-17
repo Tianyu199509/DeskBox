@@ -50,6 +50,12 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         return false;
     }
 
+    internal void ResetAiBackoff()
+    {
+        Interlocked.Exchange(ref _consecutiveAiRunFailures, 0);
+        Interlocked.Exchange(ref _aiRunBackoffUntilUtcTicks, 0);
+    }
+
     internal static bool ActionsContainAiRun(IReadOnlyList<CustomWidgetActionSpec>? actions)
     {
         if (actions is null || actions.Count == 0)
@@ -169,12 +175,15 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         {
             using var runtime = _vm.AcquireAiRuntime();
             providerId = runtime.Service.ResolveActiveProviderId(_vm.PreferredAiProviderResolverInternal());
-            string providerToken = string.IsNullOrWhiteSpace(providerId)
-                ? "default"
-                : providerId.Trim().ToLowerInvariant();
-            string targetDisplay = string.IsNullOrWhiteSpace(providerId)
-                ? "DeskBox AI"
-                : $"DeskBox AI ({providerId})";
+            if (string.IsNullOrWhiteSpace(providerId))
+            {
+                string noKeyMsg = _vm.LocalizationServiceInternal.T("CustomWidget.AiHelp.Missing");
+                _vm.ReportAiFailure(noKeyMsg);
+                return (false, true, null);
+            }
+
+            string providerToken = providerId.Trim().ToLowerInvariant();
+            string targetDisplay = $"DeskBox AI ({providerId})";
 
             bool granted = await EnsureWidgetPermissionGrantedAsync(
                 CustomWidgetPermissionKind.PublicNetwork,
@@ -200,23 +209,13 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                 }
             }
 
-            if (string.IsNullOrWhiteSpace(providerId))
-            {
-                string noKeyMsg = _vm.LocalizationServiceInternal.T("CustomWidget.AiRun.Error.NoApiKey");
-                _vm.SyncFlatStateValue("aiStatus", "error");
-                _vm.SyncFlatStateValue("aiError", noKeyMsg);
-                _vm.RaiseFeedback(noKeyMsg, WidgetFeedbackSeverity.Warning);
-                return (false, true, null);
-            }
-
             long credGen = runtime.Service.CredentialStore.Generation;
             if (_lastObservedCredentialGeneration != credGen ||
                 !string.Equals(_lastAiRunProviderId, providerId, StringComparison.OrdinalIgnoreCase))
             {
                 _lastObservedCredentialGeneration = credGen;
                 _lastAiRunProviderId = providerId;
-                Interlocked.Exchange(ref _consecutiveAiRunFailures, 0);
-                Interlocked.Exchange(ref _aiRunBackoffUntilUtcTicks, 0);
+                ResetAiBackoff();
             }
 
             long nowUtcTicks = DateTimeOffset.UtcNow.UtcTicks;
@@ -224,9 +223,10 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             long backoffUntil = Interlocked.Read(ref _aiRunBackoffUntilUtcTicks);
             if (backoffUntil > nowUtcTicks)
             {
-                _vm.RaiseFeedback(
-                    _vm.LocalizationServiceInternal.T("CustomWidget.Toast.SourceRefreshCooldown"),
-                    WidgetFeedbackSeverity.Info);
+                // Keep the existing recovery notice visible during backoff.
+                if (!_vm.State.TryGetValue("aiError", out var previous) || string.IsNullOrWhiteSpace(previous))
+                    _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("CustomWidget.Toast.SourceRefreshCooldown"),
+                        WidgetFeedbackSeverity.Info);
                 return (false, false, null);
             }
 
@@ -328,9 +328,8 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                 Interlocked.Exchange(
                     ref _aiRunBackoffUntilUtcTicks,
                     DateTimeOffset.UtcNow.AddSeconds(backoffSeconds).UtcTicks);
-                string err = result.ErrorMessage ?? _vm.LocalizationServiceInternal.T("CustomWidget.AiConfig.TestFailed");
-                _vm.SyncFlatStateValue("aiStatus", "error");
-                _vm.SyncFlatStateValue("aiError", err);
+                string err = result.ErrorMessage ?? AiServiceFeedback.Text("Response", _vm.ActiveCultureName);
+                _vm.ReportAiFailure(err);
                 IReadOnlyList<CustomWidgetActionSpec>? errDispatched = null;
                 if (hasScriptCallback)
                 {
@@ -362,7 +361,6 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                         rawJsonPayload: errPayload);
                 }
 
-                _vm.RaiseFeedback(err, WidgetFeedbackSeverity.Warning);
                 return (false, true, errDispatched);
             }
 
@@ -372,18 +370,15 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                 : result.Json;
 
             if ((hasDeclarativeReceiver || !hasScriptCallback) &&
-                !TryApplyAiRunStructuredOutput(action, effectiveStructuredJson, out string? applyError) &&
+                !TryApplyAiRunStructuredOutput(action, effectiveStructuredJson, out _) &&
                 !hasScriptCallback)
             {
-                string err = applyError ?? _vm.LocalizationServiceInternal.T("CustomWidget.AiApi.Error.NoJsonBlockReturned");
-                _vm.SyncFlatStateValue("aiStatus", "error");
-                _vm.SyncFlatStateValue("aiError", err);
-                _vm.RaiseFeedback(err, WidgetFeedbackSeverity.Warning);
+                string err = AiServiceFeedback.Text("Response", _vm.ActiveCultureName);
+                _vm.ReportAiFailure(err);
                 return (false, true, null);
             }
 
-            Interlocked.Exchange(ref _consecutiveAiRunFailures, 0);
-            Interlocked.Exchange(ref _aiRunBackoffUntilUtcTicks, 0);
+            ResetAiBackoff();
             _lastAiRunPromptKey = promptKey;
             Interlocked.Exchange(ref _lastAiRunCompletedUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
 
@@ -472,10 +467,8 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         }
         catch (Exception ex)
         {
-            string err = ex.Message;
-            _vm.SyncFlatStateValue("aiStatus", "error");
-            _vm.SyncFlatStateValue("aiError", err);
-            _vm.RaiseFeedback(err, WidgetFeedbackSeverity.Warning);
+            string err = AiServiceFeedback.FromException(ex, culture: _vm.ActiveCultureName);
+            _vm.ReportAiFailure(err);
             return (false, true, null);
         }
         finally

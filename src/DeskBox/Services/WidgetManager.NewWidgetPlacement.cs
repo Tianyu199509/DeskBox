@@ -19,7 +19,7 @@ public sealed partial class WidgetManager
     /// <summary>
     /// Applies the new-widget placement funnel (spec 5.8) BEFORE the config
     /// joins <c>Settings.Widgets</c>: resolves the target display, places the
-    /// widget right-aligned with cascade offsets, and sets its home to the
+    /// widget in available space, and sets its home to the
     /// creation display ("放哪属于哪"). Only for brand-new configs —
     /// re-enabling an existing feature widget keeps its stored position.
     /// </summary>
@@ -48,9 +48,7 @@ public sealed partial class WidgetManager
         if (context.ExplicitBounds is { } planned && screens.Count > 0)
         {
             WidgetScreenInfo display = FindDisplayByMaxIntersection(screens, planned);
-            var workArea = ToRect(display.WorkArea);
-            WidgetPositioningService.CaptureAnchor(config, planned, workArea);
-            WidgetPositioningService.UpdateConfigFromPhysicalBounds(config, planned, workArea);
+            WidgetPositioningService.CaptureOnDisplay(config, planned, display);
             ApplyNewWidgetHome(config, display, isRemoteSession);
             CommitInitialNewWidgetAuthority(config);
             return;
@@ -63,13 +61,7 @@ public sealed partial class WidgetManager
             FindConfig(context.SourceSurfaceId) is { } source &&
             screens.Count > 0)
         {
-            target = FindDisplayByMaxIntersection(
-                screens,
-                new RectInt32(
-                    (int)Math.Round(source.X),
-                    (int)Math.Round(source.Y),
-                    Math.Max(1, (int)Math.Round(source.Width)),
-                    Math.Max(1, (int)Math.Round(source.Height))));
+            target = FindDisplayByMaxIntersection(screens, GetPlacementSurface(source, screens).Bounds);
         }
 
         // 3. The "新格子出现在" setting.
@@ -92,22 +84,13 @@ public sealed partial class WidgetManager
         }
 
         // 4. Nothing usable — keep the deferred initial-placement path.
-        if (target is null || screens.Count == 0)
+        if (target is null || target.WorkArea.Width <= 0 || target.WorkArea.Height <= 0)
         {
             config.NeedsInitialPlacement = true;
             return;
         }
 
-        var targetWorkArea = ToRect(target.WorkArea);
-        double scale = target.EffectiveDpiScale;
-        RectInt32 bounds = InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
-            targetWorkArea,
-            config.Width,
-            config.Height,
-            scale);
-        bounds = CascadeAwayFromExistingWidgets(config.Id, bounds, targetWorkArea, scale, target);
-        WidgetPositioningService.CaptureAnchor(config, bounds, targetWorkArea);
-        WidgetPositioningService.UpdateConfigFromPhysicalBounds(config, bounds, targetWorkArea);
+        PlaceOnDisplay(config, target, screens);
         ApplyNewWidgetHome(config, target, isRemoteSession);
         CommitInitialNewWidgetAuthority(config);
     }
@@ -144,37 +127,125 @@ public sealed partial class WidgetManager
         config.BoundScreenLabel = LabelFromDisplay(display);
     }
 
-    /// <summary>
-    /// Nudges the default right-aligned spot per existing widget homed on the
-    /// target display so a batch of new widgets cascades instead of stacking
-    /// (bounded at 8 levels, spec 5.8).
-    /// </summary>
-    private RectInt32 CascadeAwayFromExistingWidgets(
-        string newWidgetId,
-        RectInt32 bounds,
-        RectInt32 workArea,
-        double scale,
-        WidgetScreenInfo target)
+    internal List<WidgetPlacementPlanner.Obstacle> CollectPlacementObstacles(
+        IReadOnlyList<WidgetScreenInfo> screens, string? skip = null,
+        IReadOnlySet<string>? exclude = null, bool useSavedPositions = false)
     {
-        int step = WidgetPositioningService.ToPhysicalPixels(24, scale);
-        string stableId = target.StableId.Trim();
-        int occupied = _settingsService.Settings.Widgets.Count(widget =>
-            !widget.IsDisabled &&
-            !string.Equals(widget.Id, newWidgetId, StringComparison.Ordinal) &&
-            widget.ScreenBindingMode == WidgetScreenBindingMode.Pinned &&
-            string.Equals(widget.BoundScreenId?.Trim(), stableId, StringComparison.OrdinalIgnoreCase));
-        int offset = Math.Clamp(occupied, 0, 8) * step;
-        if (offset == 0)
+        var settings = _settingsService.Settings;
+        var obstacles = new List<WidgetPlacementPlanner.Obstacle>();
+        // IsVisible is false after a tray hide. Reserve every surface that
+        // would return with the batch, including configs awaiting a host.
+        foreach (var peer in settings.WidgetLayout.Widgets)
         {
-            return bounds;
+            if (peer.Id == skip || peer.NeedsInitialPlacement || exclude?.Contains(peer.Id) == true ||
+                !IsSessionCandidate(peer)) continue;
+            var surface = GetPlacementSurface(peer, screens, useSavedPositions || !HasUiThreadAccess());
+            obstacles.Add(new(surface.Bounds));
+            if (surface.Expanded is { } expanded) obstacles.Add(new(expanded, ExpandedPreview: true));
+        }
+        return obstacles;
+    }
+
+    private void PlaceOnDisplay(WidgetConfig config, WidgetScreenInfo target,
+        IReadOnlyList<WidgetScreenInfo> screens, RectInt32? saved = null,
+        IReadOnlySet<string>? exclude = null, bool useSavedPositions = false)
+    {
+        var settings = _settingsService.Settings;
+        double scale = target.EffectiveDpiScale;
+        var obstacles = CollectPlacementObstacles(screens, config.Id, exclude, useSavedPositions);
+        var preferred = saved ?? InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
+            target.WorkArea, config.Width, config.Height, scale);
+        int gap = (int)Math.Round(SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing) * scale);
+        var bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles,
+            gap, WidgetPositioningService.ToPhysicalPixels(32, scale), restore: saved.HasValue);
+        bool moved = !saved.HasValue || !bounds.Equals(saved.Value);
+        if (moved)
+        {
+            WidgetPositioningService.CaptureOnDisplay(config, bounds, target);
+            config.NeedsInitialPlacement = false;
+        }
+        // Independent compact positions survive mode changes. Only replace
+        // one if the capsule itself would overlap a returning surface.
+        if (InitialCompactBounds(config, bounds, target) is { } compact)
+        {
+            var available = WidgetPlacementPlanner.Place(target.WorkArea, compact, obstacles,
+                gap, compact.Height, restore: true);
+            if (!available.Equals(compact))
+            {
+                WidgetCompactBoundsCalculator.CapturePlacementCore(config, available, target.WorkArea, target);
+                moved = true;
+            }
+        }
+        if (saved.HasValue && moved)
+        {
+            CommitInitialNewWidgetAuthority(config);
+            MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc);
+        }
+    }
+
+    private (RectInt32 Bounds, RectInt32? Expanded) GetPlacementSurface(
+        WidgetConfig config, IReadOnlyList<WidgetScreenInfo> screens, bool useSavedPositions = false)
+    {
+        var settings = _settingsService.Settings;
+        var host = useSavedPositions ? null : GetLoadedWindow(config.Id);
+        RectInt32? resting = null;
+        if (host is not null)
+        {
+            var rect = host.RestingAnimationBounds;
+            if (rect.Width > 0 && rect.Height > 0)
+                resting = new RectInt32((int)Math.Round(rect.X), (int)Math.Round(rect.Y),
+                    (int)Math.Round(rect.Width), (int)Math.Round(rect.Height));
+            if (resting is { } live && !host.IsCompactArrangementActive) return (live, null);
         }
 
-        var moved = new RectInt32(
-            Math.Max(workArea.X, bounds.X - offset),
-            bounds.Y + offset,
-            bounds.Width,
-            bounds.Height);
-        return WidgetPositioningService.EnsureVisible(moved, workArea);
+        if (WidgetGroupSettings.FindByMember(settings, config.Id) is { } group)
+        {
+            config = new WidgetConfig { Id = config.Id, WidgetKind = config.WidgetKind };
+            ApplyGroupLayoutToMember(group, config);
+        }
+        var display = ResolvePlacementDisplay(config, screens);
+        var expanded = WidgetPositioningService.ResolveOnWorkArea(
+            config, display.WorkArea, display.EffectiveDpiScale, out _);
+        if (resting is { } capsule) return (capsule, expanded);
+        return InitialCompactBounds(config, expanded, display) is { } compact
+            ? (compact, expanded) : (expanded, null);
+    }
+
+    private RectInt32? InitialCompactBounds(WidgetConfig config, RectInt32 expanded, WidgetScreenInfo display)
+    {
+        var shell = _settingsService.Settings.WidgetShell;
+        var behavior = WidgetCollapseBehaviorNames.Resolve(config, shell.WidgetCollapseBehavior);
+        if (behavior != WidgetCollapseBehavior.Smart &&
+            !(behavior == WidgetCollapseBehavior.Click && config.IsCollapsed))
+            return null;
+        return WidgetCompactBoundsCalculator.Resolve(config, expanded, display.EffectiveDpiScale,
+            WidgetCompactPrivacyPolicy.ResolveContentMode(shell.WidgetCompactContentMode,
+                shell.WidgetCompactHideSensitiveContent, config.WidgetKind),
+            alignToExpandedWidth: SettingsService.NormalizeWidgetCompactWidthMode(shell.WidgetCompactWidthMode)
+                == SettingsService.WidgetCompactWidthModeAligned,
+            compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(shell),
+            heightContentMode: shell.WidgetCompactContentMode, resolvedWorkArea: display.WorkArea);
+    }
+
+    private static WidgetScreenInfo ResolvePlacementDisplay(WidgetConfig config, IReadOnlyList<WidgetScreenInfo> screens)
+    {
+        // Legacy unbound layouts can have just desktop coordinates. With
+        // no monitor hints the offline-monitor heuristic would otherwise
+        // choose the first secondary display regardless of those coordinates.
+        if (config.ScreenBindingMode == WidgetScreenBindingMode.Unbound &&
+            string.IsNullOrWhiteSpace(config.BoundScreenId) &&
+            string.IsNullOrWhiteSpace(config.PositionMonitorKey) &&
+            string.IsNullOrWhiteSpace(config.PositionMonitorStableId) &&
+            string.IsNullOrWhiteSpace(config.PositionMonitorDeviceName) &&
+            config.PositionMonitorWasPrimary is null)
+        {
+            return FindDisplayByMaxIntersection(screens, new RectInt32(
+                (int)Math.Round(config.X), (int)Math.Round(config.Y),
+                Math.Max(1, (int)Math.Round(config.Width)), Math.Max(1, (int)Math.Round(config.Height))));
+        }
+        return DisplayPlacementResolver.Resolve(new(config.ScreenBindingMode, config.BoundScreenId),
+            new(config.PositionMonitorStableId, config.PositionMonitorDeviceName, config.PositionMonitorKey,
+                config.PositionMonitorWasPrimary), screens).Display;
     }
 
     private static WidgetScreenInfo? CursorScreen(IReadOnlyList<WidgetScreenInfo> screens)
@@ -193,5 +264,4 @@ public sealed partial class WidgetManager
         return WidgetScreenCatalog.FindScreenForPoint(screens, cursor) ?? screens.FirstOrDefault();
     }
 
-    private static RectInt32 ToRect(RectInt32 area) => area;
 }

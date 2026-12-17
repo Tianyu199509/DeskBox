@@ -1,9 +1,34 @@
 using DeskBox.Services;
+using DeskBox.Services.Studio;
 
 namespace DeskBox.Tests;
 
 public class StudioWorkspaceLayoutTests
 {
+    [Theory]
+    [InlineData(StudioTurnIntent.Answer)]
+    [InlineData(StudioTurnIntent.Interpret)]
+    [InlineData(StudioTurnIntent.Confirm)]
+    [InlineData(StudioTurnIntent.Propose)]
+    public void DiscussionKeepsWorkspaceAndExistingWidgets(StudioTurnIntent intent)
+    {
+        Assert.Equal(StudioWorkspaceStage.Guidance,
+            StudioWorkspaceLayout.ResolveStage(false, true, WaitingKind.Direct, intent));
+        Assert.Equal(StudioWorkspaceStage.Preview,
+            StudioWorkspaceLayout.ResolveStage(true, true, WaitingKind.Direct, intent));
+    }
+
+    [Fact]
+    public void FirstCreationHasAStageBeforeAnyRevisionAndRevertsOnAbort()
+    {
+        var stage = StudioWorkspaceLayout.ResolveStage;
+        Assert.Equal(StudioWorkspaceStage.Guidance, stage(false,true,WaitingKind.Direct,StudioTurnIntent.Interpret));
+        Assert.Equal(StudioWorkspaceStage.Preparing, stage(false,true,WaitingKind.Direct,StudioTurnIntent.Edit));
+        Assert.Equal(StudioWorkspaceStage.Guidance, stage(false,false,WaitingKind.Direct,StudioTurnIntent.Edit));
+        Assert.Equal(StudioWorkspaceStage.Preparing, stage(false,true,WaitingKind.AgentMcp,StudioTurnIntent.Answer));
+        Assert.Equal(StudioWorkspaceStage.Preview, stage(true,false,WaitingKind.None,StudioTurnIntent.Edit));
+    }
+
     [Theory]
     [InlineData(true, false, false, false, true)]
     [InlineData(false, false, false, false, false)]

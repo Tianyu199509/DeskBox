@@ -153,7 +153,13 @@ public partial class WidgetViewModel
             Lerp(2, 9, verticalT) * listScale,
             Lerp(4, 12, horizontalT) * listScale,
             Lerp(2, 9, verticalT) * listScale);
-        ListIconSize = Math.Clamp(Math.Round(iconSize * 0.72 * listScale), 16, 32);
+        ListIconSize = DisplayMode switch
+        {
+            ExplorerView.Tiles => Math.Max(36, iconSize),
+            ExplorerView.Content => Math.Max(48, iconSize),
+            ExplorerView.Details => Math.Clamp(Math.Round(18 * listScale), 16, 26),
+            _ => Math.Clamp(Math.Round(iconSize * 0.72 * listScale), 16, 32)
+        };
         ListLabelFontSize = textSize;
     }
 
@@ -190,7 +196,7 @@ public partial class WidgetViewModel
     }
 
     public double EffectiveIconSize => SettingsService.NormalizeIconSize(
-        Config.IconSizeOverride ?? _settingsService.Settings.IconSize);
+        Config.IconSizeOverride ?? _settingsService.Settings.FileWidget.FileIconProfile?.IconSize ?? _settingsService.Settings.IconSize);
 
     public bool SetIconSizeOverride(double? value)
     {

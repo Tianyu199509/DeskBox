@@ -68,17 +68,22 @@ internal sealed class TodoScheduleDraft
     private int _interval;
     private int _mask;
     private DateTimeOffset _anchor;
+    private bool _recognitionEnabled = true;
     internal TodoSchedule Current { get; private set; } = new("", "");
 
     internal bool CanChooseDate => _manualDue && !_due.HasValue && Current.Source.Length > 0;
 
     internal TodoScheduleDraft Snapshot() => (TodoScheduleDraft)MemberwiseClone();
 
-    internal void Update(string? input, DateTimeOffset now, TodoSettingsSlice? prefs = null)
+    internal void Update(string? input, DateTimeOffset now, TodoSettingsSlice? prefs = null,
+        DateTimeOffset? existingDue = null, bool existingTimed = false)
     {
         string source = input?.Trim() ?? "";
-        if (source == _parsed.Source) return;
-        var parsed = TodoNaturalDateParser.Parse(source, now, prefs);
+        bool enabled = prefs?.TodoRecognizeTime != false;
+        if (source == _parsed.Source && _recognitionEnabled == enabled) return;
+        _recognitionEnabled = enabled;
+        var parsed = TodoNaturalDateParser.Parse(source, now, prefs,
+            existingDue: existingDue, existingTimed: existingTimed);
         if (parsed.RelativePhrase is not null && parsed.RelativePhrase == _parsed.RelativePhrase)
         {
             parsed = parsed with { Due = _anchor };

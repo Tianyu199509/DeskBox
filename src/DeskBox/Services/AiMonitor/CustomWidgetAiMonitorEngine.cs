@@ -983,9 +983,7 @@ public static partial class CustomWidgetAiMonitorEngine
 
             if (!resp.IsSuccessStatusCode)
             {
-                string err = (int)resp.StatusCode is 401 or 403
-                    ? LocalizationService.TranslateForCulture(c, "CustomWidget.AiMonitor.ErrInvalidKey")
-                    : LocalizationService.FormatForCulture(c, "CustomWidget.AiMonitor.ErrHttpFormat", (int)resp.StatusCode);
+                string err = AiServiceFeedback.FromResponse(resp.StatusCode, body, c);
                 return (CreateErrorSnapshot(id, err, now, c), null);
             }
 
@@ -1003,7 +1001,7 @@ public static partial class CustomWidgetAiMonitorEngine
         {
             return (CreateErrorSnapshot(
                 id,
-                LocalizationService.FormatForCulture(c, "CustomWidget.AiMonitor.ErrNetworkFormat", ex.GetType().Name),
+                AiServiceFeedback.FromException(ex, entry.CustomEndpoint, c),
                 now,
                 c), null);
         }

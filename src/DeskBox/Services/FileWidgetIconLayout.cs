@@ -26,11 +26,12 @@ internal readonly record struct FileWidgetIconLayout(
         double systemTextScaleFactor = 1,
         double rasterizationScale = 1)
     {
-        double iconSize = SettingsService.NormalizeIconSize(iconSizeOverride ?? settings.IconSize);
-        double textSize = Math.Clamp(settings.TextSize, SettingsService.MinTextSize, SettingsService.MaxTextSize);
-        double horizontal = NormalizeSpacing(settings.HorizontalSpacingScale);
-        double vertical = NormalizeSpacing(settings.VerticalSpacingScale);
-        double density = Math.Clamp(settings.WidgetShell.LayoutDensityScale,
+        var profile = settings.FileWidget.FileIconProfile;
+        double iconSize = SettingsService.NormalizeIconSize(iconSizeOverride ?? profile?.IconSize ?? settings.IconSize);
+        double textSize = profile?.FontSize ?? Math.Clamp(settings.TextSize, SettingsService.MinTextSize, SettingsService.MaxTextSize);
+        double horizontal = NormalizeSpacing(profile?.Horizontal ?? settings.HorizontalSpacingScale);
+        double vertical = NormalizeSpacing(profile?.Vertical ?? settings.VerticalSpacingScale);
+        double density = Math.Clamp(profile?.Density ?? settings.WidgetShell.LayoutDensityScale,
             SettingsService.MinLayoutDensityScale, SettingsService.MaxLayoutDensityScale);
         // Keep the standard grid unchanged. Scale the space around content,
         // never the icon bitmap or the user's filename measure.
@@ -39,8 +40,8 @@ internal readonly record struct FileWidgetIconLayout(
         double marginY = Lerp(0, 2, vertical) * spacingFactor;
         double paddingX = Lerp(1, 5, horizontal) * spacingFactor;
         double paddingY = Lerp(1, 6, vertical) * spacingFactor;
-        double nameWidth = NormalizeSpacing(settings.FileNameWidthScale);
-        int lines = SettingsService.NormalizeFileNameLineCount(settings.FileNameLineCount);
+        double nameWidth = NormalizeSpacing(profile?.NameWidth ?? settings.FileNameWidthScale);
+        int lines = SettingsService.NormalizeFileNameLineCount(profile?.Lines ?? settings.FileNameLineCount);
         double labelWidth = Math.Max(iconSize, Lerp(iconSize, textSize * 10.5, nameWidth));
         return new FileWidgetIconLayout(
             iconSize,

@@ -116,6 +116,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         _localizationService = localizationService;
         _settingsService = settingsService;
         ViewModel = viewModel;
+        viewModel.CaptureService.TrackEditor(this, () => !_isDisposed && (_isDetailEditing || _detailHasUnsavedChanges) ? _detailItem?.Id : null);
         WidgetConfig config = viewModel.Config;
 
         try

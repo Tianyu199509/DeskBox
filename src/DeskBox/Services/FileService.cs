@@ -75,7 +75,16 @@ public sealed partial class FileService
     internal sealed record TransferOperation(
         string SourcePath,
         string DestinationPath,
-        bool SourceIsDirectory = false);
+        bool SourceIsDirectory = false)
+    {
+        internal Func<bool>? VerifyBeforeMove { get; init; }
+
+        internal void ValidateReplay()
+        {
+            if (VerifyBeforeMove?.Invoke() == false)
+                throw new IOException("The recorded source or destination has changed.");
+        }
+    }
 
     private sealed record FileSystemEntrySnapshot(
         string Path,
@@ -115,7 +124,10 @@ public sealed partial class FileService
         string DestinationFilePath,
         FileTransferSourceIdentity? Identity);
 
-    public sealed record FileTransferPlan(string SourcePath, string DestinationPath);
+    public sealed record FileTransferPlan(string SourcePath, string DestinationPath)
+    {
+        internal Func<bool>? VerifyBeforeMove { get; init; }
+    }
 
     public enum FileTransferConflictPolicy
     {
@@ -138,6 +150,19 @@ public sealed partial class FileService
     {
         internal IReadOnlyList<FileTransferResult>? MergedLeafResults { get; init; }
         internal bool HadOverwrite { get; init; }
+        internal bool FreshFolderCopy { get; init; }
+        internal HistoryStamp? WrittenStamp { get; init; }
+        internal FolderCopyReceipt? CopiedTree { get; init; }
+
+        internal FileTransferResult WithCopyReceipt()
+        {
+            if (HadOverwrite || MergedLeafResults is not null) return this;
+            return this with
+            {
+                WrittenStamp = ReadHistoryStamp(DestinationPath),
+                CopiedTree = Directory.Exists(DestinationPath) ? FolderCopyReceipt.Capture(DestinationPath) : null
+            };
+        }
     }
 
     public interface IFileTransferWithCompletedResults
@@ -1478,10 +1503,12 @@ public sealed partial class FileService
                 .Select(plan =>
                 {
                     string sourcePath = Path.GetFullPath(plan.SourcePath);
+                    if (plan.VerifyBeforeMove is not null && !File.Exists(sourcePath) && !Directory.Exists(sourcePath))
+                        throw new FileNotFoundException("A recorded move source no longer exists.", sourcePath);
                     return new TransferOperation(
                         sourcePath,
                         Path.GetFullPath(plan.DestinationPath),
-                        Directory.Exists(sourcePath));
+                        Directory.Exists(sourcePath)) { VerifyBeforeMove = plan.VerifyBeforeMove };
                 })
                 .Where(operation =>
                     (File.Exists(operation.SourcePath) || Directory.Exists(operation.SourcePath)) &&
@@ -1598,10 +1625,12 @@ public sealed partial class FileService
                     if (move)
                     {
                         IReadOnlyList<FileTransferResult>? mergedLeafResults = null;
-                        await Task.Run(() => MoveEntryAsync(
-                            operation.SourcePath,
-                            operation.DestinationPath,
-                            leaves => mergedLeafResults = leaves));
+                        await Task.Run(() =>
+                        {
+                            operation.ValidateReplay();
+                            return MoveEntryAsync(operation.SourcePath, operation.DestinationPath,
+                                leaves => mergedLeafResults = leaves);
+                        });
                         completedOperations.Add(operation);
                         completedResults.Add(new FileTransferResult(
                             operation.SourcePath,
@@ -1612,13 +1641,14 @@ public sealed partial class FileService
                     }
                     else
                     {
-                        await Task.Run(() => CopyEntryAsync(
-                            operation.SourcePath,
-                            operation.DestinationPath));
+                        var copy = await Task.Run(async () =>
+                        {
+                            await CopyEntryAsync(operation.SourcePath, operation.DestinationPath);
+                            return new FileTransferResult(operation.SourcePath, operation.DestinationPath)
+                                .WithCopyReceipt();
+                        });
                         completedOperations.Add(operation);
-                        completedResults.Add(new FileTransferResult(
-                            operation.SourcePath,
-                            operation.DestinationPath));
+                        completedResults.Add(copy);
                     }
                 }
             }
@@ -1889,7 +1919,8 @@ public sealed partial class FileService
         bool allowUndo,
         Action<ShellDeleteOutcome>? onOutcome = null,
         bool requireAllSources = false,
-        ManagedFolderCloseTarget? managedFolder = null)
+        ManagedFolderCloseTarget? managedFolder = null,
+        Func<string, bool>? verifyBeforeRecycle = null)
     {
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string[] existingPaths = SelectShellDeletePaths(paths, requireAllSources, completedPaths);
@@ -1927,7 +1958,7 @@ public sealed partial class FileService
             ownerHandle,
             flags,
             allowUndo,
-            managedFolder);
+            managedFolder, verifyBeforeRecycle);
         foreach (string deleted in outcome.DeletedPaths)
         {
             completedPaths.Add(deleted);

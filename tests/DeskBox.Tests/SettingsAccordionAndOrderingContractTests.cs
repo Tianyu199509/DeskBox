@@ -770,11 +770,23 @@ public sealed class SettingsAccordionAndOrderingContractTests
     }
 
     [Fact]
-    public void Round2_SubPagesWithAtMostThreeExpanders_ExpandAllByDefault()
+    public void AiSettings_OnlyModelServiceIsExpandedInitially()
+    {
+        var doc = System.Xml.Linq.XDocument.Parse(ReadRepositoryFile("src/DeskBox/Views/SettingsSections/AiSettingsSection.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var groups = doc.Descendants().Where(el => el.Name.LocalName == "SettingsExpander").ToArray();
+        Assert.Equal(["AiKeyExpander", "AiAdvancedParametersExpander", "AgentHubHostPanel"],
+            groups.Select(el => (string?)el.Attribute(x + "Name")).ToArray());
+        Assert.Equal(["True", "False", "False"], groups.Select(el => (string?)el.Attribute("IsExpanded")).ToArray());
+        Assert.Contains(groups[1].Descendants(), el => (string?)el.Attribute(x + "Name") == "AiInlineThinkingComboBox");
+        Assert.Contains(groups[1].Descendants(), el => (string?)el.Attribute(x + "Name") == "AiInlineVisionSupportComboBox");
+    }
+
+    [Fact]
+    public void FileAndBackupSubpages_ExpandAllByDefault()
     {
         (string FilePath, string? PanelName)[] subPages =
         [
-            ("src/DeskBox/Views/SettingsSections/AiSettingsSection.xaml", null),
             ("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", "FileDisplaySubPagePanel"),
             (SettingsWindowXaml, "CloudBackupSubPagePanel"),
         ];

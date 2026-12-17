@@ -1301,7 +1301,7 @@ public sealed partial class FileSurfaceContent
                 return;
             }
 
-            await ExecuteUndoLatestMoveAsync();
+            await ExecuteFolderEditAsync(ViewModel.NextFolderEdit(false), false);
         }
         catch (Exception ex)
         {

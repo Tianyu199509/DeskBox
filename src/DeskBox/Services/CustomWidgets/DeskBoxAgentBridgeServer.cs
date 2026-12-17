@@ -23,7 +23,11 @@ public sealed record AgentCommitApprovalRequest(
     bool DeclaresPrivilegedCapabilities,
     string? WidgetName = null,
     string? TodoOperation = null,
-    bool TodoSessionGrant = false);
+    bool TodoSessionGrant = false)
+{
+    internal bool IncludesBodyTitle { get; init; }
+    internal IReadOnlyList<PersonalApprovalLine>? PersonalActions { get; init; }
+}
 
 /// <summary>
 /// Per-user, session-scoped Named Pipe bridge allowing external AI Agents (<c>DeskBox.exe --mcp</c>
@@ -42,6 +46,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
     private readonly Func<(int Width, int Height)>? _hostDefaultSizeProvider;
     private readonly Func<string?, bool, TimeSpan, Task<(byte[] PngBytes, int Width, int Height, int OverflowPx)?>>? _studioPreviewCapturer;
     private readonly Func<AgentCommitApprovalRequest, Task<bool>>? _commitApprovalProvider;
+    private readonly Action<string, bool>? _openNote;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly List<Task> _workerTasks = [];
@@ -82,7 +87,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         Func<bool, Task<string>>? studioContextProvider = null,
         Func<(int Width, int Height)>? hostDefaultSizeProvider = null,
         Func<string?, bool, TimeSpan, Task<(byte[] PngBytes, int Width, int Height, int OverflowPx)?>>? studioPreviewCapturer = null,
-        Func<AgentCommitApprovalRequest, Task<bool>>? commitApprovalProvider = null)
+        Func<AgentCommitApprovalRequest, Task<bool>>? commitApprovalProvider = null,
+        Action<string, bool>? openNote = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
         ArgumentNullException.ThrowIfNull(widgetManagerProvider);
@@ -92,6 +98,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         _hostDefaultSizeProvider = hostDefaultSizeProvider;
         _studioPreviewCapturer = studioPreviewCapturer;
         _commitApprovalProvider = commitApprovalProvider;
+        _openNote = openNote;
     }
 
     public string PipeName => _pipeName;
@@ -331,8 +338,8 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                     }
                 }),
 
-                "todo.list" or "todo.add" or "todo.update" or "todo.remove" =>
-                    await HandleTodoAsync(normalizedOp, root, todoSession, cancellationToken),
+                _ when PersonalTools.ByOp(normalizedOp) is { } personal =>
+                    await HandlePersonalAsync(personal, root, todoSession, cancellationToken),
                 "mcp_hello" => HandleMcpHello(root),
                 "studio_context" => await HandleStudioContextAsync(root),
                 "validate" => HandleValidate(root),
@@ -456,7 +463,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
-    internal const int McpContractVersion = 4;
+    internal const int McpContractVersion = 5;
 
     internal static void WriteCommonStudioContextHeader(
         Utf8JsonWriter writer,
@@ -1519,6 +1526,18 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 ? await existingStore.ReadLocaleCatalogAsync()
                 : null);
 
+        // A staged title can be requested, but only the host UI may approve its inclusion.
+        var titlePreference = StudioTitlePolicy.Preference(request);
+        string normalizedBody = StudioTitlePolicy.Normalize(effectiveManifestJson, existingDiskManifest, validationLocales,
+            titlePreference == InnerTitlePreference.Remove ? titlePreference : InnerTitlePreference.Default, out bool blockedTitle);
+        bool includesBodyTitle = blockedTitle || normalizedBody != effectiveManifestJson;
+        if (!commit && titlePreference != InnerTitlePreference.Allow)
+        {
+            if (blockedTitle) return BuildErrorJson(StudioTitlePolicy.Repair);
+            effectiveManifestJson = normalizedBody;
+        }
+        if (commit && includesBodyTitle && !trustedHostUiInitiated && _commitApprovalProvider is null)
+            return BuildErrorJson("Explicit desktop approval required for an inner widget title.");
         CustomWidgetCompilerResult compiled = CustomWidgetCompilerPipeline.Compile(
             effectiveManifestJson,
             validationLogicJs,
@@ -1756,7 +1775,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                 compiled.Manifest,
                 !string.IsNullOrWhiteSpace(compiled.NormalizedManifestJson) ? compiled.NormalizedManifestJson : effectiveManifestJson,
                 validationLogicJs);
-            if (overwritesExisting || clearsExistingData || declaresPrivileged)
+            if (overwritesExisting || clearsExistingData || declaresPrivileged || includesBodyTitle)
             {
                 bool approved;
                 try
@@ -1766,7 +1785,7 @@ public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
                         overwritesExisting,
                         clearsExistingData,
                         declaresPrivileged,
-                        approvalWidgetName)).ConfigureAwait(false);
+                        approvalWidgetName) { IncludesBodyTitle = includesBodyTitle }).ConfigureAwait(false);
                 }
                 catch
                 {

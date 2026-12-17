@@ -43,6 +43,8 @@ public sealed partial class TodoWidgetContent
         Grid.SetColumn(DetailReminderMetadataButton, 1);
         Grid.SetRow(DetailRecurrenceMetadataButton, _isMetadataSingleRow ? 0 : 1);
         Grid.SetColumn(DetailRecurrenceMetadataButton, _isMetadataSingleRow ? 2 : 0);
+        Grid.SetRow(DetailRecurrenceSchedule, _isMetadataSingleRow ? 0 : 1);
+        Grid.SetColumn(DetailRecurrenceSchedule, _isMetadataSingleRow ? 2 : 0);
         Grid.SetRow(DetailColorMetadataButton, _isMetadataSingleRow ? 0 : 1);
         Grid.SetColumn(DetailColorMetadataButton, _isMetadataSingleRow ? 3 : 1);
     }

@@ -83,6 +83,12 @@ internal sealed class WidgetPreviewRuntime
         }
     }
 
+    // A JSON number denotes a value. A string (e.g. an identifier or formatted label)
+    // still requires an exact match, including leading zeros and significant spaces.
+    internal static bool SameValue(string actual,string expected,bool numeric) =>
+        actual==expected || numeric && decimal.TryParse(expected,NumberStyles.Float,CultureInfo.InvariantCulture,out var wanted) &&
+        decimal.TryParse(actual,NumberStyles.Float,CultureInfo.InvariantCulture,out var found) && wanted==found;
+
     internal static string? CheckState(PreviewStep step, CustomWidgetViewModel vm)
     {
         var args = step.Args;
@@ -109,7 +115,7 @@ internal sealed class WidgetPreviewRuntime
             if (step.NumericEcho && decimal.TryParse(actual, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var number) && number == step.Args.GetProperty("value").GetDecimal())
                 return null;
-            return step.Value == actual ? null : "state_mismatch";
+            return SameValue(actual,step.Value,args.GetProperty("value").ValueKind==JsonValueKind.Number) ? null : "state_mismatch";
         }
         if (args.TryGetProperty("computed", out var computed))
         {
@@ -118,7 +124,7 @@ internal sealed class WidgetPreviewRuntime
             string? actual=values.TryGetValue(key, out var direct) ? PreviewStep.Scalar(direct) :
                 CustomWidgetScriptEngine.ReadProjectedValue(key,values);
             if (actual is null) return "missing_computed";
-            return step.Value == actual ? null : "computed_mismatch";
+            return SameValue(actual,step.Value,args.GetProperty("value").ValueKind==JsonValueKind.Number) ? null : "computed_mismatch";
         }
         return "missing_assertion";
     }
@@ -303,6 +309,13 @@ internal sealed class WidgetPreviewRuntime
                 if (type is "slider" or "numberbox" or "rating" &&
                     (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ||
                      !double.IsFinite(number))) return "invalid_number";
+                if (type is "slider" or "numberbox")
+                {
+                    double max=node.Max>node.Min ? node.Max : type=="slider" ? node.Min+100 : double.MaxValue;
+                    double n=double.Parse(value,NumberStyles.Float,CultureInfo.InvariantCulture);
+                    if (n<node.Min || n>max) return "outside_control_range";
+                    value=WidgetControlNumber.Format(n,node.Step);
+                }
                 if (type == "timepicker" && value.Length > 0 &&
                     (!TimeOnly.TryParseExact(value, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) ||
                      time.Minute % Math.Clamp((int)Math.Round(node.Step >= 1 ? node.Step : 1), 1, 30) != 0))

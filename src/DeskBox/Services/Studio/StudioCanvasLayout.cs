@@ -22,7 +22,7 @@ internal static class StudioCanvasLayout
         Dictionary<string, string>? corrections = null;
         foreach (var node in manifest.EnumerateAllNodes())
         {
-            if (node.Type != "Canvas" || string.IsNullOrEmpty(node.Id) || node.Stretch is not null ||
+            if (node.Type != "Canvas" || string.IsNullOrEmpty(node.Id) || node.Stretch is not (null or "fill" or "uniform") ||
                 !Viewport(node.ViewBox, out double w, out double h) || node.ElementsSource is not { } source ||
                 !source.StartsWith("${$computed.", StringComparison.Ordinal) || !source.EndsWith('}') ||
                 !computed.TryGetValue(source["${$computed.".Length..^1], out var shapes) ||
@@ -31,19 +31,28 @@ internal static class StudioCanvasLayout
             // An isolated offscreen detail may be intentional. Look for many repeated complete
             // cells outside both the existing area and its ordinary rounding tolerance.
             int outside = 0;
+            var clippedCells = new Dictionary<(double W, double H), HashSet<(double X, double Y)>>();
             double right = w, bottom = h;
             foreach (var rect in shapes.EnumerateArray())
             {
                 if (rect.ValueKind != JsonValueKind.Object ||
-                    !rect.TryGetProperty("type", out var kind) || kind.ValueKind != JsonValueKind.String || !kind.ValueEquals("rect"u8) ||
+                    (!rect.TryGetProperty("type", out var kind) && !rect.TryGetProperty("kind",out kind)) || kind.ValueKind != JsonValueKind.String || !kind.ValueEquals("rect"u8) ||
                     !Number(rect, "x", out double x) || !Number(rect, "y", out double y) ||
                     !Number(rect, "width", out double rw) || !Number(rect, "height", out double rh) ||
                     rw <= 0 || rh <= 0 || x < 0 || y < 0 || x + rw > w * 8 || y + rh > h * 8) continue;
                 if (x > w + 1 || y > h + 1) outside++;
+                else if (rw<=w/3 && rh<=h/3 && (x+rw>w+2 || y+rh>h+2))
+                {
+                    // Check repeated edge cells even when all origins are inside the viewport.
+                    var key=(rw,rh);
+                    if (!clippedCells.TryGetValue(key,out var cells)) clippedCells[key]=cells=[];
+                    cells.Add((x,y));
+                }
                 right = Math.Max(right, x + rw);
                 bottom = Math.Max(bottom, y + rh);
             }
-            if (outside < Math.Max(4, shapes.GetArrayLength() / 10)) continue;
+            if (outside < Math.Max(4, shapes.GetArrayLength() / 10) &&
+                !clippedCells.Values.Any(cells=>cells.Count>=4)) continue;
             (corrections ??= new(StringComparer.Ordinal))[node.Id] =
                 FormattableString.Invariant($"0 0 {Math.Ceiling(right + 2)} {Math.Ceiling(bottom + 2)}");
         }

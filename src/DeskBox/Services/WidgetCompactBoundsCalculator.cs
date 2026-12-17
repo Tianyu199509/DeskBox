@@ -64,7 +64,8 @@ public static class WidgetCompactBoundsCalculator
         WidgetKind widgetKind = WidgetKind.File,
         double? compactWidth = null,
         bool clampCustomWidth = true,
-        string? heightContentMode = null)
+        string? heightContentMode = null,
+        double compactHeight = 0)
     {
         double scale = double.IsFinite(dpiScale) && dpiScale > 0 ? dpiScale : 1;
         double logicalWidth = ResolveLogicalWidth(
@@ -75,7 +76,7 @@ public static class WidgetCompactBoundsCalculator
         int width = Math.Max(1, (int)Math.Round(logicalWidth * scale));
         int height = Math.Max(
             1,
-            (int)Math.Round(ResolveLogicalHeight(heightContentMode ?? contentMode, widgetKind) * scale));
+            (int)Math.Round(ResolveLogicalHeight(heightContentMode ?? contentMode, widgetKind, compactHeight) * scale));
         bool anchorRight = positionAnchor is WidgetPositionAnchors.RightTop or WidgetPositionAnchors.RightBottom;
         bool anchorBottom = positionAnchor is WidgetPositionAnchors.LeftBottom or WidgetPositionAnchors.RightBottom;
         int x = anchorRight ? expandedBounds.X + expandedBounds.Width - width : expandedBounds.X;
@@ -90,7 +91,9 @@ public static class WidgetCompactBoundsCalculator
         string? contentMode,
         bool alignToExpandedWidth = false,
         string? heightContentMode = null,
-        string? expansionDirection = null)
+        string? expansionDirection = null,
+        RectInt32? resolvedWorkArea = null,
+        double compactHeight = 0)
     {
         double? compactWidth = alignToExpandedWidth
             ? config.Width
@@ -110,7 +113,8 @@ public static class WidgetCompactBoundsCalculator
                 config.WidgetKind,
                 compactWidth,
                 clampCustomWidth: !alignToExpandedWidth,
-                heightContentMode: heightContentMode);
+                heightContentMode: heightContentMode,
+                compactHeight: compactHeight);
         }
 
         var placementConfig = new WidgetConfig
@@ -122,7 +126,7 @@ public static class WidgetCompactBoundsCalculator
                 config.WidgetKind,
                 compactWidth,
                 clampCustomWidth: !alignToExpandedWidth),
-            Height = ResolveLogicalHeight(heightContentMode ?? contentMode, config.WidgetKind),
+            Height = ResolveLogicalHeight(heightContentMode ?? contentMode, config.WidgetKind, compactHeight),
             BoundsCoordinateVersion = placement.BoundsCoordinateVersion,
             PositionAnchor = placement.PositionAnchor,
             PositionMarginX = placement.PositionMarginX,
@@ -139,9 +143,11 @@ public static class WidgetCompactBoundsCalculator
             ScreenBindingMode = config.ScreenBindingMode,
             BoundScreenId = config.BoundScreenId
         };
-        RectInt32 resolved = WidgetPositioningService.ResolveBoundsForCurrentTopology(placementConfig);
-        RectInt32 workArea = DisplayArea.GetFromRect(resolved, DisplayAreaFallback.Nearest).WorkArea;
-        double resolvedScale = WidgetPositioningService.GetDpiScale(workArea);
+        RectInt32 resolved = resolvedWorkArea is { } area
+            ? WidgetPositioningService.ResolveOnWorkArea(placementConfig, area, dpiScale, out _)
+            : WidgetPositioningService.ResolveBoundsForCurrentTopology(placementConfig);
+        double resolvedScale = resolvedWorkArea.HasValue ? dpiScale : WidgetPositioningService.GetDpiScale(
+            DisplayArea.GetFromRect(resolved, DisplayAreaFallback.Nearest).WorkArea);
         return ApplyCompactSizeToResolvedPlacement(
             resolved,
             placement.PositionAnchor,
@@ -249,8 +255,24 @@ public static class WidgetCompactBoundsCalculator
         return SummaryWidth;
     }
 
-    public static double ResolveLogicalHeight(string? contentMode, WidgetKind widgetKind)
+    // Reserve the tallest permitted single title for every member of a bar.
+    // Text scale is independent of display DPI. Never write this floor back to settings.
+    internal static double EffectiveHeight(WidgetShellSettingsSlice shell) =>
+        AccessibleHeight(shell.WidgetCompactContentMode, shell.WidgetCompactHeight,
+            WindowsCompatibilityService.ResolveSystemTextScaleFactor());
+
+    internal static double AccessibleHeight(string? mode, double requested, double textScale)
     {
+        double scale = WindowsCompatibilityService.NormalizeSystemTextScaleFactor(textScale);
+        double minimum = Math.Ceiling(Contracts.WidgetLayoutOptions.MaximumFontSize * 1.4 * scale) + 8;
+        return Math.Max(minimum, ResolveLogicalHeight(mode, WidgetKind.File, requested));
+    }
+
+    public static double ResolveLogicalHeight(string? contentMode, WidgetKind widgetKind, double compactHeight = 0)
+    {
+        double requested = Contracts.WidgetLayoutOptions.Height(compactHeight);
+        if (requested > 0) return requested;
+
         // The Smart presentation is the shared high-density capsule treatment.
         // Keep every widget kind on the same outer height so mixed capsule bars
         // do not alternate between short and tall items.
@@ -374,22 +396,19 @@ public static class WidgetCompactBoundsCalculator
     internal static void CapturePlacementCore(
         WidgetConfig config,
         RectInt32 bounds,
-        RectInt32 workArea)
+        RectInt32 workArea,
+        WidgetScreenInfo? display = null)
     {
-        var placementConfig = new WidgetConfig
+        var placementConfig = new WidgetConfig { BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion };
+        if (display is not null)
         {
-            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
-            X = bounds.X,
-            Y = bounds.Y,
-            Width = WidgetPositioningService.ToLogicalPixels(
-                bounds.Width,
-                WidgetPositioningService.GetDpiScale(workArea)),
-            Height = WidgetPositioningService.ToLogicalPixels(
-                bounds.Height,
-                WidgetPositioningService.GetDpiScale(workArea))
-        };
-        WidgetPositioningService.CaptureAnchor(placementConfig, bounds, workArea);
-        WidgetPositioningService.UpdateConfigFromPhysicalBounds(placementConfig, bounds, workArea);
+            WidgetPositioningService.CaptureOnDisplay(placementConfig, bounds, display);
+        }
+        else
+        {
+            WidgetPositioningService.CaptureAnchor(placementConfig, bounds, workArea);
+            WidgetPositioningService.UpdateConfigFromPhysicalBounds(placementConfig, bounds, workArea);
+        }
 
         config.CompactPlacement = new WidgetCompactPlacement
         {

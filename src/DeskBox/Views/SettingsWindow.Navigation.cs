@@ -291,7 +291,22 @@ public sealed partial class SettingsWindow
             }
             else if (entry.HeaderKey == "Settings.Interaction.Hover.Title")
             {
-                description = _localizationService.T("Settings.ShowHoverButtons.Title");
+                description = _localizationService.T("Settings.Caption.Title");
+            }
+            else if (entry.HeaderKey == "Settings.FileIcons.Title")
+            {
+                description += " " + string.Join(" ", _appearanceSettingsViewModel.FilePresets
+                    .Select(option => option.DisplayName));
+            }
+            else if (entry.HeaderKey == "Settings.Density.Title")
+            {
+                description = string.Join(" ", _appearanceSettingsViewModel.AvailableLayoutDensityOptions
+                    .Select(option => option.DisplayName));
+            }
+            else if (entry.HeaderKey == "Settings.Caption.Alignment")
+            {
+                description = string.Join(" ", _appearanceSettingsViewModel.TitleAlignments
+                    .Select(option => option.DisplayName));
             }
             else if (entry.HeaderKey == "Settings.Material.Title")
             {
@@ -1090,6 +1105,7 @@ public sealed partial class SettingsWindow
             _settingsSectionElements.TryGetValue("CustomWidgetSettings", out FrameworkElement? prevCustomEl) &&
             prevCustomEl is CustomWidgetSettingsSection prevCustomSection)
         {
+            prevCustomSection.RememberGalleryPosition();
             prevCustomSection.CloseDetailView(animate: false);
         }
         ResetInSectionSubPagesOnExit(previousSectionTag, sectionTag);
@@ -1126,13 +1142,15 @@ public sealed partial class SettingsWindow
         SyncFeatureWidgetsHubState(sectionTag);
         SyncMaterialPreviews();
 
-        // Reset scrolling before the enter transition starts: a page sliding
-        // in at a stale scroll offset would visibly jump to the top mid-slide.
-        // Synchronous (rather than the low-priority dispatch below) so the
-        // first animation frame is already rendered at offset zero.
-        PageScroller.ChangeView(null, 0, null, disableAnimation: true);
+        // Restore a warm gallery before the first visible frame. Other settings pages start at the top.
+        bool returningToGallery = sectionTag == "CustomWidgetSettings" && CustomWidgetSettingsSection.HasGallery;
+        if (returningToGallery)
+            CustomWidgetSettingsSection.RestoreGalleryPosition();
+        else
+            PageScroller.ChangeView(null, 0, null, disableAnimation: true);
 
-        PlaySettingsSectionEnterTransition(visibleSectionTag, previousSectionTag, sectionTag, inlineSectionTag);
+        if (!returningToGallery)
+            PlaySettingsSectionEnterTransition(visibleSectionTag, previousSectionTag, sectionTag, inlineSectionTag);
 
         if (sectionTag == "Interaction")
         {
@@ -1693,11 +1711,8 @@ public sealed partial class SettingsWindow
         CustomWidgetSettingsSection.TriggerOpenApiDocs();
     }
 
-    private async void CustomWidgetsApiConfigButton_Click(object sender, RoutedEventArgs e)
-    {
-        EnsureSettingsSectionCreated("CustomWidgetSettings");
-        await CustomWidgetSettingsSection.ConfigureWorkshopApiAsync();
-    }
+    private void CustomWidgetsApiConfigButton_Click(object sender, RoutedEventArgs e) =>
+        NavigateToSettingsSection("AiSettings");
 
     private void CustomWidgetsImportButton_Click(object sender, RoutedEventArgs e)
     {

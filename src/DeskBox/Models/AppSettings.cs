@@ -404,6 +404,9 @@ public sealed class AppSettings
     /// <inheritdoc cref="WidgetShellSettingsSlice.WidgetMaterialIntensity"/>
     public double WidgetMaterialIntensity { get => WidgetShell.WidgetMaterialIntensity; set => WidgetShell.WidgetMaterialIntensity = value; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WidgetMicaSource { get => WidgetShell.WidgetMicaSource; set => WidgetShell.WidgetMicaSource = value; }
+
     /// <inheritdoc cref="WidgetShellSettingsSlice.WidgetForegroundMode"/>
     public string WidgetForegroundMode { get => WidgetShell.WidgetForegroundMode; set => WidgetShell.WidgetForegroundMode = value; }
 
@@ -533,6 +536,14 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="WidgetShellSettingsSlice.WidgetTitleIconMode"/>
     public string WidgetTitleIconMode { get => WidgetShell.WidgetTitleIconMode; set => WidgetShell.WidgetTitleIconMode = value; }
+
+    public string WidgetTitleAlignment { get => WidgetShell.WidgetTitleAlignment; set => WidgetShell.WidgetTitleAlignment = value; }
+    public double WidgetTitleFontSize { get => WidgetShell.WidgetTitleFontSize; set => WidgetShell.WidgetTitleFontSize = value; }
+    public double WidgetTitleOpacity { get => WidgetShell.WidgetTitleOpacity; set => WidgetShell.WidgetTitleOpacity = value; }
+    public double WidgetCompactHeight { get => WidgetShell.WidgetCompactHeight; set => WidgetShell.WidgetCompactHeight = value; }
+    public bool WidgetCompactHeightIsCustom { get => WidgetShell.WidgetCompactHeightIsCustom; set => WidgetShell.WidgetCompactHeightIsCustom = value; }
+    public double WidgetCompactCustomHeight { get => WidgetShell.WidgetCompactCustomHeight; set => WidgetShell.WidgetCompactCustomHeight = value; }
+    public bool FileGridSnapEnabled { get => WidgetShell.FileGridSnapEnabled; set => WidgetShell.FileGridSnapEnabled = value; }
 
     /// <inheritdoc cref="FileWidgetSettingsSlice.DoubleClickToOpen"/>
     public bool DoubleClickToOpen { get => FileWidget.DoubleClickToOpen; set => FileWidget.DoubleClickToOpen = value; }
@@ -679,6 +690,9 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="FileWidgetSettingsSlice.FileNameWidthScale"/>
     public double FileNameWidthScale { get => FileWidget.FileNameWidthScale; set => FileWidget.FileNameWidthScale = value; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Contracts.FileIconProfile? FileIconProfile { get => FileWidget.FileIconProfile; set => FileWidget.FileIconProfile = value; }
 
     /// <inheritdoc cref="FileWidgetSettingsSlice.FileNameLineCount"/>
     public int FileNameLineCount { get => FileWidget.FileNameLineCount; set => FileWidget.FileNameLineCount = value; }

@@ -1105,7 +1105,7 @@ public sealed partial class WidgetManager
 
         // Unified new-widget funnel (spec 5.8): resolves the target display
         // from the "新格子出现在" setting (cursor display by default), places
-        // right-aligned with cascade, and homes the widget there. The old
+        // in available space, and homes the widget there. The old
         // first-run default-screen branch is gone — SpecificDisplay covers it
         // without implicitly pinning to a global default.
         ApplyNewWidgetPlacement(config);
@@ -1117,7 +1117,7 @@ public sealed partial class WidgetManager
         _settingsService.Settings.Widgets.Add(config);
         await _settingsService.SaveAsync();
 
-        await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
+        await RevealCreatedOrEnabledAsync(config);
     }
 
     public async Task CreateWidgetOfKindAsync(WidgetKind widgetKind)
@@ -1133,7 +1133,10 @@ public sealed partial class WidgetManager
                 await CreateManagedWidgetAsync();
                 break;
             case WidgetKind.Todo:
-                await CreateTodoWidgetAsync();
+                await CreateTodoWidgetAsync(revealPeers: true);
+                break;
+            case WidgetKind.QuickCapture:
+                await CreateOrShowQuickCaptureWidgetAsync(revealPeers: true);
                 break;
             case WidgetKind.Music:
                 await CreateSingletonContentFeatureWidgetAsync(widgetKind);
@@ -1168,7 +1171,7 @@ public sealed partial class WidgetManager
                     await _settingsService.SaveAsync();
                 }
 
-                await CreateRegisteredWidgetFromConfigAsync(config, revealAfterCreate: true);
+                await RevealCreatedOrEnabledAsync(config);
                 break;
         }
     }
@@ -1220,7 +1223,7 @@ public sealed partial class WidgetManager
         await SyncMappedWidgetShortcutAsync(config);
         await _settingsService.SaveAsync();
 
-        await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
+        await RevealCreatedOrEnabledAsync(config);
     }
 
     public void EnsureFileWidgetPathAvailable(
@@ -2179,29 +2182,15 @@ public sealed partial class WidgetManager
             // and missing/degenerate pins keep the historical primary work area.
             IReadOnlyList<WidgetScreenInfo> screens = WidgetScreenCatalog.Capture();
             Windows.Graphics.RectInt32 primaryWorkArea = DisplayArea.Primary.WorkArea;
-            int cascadeIndex = 0;
+            if (screens.Count == 0) return;
             foreach (WidgetConfig config in pending)
             {
                 Windows.Graphics.RectInt32 workArea =
                     TryFindBoundWorkAreaForPendingPlacement(config, screens) ??
                     primaryWorkArea;
-                double dpiScale = WidgetPositioningService.GetDpiScale(workArea);
-                Windows.Graphics.RectInt32 bounds =
-                    InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
-                        workArea,
-                        config.Width,
-                        config.Height,
-                        dpiScale);
-                int cascadeOffset = Math.Clamp(cascadeIndex, 0, 8) * 24;
-                bounds = new Windows.Graphics.RectInt32(
-                    bounds.X - cascadeOffset,
-                    bounds.Y + cascadeOffset,
-                    bounds.Width,
-                    bounds.Height);
-                WidgetPositioningService.UpdateConfigFromPhysicalBounds(config, bounds, workArea);
-                WidgetPositioningService.CaptureAnchor(config, bounds, workArea);
-                config.NeedsInitialPlacement = false;
-                cascadeIndex++;
+                var target = FindDisplayByMaxIntersection(screens, workArea);
+                PlaceOnDisplay(config, target, screens, useSavedPositions: true);
+                CommitInitialNewWidgetAuthority(config);
             }
 
             _settingsService.SaveDebounced();

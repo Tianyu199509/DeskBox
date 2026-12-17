@@ -83,9 +83,9 @@ public partial class WidgetViewModel
     /// </summary>
     internal event Action? RenderWindowSourceChanged;
 
-    private int VisibleItemCount => UsesStackProjection
+    private int VisibleItemCount => _groupedVisibleCount ?? (UsesStackProjection
         ? _stackDisplayItems.Count
-        : Items.Count;
+        : Items.Count);
 
     private int EffectiveRenderTarget
     {
@@ -583,11 +583,13 @@ public partial class WidgetViewModel
 
     private void ReconcileRenderWindow()
     {
+        var source = ProjectSections();
         ReconcileRenderWindowPrefix(
-            VisibleItems,
+            source,
             RenderedItems,
             EffectiveRenderTarget,
             VisibleItemCount);
+        if (_groupedVisibleCount.HasValue) OnPropertyChanged(nameof(Sections));
         if (VisibleItemCount > RenderWindowActivationThreshold)
         {
             // Verbose since 1.5.4: one line per reconcile on large folders

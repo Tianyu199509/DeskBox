@@ -200,7 +200,7 @@ internal static class StudioReferenceImageStripBuilder
             ApiKey: string.Empty,
             Region: defaultRegion,
             PlanTier: "pro",
-            Enabled: !preset.RequiresApiKey,
+            Enabled: false,
             CustomEndpoint: string.Empty,
             CustomModel: string.Empty,
             ThinkingMode: "auto",
@@ -209,21 +209,6 @@ internal static class StudioReferenceImageStripBuilder
             VisionSupportMode: wire,
             DiscoveredVisionModels: null,
             UserEnabledVisionModels: null);
-    }
-
-    internal static void ApplyVisionCapableModelSwitch(
-        AiVisionCapableModelOption option,
-        CustomWidgetStudioPreferencesStore prefs,
-        CustomWidgetAiCredentialStore credStore)
-    {
-        ArgumentNullException.ThrowIfNull(option);
-        ArgumentNullException.ThrowIfNull(prefs);
-        ArgumentNullException.ThrowIfNull(credStore);
-
-        prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
-        prefs.SetPreferredAiProviderId(option.ProviderId);
-        credStore.UpdateStudioSettings(option.ProviderId, customModel: option.Model);
-        DeskBoxAiService.Shared.ClearRouteFallbacks();
     }
 
     internal static void MergeRestoredDraftImages(
@@ -666,10 +651,9 @@ internal static class StudioReferenceImageStripBuilder
             {
                 AiVisionCapableModelOption singleOpt = eval.VisionOptions[0];
                 ToolTipService.SetToolTip(switchBtn, $"{singleOpt.ProviderDisplayName} · {singleOpt.Model}");
-                switchBtn.Click += (_, _) =>
+                switchBtn.Click += async (_, _) =>
                 {
-                    ApplyVisionCapableModelSwitch(singleOpt, shell.Preferences, CustomWidgetAiCredentialStore.Shared);
-                    shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
+                    if (!await shell.ChannelOnboarding.TrySwitchModelAsync(singleOpt.ProviderId, singleOpt.Model)) return;
                     refreshComposerSection();
                 };
             }
@@ -684,10 +668,9 @@ internal static class StudioReferenceImageStripBuilder
                         Text = $"{captured.ProviderDisplayName} · {captured.Model}",
                         Icon = new FontIcon { Glyph = "\uE8B9" }
                     };
-                    item.Click += (_, _) =>
+                    item.Click += async (_, _) =>
                     {
-                        ApplyVisionCapableModelSwitch(captured, shell.Preferences, CustomWidgetAiCredentialStore.Shared);
-                        shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
+                        if (!await shell.ChannelOnboarding.TrySwitchModelAsync(captured.ProviderId, captured.Model)) return;
                         refreshComposerSection();
                     };
                     flyout.Items.Add(item);
@@ -1118,7 +1101,8 @@ internal static class StudioReferenceImageStripBuilder
                 if (structure.IsChecked == true) return NonVisionSendDecision.StructureOnly;
                 if (primaryVisionOpt is not null)
                 {
-                    ApplyVisionCapableModelSwitch(primaryVisionOpt, shell.Preferences, CustomWidgetAiCredentialStore.Shared);
+                    if (!await shell.ChannelOnboarding.TrySwitchModelAsync(primaryVisionOpt.ProviderId, primaryVisionOpt.Model))
+                        return NonVisionSendDecision.Cancel;
                 }
                 else
                 {

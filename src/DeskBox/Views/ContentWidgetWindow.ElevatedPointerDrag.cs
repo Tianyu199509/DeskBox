@@ -100,6 +100,10 @@ public sealed partial class ContentWidgetWindow
 
             WidgetItem? navFolderItem =
                 fileAdapter.TryResolveFolderNavigationDropTarget(screenX, screenY);
+            if (fileAdapter.Surface?.AllowsNavigationDrop(navFolderItem) == false)
+            {
+                return string.Empty;
+            }
             WidgetItem? hitItem = navFolderItem ??
                 FindNativeDropDataContext<WidgetItem>(
                     screenX,
@@ -367,6 +371,10 @@ public sealed partial class ContentWidgetWindow
             WidgetItem? capturedTarget =
                 fileAdapter.TryResolveFolderNavigationDropTarget(screenX, screenY) ??
                 _nativeFileDropItemTarget;
+            if (fileAdapter.Surface?.AllowsNavigationDrop(capturedTarget) == false)
+            {
+                return false;
+            }
 
             if (isSecondaryButtonDrag)
             {

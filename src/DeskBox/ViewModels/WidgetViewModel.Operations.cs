@@ -13,7 +13,10 @@ namespace DeskBox.ViewModels;
 public partial class WidgetViewModel
 {
     public OrganizationHistoryEntry? GetLatestUndoableHistory() =>
-        _organizerService.GetLatestUndoableEntry();
+        _settingsService.OrganizationHistory.Entries
+            .Where(entry => FileHistoryScope.Includes(entry, Config.Id, CurrentFolderPath) &&
+                entry.Items.All(item => item.IsRestored || item.DestinationIdentity is not null))
+            .MaxBy(entry => entry.TimestampUtc);
 
     public Task<OrganizationHistoryEntry?> RecordSubfolderMoveUndoAsync(
         IReadOnlyList<FileService.FileTransferResult> results,
@@ -36,8 +39,15 @@ public partial class WidgetViewModel
         }
 
         int previouslyRestored = entry.Items.Count(static item => item.IsRestored);
+        // OrganizerService updates DestinationPath to the actual restored path.
+        // Redo must retain the original destination even if restore chose a new name.
+        string[] destinations = entry.Items.Select(item => item.DestinationPath).ToArray();
         await _organizerService.UndoAsync(entry.Id);
         int nowRestored = entry.Items.Count(static item => item.IsRestored);
+        if (nowRestored > previouslyRestored && nowRestored == entry.Items.Count && previouslyRestored == 0)
+        {
+            await RememberRestoredMoveAsync(entry, destinations);
+        }
         return Math.Max(0, nowRestored - previouslyRestored);
     }
 
@@ -218,6 +228,12 @@ public partial class WidgetViewModel
         }
 
         LastImportSkippedConflictCount = operation.SkippedItemCount;
+        if (operation.CompletedItems.Count != 0)
+        {
+            ClearFolderRedo(destinationFolderPath);
+            if (!shouldMove && operation.NewCopies.Count != 0)
+                await RememberCopiesAsync(operation.NewCopies);
+        }
         LastImportUndoHistoryId =
             operation.History is { CanUndo: true, IsUndone: false } undoableHistory
                 ? undoableHistory.Id
@@ -821,13 +837,22 @@ public partial class WidgetViewModel
             return;
         }
 
+        if (IsFolderReturnPending && await RefreshFolderOpenBehaviorAsync())
+        {
+            return;
+        }
+
         string? refreshPath = await RefreshMappedRootTraversalPathAsync();
         if (string.IsNullOrWhiteSpace(refreshPath))
         {
             return;
         }
 
-        await ReloadFolderContentsAsync(refreshPath);
+        bool refreshed = await ReloadFolderContentsAsync(refreshPath);
+        if (!refreshed && _folderUnavailable && CanNavigateUp)
+        {
+            await RecoverFolderLocationAsync(refreshPath);
+        }
         if (!_isDisposed)
         {
             UpdateDependentProperties();
@@ -973,12 +998,15 @@ public partial class WidgetViewModel
             {
                 await _folderRefreshGate.WaitAsync();
                 refreshGateHeld = true;
+                StopFolderEntryWatcher();
                 _folderWatcher?.Stop();
                 _publicFolderWatcher?.Stop();
                 restartWatchers = true;
             }
 
+            var originalIdentity = await Task.Run(() => FileService.TryCaptureSourceIdentity(sourcePath));
             await _fileService.RenameEntryAsync(sourcePath, destinationPath);
+            await RememberRenameAsync(sourcePath, destinationPath, originalIdentity);
             TransferFileAddedAt(sourcePath, destinationPath);
             var refreshedItem = await _fileService.CreateWidgetItemAsync(
                 destinationPath,
@@ -1063,6 +1091,9 @@ public partial class WidgetViewModel
 
                 var failedByPath = shellOutcome?.Failures
                     .ToDictionary(f => f.Path, f => f.HResult, StringComparer.OrdinalIgnoreCase);
+                if (recycle && shellOutcome is { RecycleLocations.Count: > 0 })
+                    await RememberRecycledAsync(shellOutcome);
+                if (deletedPaths.Count > 0) ClearFolderRedo(CurrentFolderPath);
                 foreach (WidgetItem item in targets)
                 {
                     string normalizedPath = Path.GetFullPath(item.Path);
@@ -1205,6 +1236,8 @@ public partial class WidgetViewModel
                     outcome => shellOutcome = outcome,
                     requireAllSources: true);
             completed = deletedPaths.ToArray();
+            if (shellOutcome is { RecycleLocations.Count: > 0 })
+                await RememberRecycledAsync(shellOutcome);
             permanentlyDeletedCount = shellOutcome?.PermanentlyDeletedPaths.Count ?? 0;
             if (shellOutcome is { Failures.Count: > 0 })
             {

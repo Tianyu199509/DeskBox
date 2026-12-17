@@ -898,8 +898,13 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
             SettingsService.Settings.WidgetMaterialType);
 
-        // Simplified layering: only apply surface color overlay for Solid mode.
-        if (materialType is SettingsService.WidgetMaterialTypeSolid && !IsSolidColorBackdropActive)
+        if (HasBuiltInMica)
+        {
+            ContentWidgetShell.BackgroundSurface.Background = GetOrUpdateSolidColorBrush(
+                ContentWidgetShell.BackgroundSurface.Background,
+                MicaWallpaper.BaseColor(isDark, materialType == SettingsService.WidgetMaterialTypeMicaAlt, accentColor));
+        }
+        else if (materialType is SettingsService.WidgetMaterialTypeSolid && !IsSolidColorBackdropActive)
         {
             var surfaceColor = WidgetMaterialVisualCalculator.BuildContentSolidSurfaceColor(
                 isDark,
@@ -970,7 +975,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             ContentWidgetShell.Divider.Background,
             dividerColor);
         ContentWidgetShell.TitleIconAccentColor = iconForeground;
-        ContentWidgetShell.TitleIconMode = SettingsService.Settings.WidgetTitleIconMode;
+        ContentWidgetShell.TitleIconMode = WidgetTitleStyle.Resolve(SettingsService.Settings.WidgetShell, Config).IconMode;
         ApplyCustomTitleIcon();
         ApplyCustomWidgetBackground();
         bool hasImageBackground =
@@ -986,7 +991,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
                 surfaceOpacity,
                 SettingsService.Settings.WidgetMaterialIntensity,
                 acrylicControllerAttached: AcrylicController is { IsClosed: false } && AcrylicControllerAttached,
-                micaControllerAttached: MicaController is not null && MicaControllerAttached,
+                micaControllerAttached: HasBuiltInMica || (MicaController is not null && MicaControllerAttached),
                 legacyAccentBackdropActive: LegacyAccentBackdropActive,
                 usesLegacyWindowAcrylic: WindowsCompatibilityService.UsesLegacyWindowAcrylic,
                 hasOpaqueCustomColor: ContentWidgetShell.CustomBackgroundSource is null &&
@@ -1048,6 +1053,16 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
     internal IWidgetContent? CurrentContent => _contentHost.CurrentContent;
 
     internal Task ContentReadyTask => _contentLoadTask;
+
+    private protected override FileGridResize? CaptureFileGrid(RectInt32 bounds) =>
+        (CurrentContent as FileWidgetContentAdapter)?.Surface?.CaptureGridResize(bounds);
+
+    private protected override void ShowGridSize((double Columns, double Rows)? size)
+    {
+        if (size is { } measured)
+            GridSizeText.Text = App.Current.LocalizationService.Format("Widget.GridDimensions", measured.Columns, measured.Rows);
+        GridSizeHint.Visibility = size.HasValue ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     public void ApplyAppearancePreview()
     {
@@ -1679,7 +1694,8 @@ IsHideAnimationRunning = true;
         object? sender,
         WidgetFeedbackRequestedEventArgs e)
     {
-        ContentWidgetShell.ShowFeedback(e.Request);
+        if (!e.PresentedInline || IsWidgetCollapsed)
+            ContentWidgetShell.ShowFeedback(e.Request);
     }
 
     private void AttachHostContextMenuSource(IWidgetContent content)

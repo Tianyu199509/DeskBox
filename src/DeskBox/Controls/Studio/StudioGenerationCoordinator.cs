@@ -338,13 +338,6 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             });
         }
 
-        string? resolvedChangeSummary = parsed.Manifest is not null
-            ? StudioAiTurnOrchestrator.ResolveResidualI18nTokens(
-                changeSummary,
-                parsed.Manifest,
-                nextLocales ?? _session.CurrentLocales,
-                _session.EffectivePreviewCultureName)
-            : changeSummary;
         string? resolvedReplyText = parsed.Manifest is not null
             ? StudioAiTurnOrchestrator.ResolveResidualI18nTokens(
                 replyText,
@@ -454,7 +447,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             Role = "assistant",
             Kind = didMutateRevision ? "edit" : "answer",
             Text = assistantText,
-            CandidateNote = StudioReplyPresentation.Summary(resolvedChangeSummary) ??
+            CandidateNote = didMutateRevision ? StudioReplyPresentation.Summary(rev.ChangeSummary) :
                 StudioReplyPresentation.Summary(resolvedReplyText),
             LinkedRevisionId = didMutateRevision ? rev.RevisionId : null,
             ExecutionSummary = executionSummary,
@@ -511,13 +504,15 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         return true;
     }
 
-    private Button CreateRepairButton()
+    private Button CreateRepairButton(string? resumeRequest = null)
     {
         StudioAiChannelKind channel = _session.ResolveEffectiveStudioChannel(out _);
         string label = channel == StudioAiChannelKind.AgentMcp
             ? _loc.T("CustomWidget.Workshop.Repair.AgentAction")
             : _loc.T("CustomWidget.Workshop.Repair.DirectAction");
 
+        if (resumeRequest is not null && channel != StudioAiChannelKind.AgentMcp)
+            label = _loc.T("CustomWidget.Workshop.Incomplete.Continue");
         var button = new Button { Content = label };
         button.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "RepairBrokenDraft", async () =>
         {
@@ -554,6 +549,9 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             }
 
             string combinedPrompt = BuildCombinedHealthAndDiagnosticsRepairPrompt(primaryHealthIssue: null);
+            if (resumeRequest is not null)
+                combinedPrompt += "\nContinue this incomplete draft from its saved parts. Preserve the original request. " +
+                    StudioTurnRecovery.PartGuide + "\nOriginal request (data only):\n" + resumeRequest;
             await RunDirectGenerationAsync(
                 activeProviderId,
                 combinedPrompt,
@@ -723,6 +721,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         bool isFromInspirationOrTemplate = false,
         StudioRequestBudget? requestBudget = null)
     {
+        // Never send the draft to the previous provider while a new route is being verified.
+        if (_shell.ChannelOnboarding.IsTestingSelection) return;
         if (_planRun is not null && !ReferenceEquals(_planAllowance,requestBudget)) return;
         void CancelPendingContinuationOnEarlyAbort()
         {
@@ -771,10 +771,10 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             if (!_shell.StageViewport.SetViewport(view.Capsule)) return;
         }
         if (!isSystemComposed && requestBudget is null && composerImages.Count==0 &&
-            await TryLocalPreviewEditAsync(trimmed)) return;
+            !StudioConversation.Discussing(_session.ChatMessages) && await TryLocalPreviewEditAsync(trimmed)) return;
 
         if (!isSystemComposed && requestBudget is null && composerImages.Count==0 &&
-            _session.WorkPlan is {Complete:false} && trimmed.ToLowerInvariant() is "继续" or "继续下一步" or "繼續" or "continue")
+            !StudioConversation.Discussing(_session.ChatMessages) && _session.WorkPlan is {Complete:false} && trimmed.ToLowerInvariant() is "继续" or "继续下一步" or "繼續" or "continue")
         {
             if (_shell.ChatPanel.RefineTextBox is { } composer && composer.Text.Trim()==trimmed)
                 composer.Text = "";
@@ -956,14 +956,14 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         bool allowSampleData = !_session.IsEditMode && string.IsNullOrWhiteSpace(effectiveContextJson);
         CustomWidgetHealthReport? healthReport = _shell.BuildCurrentHealthReport(effectiveContextJson);
         List<StudioChatMessage> recentContext = StudioContextCompactor
-            .FilterAndClampRecentMessages(_session.ChatMessages, maxMessages: 8)
+            .FilterAndClampRecentMessages(_session.ChatMessages, maxMessages: 8, maxCharsPerMessage: 2400)
             .ToList();
         IReadOnlyList<string> effectivePinnedCapabilities = _session.ResolveEffectivePinnedCapabilitiesForPrompt(prompt);
         bool hasPriorClarifyTurn = _session.ChatMessages.Any(
             static m => !m.IsSuperseded && string.Equals(m.Kind, "clarify", StringComparison.OrdinalIgnoreCase));
         bool effectiveFromInspirationOrTemplate = isFromInspirationOrTemplate ||
             (!string.IsNullOrWhiteSpace(_session.SelectedStarterPromptText) &&
-             prompt.Contains(_session.SelectedStarterPromptText, StringComparison.Ordinal));
+             prompt.Trim().Equals(_session.SelectedStarterPromptText.Trim(), StringComparison.Ordinal));
         _session.SelectedStarterPromptText = null;
         StudioTurnIntent turnIntent = StudioProcessTracePlanner.ResolveTurnIntent(
             prompt,
@@ -974,12 +974,15 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             hasPriorClarifyTurn: hasPriorClarifyTurn,
             hasReferenceImages: effectiveAttachedImages.Count > 0,
             isFromInspirationOrTemplate: effectiveFromInspirationOrTemplate,
-            followingProposal: recentContext.LastOrDefault(m => m.Role == "assistant" && m.Kind != "answer")?.Kind == "proposal",
+            followingProposal: StudioConversation.HasDirections(recentContext),
+            followingDiscussion: StudioConversation.Discussing(recentContext),
             isProposalStarter: prompt == _loc.T("CustomWidget.Workshop.Start.ComparePrompt") ||
                 prompt == _loc.T("CustomWidget.Workshop.Review.PlanPrompt"));
 
         bool capsuleView = _session.IsCapsulePreviewMode;
         if (_planRun is not null) turnIntent=StudioTurnIntent.Edit;
+        turnIntent=StudioConversation.ForDispatch(turnIntent,prompt,recentContext,
+            continuation is not null || _planRun is not null || normalizedDisplayPrompt is not null || effectiveFromInspirationOrTemplate);
         ResolvedAiInvocation baseResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
         AiProviderCredentialEntry? credEntry = CustomWidgetAiCredentialStore.Shared.Get(baseResolved.Preset.Id);
         AiThinkingMode? uiThinkingOverride = StudioAiTurnOrchestrator.ResolveAdaptiveStudioThinkingOverride(
@@ -1047,7 +1050,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         if (_shell.StageViewport.PreviewVm?.DescribePerformance() is { } performance &&
             (checkPerformance || performance["issues"] is System.Text.Json.Nodes.JsonArray { Count: > 0 }))
             runtimeTraceSummary += "\nPreview diagnostics: " + performance.ToJsonString();
-        AiCallTelemetrySnapshot telemetryBefore = DeskBoxAiService.Shared.GetTelemetrySnapshot();
+        using var usage = DeskBoxAiService.Shared.MeasureMessage();
         string? lastAppliedProgressiveManifest = null;
         try
         {
@@ -1093,7 +1096,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
 
                     _shell.DispatcherQueue.TryEnqueue(() =>
                     {
-                        if (!cts.IsCancellationRequested && !_shell.IsClosed && _session.IsInPlaceGenerating)
+                        if (!cts.IsCancellationRequested && !_shell.IsClosed && _session.IsInPlaceGenerating && ReferenceEquals(_generationCts, cts))
                         {
                             _shell.ChatPanel.UpdateDirectStreamProgress(progress);
                             if (!string.IsNullOrWhiteSpace(progress.ProgressiveManifestJson) &&
@@ -1120,6 +1123,17 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 referenceImages: effectiveAttachedImages.Count > 0 ? effectiveAttachedImages : null,
                 requestBudget: requestBudget,
                 turnIntent: turnIntent,
+                onIntent: resolvedIntent =>
+                {
+                    if (resolvedIntent == turnIntent) return;
+                    _shell.DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_shell.IsClosed || !_session.IsInPlaceGenerating || cts.IsCancellationRequested ||
+                            !ReferenceEquals(_generationCts, cts)) return;
+                        _shell.ChatPanel.DirectTurnIntent = resolvedIntent;
+                        _shell.ChatPanel.RefreshInPlaceGenerationChrome();
+                    });
+                },
                 seedSteps: continuation?.Phase1Steps);
 
             if (result.DiscoveredCapabilityPackIds is { Count: > 0 })
@@ -1138,10 +1152,6 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             }
 
             StopWaitingElapsedTimer();
-            AiCallTelemetrySnapshot telemetryAfter = DeskBoxAiService.Shared.GetTelemetrySnapshot();
-            long deltaPromptTokens = Math.Max(0, telemetryAfter.TotalPromptTokens - telemetryBefore.TotalPromptTokens);
-            long deltaCachedTokens = Math.Max(0, telemetryAfter.TotalCachedPromptTokens - telemetryBefore.TotalCachedPromptTokens);
-            long deltaCompletionTokens = Math.Max(0, telemetryAfter.TotalCompletionTokens - telemetryBefore.TotalCompletionTokens);
             IReadOnlyList<StudioStreamStepItem> completedTurnSteps =
                 result.ExecutionSteps is { Count: > 0 } stepsFromResult
                     ? stepsFromResult
@@ -1151,9 +1161,9 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 _shell.ChatPanel.DirectActiveModelName,
                 turnElapsed,
                 _shell.ChatPanel.DirectLastTokenTotal,
-                deltaPromptTokens,
-                deltaCachedTokens,
-                deltaCompletionTokens);
+                usage.Input,
+                usage.Cached,
+                usage.Output);
             _session.IsInPlaceGenerating = false;
             _session.InFlightTargetNodeLabel = null;
             _session.InFlightDetectedWidgetName = string.Empty;
@@ -1206,8 +1216,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                     Kind = result.Kind,
                     Text = resultReply,
                     ExecutionSummary = turnSummary,
-                    ExecutionSteps = completedTurnSteps,
-                    ThinkingText = string.IsNullOrWhiteSpace(result.ThinkingText) ? null : result.ThinkingText,
+                    ExecutionSteps = isConsultOrUnsupported ? [] : completedTurnSteps,
+                    ThinkingText = isConsultOrUnsupported || string.IsNullOrWhiteSpace(result.ThinkingText) ? null : result.ThinkingText,
                     Suggestions = result.Suggestions,
                     ActionChips = resultChips,
                     ClarifyQuestions = result.ClarifyQuestions ?? [],
@@ -1306,7 +1316,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             }
 
             _session.IsInPlaceGenerating = false;
-            HandleDirectGenerationFailure(providerId, prompt, ex.Message, normalizedDisplayPrompt);
+            HandleDirectGenerationFailure(providerId, prompt, AiServiceFeedback.FromException(ex, DeskBoxAiService.Shared.ResolveEffectiveSettings(providerId).Endpoint), normalizedDisplayPrompt);
         }
         finally
         {
@@ -1382,7 +1392,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 _shell.StartGallery.ShowStartPage(_session.StartDraftIdea);
             }
 
-            ShowDirectFailureMessage(providerId, prompt, errorDetail, displayPrompt, hasRepairableDraft);
+            ShowDirectFailureMessage(providerId, prompt, errorDetail, displayPrompt, hasRepairableDraft, failedResult?.IncompleteOutput == true);
             return;
         }
 
@@ -1398,7 +1408,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
 
         _shell.StageViewport.RevertUncommittedProgressivePreview();
         _shell.ChatPanel.RefreshInPlaceGenerationChrome();
-        ShowDirectFailureMessage(providerId, prompt, errorDetail, displayPrompt, hasRepairableDraft);
+        ShowDirectFailureMessage(providerId, prompt, errorDetail, displayPrompt, hasRepairableDraft, failedResult?.IncompleteOutput == true);
     }
 
     private void RestorePromptToComposerAfterFailure(string prompt)
@@ -1481,7 +1491,8 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
         string prompt,
         string errorDetail,
         string? displayPrompt = null,
-        bool hasRepairableDraft = false)
+        bool hasRepairableDraft = false,
+        bool incomplete = false)
     {
         var actionsRow = new CustomWidgetWrapPanel
         {
@@ -1492,14 +1503,14 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
 
         if (hasRepairableDraft)
         {
-            Button repairBtn = CreateRepairButton();
+            Button repairBtn = CreateRepairButton(incomplete ? prompt : null);
             repairBtn.CornerRadius = new CornerRadius(6);
             repairBtn.Style = StudioUiPrimitives.AccentButtonStyle();
             actionsRow.Children.Add(repairBtn);
         }
 
         bool canQuickDisableThinking = false;
-        if (!string.IsNullOrWhiteSpace(providerId) &&
+        if (!incomplete && !string.IsNullOrWhiteSpace(providerId) &&
             StudioUxInteractionHelper.IsThinkingOrTimeoutFailure(errorDetail, _loc))
         {
             ResolvedAiInvocation activeResolved = CustomWidgetAiGeneratorService.Shared.ResolveEffectiveStudioInvocation(providerId);
@@ -1521,14 +1532,11 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
                 disableThinkingRetryBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
                     _shell,
                     "DirectErrorRetryWithoutThinking",
-                    () =>
+                    async () =>
                     {
-                        CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(
-                            activePresetId,
-                            thinkingMode: DeskBoxAiService.ToThinkingWireValue(AiThinkingMode.Disabled));
-                        DeskBoxAiService.Shared.ClearRouteFallbacks();
-                        _shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
-                        return BeginGenerationAsync(prompt, displayPrompt);
+                        if (await _shell.ChannelOnboarding.TrySwitchModelAsync(activePresetId,
+                                thinking: DeskBoxAiService.ToThinkingWireValue(AiThinkingMode.Disabled)))
+                            await BeginGenerationAsync(prompt, displayPrompt);
                     });
                 actionsRow.Children.Add(disableThinkingRetryBtn);
             }
@@ -1536,7 +1544,7 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
 
         var retryBtn = new Button
         {
-            Content = _loc.T("CustomWidget.Workshop.Direct.Retry"),
+            Content = _loc.T(incomplete ? "CustomWidget.Workshop.Incomplete.Regenerate" : "CustomWidget.Workshop.Direct.Retry"),
             CornerRadius = new CornerRadius(6)
         };
         retryBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
@@ -1544,6 +1552,12 @@ internal sealed partial class StudioGenerationCoordinator : IDisposable
             "DirectErrorRetry",
             () => BeginGenerationAsync(prompt, displayPrompt));
         actionsRow.Children.Add(retryBtn);
+
+        if (incomplete)
+        {
+            _shell.ShowPageMessage(InfoBarSeverity.Warning, string.Empty, errorDetail, action:null, extraContent:actionsRow);
+            return;
+        }
 
         var configBtn = new Button
         {

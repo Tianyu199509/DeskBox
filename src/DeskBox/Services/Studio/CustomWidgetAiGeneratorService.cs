@@ -174,7 +174,8 @@ public sealed class CustomWidgetAiGeneratorService
         bool requirePlanConfirmation = false,
         IReadOnlyList<StudioStreamStepItem>? seedSteps = null,
         StudioTurnIntent? turnIntent = null,
-        StudioRequestBudget? requestBudget = null) =>
+        StudioRequestBudget? requestBudget = null,
+        Action<StudioTurnIntent>? onIntent = null) =>
         _turnOrchestrator.RunStudioTurnAsync(
             providerId,
             userMessage,
@@ -203,7 +204,8 @@ public sealed class CustomWidgetAiGeneratorService
             requirePlanConfirmation,
             seedSteps,
             turnIntent,
-            requestBudget);
+            requestBudget,
+            onIntent);
 
     public Task<WidgetIncrementalI18nBatchResult> RunIncrementalI18nQueueAsync(
         string providerId,

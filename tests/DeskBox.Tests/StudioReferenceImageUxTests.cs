@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.IO;
 using System.Text.Json;
 using DeskBox.Controls.Studio;
@@ -186,10 +187,10 @@ public sealed class StudioReferenceImageUxTests
     }
 
     [Fact]
-    public void BuildVisionModeUpdatedEntry_And_ApplyVisionSwitch_PreserveAllVisionMetadataFields()
+    public async Task BuildVisionModeUpdatedEntry_And_ApplyVisionSwitch_PreserveAllVisionMetadataFields()
     {
         var existing = new AiProviderCredentialEntry(
-            ProviderId: "custom",
+            ProviderId: DeskBoxAiService.CustomProviderId,
             ApiKey: "sk-gateway-key",
             Region: "global",
             PlanTier: "pro",
@@ -204,7 +205,7 @@ public sealed class StudioReferenceImageUxTests
             UserEnabledVisionModels: ["my-vision-v1"]);
 
         AiProviderCredentialEntry supportedEntry = StudioReferenceImageStripBuilder.BuildVisionModeUpdatedEntry(
-            "custom",
+            DeskBoxAiService.CustomProviderId,
             existing,
             AiVisionSupportMode.Supported,
             "zh-CN");
@@ -229,15 +230,20 @@ public sealed class StudioReferenceImageUxTests
             prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelAgentMcp);
 
             var targetOption = new AiVisionCapableModelOption(
-                ProviderId: "custom",
+                ProviderId: DeskBoxAiService.CustomProviderId,
                 ProviderDisplayName: "Custom Gateway",
                 Model: "gpt-4o",
                 Source: AiVisionResolutionSource.DiscoveredFromModelsApi);
-            StudioReferenceImageStripBuilder.ApplyVisionCapableModelSwitch(targetOption, prefs, credStore);
+            using var client = new HttpClient(new AiSetupTests.ModelHandler((_, _) =>
+                Task.FromResult(AiSetupTests.Reply())));
+            var service = new DeskBoxAiService(credStore, prefs, client);
+            var switched = await service.SwitchProviderAsync(targetOption.ProviderId, targetOption.Model,
+                null, () => true, CancellationToken.None);
+            Assert.True(switched.Success, switched.ErrorMessage);
 
             Assert.Equal(CustomWidgetStudioPreferencesStore.ChannelDirect, prefs.PreferredStudioChannel);
-            Assert.Equal("custom", prefs.PreferredAiProviderId);
-            AiProviderCredentialEntry? saved = credStore.Get("custom");
+            Assert.Equal(DeskBoxAiService.CustomProviderId, prefs.PreferredAiProviderId);
+            AiProviderCredentialEntry? saved = credStore.Get(DeskBoxAiService.CustomProviderId);
             Assert.NotNull(saved);
             Assert.Equal("gpt-4o", saved!.CustomModel);
             Assert.Equal(["gpt-4o"], saved.DiscoveredVisionModels);

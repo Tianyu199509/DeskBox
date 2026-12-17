@@ -57,6 +57,7 @@ public sealed class QuickCaptureStore
     internal string AttachmentDirectory => Path.Combine(Path.GetDirectoryName(_storePath)!, "attachments");
 
     private bool _hasUnparseableFutureSchema;
+    internal bool IsReadOnly => _hasUnparseableFutureSchema;
 
     public async Task<QuickCaptureStoreData> LoadAsync()
     {

@@ -14,7 +14,7 @@ public class FileNameLineCountContractTests
 
         Assert.Contains("Settings.FileNameLines.Title", appearanceXaml, StringComparison.Ordinal);
         Assert.Contains("AvailableFileNameLineCountOptions", appearanceXaml, StringComparison.Ordinal);
-        Assert.Contains("{Binding FileNameLineCount, Mode=TwoWay}", appearanceXaml, StringComparison.Ordinal);
+        Assert.Contains("{Binding FileLines, Mode=TwoWay}", appearanceXaml, StringComparison.Ordinal);
         Assert.Contains("Settings.FileNameLines.Hidden", editor, StringComparison.Ordinal);
         Assert.Contains("Settings.FileNameLines.Single", editor, StringComparison.Ordinal);
         Assert.Contains("Settings.FileNameLines.Double", editor, StringComparison.Ordinal);

@@ -50,6 +50,9 @@ public sealed class TodoItem
 
     public string? Notes { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LinkedNoteIds { get; set; }
+
     public List<TodoAttachment> Attachments { get; set; } = [];
 
     public DateTimeOffset? CompletedAt { get; set; }

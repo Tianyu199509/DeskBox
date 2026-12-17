@@ -170,8 +170,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _session.IsCapsulePreviewMode = capsule;
         if (capsule)
         {
-            _activeStudioPopoverPreviewId = null;
-            if (_previewContent is not null) _previewContent.ActivePopoverPreviewId = null;
+            SetActiveStudioPopoverPreview(null);
             SetInspectorMode(false);
         }
         EnsureStageVisible();
@@ -196,6 +195,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
         if (_resetPreviewStateButton is not null) _resetPreviewStateButton.IsEnabled = ready;
         if (_sizeQuickButton is not null) _sizeQuickButton.IsEnabled = ready && !_session.IsCapsulePreviewMode;
         if (_settingsPreviewButton is not null) _settingsPreviewButton.IsEnabled = ready;
+        if (_titleEditButton is not null) _titleEditButton.IsEnabled = ready;
         if (_pickElementButton is not null)
         {
             _pickElementButton.IsEnabled = ready && !_session.IsCapsulePreviewMode;
@@ -598,6 +598,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
             RefreshStageViewportModeVisuals();
         }
 
+        bool restoreFocus = normalized is null && !_session.IsCapsulePreviewMode;
         _activeStudioPopoverPreviewId = normalized;
         _session.SelectedTargetNode = null;
         if (_previewContent is not null)
@@ -616,7 +617,12 @@ internal sealed partial class StudioStageViewportController : IDisposable
             CustomWidgetSizeSpec effectiveFrameSize = ResolveEffectiveStageFrameSize(effectiveManifest);
             _widgetFrame.Width = Math.Clamp(effectiveFrameSize.Width, 160, 640);
             _widgetFrame.Height = Math.Clamp(effectiveFrameSize.Height, 96, 900);
+            _shell.PreviewTheme.ApplyWidgetFrameTheme(_widgetFrame, _previewContent, _frameTitleText,
+                _frameEditGlyph, _frameDivider, _widgetFrame.RequestedTheme, effectiveManifest);
         }
+
+        if (restoreFocus && _popoverPreviewButton is { IsLoaded: true } trigger)
+            trigger.Focus(FocusState.Programmatic);
 
         if (_resizeHandlesOverlay is not null)
         {
@@ -860,11 +866,11 @@ internal sealed partial class StudioStageViewportController : IDisposable
             return baseSize;
         }
 
-        int popW = popSpec.Width is > 0 ? (int)Math.Round(popSpec.Width.Value) : Math.Max(baseSize.Width, 320);
-        int popH = popSpec.Height is > 0 ? (int)Math.Round(popSpec.Height.Value) + 64 : Math.Max(baseSize.Height, 320);
+        int popW = (int)Math.Round(WidgetPopoverLayout.WidthRange(popSpec).Preferred);
+        int popH = (int)Math.Round(popSpec.Height ?? popSpec.MaxHeight ?? 640);
         return new CustomWidgetSizeSpec
         {
-            Width = Math.Clamp(popW, 240, 640),
+            Width = Math.Clamp(popW, 180, 640),
             Height = Math.Clamp(popH, 180, 900)
         };
     }
@@ -1003,7 +1009,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
 
         if (_titleEditButton is not null)
         {
-            _titleEditButton.IsEnabled = true;
+            _titleEditButton.IsEnabled = !_session.IsAnyStudioJobRunning && _session.CurrentManifestJson is not null;
             _titleEditButton.Flyout ??= _shell.StageDialogs.BuildHeaderQuickEditFlyout();
         }
         RefreshPickAvailability();
@@ -1034,8 +1040,12 @@ internal sealed partial class StudioStageViewportController : IDisposable
 
         _previewVm.ApplyPreviewBundle(progressiveManifestJson, _session.CurrentLogicJs, _session.CurrentLocales, preserveRuntimeData: true);
         CustomWidgetSizeSpec frameSize = ResolveEffectiveStageFrameSize(progressiveManifest);
+        RefreshSizeQuickButtonChrome(frameSize);
         _widgetFrame.Width = Math.Clamp(frameSize.Width, 160, 640);
         _widgetFrame.Height = Math.Clamp(frameSize.Height, 96, 900);
+        if (_activeStudioPopoverPreviewId is not null)
+            _shell.PreviewTheme.ApplyWidgetFrameTheme(_widgetFrame, _previewContent, _frameTitleText,
+                _frameEditGlyph, _frameDivider, _widgetFrame.RequestedTheme, progressiveManifest);
         string title = progressiveManifest.ResolveLocalizedName(_session.EffectivePreviewCultureName);
         if (_frameTitleText is not null)
         {
@@ -1504,7 +1514,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
                 ? _loc.T("CustomWidget.Workshop.Stage.BlueprintPreparing")
                 : _loc.T("CustomWidget.Title"));
 
-        UIElement stageCenterChild;
+        UIElement? stageCenterChild;
         if (hasLiveManifest && _previewContent is not null)
         {
             _widgetFrame = _shell.PreviewTheme.CreateWidgetFrame(
@@ -1534,7 +1544,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
             _resizeHandlesOverlay = null;
             _resizeDimensionPill = null;
             _resizeDimensionText = null;
-            stageCenterChild = _shell.PreviewTheme.BuildBlueprintStagePlaceholder();
+            stageCenterChild = null; // Mounted on demand when a turn enters authoring.
         }
 
         var stageViewbox = new Viewbox
@@ -2173,6 +2183,7 @@ internal sealed partial class StudioStageViewportController : IDisposable
 
     private void OnPreviewVmFeedbackRequested(object? sender, WidgetFeedbackRequestedEventArgs e)
     {
+        if (e.PresentedInline && !_session.IsCapsulePreviewMode) return;
         _shell.DispatcherQueue.TryEnqueue(() =>
         {
             if (_shell.IsClosed || _session.Page != StudioPage.Preview)
@@ -2359,6 +2370,8 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _settingsPreviewButton = null;
         _popoverPreviewButton = null;
         _fileDropTestButton = null;
+        _guidance = null;
+        _guidanceTitle = _guidanceHint = null;
         _stageViewbox = null;
         _stageShadowReceiver = null;
         _titleEditButton = null;
@@ -2371,8 +2384,6 @@ internal sealed partial class StudioStageViewportController : IDisposable
         _nameText = null;
         _frameTitleIcon = null;
         _frameTitleText = null;
-        _shell.ChatPanel.UndoButton = null;
-        _shell.ChatPanel.RedoButton = null;
         _sizeQuickButton = null;
         _shell.ChatPanel.RevisionsMenuButton = null;
         _shell.LocaleCenter.I18nHeaderButton = null;

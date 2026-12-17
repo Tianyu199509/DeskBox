@@ -1204,9 +1204,7 @@ public static partial class CustomWidgetAiMonitorEngine
 
         if (root.TryGetProperty("status", out JsonElement statusEl) && statusEl.ValueKind == JsonValueKind.False)
         {
-            string msg = root.TryGetProperty("message", out JsonElement mEl) && mEl.ValueKind == JsonValueKind.String
-                ? mEl.GetString() ?? "Error"
-                : "Error";
+            string msg = AiServiceFeedback.FromResponse(System.Net.HttpStatusCode.OK, json, c);
             return CreateErrorSnapshot(ProviderSiliconFlow, msg, now, c);
         }
 
@@ -1288,9 +1286,7 @@ public static partial class CustomWidgetAiMonitorEngine
             {
                 string errMsg = statusCode == 1004
                     ? LocalizationService.TranslateForCulture(c, "CustomWidget.AiMonitor.ErrMiniMaxPlanKey")
-                    : (baseResp.TryGetProperty("status_msg", out JsonElement sm) && sm.ValueKind == JsonValueKind.String
-                        ? sm.GetString() ?? $"Code {statusCode}"
-                        : $"Code {statusCode}");
+                    : AiServiceFeedback.FromResponse(System.Net.HttpStatusCode.OK, json, c);
                 return CreateErrorSnapshot(ProviderMiniMax, errMsg, now, c);
             }
         }
@@ -1549,9 +1545,7 @@ public static partial class CustomWidgetAiMonitorEngine
             }
         }
 
-        string err = lastStatus is 401 or 403
-            ? LocalizationService.TranslateForCulture(culture, "CustomWidget.AiMonitor.ErrInvalidKey")
-            : LocalizationService.FormatForCulture(culture, "CustomWidget.AiMonitor.ErrHttpFormat", lastStatus);
+        string err = AiServiceFeedback.FromResponse((System.Net.HttpStatusCode)lastStatus, lastBody, culture);
         return (CreateErrorSnapshot(ProviderMiniMax, err, now, culture), null);
     }
 
@@ -1581,9 +1575,7 @@ public static partial class CustomWidgetAiMonitorEngine
         string subBody = await subResp.Content.ReadAsStringAsync(cancellationToken);
         if (!subResp.IsSuccessStatusCode)
         {
-            string err = (int)subResp.StatusCode is 401 or 403
-                ? LocalizationService.TranslateForCulture(culture, "CustomWidget.AiMonitor.ErrInvalidKey")
-                : LocalizationService.FormatForCulture(culture, "CustomWidget.AiMonitor.ErrHttpFormat", (int)subResp.StatusCode);
+            string err = AiServiceFeedback.FromResponse(subResp.StatusCode, subBody, culture);
             return (CreateErrorSnapshot(ProviderOneApi, err, now, culture), null);
         }
 

@@ -8,7 +8,7 @@ using DeskBox.Services;
 
 namespace DeskBox.Tests;
 
-public sealed class StudioWorkspaceEngineAndStreamingTests
+public sealed partial class StudioWorkspaceEngineAndStreamingTests
 {
     private sealed class CapturingHttpHandler(Func<HttpRequestMessage, string?, int, HttpResponseMessage> responder)
         : HttpMessageHandler
@@ -451,7 +451,7 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
             Assert.True(aiB.IsToolsUnsupportedRoute(resolvedCheck));
 
             // Subsequent turn on same route skips tools immediately (single HTTP call)
-            StudioTurnResult resB2 = await genB.RunStudioTurnAsync("deepseek", "Another turn", uiLanguage: "en-US");
+            StudioTurnResult resB2 = await genB.RunStudioTurnAsync("deepseek", "Another turn", uiLanguage: "en-US", turnIntent: StudioTurnIntent.Edit);
             Assert.True(resB2.Success, resB2.ErrorMessage);
             Assert.Equal(3, handlerB.RequestBodies.Count);
             Assert.DoesNotContain("\"tools\"", handlerB.RequestBodies[2], StringComparison.Ordinal);
@@ -581,7 +581,7 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
     }
 
     [Fact]
-    public async Task McpUpsertWidget_SupportsFlatManifestEditsAndScriptHunks_WithTodoTools()
+    public async Task McpUpsertWidget_SupportsFlatManifestEditsAndScriptHunks_WithPersonalTools()
     {
         string listReq = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
         string? listResp = await DeskBoxAgentCliEntry.HandleMcpRpcMessageAsync(listReq, pipeNameOverride: "unused");
@@ -589,7 +589,8 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
         using (JsonDocument listDoc = JsonDocument.Parse(listResp!))
         {
             JsonElement tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-            Assert.Equal(13, tools.GetArrayLength());
+            Assert.Equal(DeskBoxAgentCliEntry.GetMcpToolSummaries().Select(tool => tool.Name).Order(),
+                tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()!).Order());
             JsonElement upsertTool = tools.EnumerateArray().First(static t => t.GetProperty("name").GetString() == "deskbox_upsert_widget");
             JsonElement props = upsertTool.GetProperty("inputSchema").GetProperty("properties");
             Assert.True(props.TryGetProperty("upsertElements", out _));
@@ -1366,11 +1367,11 @@ public sealed class StudioWorkspaceEngineAndStreamingTests
     }
 
     [Theory]
-    [InlineData("local · 00:08 · ↑ 82K  ↓ 1K", "local · 00:08")]
-    [InlineData("↑ 82K  ↓ 1K", "")]
+    [InlineData("local · 00:08 · ↑ 82K  ↓ 1K", "local · 00:08 · ↑ 82K  ↓ 1K")]
+    [InlineData("↑ 82K  ↓ 1K", "↑ 82K  ↓ 1K")]
     [InlineData("  local · 00:12 ", "local · 00:12")]
-    public void CompactExecutionDetailsKeepTimingWithoutTokenNoise(string raw,string expected) =>
-        Assert.Equal(expected, DeskBox.Controls.Studio.StudioProcessTraceView.CompactSummary(raw));
+    public void DetailsRetainLegacyTokenUsageAndTiming(string raw,string expected) =>
+        Assert.Equal(expected, DeskBox.Controls.Studio.StudioProcessTraceView.DetailSummary(raw));
 
     [Fact]
     public void WorkspaceEngine_SalvageTruncatedWriteBundle_ClosesFlatManifestAndDropsIncompleteTailElement()

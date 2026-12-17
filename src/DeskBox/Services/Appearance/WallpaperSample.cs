@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices.WindowsRuntime;
+using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Platform;
 using Windows.Graphics.Imaging;
@@ -11,7 +12,40 @@ internal static class WallpaperSample
 {
     internal readonly record struct Stamp(string Path, long Length, long Modified, Win32Helper.RECT Monitor, Win32Helper.RECT? Span);
     internal readonly record struct Result(SoftwareBitmap? Bitmap, Color? Color, Stamp? Source,
-        byte[]? AcrylicPixels = null);
+        byte[]? AcrylicPixels = null, bool NeedsFallback = false);
+
+    internal static bool UseBuiltIn(string? preference, bool needsFallback) =>
+        MicaSourceKinds.Normalize(preference) switch
+        {
+            MicaSourceKinds.System => false,
+            MicaSourceKinds.BuiltIn => true,
+            _ => needsFallback
+        };
+
+    internal static string BuiltInPath(bool dark) => Path.Combine(AppContext.BaseDirectory,
+        "Assets", "Materials", dark ? "Wallpaper-dark.png" : "Wallpaper-light.png");
+
+    internal static bool IsWallpaperChange(uint message, nuint wParam) =>
+        message is 0x031A or 0x0015 or 0x007E || // theme, system colors, display
+        (message == 0x001A && wParam is 0 or 0x0014 or 0x0043); // settings, wallpaper, high contrast
+
+    // Only classify a nearly uniform black image. Even a few bright highlights
+    // or a saturated channel are evidence that a night scene has real detail.
+    internal static bool IsBlank(ReadOnlySpan<byte> bgra)
+    {
+        long sum = 0, squares = 0;
+        int count = bgra.Length / 4;
+        if (count == 0) return true;
+        for (int i = 0; i < count * 4; i += 4)
+        {
+            int peak = Math.Max(bgra[i], Math.Max(bgra[i + 1], bgra[i + 2]));
+            if (peak > 32) return false;
+            sum += peak;
+            squares += peak * peak;
+        }
+        double mean = (double)sum / count;
+        return mean <= 12 && (double)squares / count - mean * mean <= 9;
+    }
 
     // Invoked on a worker. No wallpaper file or path is written into DeskBox settings.
     internal static async Task<Result> LoadAsync(Win32Helper.RECT monitor, Stamp? cached, CancellationToken token)
@@ -23,10 +57,13 @@ internal static class WallpaperSample
     }
 
     internal static async Task<Result> ReadAsync(DesktopWallpaperReadOps.Wallpaper wallpaper,
-        Win32Helper.RECT monitor, Stamp? cached, CancellationToken token)
+        Win32Helper.RECT monitor, Stamp? cached, CancellationToken token, bool classifyOnly = false,
+        bool micaTexture = false)
     {
         token.ThrowIfCancellationRequested();
-        var fallback = new Result(null, wallpaper.Background, null);
+        bool usableSolid = wallpaper.FileName == string.Empty &&
+            wallpaper.Background is { } color && Math.Max(color.R, Math.Max(color.G, color.B)) > 12;
+        var fallback = new Result(null, wallpaper.Background, null, NeedsFallback: !usableSolid);
         try
         {
             string? path = wallpaper.FileName;
@@ -45,7 +82,7 @@ internal static class WallpaperSample
                 (ulong)decoder.PixelWidth * decoder.PixelHeight > 64_000_000) return fallback;
 
             var (w, h) = WicBuiltInThumbnailDecoder.ComputeScaledDimensions(
-                decoder.PixelWidth, decoder.PixelHeight, wallpaper.Span is null ? 576 : 1536);
+                decoder.PixelWidth, decoder.PixelHeight, micaTexture ? 192 : wallpaper.Span is null ? 576 : 1536);
             var transform = new BitmapTransform
             {
                 ScaledWidth = (uint)w, ScaledHeight = (uint)h, InterpolationMode = BitmapInterpolationMode.Fant
@@ -60,8 +97,9 @@ internal static class WallpaperSample
             {
                 var pixels = new byte[checked(image.PixelWidth * image.PixelHeight * 4)];
                 image.CopyToBuffer(pixels.AsBuffer());
-                AcrylicPreview.Soften(pixels, image.PixelWidth, image.PixelHeight, token);
-                return new(image, wallpaper.Background, stamp, pixels);
+                bool blank = IsBlank(pixels);
+                if (!classifyOnly) AcrylicPreview.Soften(pixels, image.PixelWidth, image.PixelHeight, token, micaTexture);
+                return new(image, wallpaper.Background, stamp, classifyOnly ? null : pixels, blank);
             }
             catch
             {

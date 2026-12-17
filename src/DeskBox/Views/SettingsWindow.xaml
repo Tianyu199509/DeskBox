@@ -1039,6 +1039,16 @@
                                 <TextBlock Style="{StaticResource SettingsSubsectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level2" svc:Localized.Key="Settings.Interaction.Group.WindowBehavior" />
                             </StackPanel>
                             <StackPanel Spacing="4">
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.HeaderKey="Settings.GridSnap.Title"
+                                    svc:Localized.DescriptionKey="Settings.GridSnap.Description">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE80A;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.GridSnap.Title"
+                                        IsOn="{Binding GridSnap, Mode=TwoWay}" MinWidth="0" />
+                                </toolkit:SettingsCard>
                                 <toolkit:SettingsExpander
                                     HorizontalContentAlignment="Stretch"
                                     IsExpanded="False"
@@ -1078,18 +1088,19 @@
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
                                 <toolkit:SettingsExpander
-                                    Description="{Binding HoverButtonActionsSummary}"
                                     HorizontalContentAlignment="Stretch"
                                     IsExpanded="False"
                                     svc:Localized.HeaderKey="Settings.Interaction.Hover.Title">
                                     <toolkit:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE7C9;" />
                                     </toolkit:SettingsExpander.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.ShowHoverButtons.Title"
-                                        MinWidth="0"
-                                        IsOn="{x:Bind ShowHoverButtons, Mode=TwoWay}"
-                                        OffContent=""
-                                        OnContent="" />
+                                    <ComboBox x:Name="TitleAlignmentCard"
+                                        HorizontalAlignment="Right"
+                                        svc:Localized.AutomationNameKey="Settings.Caption.Alignment"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{Binding TitleAlignments}"
+                                        controls:SettingsComboBox.Value="{Binding TitleAlignment, Mode=TwoWay}" />
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard x:Name="TitleIconSettingsCard"
                                             HorizontalContentAlignment="Right"
@@ -1101,6 +1112,39 @@
                                                 ItemsSource="{Binding AvailableTitleIconModeOptions}"
                                                 controls:SettingsComboBox.Value="{Binding TitleIconMode, Mode=TwoWay}" />
                                         </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard x:Name="TitleFontCard"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Caption.Font">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.Caption.Font"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding TitleFonts}"
+                                                controls:SettingsComboBox.Value="{Binding TitleFont, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard x:Name="TitleAlphaCard"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Caption.Opacity">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Style="{StaticResource SliderSettingValueTextStyle}" Text="{Binding TitleAlphaText}" />
+                                                <Slider svc:Localized.AutomationNameKey="Settings.Caption.Opacity"
+                                                    Style="{StaticResource InlineMetricSliderStyle}"
+                                                    Minimum="0" Maximum="100" StepFrequency="1"
+                                                    Value="{Binding TitleAlpha, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+                                <toolkit:SettingsExpander
+                                    HorizontalContentAlignment="Stretch"
+                                    IsExpanded="False"
+                                    Description="{Binding HoverButtonActionsSummary}"
+                                    svc:Localized.HeaderKey="Settings.ShowHoverButtons.Title">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE765;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.ShowHoverButtons.Title"
+                                        MinWidth="0" IsOn="{x:Bind ShowHoverButtons, Mode=TwoWay}" />
+                                    <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
                                             ContentAlignment="Vertical"
                                             HorizontalContentAlignment="Stretch"
@@ -1223,7 +1267,7 @@
 
                                 <Grid
                                     x:Name="FeatureWidgetsHubBarGrid"
-                                    MinHeight="34"
+                                    MinHeight="32"
                                     ColumnSpacing="8"
                                     RowSpacing="8">
                                     <Grid.RowDefinitions>
@@ -1260,26 +1304,27 @@
                                         VerticalAlignment="Center"
                                         Visibility="Collapsed">
                                         <Button
-                                            Height="34"
-                                            MinHeight="34"
+                                            Height="32"
+                                            MinHeight="32"
                                             Padding="12,0"
-                                            CornerRadius="6"
+                                            CornerRadius="4"
                                             VerticalAlignment="Center"
+                                            Style="{StaticResource SubtleButtonStyle}"
                                             Click="CustomWidgetsApiConfigButton_Click"
-                                            svc:Localized.AutomationNameKey="CustomWidget.Settings.ApiConfig">
+                                            svc:Localized.AutomationNameKey="Settings.Nav.AiSettings">
                                             <StackPanel Orientation="Horizontal" Spacing="6">
                                                 <FontIcon FontSize="13" Glyph="&#xE8D7;" />
                                                 <TextBlock
                                                     VerticalAlignment="Center"
-                                                    svc:Localized.Key="CustomWidget.Settings.ApiConfig" />
+                                                    svc:Localized.Key="Settings.Nav.AiSettings" />
                                             </StackPanel>
                                         </Button>
 
                                         <Button
-                                            Height="34"
-                                            MinHeight="34"
+                                            Height="32"
+                                            MinHeight="32"
                                             Padding="12,0"
-                                            CornerRadius="6"
+                                            CornerRadius="4"
                                             VerticalAlignment="Center"
                                             Click="CustomWidgetsImportButton_Click"
                                             svc:Localized.AutomationNameKey="CustomWidget.Settings.ImportPackageShort">
@@ -1293,19 +1338,19 @@
 
                                         <Button
                                             x:Name="QuickCreateButton"
-                                            Height="34"
-                                            MinHeight="34"
+                                            Height="32"
+                                            MinHeight="32"
                                             Padding="14,0"
-                                            CornerRadius="6"
+                                            CornerRadius="4"
                                             VerticalAlignment="Center"
                                             Click="CustomWidgetsQuickCreateButton_Click"
                                             Style="{StaticResource AccentButtonStyle}"
-                                            svc:Localized.AutomationNameKey="CustomWidget.Settings.OpenStudio">
+                                            svc:Localized.AutomationNameKey="CustomWidget.Gallery.Studio">
                                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <FontIcon FontSize="13" Glyph="&#xE945;" />
+                                                <FontIcon FontSize="13" Glyph="&#xE710;" />
                                                 <TextBlock
                                                     VerticalAlignment="Center"
-                                                    svc:Localized.Key="CustomWidget.Settings.OpenStudio" />
+                                                    svc:Localized.Key="CustomWidget.Gallery.Studio" />
                                             </StackPanel>
                                         </Button>
                                     </StackPanel>

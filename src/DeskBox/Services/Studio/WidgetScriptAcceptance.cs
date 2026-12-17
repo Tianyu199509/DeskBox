@@ -130,7 +130,7 @@ internal static class WidgetScriptAcceptance
            report["goalReview"]?["unverified"] is JsonArray {Count:>0} ||
            !StudioVerification.Counts(report).Clean) return false;
         if (report["authority"]?.ToString()=="model")
-            return StudioVerification.Independent(report) is { } host && HasOutcome(host);
+            return StudioVerification.Independent(report) is { } host && StudioVerification.SharesAction(report,host) && HasOutcome(host);
         return StudioVerification.Counts(report).Effects>0;
     }
 }

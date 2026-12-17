@@ -8,208 +8,23 @@ public static class StudioProcessTracePlanner
     public const int MaxThoughtTitleChars = 48;
     public const int MaxPersistedStepDetailChars = 1200;
 
-    private static readonly string[] SkipConfirmMarkers =
-    [
-        // zh-CN
-        "直接生成",
-        "直接做",
-        "直接改",
-        "不用确认",
-        "无需确认",
-        "不用问",
-        "别问",
-        "一步到位",
-        "已确认方案",
-        "- [x] ",
-        "按所选方案",
-        "直接开始",
-        "开始构建",
-        // zh-TW
-        "直接產生",
-        "不用確認",
-        "無需確認",
-        "不用問",
-        "別問",
-        "按所選方案",
-        "直接開始",
-        "開始建置",
-        // en-US
-        "confirmed plan:",
-        "build directly",
-        "just build",
-        "skip confirm",
-        "no questions",
-        "without asking",
-        // tr-TR
-        "doğrudan oluştur",
-        "direkt oluştur",
-        "direkt yap",
-        "hemen oluştur",
-        "onay sorma",
-        "sormadan oluştur",
-        "sormadan yap",
-        "onaysız oluştur",
-        "onaylanan plan",
-        // ja-JP
-        "直接作成",
-        "直接作って",
-        "そのまま作成",
-        "確認なし",
-        "確認不要",
-        "質問なし",
-        // ko-KR
-        "바로 생성",
-        "바로 만들어",
-        "직접 생성",
-        "확인 없이",
-        "묻지 말고",
-        // de-DE
-        "direkt erstellen",
-        "direkt generieren",
-        "ohne rückfrage",
-        "ohne bestätigung",
-        "ohne nachfragen",
-        // fr-FR
-        "générer directement",
-        "créer directement",
-        "sans demander",
-        "sans confirmation",
-        // es-ES
-        "generar directamente",
-        "crear directamente",
-        "sin preguntar",
-        "sin confirmación",
-        // pt-BR
-        "gerar diretamente",
-        "criar diretamente",
-        "sem perguntar",
-        "sem confirmação",
-        // ru-RU
-        "сразу создай",
-        "сразу сгенерируй",
-        "без подтверждения",
-        "без вопросов",
-        // ar-SA
-        "أنشئ مباشرة",
-        "أنشئه مباشرة",
-        "بدون تأكيد",
-        "بدون أسئلة",
-        // hi-IN
-        "सीधे बनाएं",
-        "बिना पूछे",
-        "बिना पुष्टि",
-        // bn-BD
-        "সরাসরি তৈরি",
-        "জিজ্ঞাসা না করে",
-        "নিশ্চিতকরণ ছাড়া"
-    ];
+    // High confidence shortcuts only. Words mentioned in a question are not an instruction.
+    private static bool Matches(string message, string pattern) =>
+        System.Text.RegularExpressions.Regex.IsMatch(message, pattern,
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking,
+            TimeSpan.FromMilliseconds(150));
 
-    private static readonly string[] PureConsultationPrefixes =
-    [
-        "有什么区别", "有什么用", "是什么作用", "干什么", "存在哪里", "是干嘛", "会同步吗",
-        "怎么",
-        "如何",
-        "为什么",
-        "能不能",
-        "是否支持",
-        "支持吗",
-        "是什么",
-        "在哪",
-        "怎麼",
-        "為什麼",
-        "是否支援",
-        "支援嗎",
-        "是什麼",
-        "how",
-        "why",
-        "what",
-        "where",
-        "can deskbox",
-        "does deskbox",
-        "is it possible",
-        "nasıl",
-        "neden",
-        "nedir",
-        "nerede",
-        "どのように",
-        "どうやって",
-        "なぜ",
-        "어떻게",
-        "왜",
-        "wie",
-        "warum",
-        "comment",
-        "pourquoi",
-        "cómo",
-        "por qué",
-        "como",
-        "как",
-        "почему",
-        "كيف",
-        "لماذا",
-        "कैसे",
-        "क्यों",
-        "কিভাবে",
-        "কেন"
-    ];
+    private static bool DiscussionOnly(string text) => Matches(text,
+        @"(?:先|暂时|暫時|现在|目前|这次|本轮)?(?:不要|別|别|不必|不用|无需|先不|暫不|暂不|不需要)(?:直接|马上|现在|真的|实际|动手)?(?:做|改|创建|制作|生成|开始|执行|动|写|应用|調整|调整)|(?:先|只)(?:回答|回复|解释|聊|讨论|讨论一下|分析|说说|看看|了解|商量)|\b(?:just (?:explain|discuss|answer)|(?:don['’]t|do not|no need to) (?:\w+ )?(?:edit|change|make|build|generate|create|start|apply))\b");
 
-    private static readonly string[] StartFromProposalMarkers =
-    [
-        "按这个做", "按這個做", "按第二个做", "按第一个做", "按第二個做", "开始做", "开始制作",
-        "做出来", "生成预览", "生成格子", "开始生成", "build it", "build this", "build the", "go ahead", "start building"
-    ];
+    private static bool Exploration(string text) => Matches(text,
+        @"(?:有(?:没有|沒有|什么|哪些)|推荐|想听|来点|来几个|帮我想|能做哪些).{0,28}(?:点子|创意|灵感|想法|有趣|好玩|有意思|格子|小组件|方向|方案)|(?:再|多)(?:给我|推荐|来|说|换|想).{0,6}(?:几个|一些|幾個|几种|几个方向)|\b(?:suggest|brainstorm|recommend|give me|any)\b.{0,48}\b(?:ideas?|inspiration|options?|concepts?)\b");
 
-    private static readonly string[] DiscussionOnlyMarkers =
-    [
-        "只回复", "只回答", "只解释", "不要改代码", "不用改代码", "不需要改代码", "先别改", "先别做", "先別做",
-        "不要修改", "不要直接生成", "先回答", "先解释", "先不要生成", "先别生成", "先不生成", "just explain", "just answer", "don't edit", "do not modify"
-    ];
+    private static bool Question(string text) => Matches(text,
+        @"^(?:如果|假如|假设|要是|怎么|如何|为什么|怎样|能否介绍|请问|有没有|有沒有|你.*(?:什么|哪些|干嘛)|what\b|how\b|why\b|where\b|which\b|is it possible\b|what if\b)|(?:吗|呢|怎样|怎么样|如何|什么区别|什么用|是什么|干什么|存在哪里|能做什么|怎么用|支持吗|会不会|能否实现|可不可以|能不能|是否支持|[?？؟])[\s。？?!！]*$|(?:会怎样|会怎么样|是否支持|有什么区别|怎么实现|为什么|能不能|可不可以|what happens if|can deskbox|does deskbox)");
 
-    private static readonly string[] BuildIntentMarkers =
-    [
-        "按这个做", "按這個做", "按第二个做", "开始做", "开始制作", "build it", "go ahead",
-        "做个",
-        "做一个",
-        "生成",
-        "创建",
-        "新建",
-        "写一个",
-        "帮我做",
-        "改成",
-        "做成",
-        "画成",
-        "变成",
-        "可视化",
-        "重做",
-        "增加",
-        "添加",
-        "做個",
-        "做一個",
-        "建立",
-        "寫一個",
-        "幫我做",
-        "build",
-        "create",
-        "make",
-        "design",
-        "add",
-        "rebuild",
-        "oluştur",
-        "tasarla",
-        "ekle",
-        "作成",
-        "作って",
-        "생성",
-        "만들어",
-        "erstellen",
-        "créer",
-        "crear",
-        "criar",
-        "создай",
-        "أنشئ",
-        "बनाएं",
-        "তৈরি"
-    ];
+    private static bool Instructs(string text) => Matches(text,
+        @"^(?:请|麻烦|那就|现在|好[，, ]*|就|嗯[，, ]*)*(?:帮我|给我|替我|直接|马上|开始|再|先|继续|去|重新|随便|自由发挥[，, ]*)*(?:做[个一成出下]|构建|制作|生成|创建|新建|重做|修改|改成|换成|调整|移除|删掉|去掉|加上|增加|添加|修复|优化|设计一|画一|开始做|(?:把|将|用|根据|按照).{0,70}(?:改|换|变|画|做|设|调|放|删|加|去|移|缩|挪|合并|修|处理|生成|创建))|^(?:please\s+)?(?:build|make|create|generate|implement|add|remove|change|replace|fix|design|update|move|resize|turn|rename|increase|decrease|keep|repair|track|record|display|show me a preview)\b|(?:^|[，,。！!：: ]+)(?:就|那就|现在|请)?(?:帮我|给我|直接|按.{0,22}|开始|就这么|照.{0,22})(?:做|制作|生成|创建|改|调整|实现|修复|出预览)|\b(?:go ahead|build it|make it|start building)\b");
 
     private static readonly string[] ExplicitPlanOrDivergenceMarkers =
     [
@@ -276,54 +91,39 @@ public static class StudioProcessTracePlanner
         bool hasReferenceImages = false,
         bool isFromInspirationOrTemplate = false,
         bool followingProposal = false,
-        bool isProposalStarter = false)
+        bool isProposalStarter = false,
+        bool followingDiscussion = false)
     {
-        string trimmed = NormalizeForMarkerMatch(prompt);
-        if (trimmed.Length == 0 || isSystemOrRepairPrompt || isConfirmedContinuation)
-        {
-            return StudioTurnIntent.Edit;
-        }
-
-        if (WidgetNativeAuthoring.ExplicitQuestion(trimmed)) return StudioTurnIntent.Confirm;
-
-        if (followingProposal && !isProposalStarter &&
-            (trimmed.Contains("有什么区别", StringComparison.Ordinal) || ContainsMarker(trimmed, "how do they differ")))
-        {
-            return StudioTurnIntent.Answer;
-        }
-
-        if (isProposalStarter || HasExplicitPlanOrDivergenceRequest(trimmed))
-        {
+        string text = NormalizeForMarkerMatch(prompt);
+        if (isSystemOrRepairPrompt || isConfirmedContinuation) return StudioTurnIntent.Edit;
+        if (text.Length < 2) return StudioTurnIntent.Answer;
+        if (text.Length > 6000) return StudioTurnIntent.Interpret;
+        bool discuss = DiscussionOnly(text);
+        bool ask = Question(text);
+        bool explore = isProposalStarter || HasExplicitPlanOrDivergenceRequest(text) || Exploration(text);
+        if (explore && !Matches(text, @"不要.{0,4}(?:方案|推荐|建议)|(?:按|用|照).{0,10}方案.{0,6}(?:做|制作|生成)"))
             return StudioTurnIntent.Propose;
-        }
-
-        if (DiscussionOnlyMarkers.Any(marker => ContainsMarker(trimmed, marker)))
-        {
+        if (discuss) return StudioTurnIntent.Answer;
+        if (followingDiscussion && Matches(text, @"^(?:好[啊吧的]?|嗯|可以|继续|不错|详细点|第.{1,4}个|ok|yes|continue|sounds good)[。!！ ]*$"))
             return StudioTurnIntent.Answer;
-        }
-
-        // Context can supply a missing goal, never consent to erase data or access an account.
-        bool hasContext=hasExistingManifest || hasPriorClarifyTurn || isFromInspirationOrTemplate || hasReferenceImages;
-        if (WidgetCreationIntent.NeedsDecision(trimmed,hasContext) && !LooksLikePureConsultationQuestion(trimmed))
-            return StudioTurnIntent.Confirm;
-
-        if (SkipConfirmMarkers.Any(marker => ContainsMarker(trimmed, marker)))
-        {
+        if (WidgetNativeAuthoring.ExplicitQuestion(text)) return StudioTurnIntent.Confirm;
+        bool direct = Instructs(text);
+        if (ask && !Matches(text, @"^(?:帮我|给我|把|做个|做一个|生成|创建|请帮我|build |make |create )") &&
+            !Matches(text, @"^(?:能不能|可不可以|可以|能否)(?:请)?(?:你)?帮我(?:做|改|创建|生成|调整|修复)"))
+            return StudioTurnIntent.Answer;
+        if (direct && Matches(text, @"^(?:随便|自由发挥[，, ]*)做一?个[。！! ]*$")) return StudioTurnIntent.Edit;
+        bool hasContext = hasExistingManifest || hasPriorClarifyTurn || isFromInspirationOrTemplate || hasReferenceImages;
+        if (WidgetCreationIntent.NeedsDecision(text, hasContext)) return StudioTurnIntent.Confirm;
+        if (direct || isFromInspirationOrTemplate) return StudioTurnIntent.Edit;
+        if (followingDiscussion && Matches(text, @"^(?:开工|开始吧|proceed|start now|let.s build it)[。！!. ]*$")) return StudioTurnIntent.Edit;
+        if (followingProposal && Matches(text, @"^(?:第.{1,5}个|更喜欢|我喜欢|比较喜欢|继续|再说|再来|那就|不错|好|可以|就这个)"))
+            return Matches(text, "展开|解释|说说|细节") ? StudioTurnIntent.Answer : StudioTurnIntent.Propose;
+        // A standalone interaction brief can start an immediate preview. During a conversation
+        // the same sentence might only refine an idea, so interpret it in context first.
+        if (!followingDiscussion && !hasExistingManifest && !ask &&
+            Matches(text, @"^(?:想要|我要|想养成|记个|click to\b)|(?:^|[，,。；;])\s*(?:点一下|每次|每点|输入.{0,15}(?:后|自动)|点击|按下)"))
             return StudioTurnIntent.Edit;
-        }
-
-        if (LooksLikePureConsultationQuestion(trimmed))
-        {
-            return StudioTurnIntent.Answer;
-        }
-
-        if (followingProposal)
-        {
-            return StartFromProposalMarkers.Any(marker => ContainsMarker(trimmed, marker))
-                ? StudioTurnIntent.Edit : StudioTurnIntent.Propose;
-        }
-
-        return StudioTurnIntent.Edit;
+        return StudioTurnIntent.Interpret;
     }
 
     private static bool HasExplicitPlanOrDivergenceRequest(string normalizedPrompt)
@@ -331,13 +131,13 @@ public static class StudioProcessTracePlanner
         // The requested deliverable must be a plan. A mention in a separate clause
         // can be content the user wants to work with inside a widget.
         if (normalizedPrompt.Contains("方案", StringComparison.Ordinal) &&
-            !SkipConfirmMarkers.Any(marker => ContainsMarker(normalizedPrompt, marker)))
+            !normalizedPrompt.Contains("直接做", StringComparison.Ordinal))
         {
             foreach (string clause in normalizedPrompt.Split(['，', ',', '。', '！', '？', '\n', '；'], StringSplitOptions.RemoveEmptyEntries))
             {
                 int request = clause.IndexOf("给我", StringComparison.Ordinal);
                 if (request < 0) request = clause.IndexOf("給我", StringComparison.Ordinal);
-                if (request >= 0 && clause.IndexOf("方案", request + 2, StringComparison.Ordinal) >= 0)
+                if (request >= 0 && Matches(clause[request..], @"^(?:给我|給我)(?:几|幾|多|[一二三两兩四五六七八九0-9]+)?(?:个|個|套|种|種|份)?(?:不同的?|备选|设计|制作|可行|[一-龥]{1,8})?方案") && !Instructs(clause))
                     return true;
             }
         }
@@ -351,47 +151,6 @@ public static class StudioProcessTracePlanner
         }
 
         return false;
-    }
-
-    private static bool LooksLikePureConsultationQuestion(string normalizedPrompt)
-    {
-        bool endsWithQuestion = normalizedPrompt.EndsWith('?') || normalizedPrompt.EndsWith('？') || normalizedPrompt.EndsWith('؟');
-        bool startsWithConsult = false;
-        foreach (string prefix in PureConsultationPrefixes)
-        {
-            if (ContainsMarker(normalizedPrompt, prefix))
-            {
-                startsWithConsult = true;
-                break;
-            }
-        }
-
-        if (!endsWithQuestion && !startsWithConsult)
-        {
-            return false;
-        }
-
-        if (normalizedPrompt.StartsWith("怎么", StringComparison.Ordinal) ||
-            normalizedPrompt.StartsWith("如何", StringComparison.Ordinal) ||
-            normalizedPrompt.StartsWith("how do i ", StringComparison.Ordinal))
-        {
-            return !normalizedPrompt.Contains("帮我", StringComparison.Ordinal);
-        }
-
-        // A question inside the content to display ("...让我看出…在哪") is not itself
-        // a request for an explanation. Explicit consultation and planning take precedence above.
-        if (normalizedPrompt.StartsWith("把", StringComparison.Ordinal) &&
-            normalizedPrompt.Contains('成') && !endsWithQuestion) return false;
-
-        foreach (string buildVerb in BuildIntentMarkers)
-        {
-            if (ContainsMarker(normalizedPrompt, buildVerb))
-            {
-                return false;
-            }
-        }
-
-        return endsWithQuestion || startsWithConsult;
     }
 
     private static string NormalizeForMarkerMatch(string? input)

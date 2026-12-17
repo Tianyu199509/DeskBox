@@ -1692,6 +1692,7 @@ public partial class App : Application
                 }
 
                 _displayAreaWatcher = new DisplayAreaWatcherService(UiDispatcherQueue);
+                _displayAreaWatcher.WallpaperChanged += OnWallpaperChanged;
                 _displayAreaWatcher.DisplaysChanged += OnDisplaysChanged;
                 _displayAreaWatcher.Start();
                 if (TrayHostWindowHandle != IntPtr.Zero)
@@ -2022,6 +2023,7 @@ public partial class App : Application
                 }
 
                 _displayAreaWatcher = new DisplayAreaWatcherService(UiDispatcherQueue);
+                _displayAreaWatcher.WallpaperChanged += OnWallpaperChanged;
                 _displayAreaWatcher.DisplaysChanged += OnDisplaysChanged;
                 _displayAreaWatcher.Start();
                 if (TrayHostWindowHandle != IntPtr.Zero)
@@ -2304,6 +2306,7 @@ public partial class App : Application
         try
         {
             Log("[DisplayAreaWatcher] Displays changed, queueing stable widget reposition");
+            MicaWallpaper.Current.Invalidate();
 
             // Invalidate the desktop icon view cache since work areas may have changed
             WidgetLayerService.InvalidateDesktopIconViewCache();

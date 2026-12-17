@@ -16,21 +16,12 @@ public sealed partial class DeskBoxAgentBridgeServer
             _expires[(list, op)] = Environment.TickCount64 + 15 * 60 * 1000;
     }
 
-    private async Task<string> HandleTodoAsync(string op, JsonElement root, TodoSession? session, CancellationToken token)
-    {
-        var command = TodoSyncCommand.Parse(op, root);
-        var manager = _widgetManagerProvider();
-        if (manager is null || _commitApprovalProvider is null)
-            return BuildErrorJson("todo.approval_unavailable");
-        return await DispatchTodoAsync(command, await manager.GetSyncTodoListsAsync(), _commitApprovalProvider,
-            manager.SyncTodoAsync, session, token);
-    }
-
     internal static async Task<string> DispatchTodoAsync(TodoSyncCommand command, WidgetConfig[] lists,
         Func<AgentCommitApprovalRequest, Task<bool>> approve,
         Func<WidgetConfig, TodoSyncCommand, CancellationToken, Task<string>> apply,
         TodoSession? session, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var targets = lists.Where(x => command.WidgetId is null || x.Id == command.WidgetId).ToArray();
         if (targets.Length == 0) return BuildErrorJson("todo.no_enabled_list");
         if (targets.Length > 1)
@@ -56,7 +47,9 @@ public sealed partial class DeskBoxAgentBridgeServer
         if (!command.Session || session?.Allows(list, command.Op) != true)
         {
             bool remember = command.Session && session is not null;
-            if (!await approve(new(list.Id, command.Op != "todo.list", false, false, list.Name, command.Op, remember)))
+            if (!await approve(new AgentCommitApprovalRequest(list.Id, command.Op is not ("todo.list" or "todo.get"),
+                    false, false, list.Name, command.Op, remember)
+                { PersonalActions = [PersonalApprovalLine.Create(command.Op, command.Input, list)] }))
                 return BuildErrorJson("todo.denied");
             if (remember) session!.Allow(list, command.Op);
         }

@@ -1178,7 +1178,8 @@ internal static partial class AiChatTransportClient
     internal static bool TryExtractSseFullReply(
         string sseBody,
         out string content,
-        out string reasoning)
+        out string reasoning,
+        out string? error)
     {
         content = string.Empty;
         reasoning = string.Empty;
@@ -1186,6 +1187,7 @@ internal static partial class AiChatTransportClient
         var reasoningSb = new StringBuilder();
         StringBuilder? pendingData = null;
         bool any = false;
+        error = null;
 
         using var reader = new StringReader(sseBody);
         while (reader.ReadLine() is { } line)
@@ -1196,10 +1198,11 @@ internal static partial class AiChatTransportClient
                 {
                     string combined = pendingData.ToString();
                     pendingData.Clear();
-                    if (TryAppendSseDelta(combined, contentSb, reasoningSb, out _))
+                    if (TryAppendSseDelta(combined, contentSb, reasoningSb, out error))
                     {
                         any = true;
                     }
+                    if (error is not null) return false;
                 }
                 continue;
             }
@@ -1218,10 +1221,11 @@ internal static partial class AiChatTransportClient
                 {
                     string combined = pendingData.ToString();
                     pendingData.Clear();
-                    if (TryAppendSseDelta(combined, contentSb, reasoningSb, out _))
+                    if (TryAppendSseDelta(combined, contentSb, reasoningSb, out error))
                     {
                         any = true;
                     }
+                    if (error is not null) return false;
                 }
                 break;
             }
@@ -1246,10 +1250,11 @@ internal static partial class AiChatTransportClient
                 chunk => contentSb.Append(chunk),
                 chunk => reasoningSb.Append(chunk),
                 toolAccumulator: null,
-                out _,
+                out error,
                 out _,
                 out _,
                 out bool isCompleteJson);
+            if (error is not null) return false;
             if (isCompleteJson)
             {
                 if (appended)
@@ -1265,12 +1270,13 @@ internal static partial class AiChatTransportClient
 
         if (pendingData is { Length: > 0 })
         {
-            if (TryAppendSseDelta(pendingData.ToString(), contentSb, reasoningSb, out _))
+            if (TryAppendSseDelta(pendingData.ToString(), contentSb, reasoningSb, out error))
             {
                 any = true;
             }
         }
 
+        if (error is not null) return false;
         content = contentSb.ToString();
         reasoning = reasoningSb.ToString();
         return any;
@@ -1558,23 +1564,8 @@ internal static partial class AiChatTransportClient
         return promptTokens > 0 || completionTokens > 0 || cachedPromptTokens > 0;
     }
 
-    internal static string FormatHttpError(HttpStatusCode statusCode, string rawBody)
-    {
-        int code = (int)statusCode;
-        string? detail = TryExtractApiErrorMessage(rawBody);
-        string prefix = code switch
-        {
-            401 => Localized.T("CustomWidget.AiApi.HttpError.401"),
-            402 => Localized.T("CustomWidget.AiApi.HttpError.402"),
-            403 => Localized.T("CustomWidget.AiApi.HttpError.403"),
-            404 => Localized.T("CustomWidget.AiApi.HttpError.404"),
-            429 => Localized.T("CustomWidget.AiApi.HttpError.429"),
-            >= 500 => Localized.Format("CustomWidget.AiApi.HttpError.5xx", code),
-            _ => $"HTTP {code}"
-        };
-
-        return string.IsNullOrWhiteSpace(detail) ? prefix : $"{prefix}: {detail}";
-    }
+    internal static string FormatHttpError(HttpStatusCode statusCode, string rawBody) =>
+        AiServiceFeedback.FromResponse(statusCode, rawBody);
 
     internal static string? TryExtractStructuredJsonErrorMessage(string? rawJson)
     {

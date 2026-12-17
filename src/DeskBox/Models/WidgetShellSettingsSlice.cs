@@ -26,6 +26,9 @@ public sealed class WidgetShellSettingsSlice
     /// <summary>Independent tint strength for native widget backdrop materials.</summary>
     public double WidgetMaterialIntensity { get; set; } = 0.65;
 
+    /// <summary>Null selects automatic wallpaper fallback on this device.</summary>
+    public string? WidgetMicaSource { get; set; }
+
     /// <summary>
     /// Foreground palette used by widget text and monochrome controls.
     /// Valid values: <c>"FollowTheme"</c>, <c>"Light"</c>,
@@ -213,6 +216,15 @@ public sealed class WidgetShellSettingsSlice
     /// Valid values: <c>"FilledMono"</c>, <c>"LineMono"</c>, <c>"Color"</c>, <c>"Hidden"</c>, <c>"TextLabel"</c>.
     /// </summary>
     public string WidgetTitleIconMode { get; set; } = "Color";
+
+    // Logical sizes. Zero keeps the original content-dependent sizing.
+    public string WidgetTitleAlignment { get; set; } = "Left";
+    public double WidgetTitleFontSize { get; set; } = 0;
+    public double WidgetTitleOpacity { get; set; } = 1;
+    public double WidgetCompactHeight { get; set; } = 0;
+    public bool WidgetCompactHeightIsCustom { get; set; } = false;
+    public double WidgetCompactCustomHeight { get; set; } = 0;
+    public bool FileGridSnapEnabled { get; set; } = false;
 
     /// <summary>
     /// Whether to show action buttons on widget hover.

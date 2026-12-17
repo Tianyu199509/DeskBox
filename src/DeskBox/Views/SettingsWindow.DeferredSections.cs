@@ -173,6 +173,7 @@ public sealed partial class SettingsWindow
                 break;
             case CustomWidgetSettingsSection customWidgetSettings:
                 customWidgetSettings.Configure(_widgetActions, _hWnd, _localizationService, _settingsService, _themeService);
+                customWidgetSettings.HostScroller = PageScroller;
                 customWidgetSettings.InstanceCountUpdated -= UpdateCustomWidgetsTabCount;
                 customWidgetSettings.InstanceCountUpdated += UpdateCustomWidgetsTabCount;
                 customWidgetSettings.SubPageChanged -= OnCustomWidgetSubPageChanged;
@@ -206,6 +207,9 @@ public sealed partial class SettingsWindow
             section.DataContext = _interactionSettingsViewModel;
             if (section.FindName("TitleIconSettingsCard") is FrameworkElement titleIcon)
                 titleIcon.DataContext = _appearanceSettingsViewModel;
+            foreach (string cardName in new[] { "TitleAlignmentCard", "TitleFontCard", "TitleAlphaCard" })
+                if (section.FindName(cardName) is FrameworkElement card)
+                    card.DataContext = _appearanceSettingsViewModel;
             if (CapsuleModeSection is { } capsuleSettings)
             {
                 capsuleSettings.ViewModel = ViewModel;
@@ -502,7 +506,8 @@ public sealed partial class SettingsWindow
     {
         if (_isClosed || FeatureWidgetsHubSelectorBar is not { } tabs || tabs.Items.Count < 2) return;
         string title = _localizationService.T("CustomWidget.Settings.Title");
-        tabs.Items[1].Text = count > 0 ? $"{title} ({count})" : title;
+        string caption = count > 0 ? $"{title} ({count})" : title;
+        if (tabs.Items[1].Text != caption) tabs.Items[1].Text = caption;
     }
 
     private void OnCustomWidgetSubPageChanged(object? sender, EventArgs e)
@@ -513,7 +518,10 @@ public sealed partial class SettingsWindow
         }
 
         SyncFeatureWidgetsHubState("CustomWidgetSettings");
-        PageScroller.ChangeView(null, 0d, null, disableAnimation: true);
+        if (sender is CustomWidgetSettingsSection { IsDetailViewOpen: false } gallery)
+            gallery.RestoreGalleryPosition();
+        else
+            PageScroller.ChangeView(null, 0d, null, disableAnimation: true);
         if (TryGetSectionRoute("CustomWidgetSettings", out SettingsSectionRoute route))
         {
             SettingsNavigationView.IsBackButtonVisible =

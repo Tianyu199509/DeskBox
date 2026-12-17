@@ -594,9 +594,10 @@ public sealed partial class FileSurfaceContent
 
     private MenuFlyout CreateItemFlyout(WidgetItem item)
     {
-        return FileItemMenuBuilder.CreateItemFlyout(
-            item,
-            CreateFileItemMenuActions());
+        var actions = CreateFileItemMenuActions();
+        if (item.IsFolder && !IsItemInStackPopover(item))
+            actions = actions with { AdditionalCommands = FolderCommands(item) };
+        return FileItemMenuBuilder.CreateItemFlyout(item, actions);
     }
 
     private MenuFlyout CreateMultiSelectionFlyout()
@@ -1241,133 +1242,7 @@ public sealed partial class FileSurfaceContent
         var hostItems = new WidgetHostContextMenuOpeningEventArgs(flyout);
         HostContextMenuOpening?.Invoke(this, hostItems);
 
-        var view = new MenuFlyoutSubItem
-        {
-            Text = T("Widget.View"),
-            Icon = new FontIcon { Glyph = "\uE8CB" }
-        };
-        var iconView = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.IconView"),
-            IsChecked = ViewModel.IsIconMode
-        };
-        iconView.Click += (_, _) =>
-        {
-            if (!ViewModel.IsIconMode)
-            {
-                ToggleViewButton_Click(this, new RoutedEventArgs());
-            }
-        };
-        view.Items.Add(iconView);
-
-        var listView = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.ListView"),
-            IsChecked = ViewModel.IsListMode
-        };
-        listView.Click += (_, _) =>
-        {
-            if (!ViewModel.IsListMode)
-            {
-                ToggleViewButton_Click(this, new RoutedEventArgs());
-            }
-        };
-        view.Items.Add(listView);
-        view.Items.Add(CreateIconSizeMenu());
-        flyout.Items.Add(view);
-
-        var sortBy = new MenuFlyoutSubItem
-        {
-            Text = T("Widget.SortBy"),
-            Icon = new FontIcon { Glyph = "\uE8CB" }
-        };
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Manual",
-            WidgetSortMode.Manual);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Name",
-            WidgetSortMode.Name);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Size",
-            WidgetSortMode.Size);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Type",
-            WidgetSortMode.Type);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.DateModified",
-            WidgetSortMode.DateModified);
-        flyout.Items.Add(sortBy);
-
-        MenuFlyoutItem refresh =
-            CreateMenuItem("Common.Refresh", "\uE72C");
-        refresh.KeyboardAcceleratorTextOverride = "F5";
-        refresh.Click += async (_, _) =>
-        {
-            flyout.Hide();
-            await RunAsync(RefreshAsync);
-        };
-        flyout.Items.Add(refresh);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        MenuFlyoutItem paste =
-            CreateMenuItem("Common.Paste", "\uE77F");
-        paste.KeyboardAcceleratorTextOverride = "Ctrl+V";
-        paste.IsEnabled = hasMappedFolder && CanPasteFromClipboard();
-        paste.Click += async (_, _) =>
-        {
-            flyout.Hide();
-            await RunAsync(PasteFromClipboardAsync);
-        };
-        flyout.Items.Add(paste);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        flyout.Items.Add(CreateNewSubMenu(hasMappedFolder));
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        if (hostItems.TitleStyleItem is not null)
-        {
-            flyout.Items.Add(hostItems.TitleStyleItem);
-        }
-        flyout.Items.Add(CreateStackSettingsMenu());
-
-        MenuFlyoutItem openFolder = CreateMenuItem(
-            "Widget.OpenStorageFolder",
-            "\uE838");
-        openFolder.IsEnabled = hasMappedFolder;
-        openFolder.Click += (_, _) =>
-        {
-            flyout.Hide();
-            if (hasMappedFolder && mappedFolderPath is not null)
-            {
-                // Keep the configured junction/symlink path for persistence,
-                // but hand Explorer the physical target. RedirectionGuard can
-                // reject ShellExecute's traversal of a user-created mount
-                // point even though the target itself is accessible.
-                string pathToOpen = FileService.TryResolveExistingPathForTraversal(
-                        mappedFolderPath,
-                        out string resolvedPath)
-                    ? resolvedPath
-                    : mappedFolderPath;
-                ShellLaunchService.FireAndForgetOpenPath(
-                    pathToOpen,
-                    _hostWindowHandle);
-            }
-        };
-        flyout.Items.Add(openFolder);
-
-        if (hostItems.CloseWidgetItem is not null)
-        {
-            flyout.Items.Add(new MenuFlyoutSeparator());
-            flyout.Items.Add(hostItems.CloseWidgetItem);
-        }
+        PopulateExplorerMenu(flyout, hostItems, mappedFolderPath, hasMappedFolder);
         return flyout;
     }
 
@@ -1578,12 +1453,16 @@ public sealed partial class FileSurfaceContent
         };
         foreach (double size in FileWidgetIconSizePolicy.Steps)
         {
-            var item = new ToggleMenuFlyoutItem
+            var item = new RadioMenuFlyoutItem
             {
                 Text = $"{size:0}",
                 IsChecked = Math.Abs(ViewModel.EffectiveIconSize - size) < 0.01
             };
-            item.Click += (_, _) => ViewModel.SetIconSizeOverride(size);
+            item.Click += (_, _) =>
+            {
+                if (ViewModel.IsListMode) ViewModel.SetExplorerView(ExplorerView.Icons, size);
+                else ViewModel.SetIconSizeOverride(size);
+            };
             menu.Items.Add(item);
         }
 
@@ -1693,28 +1572,6 @@ public sealed partial class FileSurfaceContent
             string.Equals(item.Path, createdPath, StringComparison.OrdinalIgnoreCase));
     }
 
-    private void AddSortItem(
-        MenuFlyoutSubItem parent,
-        string localizationKey,
-        WidgetSortMode mode)
-    {
-        var item = new ToggleMenuFlyoutItem
-        {
-            Text = T(localizationKey),
-            IsChecked = ViewModel.EffectiveSortMode == mode
-        };
-        item.Click += (_, _) =>
-        {
-            if (mode != WidgetSortMode.Manual)
-            {
-                ViewModel.ClearStackDisplayOrderOverride();
-            }
-
-            ViewModel.SetSortMode(mode);
-        };
-        parent.Items.Add(item);
-    }
-
     private MenuFlyoutSubItem CreateStackSettingsMenu()
     {
         var menu = new MenuFlyoutSubItem
@@ -1725,25 +1582,35 @@ public sealed partial class FileSurfaceContent
         var followDefaults = new ToggleMenuFlyoutItem
         {
             Text = T("Widget.Stack.FollowDefaults"),
-            IsChecked = ViewModel.FileStacksFollowGlobalDefaults
+            IsChecked = ViewModel.FileStacksFollowGlobalDefaults && !ViewModel.Config.Metadata.ContainsKey("ExplorerAutoStack")
         };
         followDefaults.Click += (_, _) =>
         {
             followDefaults.IsChecked = true;
-            ApplyStackProjectionChange(
-                ViewModel.ClearFileStackOverrides);
+            ApplyStackProjectionChange(() =>
+            {
+                ViewModel.ClearFileStackOverrides();
+                ViewModel.SetAutoStacking(null);
+            });
         };
         menu.Items.Add(followDefaults);
 
         var enabled = new ToggleMenuFlyoutItem
         {
-            Text = T("Widget.Stack.EnableForWidget"),
+            Text = T("Settings.FileStacks.Title"),
             IsChecked = ViewModel.FileStacksEnabled
         };
         enabled.Click += (_, _) =>
             ApplyStackProjectionChange(() =>
                 ViewModel.SetFileStacksEnabledOverride(enabled.IsChecked));
         menu.Items.Add(enabled);
+        var automatic = new ToggleMenuFlyoutItem
+        {
+            Text = T("Widget.Stack.Menu"),
+            IsChecked = ViewModel.FileStacksEnabled && ViewModel.AutoStacking
+        };
+        automatic.Click += (_, _) => ApplyStackProjectionChange(() => ViewModel.SetAutoStacking(automatic.IsChecked));
+        menu.Items.Add(automatic);
         menu.Items.Add(CreateStackOpenModeMenu());
         menu.Items.Add(new MenuFlyoutSeparator());
 

@@ -132,9 +132,12 @@ public sealed class WidgetBorderCustomizationTests
     {
         string source = File.ReadAllText(TestPaths.FromRepository(path));
 
-        Assert.Contains("Widget.StyleMenu.Label", source, StringComparison.Ordinal);
-        Assert.Contains("WidgetBorderMenuBuilder.Create", source, StringComparison.Ordinal);
-        Assert.Contains("WidgetCustomIconAndBackgroundLiveUnderStyleMenu", source, StringComparison.Ordinal);
+        Assert.Contains("BuildAppearancePanel(menuLocalization", source);
+        string panel = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
+        Assert.Contains("WidgetBorderMenuBuilder.Create", panel);
+        Assert.Contains("ShowTitleIconCustomizer", panel);
+        Assert.Contains("ShowWidgetBackgroundCustomizer", panel);
+        Assert.Contains("WidgetForegroundMenuBuilder.Create", panel);
     }
 
     [Fact]

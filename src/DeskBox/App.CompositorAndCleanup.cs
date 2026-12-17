@@ -70,11 +70,29 @@ public partial class App
     }
 
     private bool? _lastEnergySaverActive;
+    private bool? _lastMicaEffectsAllowed;
+
+    private void OnWallpaperChanged()
+    {
+        MicaWallpaper.Current.Invalidate();
+        var shell = SettingsService.Settings.WidgetShell;
+        if (!IsShuttingDown && SettingsService.IsMicaMaterial(shell.WidgetMaterialType) &&
+            Contracts.WidgetBackgroundModeKinds.Normalize(shell.WidgetBackgroundMode) == Contracts.WidgetBackgroundModeKinds.Material &&
+            Contracts.MicaSourceKinds.Normalize(shell.WidgetMicaSource) == Contracts.MicaSourceKinds.Auto)
+            _displayTopologyTransitionCoordinator?.RequestBackdropRecovery();
+    }
 
     private void RefreshMaterialCapabilityAdvisory()
     {
         bool? active = MaterialCapabilityAdvisor.ReadEnergySaverActive();
         var shell = SettingsService.Settings.WidgetShell;
+        bool allowed = MicaWallpaper.EffectsAllowed(WindowsCompatibilityService.IsHighContrast,
+            WindowsCompatibilityService.AreAdvancedEffectsEnabled, active);
+        if (_lastMicaEffectsAllowed is { } previous && previous != allowed &&
+            SettingsService.IsMicaMaterial(shell.WidgetMaterialType) &&
+            shell.WidgetMicaSource != Contracts.MicaSourceKinds.System)
+            _displayTopologyTransitionCoordinator?.RequestBackdropRecovery();
+        _lastMicaEffectsAllowed = allowed;
         if (MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref _lastEnergySaverActive, active) &&
             Contracts.WidgetMaterialKinds.UsesGlassBackground(shell.WidgetMaterialType, shell.WidgetBackgroundMode))
         {

@@ -14,12 +14,15 @@ internal sealed partial class StudioAiTurnOrchestrator
         if (gate.HasBlockingFailure || UiDispatch.Phase != UiDispatch.PhaseKind.Ready) return (gate,turn);
         try
         {
-            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Sample=sample, Refine = refine, Reference = reference, Brief=briefMarkdown, AutoTest = true, Goal=goal };
+            var plan = (replay ?? new WidgetPreviewPlan(0, 0, reference?.Dark == true ? "dark" : "light", sample, [], true, null, null)) with { Sample=replay is null ? sample : replay.Sample, Refine = refine, Reference = reference, Brief=briefMarkdown, AutoTest = true, Goal=goal };
             if (observe)
             {
                 bool content = StudioRenderEvidence.AllowContent(true, structureOnly, plan.Sample, bundle);
                 plan = plan with { Evidence = new StudioRenderEvidence(content, includeImages), ReviewMatrix=true };
             }
+            // Collect populated-layout evidence separately without seeding user workflow actions.
+            if (sample is not null && plan.Sample is null && plan.ReviewMatrix)
+                plan=plan with { LayoutSample=sample };
             if (goal?.CapsuleOnly==true)
                 plan = plan with { Capsule=true, ReviewMatrix=false, Refine=false, Repair=false };
             JsonObject result = await WidgetPreviewRunner.RunAsync(bundle, plan, token).ConfigureAwait(false);
@@ -102,11 +105,11 @@ internal sealed partial class StudioAiTurnOrchestrator
         // mandating a particular component tree or a domain-specific implementation.
         if (report["verificationNotes"] is JsonArray notes)
         {
-            foreach (var note in notes.OfType<JsonObject>().Where(n=>n["code"]?.ToString()=="navigation.no_entry").Take(3))
+            foreach (var note in notes.OfType<JsonObject>().Where(n=>n["code"]?.ToString() is "navigation.no_entry" or "visual.static_drawing" or "visual.coincident_targets" or "collection.review_access").Take(3))
             {
                 string id = note["id"]?.ToString() ?? "";
-                string hint = $"Check the path to {id}: {note["hint"]}";
-                soft.Add(new StudioAggregatedDiagnostic("navigation.no_entry", 1, [id], hint, hint));
+                string hint = $"Check #{id}: {note["hint"]}";
+                soft.Add(new StudioAggregatedDiagnostic(note["code"]!.ToString(), 1, [id], hint, hint));
                 reasons.Add(hint);
             }
         }
@@ -116,7 +119,7 @@ internal sealed partial class StudioAiTurnOrchestrator
                 issue["code"]?.GetValue<string>() is not { } code) continue;
             bool blocked = issue["blocking"]?.GetValue<bool>() == true;
             // Single-line truncation can be deliberate. Do not consume a retry for it alone.
-            if (!blocked && code != "layout.render_overlap") continue;
+            if (!blocked && code is not ("layout.render_overlap" or "layout.center_covered" or "layout.hit_test_disabled")) continue;
             string hint = issue["hint"]?.GetValue<string>() ?? code;
             var group = new StudioAggregatedDiagnostic(code, 1, [id], hint, hint);
             (blocked ? blocking : soft).Add(group);

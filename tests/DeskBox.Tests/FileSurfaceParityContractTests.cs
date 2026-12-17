@@ -1637,11 +1637,10 @@ public sealed class FileSurfaceParityContractTests
             "src/DeskBox/Views/ContentWidgetWindow.Commands.cs"));
 
         Assert.Contains("HostContextMenuOpening?.Invoke", surface, StringComparison.Ordinal);
-        Assert.Contains("WidgetChromeMenuBuilder.Create", host, StringComparison.Ordinal);
-        Assert.Contains(
-            "WidgetDangerActionStyle.Apply(closeWidget)",
-            host,
-            StringComparison.Ordinal);
+        Assert.Contains("e.OpenFileOptions =", host, StringComparison.Ordinal);
+        Assert.Contains("e.OpenWidgetActions =", host, StringComparison.Ordinal);
+        Assert.Contains("ContentWidgetShell.IsOverlayChromeMode", host, StringComparison.Ordinal);
+        Assert.Contains("WidgetDangerActionStyle.Apply(disableWidget)", host, StringComparison.Ordinal);
         Assert.Contains(
             "ShowCloseWidgetFlyout(ContentWidgetShell)",
             host,
@@ -1653,22 +1652,22 @@ public sealed class FileSurfaceParityContractTests
     {
         string source = File.ReadAllText(Path.Combine(
             FindRepositoryRoot(),
-            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.SelectionAndMenus.cs"));
-
-        // Windows 11 background layout: View / Sort by / Refresh /
-        // Paste / New / widget-specific tail. Updated with the context
-        // menu v3 batch (Win11 alignment).
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ExplorerMenu.cs"));
+        Assert.DoesNotContain("CloseWidgetItem", source);
+        Assert.DoesNotContain("TitleStyleItem", source);
         string[] markers =
         [
-            "var view = new MenuFlyoutSubItem",
-            "var sortBy = new MenuFlyoutSubItem",
-            "CreateMenuItem(\"Common.Refresh\"",
-            "CreateMenuItem(\"Common.Paste\"",
-            "flyout.Items.Add(CreateNewSubMenu(hasMappedFolder))",
-            "flyout.Items.Add(hostItems.TitleStyleItem)",
-            "flyout.Items.Add(CreateStackSettingsMenu())",
-            "\"Widget.OpenStorageFolder\"",
-            "flyout.Items.Add(hostItems.CloseWidgetItem)"
+            "menu.Items.Add(view)",
+            "menu.Items.Add(sort)",
+            "menu.Items.Add(groups)",
+            "Command(\"Common.Paste\"",
+            "AddHistoryCommands(menu)",
+            "menu.Items.Add(CreateNewSubMenu(hasPath))",
+            "Command(\"Common.Properties\"",
+            "menu.Items.Add(deskBox)",
+            "Command(\"Settings.ManagedStorage.OpenTooltip\"",
+            "Command(\"ExplorerMenu.Terminal\"",
+            "Command(\"Widget.MoreSystemOperations\""
         ];
 
         int previousIndex = -1;

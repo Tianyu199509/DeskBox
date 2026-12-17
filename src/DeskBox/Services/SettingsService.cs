@@ -307,7 +307,7 @@ public sealed class SettingsService
     public const double MinWidgetHeight = 25;
     public const double DefaultIconSize = 30;
     public const double MinIconSize = 24;
-    public const double MaxIconSize = 56;
+    public const double MaxIconSize = 96;
     public const double DefaultTextSize = 11.5;
     public const double MinTextSize = QuickCaptureOptionKinds.MinTextSize;
     public const double MaxTextSize = QuickCaptureOptionKinds.MaxTextSize;
@@ -587,6 +587,7 @@ public const int DefaultSearchMaxResults = 100;
         // Schema-v10 background fields reset through the slice so the
         // facade-access ratchet stays untouched.
         WidgetShellSettingsSlice backgroundShell = settings.WidgetShell;
+        backgroundShell.WidgetMicaSource = null;
         backgroundShell.WidgetBackgroundMode = null;
         backgroundShell.WidgetBackgroundUnifiedImage = null;
         backgroundShell.WidgetBackgroundPanoramaImage = null;
@@ -631,6 +632,13 @@ public const int DefaultSearchMaxResults = 100;
         settings.WidgetCompactCollapseDelayMs = SensitiveWidgetCompactCollapseDelayMs;
         settings.WidgetCompactMediaCornerMode = WidgetCompactMediaCornerFollowWidget;
         settings.WidgetTitleIconMode = WidgetTitleIconModeColor;
+        settings.WidgetShell.WidgetTitleAlignment = "Left";
+        settings.WidgetShell.WidgetTitleFontSize = 0;
+        settings.WidgetShell.WidgetTitleOpacity = 1;
+        settings.WidgetShell.WidgetCompactHeight = 0;
+        settings.WidgetShell.WidgetCompactHeightIsCustom = false;
+        settings.WidgetShell.WidgetCompactCustomHeight = 0;
+        settings.WidgetShell.FileGridSnapEnabled = false;
         settings.WidgetOpacity = DefaultWidgetOpacity;
         settings.IconSize = DefaultIconSize;
         settings.TextSize = DefaultTextSize;
@@ -638,6 +646,7 @@ public const int DefaultSearchMaxResults = 100;
         settings.LayoutDensity = LayoutDensityStandard;
         settings.HorizontalSpacingScale = DefaultHorizontalSpacingScale;
         settings.VerticalSpacingScale = DefaultVerticalSpacingScale;
+        settings.FileWidget.FileIconProfile = null;
         settings.FileNameWidthScale = DefaultFileNameWidthScale;
         settings.FileNameLineCount = DefaultFileNameLineCount;
         settings.ShowFileExtensions = false;
@@ -2727,6 +2736,12 @@ settings.FocusClickedWidgetOnRaise = false;
         }
 
         changed |= WidgetForegroundSettings.NormalizeGlobal(settings);
+        var widgetShell = settings.WidgetShell;
+        if (MicaSourceKinds.Stored(widgetShell.WidgetMicaSource) != widgetShell.WidgetMicaSource)
+        {
+            widgetShell.WidgetMicaSource = null;
+            changed = true;
+        }
         changed |= WidgetBackgroundCustomization.NormalizeGlobal(settings);
 
         if (settings.WidgetBorderColorMode is not (
@@ -3040,6 +3055,7 @@ settings.FocusClickedWidgetOnRaise = false;
             changed = true;
         }
 
+        changed |= WidgetTitleStyle.Normalize(settings.WidgetShell);
         string normalizedTitleIconMode = NormalizeWidgetTitleIconModeSetting(settings.WidgetTitleIconMode);
         if (!string.Equals(settings.WidgetTitleIconMode, normalizedTitleIconMode, StringComparison.Ordinal))
         {
@@ -3135,6 +3151,7 @@ settings.FocusClickedWidgetOnRaise = false;
             changed = true;
         }
 
+        changed |= FileIconProfileMigration.Normalize(settings);
         string resolvedLayoutDensity = settings.LayoutDensity == LayoutDensityCustom
             ? LayoutDensityCustom
             : ResolveLayoutDensityPreset(settings);
@@ -3192,19 +3209,11 @@ settings.FocusClickedWidgetOnRaise = false;
             : defaultValue;
     }
 
-    public static double NormalizeIconSize(double value)
-    {
-        return double.IsFinite(value)
-            ? Math.Clamp(value, MinIconSize, MaxIconSize)
-            : DefaultIconSize;
-    }
+    public static double NormalizeIconSize(double value) =>
+        NormalizeScale(value, DefaultIconSize, MinIconSize, MaxIconSize);
 
-    public static double NormalizeTextSize(double value)
-    {
-        return double.IsFinite(value)
-            ? Math.Clamp(value, MinTextSize, MaxTextSize)
-            : DefaultTextSize;
-    }
+    public static double NormalizeTextSize(double value) =>
+        NormalizeScale(value, DefaultTextSize, MinTextSize, MaxTextSize);
 
     private static bool NormalizeOptionalTextSize(double value, Action<double> assign)
     {
@@ -3263,6 +3272,11 @@ settings.FocusClickedWidgetOnRaise = false;
             return;
         }
 
+        if (Contracts.LayoutDensityKinds.IsDesktop(preset))
+        {
+            settings.FileWidget.FileIconProfile = Contracts.FileIconProfile.FromPreset(preset);
+            return;
+        }
         settings.IconSize = values.IconSize;
         settings.TextSize = values.TextSize;
         settings.LayoutDensityScale = values.DensityScale;
@@ -3281,7 +3295,8 @@ settings.FocusClickedWidgetOnRaise = false;
             settings.LayoutDensityScale,
             settings.HorizontalSpacingScale,
             settings.VerticalSpacingScale,
-            settings.FileNameWidthScale);
+            settings.FileNameWidthScale,
+            settings.FileNameLineCount);
     }
 
     private static bool NearlyEqual(double left, double right) =>
@@ -3572,6 +3587,7 @@ settings.FocusClickedWidgetOnRaise = false;
             widget.Metadata ??= [];
             changed |= PruneWidgetFileAddedAtEntries(widget);
 
+            changed |= WidgetTitleStyle.Normalize(widget);
             if (widget.IconSizeOverride is { } iconSizeOverride)
             {
                 double normalizedIconSize = NormalizeIconSize(iconSizeOverride);

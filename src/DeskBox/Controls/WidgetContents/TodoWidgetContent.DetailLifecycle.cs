@@ -28,9 +28,11 @@ public sealed partial class TodoWidgetContent
                 UIElement.PreviewKeyDownEvent,
                 _detailTitlePreviewKeyDownHandler,
                 handledEventsToo: true);
+            DetailTitleTextBox.TextCompositionEnded += DetailTitleCompositionEnded;
             InitializeDetailNotesAndSteps();
             ApplyDetailPaneColumnPlacement();
             SynchronizeDetailNotes();
+            RefreshDetailSchedule();
             QueueDetailTitleHeightUpdate();
         }
 

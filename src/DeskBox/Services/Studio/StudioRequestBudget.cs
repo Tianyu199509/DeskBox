@@ -7,7 +7,20 @@ namespace DeskBox.Services;
 public sealed class StudioRequestBudget
 {
     internal const int DefaultLimit = 8;
-    internal const int Maximum = 18;
+    internal const int ComplexityLimit = 18;
+    internal const int Maximum = 36;
+    internal StudioTrialProgress Trials { get; } = new();
+    private readonly HashSet<string> _milestones = new(StringComparer.Ordinal);
+    // Reserve two calls for the next improvement only on a new host-observed milestone.
+    internal void Progress(string milestone)
+    {
+        if (!_adaptive) return;
+        lock (_repairAttempts)
+        {
+            if (Limit >= Maximum || !_milestones.Add(milestone)) return;
+            Volatile.Write(ref _limit, Math.Min(Maximum,Limit+2));
+        }
+    }
     private readonly bool _adaptive;
     private int _limit;
     private int _sent;
@@ -44,7 +57,7 @@ public sealed class StudioRequestBudget
             _complexity = Math.Max(_complexity, Math.Min(3,complexity));
             if (needsRepair && _repairAttempts.Count<2)
                 _repairAttempts.Add(HashCode.Combine(manifest.ToJsonString(),script));
-            int next = Math.Min(Maximum,DefaultLimit+2*_complexity+2*_repairAttempts.Count);
+            int next = Math.Min(Maximum,Math.Min(ComplexityLimit,DefaultLimit+2*_complexity+2*_repairAttempts.Count)+2*_milestones.Count);
             Volatile.Write(ref _limit,next);
         }
     }

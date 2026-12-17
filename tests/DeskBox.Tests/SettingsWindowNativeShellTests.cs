@@ -61,10 +61,10 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
             minHeightDip: SettingsWindow.MinWindowHeight,
             workAreaMarginDip: 48);
 
-        Assert.Equal(1000, resolved.WidthPx);
-        Assert.Equal(760, resolved.HeightPx);
-        Assert.Equal((1920 - 1000) / 2, resolved.X);
-        Assert.Equal((1040 - 760) / 2, resolved.Y);
+        Assert.Equal(1100, resolved.WidthPx);
+        Assert.Equal(800, resolved.HeightPx);
+        Assert.Equal((1920 - 1100) / 2, resolved.X);
+        Assert.Equal((1040 - 800) / 2, resolved.Y);
         Assert.False(resolved.IsMaximized);
     }
 

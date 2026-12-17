@@ -287,6 +287,7 @@ public static class WidgetPlacementPreviewResolver
                 kind,
                 desiredCompactWidth,
                 clampCustomWidth: !alignToExpandedWidth,
+                compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(shell),
                 heightContentMode: shell.WidgetCompactContentMode);
             return (actual, resolved.IsFallback, ClampToWorkArea(calculated, actual.WorkArea));
         }
@@ -298,7 +299,7 @@ public static class WidgetPlacementPreviewResolver
             clampCustomWidth: !alignToExpandedWidth);
         double compactLogicalHeight = WidgetCompactBoundsCalculator.ResolveLogicalHeight(
             shell.WidgetCompactContentMode,
-            kind);
+            kind, WidgetCompactBoundsCalculator.EffectiveHeight(shell));
         RectInt32 resolvedPlacement = ResolvePlacementOnWorkArea(
             actual.WorkArea,
             scale,

@@ -5,6 +5,8 @@ namespace DeskBox.Models;
 
 public sealed class OrganizationHistoryEntry
 {
+    internal int ReplayInProgress;
+
     public string Id { get; set; } = Guid.NewGuid().ToString();
 
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
@@ -220,6 +222,7 @@ public static class OrganizationActionType
 /// </summary>
 public sealed class OrganizerOperationResult
 {
+    internal IReadOnlyList<FileService.FileTransferResult> NewCopies { get; init; } = [];
     public OrganizationHistoryEntry History { get; init; } = new();
 
     public List<OrganizationHistoryItem> CompletedItems { get; init; } = [];

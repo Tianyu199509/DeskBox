@@ -218,6 +218,60 @@ public sealed partial class CapsuleSettingsViewModel : ObservableObject
 
     // --- Compact content and privacy (main section) ---
 
+    private double _height;
+    private bool _customHeight;
+    private double _lastCustomHeight;
+    public IReadOnlyList<SettingsOption> HeightModes => new SettingsOption[]
+    {
+        new("Auto", _localize("Settings.Capsule.ExpansionDirection.Auto")),
+        new("Compact", $"{_localize("Settings.Density.Compact")} · 36"),
+        new("Standard", $"{_localize("Settings.Density.Standard")} · 52"),
+        new("Relaxed", $"{_localize("Settings.Density.Relaxed")} · 64"),
+        new("Custom", _localize("Settings.Density.Custom"))
+    };
+
+    public string HeightMode
+    {
+        get => _customHeight ? "Custom" : _height switch
+        {
+            0 => "Auto", 36 => "Compact", 52 => "Standard", 64 => "Relaxed", _ => "Custom"
+        };
+        set
+        {
+            if (value == HeightMode) return;
+            double next = value switch
+            {
+                "Auto" => 0, "Compact" => 36, "Standard" => 52, "Relaxed" => 64,
+                "Custom" => _lastCustomHeight > 0 ? _lastCustomHeight : HeightValue, _ => _height
+            };
+            SetHeight(next, value == "Custom");
+        }
+    }
+
+    public bool HeightIsCustom => HeightMode == "Custom";
+    public double HeightValue
+    {
+        get => _height > 0 ? _height : ContentMode == CapsuleOptionKinds.ContentModeSmart ? 52 : 42;
+        set
+        {
+            if (HeightIsCustom && double.IsFinite(value) && value > 0)
+                SetHeight(value, true);
+        }
+    }
+
+    private void SetHeight(double value, bool custom)
+    {
+        double normalized = WidgetLayoutOptions.Height(value);
+        bool changed = normalized != _height || custom != _customHeight;
+        if (custom && normalized > 0) _lastCustomHeight = normalized;
+        _height = normalized;
+        _customHeight = custom;
+        OnPropertyChanged(nameof(HeightMode));
+        OnPropertyChanged(nameof(HeightIsCustom));
+        OnPropertyChanged(nameof(HeightValue));
+        if (changed && !_isSyncingPresentation) _settings.SetCompactHeight(normalized, custom);
+    }
+
     public string ContentMode
     {
         get => _contentMode;
@@ -729,6 +783,9 @@ public sealed partial class CapsuleSettingsViewModel : ObservableObject
             ContentMode = CapsuleOptionKinds.NormalizeContentMode(behavior.CompactContentMode);
             HideSensitiveContent = behavior.HideSensitiveContent;
 
+            _lastCustomHeight = geometry.LastCustomHeight;
+            SetHeight(geometry.Height, geometry.Height > 0 &&
+                (geometry.Custom || geometry.Height is not (36 or 52 or 64)));
             WidthMode = CapsuleOptionKinds.NormalizeWidthMode(geometry.CompactWidthMode);
             ExpansionDirection = CapsuleOptionKinds.NormalizeExpansionDirection(
                 geometry.CompactExpansionDirection);
@@ -801,6 +858,7 @@ public sealed partial class CapsuleSettingsViewModel : ObservableObject
         try
         {
             OnPropertyChanged(nameof(AvailableCollapseBehaviorOptions));
+            OnPropertyChanged(nameof(HeightModes));
             OnPropertyChanged(nameof(AvailableWidthModeOptions));
             OnPropertyChanged(nameof(AvailableExpansionDirectionOptions));
             OnPropertyChanged(nameof(AvailableContentModeOptions));

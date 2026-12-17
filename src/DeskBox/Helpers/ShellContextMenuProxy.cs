@@ -59,7 +59,8 @@ internal static partial class ShellContextMenuProxy
         int ScreenX,
         int ScreenY,
         string? RenameLabel,
-        TaskCompletionSource<MenuResult>? Completion = null);
+        TaskCompletionSource<MenuResult>? Completion = null,
+        bool FolderBackground = false);
 
     internal const int InvokedExitCode = 0;
     internal const int CancelledExitCode = 2;
@@ -144,7 +145,8 @@ internal static partial class ShellContextMenuProxy
         string path,
         int screenX,
         int screenY,
-        string? renameLabel = null)
+        string? renameLabel = null,
+        bool folderBackground = false)
     {
         // Callers arrive on input-callback frames (RightTapped / Shift+F10);
         // the server cold start below can spawn the proxy process, which must
@@ -183,7 +185,7 @@ internal static partial class ShellContextMenuProxy
                     screenX,
                     screenY,
                     normalizedLabel,
-                    queuedCompletion);
+                    queuedCompletion, folderBackground);
             }
 
             superseded?.Completion?.TrySetResult(MenuResult.Cancelled);
@@ -195,7 +197,7 @@ internal static partial class ShellContextMenuProxy
         try
         {
             CancelIdleShutdownTimer();
-            var current = new PendingRequest(normalizedPath, screenX, screenY, normalizedLabel);
+            var current = new PendingRequest(normalizedPath, screenX, screenY, normalizedLabel, FolderBackground: folderBackground);
             while (true)
             {
                 MenuResult result = await ShowOneRequestAsync(current);
@@ -277,6 +279,13 @@ internal static partial class ShellContextMenuProxy
 
     private static async Task<MenuResult> ShowOneRequestAsync(PendingRequest request)
     {
+        // Never substitute a selected folder's menu for its background menu.
+        if (request.FolderBackground)
+        {
+            return (await TryShowOneShotAsync(request.Path, request.ScreenX, request.ScreenY,
+                null, folderBackground: true)).Result;
+        }
+
         RoundOutcome outcome = await TryShowWithRetryAsync(
             request.Path,
             request.ScreenX,
@@ -562,7 +571,8 @@ internal static partial class ShellContextMenuProxy
         string normalizedPath,
         int screenX,
         int screenY,
-        string? renameLabel)
+        string? renameLabel,
+        bool folderBackground = false)
     {
         string executablePath = ResolveProxyExecutablePath();
         if (!File.Exists(executablePath))
@@ -580,7 +590,7 @@ internal static partial class ShellContextMenuProxy
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        startInfo.ArgumentList.Add(OneShotArgument);
+        startInfo.ArgumentList.Add(folderBackground ? "--folder-background-menu" : OneShotArgument);
         startInfo.ArgumentList.Add(normalizedPath);
         startInfo.ArgumentList.Add(screenX.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add(screenY.ToString(CultureInfo.InvariantCulture));

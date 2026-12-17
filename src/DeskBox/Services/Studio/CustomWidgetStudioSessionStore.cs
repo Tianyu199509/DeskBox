@@ -2247,17 +2247,17 @@ public sealed partial class CustomWidgetStudioSessionStore
             bool anyRecommended = false;
             foreach (JsonElement optEl in optsEl.EnumerateArray())
             {
-                if (options.Count >= 5)
+                if (options.Count >= 32)
                 {
                     break;
                 }
 
                 if (optEl.ValueKind == JsonValueKind.String)
                 {
-                    string rawOpt = TruncateLine(optEl.GetString() ?? string.Empty, 32);
+                    string rawOpt = TruncateLine(optEl.GetString() ?? string.Empty, 768);
                     if (!string.IsNullOrWhiteSpace(rawOpt))
                     {
-                        options.Add(new StudioClarifyOptionSpec(rawOpt, rawOpt, Recommended: false));
+                        options.Add(new StudioClarifyOptionSpec(rawOpt, TruncateLine(rawOpt, 48), Recommended: false));
                     }
                 }
                 else if (optEl.ValueKind == JsonValueKind.Object)
@@ -2275,7 +2275,7 @@ public sealed partial class CustomWidgetStudioSessionStore
                     }
 
                     // A proposal option can carry a build brief beyond its short display label.
-                    string val = TruncateLine(GetOptionalString(optEl, "value") ?? label, 320);
+                    string val = TruncateLine(GetOptionalString(optEl, "value") ?? GetOptionalString(optEl, "description") ?? label, 768);
                     bool rec = GetBoolOrDefault(optEl, "recommended") || GetBoolOrDefault(optEl, "default");
                     if (rec)
                     {

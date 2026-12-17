@@ -69,6 +69,8 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         get => _viewModel?.InputText ?? string.Empty;
         set
         {
+            if (InlineComposerTextBox is not null &&
+                Helpers.ImeCompositionGuard.IsActivelyComposing(InlineComposerTextBox)) return;
             if (_viewModel is not null && !string.Equals(_viewModel.InputText, value, StringComparison.Ordinal))
             {
                 _viewModel.InputText = value;
@@ -157,6 +159,8 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         if (InlineComposerCard is null)
         {
             _ = FindName(nameof(InlineComposerCard));
+            if (InlineComposerTextBox is not null)
+                InlineComposerTextBox.TextCompositionEnded += ComposerCompositionEnded;
             Bindings.Update();
         }
     }
@@ -226,8 +230,20 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         }
     }
 
+    private void ComposerCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
+    {
+        var model = _viewModel;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isComposerOpen && _viewModel == model && !Helpers.ImeCompositionGuard.IsActivelyComposing(sender))
+                InputText = sender.Text;
+        });
+    }
+
     public void ReleaseVisualHandlers()
     {
+        if (InlineComposerTextBox is not null)
+            InlineComposerTextBox.TextCompositionEnded -= ComposerCompositionEnded;
         ViewModel = null;
     }
 
@@ -239,7 +255,9 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
             {
                 model.RefreshScheduleDraft();
                 InlineComposerTextBox.Focus(FocusState.Programmatic);
-            }, native: true);
+            }, TodoSchedulePart.Quick);
+        ManualDueSlot.Visibility = ManualRepeatSlot.Visibility =
+            TodoScheduleHost.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)

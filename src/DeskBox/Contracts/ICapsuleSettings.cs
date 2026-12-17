@@ -7,7 +7,8 @@ public readonly record struct CapsuleBehaviorSettings(
 
 public readonly record struct CapsuleGeometrySettings(
     string CompactWidthMode,
-    string CompactExpansionDirection);
+    string CompactExpansionDirection,
+    double Height = 0, bool Custom = false, double LastCustomHeight = 0);
 
 public readonly record struct CapsuleArrangementSettings(
     string ArrangementMode,
@@ -47,6 +48,7 @@ public interface ICapsuleSettings
     void SetWidgetCompactHideSensitiveContent(bool value);
 
     void SetWidgetCompactWidthMode(string? mode);
+    void SetCompactHeight(double height, bool custom);
     void SetWidgetCompactExpansionDirection(string? direction);
 
     void SetWidgetCapsuleArrangementMode(string? mode);

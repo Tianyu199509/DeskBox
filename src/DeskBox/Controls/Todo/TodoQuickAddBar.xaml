@@ -96,8 +96,8 @@
                     </TextBox.Resources>
                 </TextBox>
 
-                <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="28" Margin="0"
-                    Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Margin="0" HorizontalContentAlignment="Stretch"
+                    Visibility="Collapsed" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
                 <Grid Grid.Row="2" ColumnSpacing="4">
                     <Grid.ColumnDefinitions>
@@ -106,7 +106,7 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Orientation="Horizontal" Spacing="2">
-                        <Grid>
+                        <Grid x:Name="ManualDueSlot">
                             <Border
                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                 CornerRadius="5"
@@ -159,7 +159,7 @@
                             </StackPanel>
                         </Grid>
 
-                        <Grid>
+                        <Grid x:Name="ManualRepeatSlot">
                             <Border
                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                 CornerRadius="5"

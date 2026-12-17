@@ -560,23 +560,6 @@ internal sealed class StudioComposerCardBuilder
         return card;
     }
 
-    internal void ShowStartIconPicker(FrameworkElement anchor)
-    {
-        var picker = EmojiPickerFlyoutHelper.BuildEmojiPickerFlyout(
-            resolveTheme: () => StudioUiPrimitives.GetStudioExplicitTheme(_shell),
-            translate: _loc.T,
-            currentEmoji: _session.SelectedEmoji,
-            allowAutoMode: true,
-            onPickedAsync: picked =>
-            {
-                _session.SelectedEmoji = string.IsNullOrWhiteSpace(picked) || picked == "✨" ? null : picked;
-                return Task.CompletedTask;
-            },
-            resolveLiveEmoji: () => _session.SelectedEmoji,
-            placement: FlyoutPlacementMode.BottomEdgeAlignedRight);
-        picker.ShowAt(anchor);
-    }
-
     internal InfoBar CreatePreviewIncomingAgentStageBanner(
         Action<string> onDismissedStageId,
         out Action<AgentStageSummary, int> showAction,

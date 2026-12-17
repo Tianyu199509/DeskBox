@@ -152,6 +152,12 @@ public sealed class WidgetConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? IconSizeOverride { get; set; }
 
+    // Null inherits the global value. Explicit visibility keeps a custom icon intact.
+    public bool? TitleIconVisibleOverride { get; set; }
+    public string? TitleAlignmentOverride { get; set; }
+    public double? TitleFontSizeOverride { get; set; }
+    public double? TitleOpacityOverride { get; set; }
+
     /// <summary>Whether the widget window is currently shown.</summary>
     public bool IsVisible { get; set; } = true;
 

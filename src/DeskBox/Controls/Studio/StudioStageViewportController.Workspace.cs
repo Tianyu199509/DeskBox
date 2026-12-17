@@ -15,6 +15,61 @@ internal sealed partial class StudioStageViewportController
     private Action? _layoutWorkspace;
     private bool _previewHidden;
 
+    internal StudioWorkspaceStage WorkspaceStage => StudioWorkspaceLayout.ResolveStage(
+        !string.IsNullOrWhiteSpace(_session.CurrentManifestJson), _session.IsGenerationRunning,
+        _session.WaitingKind, _shell.ChatPanel.DirectTurnIntent);
+
+    private Border? _guidance;
+    private TextBlock? _guidanceTitle;
+    private TextBlock? _guidanceHint;
+
+    // Change only the contents of the preview. Routing, cancellation and follow-up
+    // questions never move the divider or override an explicit hide by the user.
+    internal void RefreshWorkspaceStage()
+    {
+        if (_stageViewbox is not { } view || _widgetFrame is not null) return;
+        var mode = WorkspaceStage;
+        if (mode == StudioWorkspaceStage.Preview) return;
+        if (mode == StudioWorkspaceStage.Preparing)
+        {
+            if (view.Child is null || ReferenceEquals(view.Child,_guidance))
+            {
+                view.Child = _shell.PreviewTheme.BuildBlueprintStagePlaceholder();
+                if (_nameText is not null) _nameText.Text = _loc.T("CustomWidget.Workshop.Stage.BlueprintPreparing");
+            }
+            return;
+        }
+        if (_guidance is null)
+        {
+            var content = new StackPanel { Spacing=10 };
+            content.Children.Add(new FontIcon { Glyph="\uE8BD",FontSize=24, HorizontalAlignment=HorizontalAlignment.Center });
+            _guidanceTitle = new TextBlock { FontSize=16, FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping=TextWrapping.Wrap, TextAlignment=TextAlignment.Center };
+            _guidanceHint = new TextBlock { FontSize=13, TextWrapping=TextWrapping.Wrap,
+                TextAlignment=TextAlignment.Center, Foreground=StudioUiPrimitives.ThemeBrush(_shell,"TextFillColorSecondaryBrush") };
+            content.Children.Add(_guidanceTitle);
+            content.Children.Add(_guidanceHint);
+            _guidance = new Border { Width=302, Padding=new Thickness(22,24,22,24), CornerRadius=new CornerRadius(8),
+                Background=StudioUiPrimitives.ThemeBrush(_shell,"SolidBackgroundFillColorBaseBrush"),
+                BorderBrush=StudioUiPrimitives.ThemeBrush(_shell,"CardStrokeColorDefaultBrush"), BorderThickness=new Thickness(1),
+                Child=content };
+        }
+        if (!ReferenceEquals(view.Child,_guidance))
+        {
+            _shell.PreviewTheme.ResetPreviewFrameElements();
+            view.Child=_guidance;
+        }
+        var last=_session.ChatMessages.LastOrDefault(m=>m.Role=="assistant" && !m.IsSuperseded);
+        bool options=StudioDiscussionTurn.HasOptions(last);
+        string title=_session.IsInPlaceGenerating
+            ? _loc.T(_shell.ChatPanel.DirectTurnIntent==StudioTurnIntent.Propose
+                ? "CustomWidget.Workshop.Stream.PreparingOptions" : "CustomWidget.Workshop.Stream.Answering")
+            : _loc.T(options ? "CustomWidget.Workshop.CoCreate.KindProposal" : "CustomWidget.Workshop.Stage.IdleConsultTitle");
+        _guidanceTitle!.Text=title;
+        _guidanceHint!.Text=_loc.T(options ? "CustomWidget.Workshop.Stage.ChooseHint" : "CustomWidget.Workshop.Stage.IdleConsultHint");
+        if (_nameText is not null) _nameText.Text = _loc.T("CustomWidget.Workshop.Stage.IdleConsultTitle");
+    }
+
     private void EnsureStageVisible()
     {
         if (!_previewHidden) return;
@@ -32,6 +87,7 @@ internal sealed partial class StudioStageViewportController
         int? requested=null;
         void Refresh()
         {
+            button.IsEnabled = _widgetFrame is not null;
             var frame = _session.IsCapsulePreviewMode ? _shell.PreviewTheme.CapsulePreviewFrame : _widgetFrame;
             if (requested is int pct && frame is {ActualWidth:>0, ActualHeight:>0})
             {
@@ -111,20 +167,25 @@ internal sealed partial class StudioStageViewportController
         Grid.SetRow(refine, 1);
         side.Children.Add(refine);
         _previewHidden = false;
+        _guidance = null;
+        _guidanceTitle = _guidanceHint = null;
         void Layout()
         {
-            if (body.ActualWidth <= 0 || !ReferenceEquals(column, _stageColumn)) return;
-            double w = body.ActualWidth;
+            if (!ReferenceEquals(column, _stageColumn)) return;
             bool hidden = _previewHidden;
+            stage.Visibility = splitter.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+            toggle.Content = new FontIcon { Glyph = hidden ? "\uE7F3" : "\uE7F4", FontSize = 14 };
+            double w = body.ActualWidth;
+            if (w <= 0) return;
             column.MinWidth = hidden ? 0 : StudioWorkspaceLayout.MinStage;
             column.MaxWidth = hidden ? 0 : StudioWorkspaceLayout.Maximum(w);
             column.Width = new GridLength(hidden ? 0 : StudioWorkspaceLayout.StageWidth(w, _currentPreviewWidgetWidth, _prefs.StageRatio));
             // GridSplitter can convert a star column to a fixed width during a drag.
             body.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
-            stage.Visibility = splitter.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
-            toggle.Content = new FontIcon { Glyph = hidden ? "\uE7F3" : "\uE7F4", FontSize = 14 };
         }
         _layoutWorkspace = Layout;
+        RefreshWorkspaceStage();
+        Layout();
         body.SizeChanged += (_, _) => Layout();
         toggle.Click += (_, _) => { _previewHidden = !_previewHidden; Layout(); };
 

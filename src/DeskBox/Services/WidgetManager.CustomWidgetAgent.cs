@@ -628,7 +628,8 @@ public sealed partial class WidgetManager
             (string.Equals(widgetIdOrTemplateId, CustomWidgetTemplates.AgentHudTemplateId, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(widgetIdOrTemplateId, "deskbox.agent-hud", StringComparison.OrdinalIgnoreCase)))
         {
-            GlanceWidgetInstanceInfo created = await CreateCustomWidgetAsync(CustomWidgetTemplates.AgentHudTemplateId);
+            GlanceWidgetInstanceInfo created = await CreateCustomWidgetAsync(
+                CustomWidgetTemplates.AgentHudTemplateId, revealPeers: false);
             config = ResolveCustomWidgetConfig(created.Id);
         }
 

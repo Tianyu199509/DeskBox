@@ -49,6 +49,7 @@ internal static class WidgetStyleBackupProjection
         "widgetAnimationSlideDirection", "widgetAnimationEasingIntensity",
         "widgetAnimationStaggerEnabled",
         "displayWidgetChromeMode", "interactiveWidgetChromeMode",
+        "widgetTitleAlignment", "widgetTitleFontSize", "widgetTitleOpacity",
         "widgetTitleIconMode", "showHoverButtons", "widgetHoverButtonActions",
         // Compact-state appearance only — never its geometry or triggers.
         "widgetCollapsedStyle", "widgetCompactContentMode",
@@ -67,6 +68,7 @@ internal static class WidgetStyleBackupProjection
     /// </summary>
     internal static readonly HashSet<string> WidgetKeys = new(StringComparer.Ordinal)
     {
+        "titleAlignmentOverride", "titleFontSizeOverride", "titleOpacityOverride", "titleIconVisibleOverride",
         "name", "isDefaultTitle", "viewMode", "sortMode", "sortDescending"
     };
 

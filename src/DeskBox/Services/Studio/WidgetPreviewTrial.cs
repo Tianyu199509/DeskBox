@@ -36,6 +36,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
     private readonly JsonArray _sources = [];
     private readonly JsonArray _notes = [];
     private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
+    private WidgetResponseProbe? _probe;
     private bool _testedRefresh, _observedRefresh;
 
     private int Maximum(string key) => plan.Steps.Where(x => x.Op == "resize" && x.Args.TryGetProperty(key, out _))
@@ -45,10 +46,25 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         Border body, Border frame, Grid host, CancellationToken ct)
     {
         WidgetPreviewRuntime runtime = vm.PreviewRuntime!;
+        void Note(string code,string id,string hint)
+        {
+            if (_notes.Count<12 && !_notes.Any(n=>n?["code"]?.ToString()==code && n["id"]?.ToString()==id))
+                _notes.Add((JsonNode)new JsonObject { ["code"]=code, ["id"]=id, ["hint"]=hint });
+        }
         void Measure()
         {
             body.UpdateLayout();
             Last = WidgetPreviewInspection.Read(body, renderer, vm.Manifest, vm.ActiveCultureName);
+            foreach (var canvas in vm.Manifest.EnumerateAllNodes().Where(n => n.Type=="Canvas").Take(8))
+            {
+                if (canvas.Id is not {} id || !Last.Nodes.TryGetValue(id,out var node) || !node.Visible) continue;
+                var ctx = vm.CreateEvaluationContext();
+                var parts = CustomWidgetNativeRenderer.ResolveCanvasElements(canvas,ctx);
+                Last.Nodes[id] = node with { Drawing=StudioCanvasObservation.Fingerprint(parts,
+                    expression=>CustomWidgetExpressionEvaluator.Interpolate(expression,ctx)) };
+                if (canvas.OnItemClick.Count>0 && StudioCanvasObservation.CoincidentTargets(parts)>0)
+                    Note("visual.coincident_targets",id,"Several drawing targets share a position and size. Verify their hit areas as data grows.");
+            }
             Renders++;
             Partial |= Last.Incomplete;
             if (!Last.Measured) Failure ??= "unmeasured";
@@ -122,8 +138,44 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 else if (WidgetPreviewAcceptance.Reversible(vm.Manifest,vm.State,Usable) is { Count:>0 } roundTrip)
                     Inferred = roundTrip;
             }
+            // A state echo alone is insufficient. When there is no stronger contract, try a
+            // host-chosen interaction and independently test the resulting rendered surface.
+            if (Expectations is not { Steps.Count: > 0 } && !plan.VisitPages &&
+                plan.CaptureInferred is null && (Inferred.Count==0 ||
+                Inferred.All(s=>s.Op is "input" or "select" or "assert")) &&
+                WidgetResponseProbe.Create(vm.Manifest,vm.State,Usable,Empty,vm.CreateEvaluationContext()) is { } probe)
+            {
+                _probe=probe;
+                Inferred=probe.Steps;
+            }
+            if (Expectations is not { Steps.Count: > 0 } && _probe is null && Inferred.Count>0 &&
+                Inferred.All(s=>s.Op is "input" or "select" or "assert"))
+            {
+                // Binding round-trips remain useful diagnostics, but don't count an
+                // unchanged user-facing output as a completed interaction.
+                Inferred=Inferred.Select(s=>s.Op=="assert" ? s with { BindingOnly=true } : s).ToList();
+            }
             if (Inferred.Count == 0)
                 Inferred = WidgetPreviewAcceptance.PairedInputs(vm.Manifest, vm.State, Usable);
+            // If no stronger oracle applies, try a real alternative on the isolated surface.
+            // A selector may legitimately control something else, so unchanged art is a review note.
+            if (Inferred.Count == 0 && first.Nodes.Values.Any(n => n.Drawing.HasValue) && !plan.VisitPages)
+            {
+                var choices = vm.Manifest.EnumerateAllNodes().Where(n=>n.Type is "Select" or "Segmented" or "RadioGroup" or "SelectorBar")
+                    .Where(n=>n.Id is {} id && Usable(id) && n.Options.Count>1 && !string.IsNullOrEmpty(n.Bind)).Take(2).ToList();
+                if (choices.Count==1)
+                {
+                    var option=choices[0];
+                    string? from=vm.State.GetValueOrDefault(CustomWidgetViewModel.NormalizeStateKey(option.Bind!));
+                    var different=option.Options.FirstOrDefault(o=>!string.IsNullOrEmpty(o.Value) && o.Value!=from);
+                    if (from is not null && different is not null)
+                    {
+                        Inferred=[WidgetPreviewAcceptance.ToStep(new JsonObject
+                            { ["op"]="select", ["id"]=option.Id, ["value"]=different.Value })];
+                        if (evidence is not null) evidence.Exploratory=true;
+                    }
+                }
+            }
             if (Inferred.Count == 0 && evidence is not null && !plan.Proposed)
             {
                 Inferred = WidgetPreviewAcceptance.Explore(vm.Manifest, Usable);
@@ -169,12 +221,20 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
         {
             ct.ThrowIfCancellationRequested();
             if (Failure is not null) break;
+            // A synthetic repeat may legitimately navigate away or disable its own trigger.
+            // Stop probing without turning it into a failed user operation.
+            if (_probe is not null && step.Id is { } trigger && step.Op is "click" or "submit" or "canvas" &&
+                Last?.Nodes.GetValueOrDefault(trigger) is not {Visible:true, Enabled:true, CoveredBy:null})
+                break;
             long start = Stopwatch.GetTimestamp();
             bool reRender = false;
             bool revealed = false;
             var before = Last!;
             int samplesBefore = runtime.Fixtures?.Samples ?? 0;
             int prevActions = runtime.ActionCount;
+            var recordCounts = step.Op is "click" or "submit"
+                ? vm.Collections.ToDictionary(pair=>pair.Key,pair=>pair.Value.Count(record=>!record.IsDeleted))
+                : null;
             if (step.Op == "assert") Assertions++;
             if (step.Op is not ("input" or "assert")) recentInputs.Clear();
             switch (step.Op)
@@ -305,6 +365,16 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 if (Last is not null)
                 {
                     evidence?.Change(step, before, Last);
+                    if (Failure is null) _probe?.Observe(step, Last, vm);
+                    if (recordCounts is not null && vm.Collections.Any(pair=>
+                            pair.Value.Count(record=>!record.IsDeleted)>recordCounts.GetValueOrDefault(pair.Key)) &&
+                        !vm.Manifest.EnumerateAllNodes().Any(n=>n.Type is "List" or "Table" or "ItemsRepeater" or "DataGrid" or "Carousel"))
+                        Note("collection.review_access",step.Id??"",
+                            "The action added a record. If these are user-facing records, check how the user can revisit them. Internal history does not need a list.");
+                    if (step.Op=="select" && step.Id is {} selector && before.Nodes.Values.Any(n=>n.Drawing.HasValue) &&
+                        before.Nodes.Values.Where(n=>n.Drawing.HasValue).All(n=>Last.Nodes.GetValueOrDefault(n.Id)?.Drawing==n.Drawing))
+                        Note("visual.static_drawing",selector,
+                            "The selection changed without changing the drawing. If this control selects the visual mode, verify actual geometry or color changes, not the label.");
                     if (step.Op=="advance_time" && runtime.Fixtures?.Samples>samplesBefore)
                     {
                         _testedRefresh=true;
@@ -321,7 +391,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 ["durationMs"] = Math.Round(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 1),
                 ["actions"] = runtime.ActionCount - prevActions
             };
-            if (step.Op=="assert" && Failure is null && !step.NumericEcho && !unchanged.Contains(step) &&
+            if (step.Op=="assert" && Failure is null && !step.NumericEcho && !step.BindingOnly && !unchanged.Contains(step) &&
                 (step.Id is null || step.Args.TryGetProperty("visible",out _) || step.Args.TryGetProperty("changed",out _) ||
                  step.Args.TryGetProperty("text",out _) ||
                 step.Args.TryGetProperty("visibleNumber",out _) || step.Args.TryGetProperty("containsText",out _) ||
@@ -362,6 +432,19 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
             if (Last is { Visual.Findings.Count: > 0 }) result["visualIssueCount"] = Last.Visual.Findings.Count;
             Results.Add((JsonNode)result);
         }
+        if (_probe is not null && Failure is null && !Partial && runtime.SkippedVisuals.Count==0)
+        {
+            if (_probe.Output is { } output)
+            {
+                Assertions++;
+                Results.Add((JsonNode)new JsonObject { ["op"]="assert", ["id"]=output, ["ok"]=true,
+                    ["property"]=_probe.Kind, ["effectAssertion"]=true });
+                Expectations=new([..Inferred],[_probe.Kind],["request_semantics"]);
+            }
+            else
+                Note("interaction.no_proof",Inferred[0].Id??"",
+                    "The independent probe found no repeatable output. Try the intended inputs and verify the visible result. Do not change valid behavior to satisfy a probe.");
+        }
         if (_testedRefresh && !_observedRefresh)
             _notes.Add((JsonNode)new JsonObject { ["code"]="source.static_readout",
                 ["hint"]="The simulated input changed, but no visible text changed. If live output is expected, check units, binding types and lifecycle. Graphics-only changes need separate verification." });
@@ -374,7 +457,7 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
     // target, is observable. A hidden node or unrelated animation proves nothing.
     private static bool ObservedChange(PreviewNode? before, PreviewNode? after) =>
         after is {Visible:true} && (before is not {Visible:true} ||
-            before.Text != after.Text || before.Enabled != after.Enabled);
+            before.Text != after.Text || before.Enabled != after.Enabled || before.Drawing != after.Drawing);
 
     private static bool TryReveal(FrameworkElement target)
     {
@@ -488,6 +571,18 @@ internal sealed class WidgetPreviewTrial(WidgetPreviewPlan plan, string manifest
                 ["source"]=plan.Proposed ? "proposed" : plan.Steps.Count>0 ? "explicit" : Inferred.Count>0 ? "inferred" : "no_safe_interaction",
                 ["planned"]=tested, ["scope"]="Local state and collection checks only. Other interactions remain unverified."
             };
+        }
+        if (_probe is not null)
+        {
+            report["probe"]=_probe.Kind;
+            report["probeOutput"]=_probe.Output;
+            // Arbitrary synthetic input may be rejected legitimately. A script error
+            // or host isolation failure must never be recategorized as a review.
+            if (Failure is not null and not "script_error" && runtime.Blocked is null)
+            {
+                report["status"]="partial";
+                report["complete"]=false;
+            }
         }
         if (Expectations is not null) report["goalReview"]=Expectations.Evidence(complete && Failure is null);
         if (Match is not null) report["referenceComparison"] = Match.ToJson();

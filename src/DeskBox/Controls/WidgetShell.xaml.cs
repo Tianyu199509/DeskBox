@@ -585,8 +585,11 @@ public sealed partial class WidgetShell : UserControl
             _rightButtonsTransform = RightActionButtons.RenderTransform as TranslateTransform;
             GroupTitleSwitcher?.InvalidateTabStripChrome();
         };
+        TitleIcon.SizeChanged += (_, _) => ArrangeTitleIdentity();
+        DefaultTitleBarContentHost.SizeChanged += (_, _) => ArrangeTitleIdentity();
         RightActionButtonsHost.SizeChanged += (_, _) =>
         {
+            ArrangeTitleIdentity();
             GroupTitleSwitcher?.InvalidateTabStripChrome();
         };
         TitleBarGrid.SizeChanged += (_, _) =>
@@ -850,6 +853,7 @@ public sealed partial class WidgetShell : UserControl
             if (CompactTitleMarqueeClone is null)
             {
                 _ = FindName(nameof(CompactTitleMarqueeClone));
+                StyleCompactCaption(CompactTitleMarqueeClone);
                 ApplyCompactExplicitForegroundIfActive();
             }
 
@@ -1300,7 +1304,9 @@ public sealed partial class WidgetShell : UserControl
         _groupTitlePrimaryColor = primary;
         _groupTitleSecondaryColor = secondary;
         _groupTitleDisabledColor = disabled;
+        bool changed = _groupTitleHighContrast != highContrast;
         _groupTitleHighContrast = highContrast;
+        if (changed) RefreshCaptionContrast();
         GroupTitleSwitcher?.SetTabForegroundColors(primary, secondary, disabled, highContrast);
         ApplyLeftDragAffordanceTheme();
     }
@@ -3538,34 +3544,9 @@ public sealed partial class WidgetShell : UserControl
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        // When an icon image (e.g. weather) is shown, the default widget glyph must be
-        // hidden. We cannot just set CompactTitleIcon.Visibility = Collapsed, because
-        // WidgetTitleIcon re-applies Visibility = Visible on its own Loaded /
-        // ActualThemeChanged and whenever an appearance property changes. So the hide
-        // has to go through the control's own Mode = Hidden, which makes it keep
-        // itself Collapsed and survive its internal re-show logic.
-        //
-        // The Mode is driven DIRECTLY here (not via the former x:Bind to the
-        // WidgetShell.TitleIconMode DP): the content-widget appearance path
-        // (ContentWidgetWindow) resets that DP to the global setting on every
-        // theme/appearance refresh, which would re-show the glyph on top of the
-        // icon image. Setting the target property directly is immune to that reset.
-        // When the icon should be visible we honor the user's global icon-mode
-        // preference so the compact glyph still respects their setting.
-        bool showTitleIcon = !hasIconImage && !useFullBleed && presentation.Thumbnail is null && !showVinyl;
-        CompactTitleIcon.Visibility = showTitleIcon ? Visibility.Visible : Visibility.Collapsed;
-        // When the icon is visible we honor the user's global icon-mode
-        // preference so the compact glyph still respects their setting; fall back
-        // to Color if the service isn't ready yet.
-        string visibleIconMode = WidgetTitleIconModeNames.Color;
-        if (App.Current?.SettingsService?.Settings is { } settings &&
-            !string.IsNullOrWhiteSpace(settings.WidgetTitleIconMode))
-        {
-            visibleIconMode = settings.WidgetTitleIconMode;
-        }
-        CompactTitleIcon.Mode = showTitleIcon
-            ? visibleIconMode
-            : WidgetTitleIconModeNames.Hidden;
+        // A custom image, album cover or weather symbol owns the same slot.
+        _hasCompactGlyph = !hasIconImage && !useFullBleed && presentation.Thumbnail is null && !showVinyl;
+        ApplyCompactGlyphMode();
 
         // Per-widget icon color override (e.g. file type color)
         if (presentation.IconColor is not null)
@@ -3699,8 +3680,18 @@ public sealed partial class WidgetShell : UserControl
         _showCompactSummary = !_isMinimalCompactStyle &&
             _compactWidthTier != WidgetCompactWidthTier.Narrow &&
             !string.IsNullOrWhiteSpace(_compactPresentation.Summary);
-        _usesStackedCompactText = _showCompactSummary &&
-            _compactPresentation.UseStackedText;
+        StyleCompactCaption(CompactTitleText);
+        StyleCompactCaption(CompactTitleMarqueeClone);
+        double textScale = WindowsCompatibilityService.ResolveSystemTextScaleFactor();
+        double captionHeight = Math.Ceiling(CompactTitleText.FontSize * 1.4 * textScale);
+        double summaryHeight = Math.Max(17, Math.Ceiling(CompactSummaryText.FontSize * 1.4 * textScale));
+        CompactTitleViewport.Height = captionHeight;
+        CompactSummaryViewport.Height = summaryHeight;
+        double height = _userCompactHeight > 0 ? _userCompactHeight :
+            (_compactPresentation.UseStackedText ? WidgetCompactBoundsCalculator.SmartDetailHeight :
+                WidgetCompactBoundsCalculator.Height);
+        _usesStackedCompactText = _showCompactSummary && _compactPresentation.UseStackedText &&
+            height >= captionHeight + summaryHeight + 6;
 
         CompactTextHost.Orientation = _usesStackedCompactText
             ? Orientation.Vertical
@@ -3735,6 +3726,11 @@ public sealed partial class WidgetShell : UserControl
                 _ => 28
             };
             identityHitSize = _compactWidthTier == WidgetCompactWidthTier.Narrow ? 34 : 40;
+        }
+        if (_userCompactHeight > 0)
+        {
+            identityVisualSize = Math.Min(identityVisualSize, height - 6);
+            identityHitSize = Math.Min(identityHitSize, height);
         }
         double identityBaseSize = Math.Max(identityVisualSize, identityHitSize);
         double groupRailWidth = _groupPresentation is not null
@@ -3929,7 +3925,19 @@ public sealed partial class WidgetShell : UserControl
             summaryWidth = Math.Max(20, contentWidth - titleWidth);
         }
 
-        SetCompactTextViewportWidth(CompactTitleViewport, CompactTitleText, titleWidth);
+        // The move handle, badge and buttons reserve asymmetric space. Keep
+        // their hit targets intact and use only spare text space to center.
+        double offset = 0;
+        if (_titleStyle.Alignment == WidgetLayoutOptions.Center &&
+            (!_showCompactSummary || _usesStackedCompactText))
+        {
+            double leading = CollapsedChromeLayer.Padding.Left +
+                CollapsedChromeLayer.ColumnDefinitions[0].ActualWidth + CompactTextContainer.Margin.Left;
+            double spare = Math.Max(0, titleWidth - Math.Ceiling(MeasureCompactTextWidth(CompactTitleText)));
+            offset = Math.Clamp(CollapsedChromeLayer.ActualWidth - 2 * leading - titleWidth, -spare, spare);
+        }
+        CompactTitleViewport.Margin = new Thickness(Math.Max(0, offset), 0, Math.Max(0, -offset), 0);
+        SetCompactTextViewportWidth(CompactTitleViewport, CompactTitleText, titleWidth - Math.Abs(offset));
         if (_showCompactSummary)
         {
             SetCompactTextViewportWidth(CompactSummaryViewport, CompactSummaryText, summaryWidth);
@@ -5219,8 +5227,12 @@ public sealed partial class WidgetShell : UserControl
         // every action before laying out the header.
         _titleBarRowHeight = metrics.RowHeight;
         _titleBarPadding = WidgetTitleBarMetricsCalculator.CreateOuterPadding(chromeMode);
+        // Make the existing vertical padding available to the path's touch
+        // targets without growing the header or covering the action column.
+        TitleNavigationHost.Margin = new Thickness(0, -_titleBarPadding.Top, 0, -_titleBarPadding.Bottom);
         TitleIcon.IconSize = metrics.TitleIconSize;
         TitleText.FontSize = metrics.TitleTextSize;
+        ArrangeTitleIdentity();
         _lastGroupTitleIconSize = metrics.TitleIconSize;
         if (GroupTitleSwitcher is not null)
         {
@@ -5450,6 +5462,18 @@ public sealed partial class WidgetShell : UserControl
         }
     }
 
+    private ImageSource? _micaPanorama;
+    private double _micaPanoramaOpacity;
+
+    // Borrow the panorama viewport without marking the widget as customized:
+    // its image scrim, Glance content and independent overrides stay separate.
+    internal void SetMicaPanorama(ImageSource? source, double opacity)
+    {
+        _micaPanorama = source;
+        _micaPanoramaOpacity = opacity;
+        UpdateCustomBackgroundVisual();
+    }
+
     private void UpdateCustomBackgroundVisual()
     {
         bool imageActive = CustomBackgroundSource is not null ||
@@ -5475,12 +5499,14 @@ public sealed partial class WidgetShell : UserControl
         // Panorama rendering positions an oversized image and clips it to
         // the plate; the plain Image path covers per-widget and unified
         // backgrounds.
-        if (CustomBackgroundPanoramaSource is not null)
+        bool showMica = !imageActive && solidColor is null && _micaPanorama is not null;
+        if (CustomBackgroundPanoramaSource is not null || showMica)
         {
             EnsureCustomBackgroundPanoramaHost();
             if (CustomBackgroundPanoramaImage is not null && CustomBackgroundPanoramaHost is not null)
             {
-                CustomBackgroundPanoramaImage.Source = CustomBackgroundPanoramaSource;
+                CustomBackgroundPanoramaImage.Source = showMica ? _micaPanorama : CustomBackgroundPanoramaSource;
+                CustomBackgroundPanoramaImage.Opacity = showMica ? _micaPanoramaOpacity : 1;
                 CustomBackgroundPanoramaHost.Visibility = Visibility.Visible;
                 UpdateCustomPanoramaClip();
             }
@@ -5564,29 +5590,6 @@ public sealed partial class WidgetShell : UserControl
         if (d is WidgetShell shell)
         {
             shell.UpdateTitleEditorVisibility();
-        }
-    }
-
-    private void UpdateTitleBarContentVisibility()
-    {
-        bool hasGroupNavigation = _groupPresentation is not null;
-        bool isEditingTitle = TitleEditorContent is not null;
-        bool hasCustomTitleBar = TitleBarContent is not null && !hasGroupNavigation;
-        CustomTitleBarContentPresenter.Visibility = hasCustomTitleBar ? Visibility.Visible : Visibility.Collapsed;
-        DefaultTitleBarContentHost.Visibility = hasCustomTitleBar ? Visibility.Collapsed : Visibility.Visible;
-        TitleIdentityHost.Visibility = hasGroupNavigation && !isEditingTitle
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        if (hasGroupNavigation)
-        {
-            EnsureGroupTitleSwitcher();
-        }
-
-        if (GroupTitleSwitcher is not null)
-        {
-            GroupTitleSwitcher.Visibility = hasGroupNavigation && !isEditingTitle
-                ? Visibility.Visible
-                : Visibility.Collapsed;
         }
     }
 
@@ -5701,6 +5704,7 @@ public sealed partial class WidgetShell : UserControl
         RightActionButtonsHost.Margin = usesGroupTabs ? new Thickness(6, 0, 0, 0) : new Thickness(0);
         RightActionButtonsHost.VerticalAlignment = usesOverlay ? VerticalAlignment.Top : VerticalAlignment.Center;
         RightActionButtons.VerticalAlignment = usesOverlay ? VerticalAlignment.Top : VerticalAlignment.Center;
+        NavigationSpaceChanged?.Invoke();
         TitleBarGrid.Visibility = usesOverlay && !isEditingTitle ? Visibility.Collapsed : Visibility.Visible;
 
         HeaderDivider.Margin = new Thickness(12, 0, 12, _titleBarPadding.Bottom);
@@ -5728,6 +5732,7 @@ public sealed partial class WidgetShell : UserControl
         if (usesOverlay)
         {
             EnsureOverlayChromeLayer();
+            ApplyOverlayTextStyle();
         }
 
         if (OverlayChromeLayer is not null)
@@ -5805,6 +5810,7 @@ public sealed partial class WidgetShell : UserControl
         if (usesOverlay)
         {
             EnsureOverlayChromeLayer();
+            ApplyOverlayTextStyle();
         }
 
         if (OverlayChromeLayer is not null)
@@ -6286,6 +6292,9 @@ public sealed partial class WidgetShell : UserControl
 
         StopCompactMarquee();
         _capturedCompactTitle = CompactTitleText.Text ?? string.Empty;
+        _outgoingCaptionFontSize = CompactTitleText.FontSize;
+        _outgoingCaptionOpacity = CompactTitleText.Opacity;
+        _outgoingCaptionAlignment = CompactTitleText.TextAlignment;
         _capturedCompactSummary = CompactSummaryText.Text ?? string.Empty;
         _capturedCompactShowTitle =
             CompactTitleViewport.Visibility == Visibility.Visible &&
@@ -6387,6 +6396,9 @@ public sealed partial class WidgetShell : UserControl
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             CompactOutgoingTitleText.MaxWidth = _capturedCompactTitleMaxWidth;
+            CompactOutgoingTitleText.FontSize = _outgoingCaptionFontSize;
+            CompactOutgoingTitleText.Opacity = _groupTitleHighContrast ? 1 : _outgoingCaptionOpacity;
+            CompactOutgoingTitleText.TextAlignment = _outgoingCaptionAlignment;
             if (_capturedCompactTitleForeground is not null)
             {
                 CompactOutgoingTitleText.Foreground = _capturedCompactTitleForeground;
@@ -6947,6 +6959,7 @@ public sealed partial class WidgetShell : UserControl
 
     private void UpdateTitleEditorVisibility()
     {
+        ArrangeTitleIdentity();
         bool isEditingTitle = TitleEditorContent is not null;
         TitleEditorPresenter.Visibility = isEditingTitle ? Visibility.Visible : Visibility.Collapsed;
         TitleText.Visibility = isEditingTitle ? Visibility.Collapsed : Visibility.Visible;
@@ -7055,16 +7068,6 @@ public sealed partial class WidgetShell : UserControl
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         CloseRequested?.Invoke(this, e);
-    }
-
-    private void TitleText_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
-    {
-        TitleDoubleTapped?.Invoke(this, e);
-    }
-
-    private void TitleBarGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
-    {
-        TitleRightTapped?.Invoke(this, e);
     }
 
     private void TitleBarGrid_PointerWheelChanged(

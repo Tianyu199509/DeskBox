@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices.WindowsRuntime;
 using DeskBox.Contracts;
 using DeskBox.Features.Appearance;
 using DeskBox.Helpers;
@@ -23,16 +24,46 @@ internal sealed class MaterialPreviewGallery : IDisposable
         Border Surface, TextBlock Label);
 
     private readonly Grid _host;
+    private readonly AppearanceSettingsSection _section;
+    private sealed record Sample(WriteableBitmap? Image, Color? Solid, WriteableBitmap? Acrylic)
+    {
+        internal static Sample From(WallpaperSample.Result result)
+        {
+            if (result.Bitmap is not { } bitmap) return new(null, result.Color, null);
+            var source = new WriteableBitmap(bitmap.PixelWidth, bitmap.PixelHeight);
+            bitmap.CopyToBuffer(source.PixelBuffer);
+            source.Invalidate();
+            WriteableBitmap? acrylic = null;
+            if (result.AcrylicPixels is { } pixels)
+            {
+                acrylic = new WriteableBitmap(bitmap.PixelWidth, bitmap.PixelHeight);
+                pixels.AsBuffer().CopyTo(acrylic.PixelBuffer);
+                acrylic.Invalidate();
+            }
+            return new(source, null, acrylic);
+        }
+    }
+
+    private Sample? _system;
+    private Sample? _example;
+    private bool _exampleDark;
+    private bool _needsFallback;
+    private bool? _previewOverride;
+    private bool _showingExample;
+    private CancellationTokenSource? _loading;
     private readonly AppearanceSettingsViewModel _editor;
     private readonly LocalizationService _strings;
     private readonly List<Tile> _tiles = [];
     private Brush? _background;
     private WriteableBitmap? _acrylicWallpaper;
+    private WriteableBitmap? _micaWallpaper;
     private int _columns;
 
-    internal MaterialPreviewGallery(Grid host, AppearanceSettingsViewModel editor, LocalizationService strings)
+    internal MaterialPreviewGallery(AppearanceSettingsSection section, AppearanceSettingsViewModel editor, LocalizationService strings)
     {
-        _host = host;
+        _section = section;
+        _host = section.MaterialSamples;
+        section.PreviewSwitch.Click += SwitchPreview;
         _editor = editor;
         _strings = strings;
         _host.ColumnSpacing = TileSpacing;
@@ -45,6 +76,9 @@ internal sealed class MaterialPreviewGallery : IDisposable
 
     public void Dispose()
     {
+        _loading?.Cancel();
+        _section.PreviewSwitch.Click -= SwitchPreview;
+        _section.ShowPreviewSource(null, null);
         _editor.PropertyChanged -= EditorChanged;
         _host.ActualThemeChanged -= ThemeChanged;
         _host.SizeChanged -= SizeChanged;
@@ -85,12 +119,21 @@ internal sealed class MaterialPreviewGallery : IDisposable
         {
             case nameof(_editor.AvailableMaterialTypeOptions):
                 RefreshOptions();
+                UpdatePreview();
+                break;
+            case nameof(_editor.MicaSource):
+                _previewOverride = null;
+                UpdatePreview();
+                break;
+            case nameof(_editor.ShowMicaSource):
+                UpdatePreview();
                 break;
             case nameof(_editor.SelectedMaterial):
             case nameof(_editor.WidgetTransparency):
             case nameof(_editor.MaterialIntensity):
             case nameof(_editor.WidgetBackgroundMode):
             case nameof(_editor.ShowSystemTransparencyWarning):
+            case nameof(_editor.ShowEnergySaverWarning):
             case nameof(_editor.SelectedAccentColorHex):
             case nameof(_editor.CornerPreference):
                 RefreshSurfaces();
@@ -98,7 +141,88 @@ internal sealed class MaterialPreviewGallery : IDisposable
         }
     }
 
-    private void ThemeChanged(FrameworkElement sender, object args) => RefreshSurfaces();
+    private void ThemeChanged(FrameworkElement sender, object args)
+    {
+        RefreshSurfaces();
+        UpdatePreview();
+    }
+
+    internal void SetSystemWallpaper(WallpaperSample.Result result)
+    {
+        _system = Sample.From(result);
+        _needsFallback = result.NeedsFallback;
+        _previewOverride = null;
+        UpdatePreview();
+    }
+
+    private void SwitchPreview(object sender, RoutedEventArgs args)
+    {
+        _previewOverride = !_showingExample;
+        UpdatePreview();
+    }
+
+    private void UpdatePreview()
+    {
+        _loading?.Cancel();
+        if (_system is null) return;
+        bool dark = _host.ActualTheme == ElementTheme.Dark;
+        bool useExample = (_system.Image is null && _system.Solid is null) ||
+            (_previewOverride ?? WallpaperSample.UseBuiltIn(
+                _editor.ShowMicaSource ? _editor.MicaSource : null, _needsFallback));
+        if (useExample && (_example is null || dark != _exampleDark))
+        {
+            _loading = new CancellationTokenSource();
+            _ = LoadExampleAsync(dark, _loading);
+            return;
+        }
+        Display(useExample ? _example! : _system, useExample);
+    }
+
+    private async Task LoadExampleAsync(bool dark, CancellationTokenSource request)
+    {
+        var token = request.Token;
+        try
+        {
+            var result = await Task.Run(() => WallpaperSample.ReadAsync(
+                new(WallpaperSample.BuiltInPath(dark), null), default, null, token), token);
+            using var bitmap = result.Bitmap;
+            if (token.IsCancellationRequested) return;
+            if (bitmap is null)
+            {
+                Display(_system!, false, failed: true);
+                return;
+            }
+            var texture = await MicaWallpaper.Current.Texture(dark);
+            if (token.IsCancellationRequested) return;
+            _micaWallpaper = texture;
+            _example = Sample.From(result);
+            _exampleDark = dark;
+            Display(_example, true);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (token.IsCancellationRequested) return;
+            App.LogVerbose($"[Settings] Built-in preview unavailable (0x{ex.HResult:X8}).");
+            Display(_system!, false, failed: true);
+        }
+        finally
+        {
+            if (ReferenceEquals(_loading, request)) _loading = null;
+            request.Dispose();
+        }
+    }
+
+    private void Display(Sample sample, bool example, bool failed = false)
+    {
+        _showingExample = example;
+        SetWallpaper(sample.Image, sample.Solid, sample.Acrylic);
+        RefreshSurfaces();
+        bool canSwitch = !failed && (!example || _system is { Image: not null } or { Solid: not null });
+        _section.ShowPreviewSource(
+            _strings.T(example ? "Settings.MicaSource.PreviewBuiltIn" : "Settings.MicaSource.PreviewSystem"),
+            canSwitch ? _strings.T(example ? "Settings.MicaSource.ShowSystem" : "Settings.MicaSource.ShowBuiltIn") : null);
+    }
 
     private void SizeChanged(object sender, SizeChangedEventArgs args) => Arrange(args.NewSize.Width);
 
@@ -132,12 +256,12 @@ internal sealed class MaterialPreviewGallery : IDisposable
     private void AddTile(string choice)
     {
         var surface = new Border { Margin = new Thickness(SurfaceInset) };
-        if (choice is WidgetMaterialKinds.Acrylic or WidgetMaterialKinds.AcrylicBase)
+        if (WidgetMaterialKinds.SupportsMaterialIntensity(choice))
         {
             var detail = new Border { IsHitTestVisible = false };
-            detail.SizeChanged += static (sender, _) => AlignAcrylicWallpaper((Border)sender);
+            detail.SizeChanged += static (sender, _) => AlignDetail((Border)sender);
             surface.Child = detail;
-            SetAcrylicWallpaper(detail);
+            SetDetail(detail, choice);
         }
         var wallpaper = new Grid
         {
@@ -178,22 +302,24 @@ internal sealed class MaterialPreviewGallery : IDisposable
         foreach (var tile in _tiles)
         {
             tile.Wallpaper.Background = _background;
-            if (tile.Surface.Child is Border detail) SetAcrylicWallpaper(detail);
+            if (tile.Surface.Child is Border detail) SetDetail(detail, tile.Choice);
         }
     }
 
-    private void SetAcrylicWallpaper(Border detail)
+    private void SetDetail(Border detail, string choice)
     {
-        detail.Background = _acrylicWallpaper is null ? null : new ImageBrush
+        var image = choice is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt
+            ? (_showingExample ? _micaWallpaper : null) : _acrylicWallpaper;
+        detail.Background = image is null ? null : new ImageBrush
         {
-            ImageSource = _acrylicWallpaper,
+            ImageSource = image,
             Stretch = Stretch.UniformToFill,
             RelativeTransform = new ScaleTransform { CenterX = 0.5, CenterY = 0.5 }
         };
-        AlignAcrylicWallpaper(detail);
+        AlignDetail(detail);
     }
 
-    private static void AlignAcrylicWallpaper(Border detail)
+    private static void AlignDetail(Border detail)
     {
         if (detail.Background is not ImageBrush
             { ImageSource: WriteableBitmap image, RelativeTransform: ScaleTransform transform }) return;
@@ -215,20 +341,33 @@ internal sealed class MaterialPreviewGallery : IDisposable
             WidgetCornerKinds.Large => 10,
             _ => 6
         };
+        bool effects = !_editor.ShowSystemTransparencyWarning && !_editor.ShowEnergySaverWarning &&
+            !WindowsCompatibilityService.IsHighContrast;
         foreach (var tile in _tiles)
         {
             string kind = tile.Choice == AppearanceSettingsViewModel.TransparentChoice
                 ? WidgetMaterialKinds.Solid : tile.Choice;
-            tile.Surface.Background = WidgetMaterialPreviewBrush.Create(kind, dark, accent,
-                _editor.PreviewOpacity(tile.Choice), _editor.MaterialIntensity, tile.Surface.Background);
             tile.Surface.CornerRadius = new CornerRadius(radius);
-            if (tile.Surface.Child is Border detail && tile.Surface.Background is AcrylicBrush glass)
+            if (effects && _showingExample && _micaWallpaper is not null &&
+                kind is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt &&
+                tile.Surface.Child is Border mica)
             {
-                // Retain the native brush's tint and grain. Restore wallpaper detail
-                // in proportion to the light transmitted by its two tint layers.
-                detail.CornerRadius = tile.Surface.CornerRadius;
-                detail.Opacity = _editor.ShowSystemTransparencyWarning || WindowsCompatibilityService.IsHighContrast
-                    ? 0 : (1 - glass.TintOpacity) * (1 - (glass.TintLuminosityOpacity ?? 0));
+                bool alt = kind == WidgetMaterialKinds.MicaAlt;
+                var solid = tile.Surface.Background as SolidColorBrush ?? new SolidColorBrush();
+                solid.Color = MicaWallpaper.BaseColor(dark, alt, accent);
+                tile.Surface.Background = solid;
+                mica.CornerRadius = tile.Surface.CornerRadius;
+                mica.Opacity = MicaWallpaper.ImageOpacity(dark, alt, _editor.MaterialIntensity);
+            }
+            else
+            {
+                tile.Surface.Background = WidgetMaterialPreviewBrush.Create(kind, dark, accent,
+                    _editor.PreviewOpacity(tile.Choice), _editor.MaterialIntensity, tile.Surface.Background);
+                if (tile.Surface.Child is Border detail && tile.Surface.Background is AcrylicBrush glass)
+                {
+                    detail.CornerRadius = tile.Surface.CornerRadius;
+                    detail.Opacity = effects ? (1 - glass.TintOpacity) * (1 - (glass.TintLuminosityOpacity ?? 0)) : 0;
+                }
             }
             bool selected = !_editor.ShowImageBackgroundOptions && tile.Choice == _editor.SelectedMaterial;
             tile.Ring.BorderBrush = selected ? selection : null;

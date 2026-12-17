@@ -106,6 +106,10 @@ public sealed class StudioIndependentEvidenceTests
         for(int i=0;i<40;i++) ledger.Observe(simple,"script",true);
         Assert.Equal(before,ledger.Limit);
         for(int i=0;i<40;i++) ledger.Observe(simple,i.ToString(),true,true);
+        Assert.Equal(StudioRequestBudget.ComplexityLimit,ledger.Limit);
+        for(int i=0;i<40;i++) ledger.Progress("one-observation");
+        Assert.Equal(StudioRequestBudget.ComplexityLimit+2,ledger.Limit);
+        for(int i=0;i<40;i++) ledger.Progress("distinct/"+i);
         Assert.Equal(StudioRequestBudget.Maximum,ledger.Limit);
         int calls=0;
         Parallel.For(0,70,_=>{if(ledger.TrySpend())Interlocked.Increment(ref calls);});

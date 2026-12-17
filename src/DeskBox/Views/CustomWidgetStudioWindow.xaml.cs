@@ -1231,6 +1231,10 @@ public sealed partial class CustomWidgetStudioWindow : Window
             cultureName: _session.EffectivePreviewCultureName,
             logicJs: _session.CurrentLogicJs);
 
+        if (report.Issues.Any(issue => issue.Code == "layout.duplicate_header") &&
+            StudioTitlePolicy.ApprovedInConversation(_session.ChatMessages))
+            report = report with { Issues = report.Issues.Where(issue => issue.Code != "layout.duplicate_header").ToArray() };
+
         // Studio-preview-only render-tree geometry verification (layout.render_overlap / layout.render_clipped).
         if (_isClosed || !DispatcherQueue.HasThreadAccess)
         {

@@ -394,6 +394,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Update="Assets\Materials\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets\deskbox.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

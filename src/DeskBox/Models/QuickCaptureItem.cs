@@ -4,6 +4,12 @@ public sealed class QuickCaptureItem
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalSource { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalId { get; set; }
+
     public QuickCaptureItemType Type { get; set; } = QuickCaptureItemType.Text;
 
     public string Body { get; set; } = string.Empty;

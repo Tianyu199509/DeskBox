@@ -84,9 +84,13 @@ internal static class StudioRevisionSummary
             if (style) Add(T("Style"));
             if (copy) Add(T("Copy"));
             if (behavior) Add(T("Behavior"));
-            if (changes.Count==0 && (Changed("i18n") ||
-                previous.Locales?.ComputeSha256()!=current.Locales?.ComputeSha256()))
-                Add(LocalizationService.TranslateForCulture(language,"CustomWidget.Workshop.More.I18nMenu"));
+            if (Changed("i18n") || previous.Locales?.ComputeSha256() != current.Locales?.ComputeSha256())
+            {
+                var oldLocales = previous.Locales?.Locales;
+                int added = current.Locales?.Locales.Count(pair => pair.Value.Count > 0 &&
+                    (oldLocales is null || !oldLocales.TryGetValue(pair.Key, out var prior) || prior.Count == 0)) ?? 0;
+                Add(added > 0 ? T("LanguagesAdded", added) : T("LanguagesUpdated"));
+            }
             return changes.Count==0 ? fallback : string.Join(" · ",changes.Take(2));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)

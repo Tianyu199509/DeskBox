@@ -61,8 +61,9 @@ internal static partial class WidgetPreviewRunner
                     foreach (string theme in new[] {"light","dark"})
                     {
                         // Compare the same initial snapshot. Avoid implying these extra layouts ran the actions.
-                        var options = plan with { Width = width, Theme = theme, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null, AutoTest = false, VisitPages=false };
+                        var options = plan with { Width = width, Theme = theme, Sample=plan.LayoutSample ?? plan.Sample, Steps = [], Repair = false, ReviewMatrix = false, Refine = false, Reference = null, AutoTest = false, VisitPages=false };
                         var view = await RunOnUiAsync(bundle, options, deadline.Token);
+                        view["hasSample"]=options.Sample is not null;
                         view.Remove("nodes");
                         view.Remove("steps");
                         view.Remove("trace");
@@ -121,7 +122,7 @@ internal static partial class WidgetPreviewRunner
                 IsUntrustedStagePreview = true, AllowPreviewHostStandIns = false, PreviewRuntime = runtime
             };
             vm.ApplyPreviewBundle(candidate.Manifest, candidate.Logic, candidate.Locales, preserveRuntimeData: false);
-            if (!string.IsNullOrWhiteSpace(plan.Sample) && !vm.ApplyPreviewSampleDataJson(plan.Sample))
+            if (!string.IsNullOrWhiteSpace(options.Sample) && !vm.ApplyPreviewSampleDataJson(options.Sample))
                 throw new ArgumentException("No sample data could be applied.");
             var trial = new WidgetPreviewTrial(options with { TrialScript=candidate.Logic }, candidate.Manifest);
             var capture = await WidgetManager.RenderIsolatedWidgetFrameAsync(config, vm, false, options.Theme == "dark",
@@ -162,11 +163,16 @@ internal static partial class WidgetPreviewRunner
                 result["capsuleCheck"]=compact;
             }
         }
-        if (plan.Steps.Count>0 && (plan.Goal is not null || plan.ModelSequence) && (plan.Proposed || first.Trial.Failure is null))
+        if ((plan.Steps.Count>0 && (plan.Goal is not null || plan.ModelSequence) ||
+            plan.AutoTest && plan.Sample is not null && plan.Goal is not null && plan.CaptureInferred is null) &&
+            (plan.Proposed || first.Trial.Failure is null))
         {
             // A proposed proof never replaces host checks. Always replay the independent
             // inference, including the fallback for controls outside the goal classifier.
+            // The generated example records belong to the gallery. Verify creation on the
+            // initial installed data as well. Never use the model's seed as the host oracle.
             var independent=await Run(bundle,plan with {Steps=[],AutoTest=true,Reference=null,Proposed=false,
+                Sample=plan.ModelSequence || plan.Steps.Count==0 ? null : plan.Sample,
                 ModelTrial=false,Evidence=null,VisitPages=false});
             if (independent.Trial.Inferred.Count > 0 && independent.Trial.Failure is not null)
                 return independent.Trial.Report(independent.Runtime,bundle.Revision);
@@ -189,6 +195,10 @@ internal static partial class WidgetPreviewRunner
                 result["independentCheck"]=new JsonObject
                 {
                     ["revision"]=bundle.Revision, ["authority"]="host",
+                    ["fixture"]=plan.ModelSequence || plan.Steps.Count==0 ? "initial" : "same",
+                    ["probe"]=independentReport["probe"]?.DeepClone(),
+                    ["probeOutput"]=independentReport["probeOutput"]?.DeepClone(),
+                    ["verificationNotes"]=independentReport["verificationNotes"]?.DeepClone(),
                     ["measured"]=independentReport["measured"]?.DeepClone(),
                     ["failure"]=independentReport["failure"]?.DeepClone(),
                     ["goalReview"]=independentReport["goalReview"]?.DeepClone(),
@@ -214,7 +224,7 @@ internal static partial class WidgetPreviewRunner
             result["proofScope"]=result["effectVerified"]?.GetValue<bool>()==true
                 ? "Independent checks confirmed only the listed local effects. Your expectations are separate."
                 : "Matching a proposed sequence alone is not independent verification. Check the actual result against the original request.";
-        if (first.Trial.Inferred.Count > 0)
+        if (first.Trial.Inferred.Count > 0 && result["probe"] is null)
             plan = plan with { Steps=first.Trial.Inferred, AutoTest=false };
         if (plan.Reference is not null) result["reference"] = plan.Reference.Describe();
         result["theme"] = plan.Theme;
@@ -291,6 +301,20 @@ internal static partial class WidgetPreviewRunner
         foreach (var issue in findings.OrderByDescending(x => x.Blocking))
         {
             if (issue.Id is not { } id || elements[id] is not JsonObject node) continue;
+            if (issue.Code == "layout.center_covered" && issue.Parent is { } layer &&
+                measured.TryGetValue(id,out var obscured) && obscured.CoveredBy is { } cover &&
+                measured.TryGetValue(cover,out var top) && top.ParentId==layer &&
+                elements[layer] is JsonObject overlay && overlay["type"]?.ToString()=="ZStack" &&
+                overlay["children"] is JsonArray { Count:2 } && overlay["height"] is null &&
+                elements[cover] is JsonObject upper && (upper["onClick"] is not null || upper["onChange"] is not null ||
+                    upper["bind"] is not null))
+            {
+                // This is a proposal only. Apply it only if measured against the original actions.
+                overlay["type"]="AdaptiveRow";
+                overlay["collapseBelow"]=200;
+                overlay["spacing"]??=8;
+                return Edit(layer,overlay);
+            }
             if (issue.Code == "layout.trimmed" && node["type"]?.ToString() == "Text" &&
                 node["height"] is null && node["maxHeight"] is null)
             {

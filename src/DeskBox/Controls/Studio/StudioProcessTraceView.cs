@@ -43,7 +43,7 @@ internal sealed class StudioProcessTraceView
 
     internal static ToggleButton? BuildDetails(CustomWidgetStudioWindow shell, StudioChatMessage message, StackPanel details)
     {
-        string meta = CompactSummary(message.ExecutionSummary);
+        string meta = DetailSummary(message.ExecutionSummary);
         if (meta.Length>0)
             details.Children.Insert(0, new TextBlock
             {
@@ -64,10 +64,5 @@ internal sealed class StudioProcessTraceView
         return button;
     }
 
-    internal static string CompactSummary(string? summary)
-    {
-        if (string.IsNullOrWhiteSpace(summary) || summary.StartsWith('↑')) return "";
-        int start=summary.IndexOf(" · ↑",StringComparison.Ordinal);
-        return (start>=0 ? summary[..start] : summary).Trim();
-    }
+    internal static string DetailSummary(string? summary) => summary?.Trim() ?? "";
 }

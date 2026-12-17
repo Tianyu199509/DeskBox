@@ -20,7 +20,7 @@ internal static class WidgetChromeMenuBuilder
             : WidgetChromeModeNames.GetOverrideMode(config);
         var subItem = new MenuFlyoutSubItem
         {
-            Text = localizationService.T("Widget.ChromeMode.Title"),
+            Text = localizationService.T(grouped ? "Settings.WidgetGroups.GroupChrome.Title" : "ExplorerMenu.Bar"),
             Icon = new FontIcon { Glyph = "\uE771" }
         };
 
@@ -47,103 +47,20 @@ internal static class WidgetChromeMenuBuilder
                 continue;
             }
 
-            bool isEnabled =
-                !grouped ||
-                WidgetGroupChromePolicy.IsSupportedGroupMode(mode);
-            string text = localizationService.T(GetTextKey(mode));
-            if (!isEnabled)
+            if (grouped && !WidgetGroupChromePolicy.IsSupportedGroupMode(mode))
             {
-                text += $" · {localizationService.T("Widget.Group.ChromeLocked")}";
+                continue;
             }
 
-            var item = new ToggleMenuFlyoutItem
+            var item = new RadioMenuFlyoutItem
             {
-                Text = text,
-                IsChecked = selectedMode == mode,
-                IsEnabled = isEnabled
+                Text = localizationService.T(GetTextKey(mode)),
+                IsChecked = selectedMode == mode
             };
-            if (!isEnabled)
-            {
-                ToolTipService.SetToolTip(
-                    item,
-                    localizationService.T("Widget.Group.ChromeLocked"));
-            }
             item.Click += (_, _) => applyMode(mode);
             subItem.Items.Add(item);
         }
-
-        subItem.Items.Add(new MenuFlyoutSeparator());
-        subItem.Items.Add(CreateTitleButtonsSubItem(
-            localizationService,
-            App.Current.SettingsService));
-
         return subItem;
-    }
-
-    private static MenuFlyoutSubItem CreateTitleButtonsSubItem(
-        LocalizationService localizationService,
-        SettingsService settingsService)
-    {
-        var subItem = new MenuFlyoutSubItem
-        {
-            Text = localizationService.T("Widget.TitleButtons.Title"),
-            Icon = new FontIcon { Glyph = "\uE7C9" }
-        };
-        var items = new List<(string Action, ToggleMenuFlyoutItem Item)>();
-
-        foreach (string action in SettingsService.SupportedWidgetHoverButtonActions)
-        {
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = localizationService.T(GetTitleButtonTextKey(action))
-            };
-            items.Add((action, item));
-            item.Click += (_, _) =>
-            {
-                if (!SettingsService.TryUpdateWidgetHoverButtonAction(
-                        settingsService.Settings.WidgetHoverButtonActions,
-                        action,
-                        item.IsChecked,
-                        out string updatedValue))
-                {
-                    RefreshTitleButtonItems(items, settingsService.Settings.WidgetHoverButtonActions);
-                    return;
-                }
-
-                settingsService.Settings.ShowHoverButtons = true;
-                settingsService.Settings.WidgetHoverButtonActions = updatedValue;
-                RefreshTitleButtonItems(items, updatedValue);
-                settingsService.SaveDebounced();
-            };
-            subItem.Items.Add(item);
-        }
-
-        RefreshTitleButtonItems(items, settingsService.Settings.WidgetHoverButtonActions);
-        return subItem;
-    }
-
-    private static void RefreshTitleButtonItems(
-        IReadOnlyList<(string Action, ToggleMenuFlyoutItem Item)> items,
-        string? value)
-    {
-        var selected = SettingsService.ParseWidgetHoverButtonActions(value);
-        foreach (var (action, item) in items)
-        {
-            item.IsChecked = selected.Contains(action, StringComparer.Ordinal);
-            item.IsEnabled = SettingsService.CanToggleWidgetHoverButtonAction(value, action);
-        }
-    }
-
-    private static string GetTitleButtonTextKey(string action)
-    {
-        return action switch
-        {
-            SettingsService.WidgetHoverActionLockPosition => "Settings.HoverButtonActions.LockPosition",
-            SettingsService.WidgetHoverActionLockSize => "Settings.HoverButtonActions.LockSize",
-            SettingsService.WidgetHoverActionAdd => "Settings.HoverButtonActions.Add",
-            SettingsService.WidgetHoverActionDelete => "Settings.HoverButtonActions.Delete",
-            _ => "Settings.HoverButtonActions.More"
-        };
     }
 
     private static string GetTextKey(WidgetChromeMode mode)

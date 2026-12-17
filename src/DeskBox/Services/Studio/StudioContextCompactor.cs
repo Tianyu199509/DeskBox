@@ -491,7 +491,7 @@ public static class StudioContextCompactor
         foreach (StudioChatMessage msg in messages)
         {
             if (msg.IsSuperseded ||
-                (string.IsNullOrWhiteSpace(msg.Text) && msg.ReferenceImages.Count == 0) ||
+                (string.IsNullOrWhiteSpace(msg.Text) && msg.ReferenceImages.Count == 0 && !StudioDiscussionTurn.HasOptions(msg)) ||
                 IsRepairMessage(msg))
             {
                 continue;

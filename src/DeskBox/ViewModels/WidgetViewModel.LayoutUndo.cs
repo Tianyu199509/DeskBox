@@ -131,6 +131,7 @@ public partial class WidgetViewModel
             if (ScopeKeysMatch(_layoutUndoStack[i].State.ActiveFolderScopeKey, currentScopeKey))
             {
                 LayoutUndoEntry entry = _layoutUndoStack[i];
+                RememberLayoutRedo();
                 _layoutUndoStack.RemoveAt(i);
                 RestoreLayoutUndoState(entry.State);
                 return true;
@@ -184,6 +185,7 @@ public partial class WidgetViewModel
 
     private void PushLayoutUndoSnapshot(LayoutUndoState beforeState)
     {
+        ClearFolderRedo(CurrentFolderPath);
         _layoutUndoStack.Add(new LayoutUndoEntry(beforeState, DateTimeOffset.UtcNow));
         while (_layoutUndoStack.Count > MaxLayoutUndoSnapshots)
         {
@@ -221,7 +223,11 @@ public partial class WidgetViewModel
             CloneStringListDictionary(_stackMemberOverrides, StringComparer.Ordinal),
             new Dictionary<string, WidgetFolderSortOverride>(_subfolderSortOverrides, StringComparer.OrdinalIgnoreCase),
             CloneStringListDictionary(_subfolderDisplayOrders, StringComparer.OrdinalIgnoreCase),
-            CloneStringListDictionary(_subfolderManualItemOrders, StringComparer.OrdinalIgnoreCase));
+            CloneStringListDictionary(_subfolderManualItemOrders, StringComparer.OrdinalIgnoreCase))
+        {
+            Grouping = GroupBy,
+            GroupDescending = GroupDescending
+        };
     }
 
     private void RestoreLayoutUndoState(LayoutUndoState state)
@@ -229,32 +235,31 @@ public partial class WidgetViewModel
         _layoutUndoSuppressionDepth++;
         try
         {
-            Config.SortMode = state.SortMode;
-            Config.SortDescending = state.SortDescending;
-
-            Config.Items.Clear();
-            foreach (WidgetItemConfig item in state.ConfigItems)
+            // Sort and order metadata are independent per directory. The snapshot
+            // contains sibling state for comparisons, not for overwriting changes
+            // made to another directory after this edit.
+            if (state.ActiveFolderScopeKey is { } scope)
             {
-                Config.Items.Add(new WidgetItemConfig
+                RestoreScopedValue(_subfolderSortOverrides, state.SubfolderSortOverrides, scope);
+                RestoreScopedValue(_subfolderDisplayOrders, state.SubfolderDisplayOrders, scope);
+                RestoreScopedValue(_subfolderManualItemOrders, state.SubfolderManualItemOrders, scope);
+            }
+            else
+            {
+                Config.SortMode = state.SortMode;
+                Config.SortDescending = state.SortDescending;
+                Config.Items.Clear();
+                foreach (WidgetItemConfig item in state.ConfigItems)
                 {
-                    Path = item.Path,
-                    SortOrder = item.SortOrder
-                });
+                    Config.Items.Add(new WidgetItemConfig { Path = item.Path, SortOrder = item.SortOrder });
+                }
+                _stackOrder = [.. state.StackOrder];
             }
 
+            StoreGrouping(state.Grouping, state.GroupDescending, state.ActiveFolderScopeKey);
             _disabledStacks = new HashSet<string>(state.DisabledStacks, StringComparer.Ordinal);
             _stackNameOverrides = new Dictionary<string, string>(state.StackNameOverrides, StringComparer.Ordinal);
-            _stackOrder = [.. state.StackOrder];
             _stackMemberOverrides = CloneStringListDictionary(state.StackMemberOverrides, StringComparer.Ordinal);
-            _subfolderSortOverrides = new Dictionary<string, WidgetFolderSortOverride>(
-                state.SubfolderSortOverrides,
-                StringComparer.OrdinalIgnoreCase);
-            _subfolderDisplayOrders = CloneStringListDictionary(
-                state.SubfolderDisplayOrders,
-                StringComparer.OrdinalIgnoreCase);
-            _subfolderManualItemOrders = CloneStringListDictionary(
-                state.SubfolderManualItemOrders,
-                StringComparer.OrdinalIgnoreCase);
 
             WidgetFileStackSettings.SetDisabledStacks(Config, _disabledStacks);
             WidgetFileStackSettings.SetStackNameOverrides(Config, _stackNameOverrides);
@@ -308,6 +313,13 @@ public partial class WidgetViewModel
         {
             _layoutUndoSuppressionDepth--;
         }
+    }
+
+    private static void RestoreScopedValue<T>(
+        Dictionary<string, T> live, Dictionary<string, T> snapshot, string key)
+    {
+        if (snapshot.TryGetValue(key, out var previous)) live[key] = previous;
+        else live.Remove(key);
     }
 
     internal LayoutUndoSuppressionScope SuppressLayoutUndoScope() => new(this);
@@ -485,7 +497,11 @@ public partial class WidgetViewModel
         public Dictionary<string, List<string>> SubfolderDisplayOrders { get; }
         public Dictionary<string, List<string>> SubfolderManualItemOrders { get; }
 
+        internal FileGrouping Grouping { get; init; }
+        internal bool GroupDescending { get; init; }
+
         public bool EqualsState(LayoutUndoState other) =>
+            Grouping == other.Grouping && GroupDescending == other.GroupDescending &&
             SortMode == other.SortMode &&
             SortDescending == other.SortDescending &&
             string.Equals(ActiveFolderScopeKey, other.ActiveFolderScopeKey, StringComparison.OrdinalIgnoreCase) &&

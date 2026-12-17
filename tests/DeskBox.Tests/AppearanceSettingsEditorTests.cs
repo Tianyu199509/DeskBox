@@ -490,6 +490,35 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void MicaSource_ChangesOnlyMicaAndIsRememberedAcrossImageModes()
+    {
+        var (service, editor) = CreateEditor(_root);
+        editor.UpdateHostEnvironment(windows10Compatibility: false, supportsNativeCorners: true,
+            supportedMaterialKinds: [WidgetMaterialKinds.Acrylic, WidgetMaterialKinds.Mica, WidgetMaterialKinds.MicaAlt]);
+        var shell = service.Settings.WidgetShell;
+        Assert.Null(shell.WidgetMicaSource);
+        Assert.Equal(MicaSourceKinds.Auto, editor.MicaSource);
+        Assert.Equal(3, editor.MicaSourceOptions.Count);
+        editor.SelectedMaterial = WidgetMaterialKinds.Mica;
+        Assert.True(editor.ShowMicaSource);
+        editor.MicaSource = MicaSourceKinds.BuiltIn;
+        Assert.Equal(MicaSourceKinds.BuiltIn, shell.WidgetMicaSource);
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Panorama;
+        Assert.False(editor.ShowMicaSource);
+        editor.SelectedMaterial = WidgetMaterialKinds.Acrylic;
+        Assert.False(editor.ShowMicaSource);
+        editor.SelectedMaterial = WidgetMaterialKinds.MicaAlt;
+        Assert.True(editor.ShowMicaSource);
+        editor.SyncPresentation();
+        Assert.Equal(MicaSourceKinds.BuiltIn, editor.MicaSource);
+        editor.MicaSource = MicaSourceKinds.System;
+        Assert.Equal(MicaSourceKinds.System, shell.WidgetMicaSource);
+        editor.MicaSource = MicaSourceKinds.Auto;
+        Assert.Null(shell.WidgetMicaSource);
+        Assert.Equal(WidgetMaterialKinds.MicaAlt, shell.WidgetMaterialType);
+    }
+
+    [Fact]
     public void TransparentChoice_RoundTripsAsSolidAndRestoresTheLastVisibleOpacity()
     {
         var (service, editor) = CreateEditor(_root);
@@ -614,7 +643,8 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
             ["System", "Light", "Dark"],
             editor.AvailableThemeOptions.Select(option => option.Value));
         Assert.Equal(
-            [LayoutDensityKinds.Compact, LayoutDensityKinds.Standard, LayoutDensityKinds.Relaxed, LayoutDensityKinds.Custom],
+            [LayoutDensityKinds.Compact, LayoutDensityKinds.Standard, LayoutDensityKinds.Relaxed,
+             LayoutDensityKinds.Custom],
             editor.AvailableLayoutDensityOptions.Select(option => option.Value));
         Assert.Equal(
             [0, 1, 2],

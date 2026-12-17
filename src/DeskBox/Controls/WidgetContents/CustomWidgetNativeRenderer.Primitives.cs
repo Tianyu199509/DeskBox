@@ -19,6 +19,13 @@ using Windows.UI.Text;
 
 namespace DeskBox.Controls.WidgetContents;
 
+internal static class WidgetControlNumber
+{
+    internal static string Format(double value,double step) => step<=0 || step>=1
+        ? Math.Round(value).ToString(CultureInfo.InvariantCulture)
+        : value.ToString("0.##",CultureInfo.InvariantCulture);
+}
+
 public sealed record CustomWidgetPickedNode(
     string NodePath,
     string NodeType,
@@ -383,7 +390,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             PlaceholderText = CustomWidgetExpressionEvaluator.Interpolate(spec.Placeholder, ctx),
             FontSize = CaptionFontSize,
-            MinHeight = 30,
+            MinHeight = _popoverDepth > 0 ? 32 : 30,
             CornerRadius = CornerSmall,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center
@@ -552,6 +559,13 @@ public sealed partial class CustomWidgetNativeRenderer
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         combo.MinWidth = 110;
+        if (_popoverDepth > 0)
+        {
+            combo.MaxWidth = 176;
+            labelTb.TextWrapping = TextWrapping.Wrap;
+            labelTb.MaxLines = 2;
+            ToolTipService.SetToolTip(labelTb, label);
+        }
         Grid.SetColumn(combo, 1);
         row.Children.Add(labelTb);
         row.Children.Add(combo);
@@ -862,11 +876,7 @@ public sealed partial class CustomWidgetNativeRenderer
         string unit = CustomWidgetExpressionEvaluator.Interpolate(spec.Unit, ctx);
         string title = CustomWidgetExpressionEvaluator.Interpolate(rawTitle, ctx);
 
-        string FormatNumber(double v) =>
-            step >= 1
-                ? Math.Round(v).ToString(CultureInfo.InvariantCulture)
-                : v.ToString("0.##", CultureInfo.InvariantCulture);
-
+        string FormatNumber(double v) => WidgetControlNumber.Format(v,step);
         string FormatDisplay(double v) => $"{FormatNumber(v)}{unit}";
 
         var valueTb = new TextBlock
@@ -891,6 +901,8 @@ public sealed partial class CustomWidgetNativeRenderer
         AutomationProperties.SetName(slider, string.IsNullOrWhiteSpace(title) ? "Slider" : title);
         MarkInteractiveElement(slider);
 
+        NumberBox? precise = null;
+        bool syncingNumber = false;
         bool isUserDragging = false;
         bool isProgrammaticSync = false;
         string lastCommittedFormatted = FormatNumber(current);
@@ -944,6 +956,12 @@ public sealed partial class CustomWidgetNativeRenderer
         slider.ValueChanged += (_, e) =>
         {
             valueTb.Text = FormatDisplay(e.NewValue);
+            if (precise is not null && !syncingNumber)
+            {
+                syncingNumber = true;
+                try { precise.Value = e.NewValue; }
+                finally { syncingNumber = false; }
+            }
             if (isProgrammaticSync)
             {
                 return;
@@ -1004,7 +1022,8 @@ public sealed partial class CustomWidgetNativeRenderer
                 titleTb.Text = CustomWidgetExpressionEvaluator.Interpolate(rawTitle, liveCtx);
             }
 
-            if (!isUserDragging && !_activeInteractions.Contains(slider))
+            if (!isUserDragging && !_activeInteractions.Contains(slider) &&
+                (precise is null || !_activeInteractions.Contains(precise)))
             {
                 string liveRaw = !string.IsNullOrWhiteSpace(bindKey)
                     ? CustomWidgetExpressionEvaluator.EvaluateExpression(bindKey, liveCtx)
@@ -1046,8 +1065,43 @@ public sealed partial class CustomWidgetNativeRenderer
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(titleTb);
-        Grid.SetColumn(valueTb, 1);
-        header.Children.Add(valueTb);
+        FrameworkElement readout = valueTb;
+        if (_popoverDepth > 0 && !string.IsNullOrWhiteSpace(bindKey) && spec.Width is not < 190)
+        {
+            var input = new NumberBox
+            {
+                Minimum = min, Maximum = max, SmallChange = step, LargeChange = step * 5,
+                Value = current, Width = 86, MinWidth = 0,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden
+            };
+            precise = input;
+            MarkInteractiveElement(input);
+            AttachHostKeyboardInputActivation(input);
+            AutomationProperties.SetName(input, title + " " + unit.Trim());
+            input.GotFocus += (_, _) => BeginInteractiveSession(input);
+            input.LostFocus += (_, _) => EndInteractiveSession(input);
+            input.Unloaded += (_, _) => EndInteractiveSession(input);
+            input.ValueChanged += (_, args) =>
+            {
+                if (syncingNumber || isProgrammaticSync) return;
+                double value = WidgetPopoverLayout.Snap(args.NewValue, min, max, step, slider.Value);
+                syncingNumber = true;
+                try
+                {
+                    input.Value = value;
+                    slider.Value = value;
+                }
+                finally { syncingNumber = false; }
+                FireAndForgetSafeUi(() => CommitSliderValueAsync(value));
+            };
+            var inline = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            inline.Children.Add(input);
+            if (!string.IsNullOrWhiteSpace(unit))
+                inline.Children.Add(new TextBlock { Text = unit.Trim(), VerticalAlignment = VerticalAlignment.Center });
+            readout = inline;
+        }
+        Grid.SetColumn(readout, 1);
+        header.Children.Add(readout);
         stack.Children.Add(header);
         stack.Children.Add(slider);
         return stack;
@@ -1107,9 +1161,7 @@ public sealed partial class CustomWidgetNativeRenderer
             try
             {
                 EndInteractiveSession(box);
-                string formatted = step >= 1
-                    ? Math.Round(e.NewValue).ToString(CultureInfo.InvariantCulture)
-                    : e.NewValue.ToString("0.##", CultureInfo.InvariantCulture);
+                string formatted = WidgetControlNumber.Format(e.NewValue,step);
                 CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formatted);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
@@ -2912,6 +2964,26 @@ public sealed partial class CustomWidgetNativeRenderer
                 ? ResolveEffectiveRootSafePadding(spec.Padding)
                 : ParseThickness(spec.Padding)
         };
+        // A vertical StackPanel gives the pane infinite height. A nested tab page
+        // then overpaints the footer of a finite parent. Keep the header fixed
+        // and give only the page a scrollable viewport. Auto-sized tabs still
+        // measure their natural height under an unconstrained parent.
+        if (hasAnyPaneContent && !isRoot)
+        {
+            var bounded = new Grid { Padding=rootStack.Padding, RowSpacing=rootStack.Spacing };
+            bounded.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+            bounded.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star) });
+            bounded.Children.Add(tabHeaderBorder);
+            var viewport = new ScrollViewer
+            {
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                Content=panesHost
+            };
+            Grid.SetRow(viewport,1);
+            bounded.Children.Add(viewport);
+            return bounded;
+        }
         rootStack.Children.Add(tabHeaderBorder);
         if (hasAnyPaneContent)
         {

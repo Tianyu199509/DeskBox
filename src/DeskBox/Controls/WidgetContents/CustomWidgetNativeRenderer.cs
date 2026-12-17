@@ -455,13 +455,16 @@ public sealed partial class CustomWidgetNativeRenderer
                 : FlowDirection.LeftToRight
         };
         _lastRootElementRef = new WeakReference<FrameworkElement>(rootStack);
-        UIElement content = TryResolveActivePopoverSpec(out CustomWidgetNodeSpec? activePopoverSpec, out string? activePopoverId)
-            ? BuildInStagePopoverCanvas(activePopoverSpec!, activePopoverId!, ctx)
+        _inlineAiNotice = false;
+        _aiActionsOnly = false;
+        _aiFailure = AiFailure(_viewModel);
+        UIElement content = TryResolveActivePopoverSpec(out CustomWidgetNodeSpec? activePopoverSpec, out _)
+            ? BuildInStagePopoverCanvas(activePopoverSpec!, ctx)
             : BuildNode(_viewModel.Manifest.View, ctx, isRoot: true);
 
         IReadOnlyList<CustomWidgetSettingDefinition> missingSecrets = _viewModel.GetUnconfiguredSecretSettings();
-        bool missingGlobalAi = NeedsGlobalAiSetupBanner(_viewModel);
-        if (missingSecrets.Count > 0 || missingGlobalAi)
+        bool showAiHelp = !_inlineAiNotice && (_aiFailure is not null || NeedsGlobalAiSetupBanner(_viewModel));
+        if (missingSecrets.Count > 0 || showAiHelp)
         {
             var bodyGrid = new Grid { RowSpacing = 2 };
             bodyGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -478,7 +481,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 secretBanner.Margin = new Thickness(0);
                 bannersStack.Children.Add(secretBanner);
             }
-            if (missingGlobalAi)
+            if (showAiHelp)
             {
                 FrameworkElement aiBanner = BuildGlobalAiSetupBanner(ctx.CultureName);
                 aiBanner.Margin = new Thickness(0);
@@ -716,6 +719,20 @@ public sealed partial class CustomWidgetNativeRenderer
             if (nodeKind is not (RenderNodeKind.Popover or RenderNodeKind.TeachingTip))
             {
                 ApplyCommonLayoutProperties(element, spec, ctx);
+                if (!_inlineAiNotice && _aiFailure is not null && element.Visibility == Visibility.Visible &&
+                    (spec.Text ?? spec.Subtitle)?.Contains("state.aiError", StringComparison.Ordinal) == true)
+                {
+                    if (element is InfoBar { IsOpen: true } bar && bar.Message.Contains(_aiFailure, StringComparison.Ordinal))
+                    {
+                        _inlineAiNotice = true;
+                        if (bar.Content is null && bar.ActionButton is null)
+                            bar.Content = BuildAiRecoveryActions(ctx.CultureName ?? _viewModel.ActiveCultureName);
+                    }
+                    else if (element is TextBlock text && text.Text.Contains(_aiFailure, StringComparison.Ordinal))
+                    {
+                        _aiActionsOnly = true;
+                    }
+                }
                 element = ApplyMaterialAndAspectRatio(element, spec, ctx);
                 AttachNodeContextMenu(element, spec, ctx);
             }
@@ -757,16 +774,9 @@ public sealed partial class CustomWidgetNativeRenderer
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = WrapInShadowHostGrid(rootElement)
         };
-        sv.SizeChanged += (_, e) =>
-        {
-            if (double.IsFinite(e.NewSize.Height) && e.NewSize.Height > 0)
-            {
-                double viewportHeight = sv.ViewportHeight > 0 && double.IsFinite(sv.ViewportHeight)
-                    ? sv.ViewportHeight
-                    : e.NewSize.Height;
-                rootElement.MinHeight = viewportHeight;
-            }
-        };
+        // Leave the child out of the current ScrollViewer layout pass. The viewport
+        // may still describe the previous measure, especially while bars are changing.
+        BindViewportMinimum(sv,rootElement,vertical:true);
         return sv;
     }
 
@@ -1613,7 +1623,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 ? new Thickness(0)
                 : (!string.IsNullOrWhiteSpace(spec.Padding) ? ParseThickness(spec.Padding) : new Thickness(10, 5, 10, 5)),
             MinWidth = isIconOnly ? 26 : 0,
-            MinHeight = isIconOnly ? 26 : 28,
+            MinHeight = isIconOnly ? 26 : _popoverDepth > 0 && !spec.Height.HasValue ? 32 : 28,
             VerticalAlignment = VerticalAlignment.Center
         };
         MarkInteractiveElement(btn);

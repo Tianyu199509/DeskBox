@@ -788,6 +788,7 @@ public sealed class TodoWidgetStore
         item.IsGeneratedOccurrence = false;
         item.Steps = [];
         item.Notes = null;
+        item.LinkedNoteIds = null;
         item.Attachments = [];
         item.CompletedAt = null;
         item.ReminderOffsetMinutes = null;
@@ -828,6 +829,7 @@ public sealed class TodoWidgetStore
                 SortOrder = step.SortOrder
             }).ToList(),
             Notes = item.Notes,
+            LinkedNoteIds = item.LinkedNoteIds?.ToList(),
             Attachments = (item.Attachments ?? []).Select(attachment => attachment.Clone()).ToList(),
             CompletedAt = item.CompletedAt,
             ReminderLastNotifiedAt = item.ReminderLastNotifiedAt,

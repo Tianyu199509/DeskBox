@@ -39,7 +39,9 @@ public sealed class CapsuleSettingsCoordinator : ICapsuleSettings
         WidgetShellSettingsSlice shell = _settings.Settings.WidgetShell;
         return new(
             shell.WidgetCompactWidthMode,
-            shell.WidgetCompactExpansionDirection);
+            shell.WidgetCompactExpansionDirection,
+            WidgetLayoutOptions.Height(shell.WidgetCompactHeight),
+            shell.WidgetCompactHeightIsCustom, WidgetLayoutOptions.Height(shell.WidgetCompactCustomHeight));
     }
 
     public CapsuleArrangementSettings ReadArrangement()
@@ -92,6 +94,22 @@ public sealed class CapsuleSettingsCoordinator : ICapsuleSettings
         WidgetShellSettingsSlice shell = _settings.Settings.WidgetShell;
         if (shell.WidgetCompactHideSensitiveContent == value) return;
         shell.WidgetCompactHideSensitiveContent = value;
+        _settings.SaveDebounced();
+    }
+
+    public void SetCompactHeight(double height, bool custom)
+    {
+        ThrowIfStopped();
+        var shell = _settings.Settings.WidgetShell;
+        double value = WidgetLayoutOptions.Height(height);
+        custom &= value > 0;
+        if (shell.WidgetCompactHeight == value && shell.WidgetCompactHeightIsCustom == custom) return;
+        _settings.MutateGraphUnderLock(() =>
+        {
+            shell.WidgetCompactHeight = value;
+            shell.WidgetCompactHeightIsCustom = custom;
+            if (custom) shell.WidgetCompactCustomHeight = value;
+        });
         _settings.SaveDebounced();
     }
 

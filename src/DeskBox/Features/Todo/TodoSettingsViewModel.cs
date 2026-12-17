@@ -757,7 +757,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public string ListTextSizeValueText => $"{ListTextSize:0.#}pt";
+    public string ListTextSizeValueText => $"{ListTextSize:0.#}px";
 
     public double ContentTextSize
     {
@@ -799,7 +799,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public string ContentTextSizeValueText => $"{ContentTextSize:0.#}pt";
+    public string ContentTextSizeValueText => $"{ContentTextSize:0.#}px";
 
     public string TextSizeSummaryText =>
         $"{ListTextSizeValueText} · {ContentTextSizeValueText}";

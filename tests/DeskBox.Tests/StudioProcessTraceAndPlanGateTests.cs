@@ -462,6 +462,139 @@ public sealed class StudioProcessTraceAndPlanGateTests
         }
     }
 
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("clarify")]
+    [InlineData("proposal")]
+    public void OptionsSurviveRegardlessOfRoutingAndPersistInOrder(string kind)
+    {
+        string folder=Directory.CreateTempSubdirectory("StudioChoice-").FullName;
+        try
+        {
+            var options=Enumerable.Range(1,9).Select(number=>new {label=$"L{number}",value=$"Independent description {number}"}).ToArray();
+            var args=JsonSerializer.Serialize(new {kind,reply="Discuss",questions=new[]{new{header="Choices",options}}});
+            Assert.True(StudioToolTransport.TryParseFinishTurnArgs(args,out var spec,out _));
+            var turn=StudioDiscussionTurn.Complete(StudioTurnIntent.Answer,new StudioTurnResult(true,spec!.Kind,spec.Reply,
+                "",null,[],null,"",null,null,"local",ClarifyQuestions:spec.ClarifyQuestions));
+            Assert.Equal("answer",turn.Kind);
+            Assert.Equal(9,StudioDiscussionTurn.Count(turn.ClarifyQuestions));
+            Assert.False(StudioDiscussionDelivery.NeedsReview(turn));
+            var message=new StudioChatMessage { Id="m",Role="assistant",Kind=turn.Kind,Text=turn.Reply,
+                ExecutionSummary="model · 00:01 · ↑12 · ↓8 tokens",ClarifyQuestions=turn.ClarifyQuestions! };
+            var store=new CustomWidgetStudioSessionStore(folder);
+            store.SaveCreateDraft(new StudioDraftSnapshot { ChatMessages=[message] });
+            var loaded=Assert.Single(store.TryLoadCreateDraft()!.ChatMessages);
+            Assert.True(StudioDiscussionTurn.HasOptions(loaded));
+            Assert.Equal(message.ExecutionSummary,loaded.ExecutionSummary);
+            Assert.Contains("9. L9 — Independent description 9",StudioConversation.Context([loaded]));
+        }
+        finally { Directory.Delete(folder,true); }
+    }
+
+    [Fact]
+    public void DiscussionMergesVisibleProseAndRejectsTransportArtifacts()
+    {
+        Assert.Equal("A complete answer\n\nNext steps", StudioDiscussionTurn.MergeVisible("A complete answer","Next steps"));
+        Assert.Equal("One answer",StudioDiscussionTurn.MergeVisible("One answer","One answer"));
+        const string twoParts="Longer original body\n\nRecap";
+        Assert.Equal("Longer original body",StudioDiscussionDelivery.Consolidate("""{"duplicate":true}""",twoParts,"Recap"));
+        Assert.Equal(twoParts,StudioDiscussionDelivery.Consolidate("""{"duplicate":false}""",twoParts,"Recap"));
+        Assert.Equal(twoParts,StudioDiscussionDelivery.Consolidate("invalid",twoParts,"Recap"));
+        Assert.Equal("One answer",StudioDiscussionTurn.MergeVisible("{\"tool\":\"write_bundle\"}","One answer"));
+        Assert.Equal("One answer",StudioDiscussionTurn.MergeVisible("<think>internal</think>","One answer"));
+        Assert.Equal("Public\n\nSummary",StudioDiscussionTurn.MergeVisible("Public\n```deskbox-action\n{}\n```","Summary"));
+        Assert.Null(StudioDiscussionDelivery.Missing("""{"delivery":"missing","delivery":"present"}"""));
+        Assert.Null(StudioDiscussionDelivery.Missing("not JSON"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingAnswerReceivesOneReadOnlyCorrectionAndNeverEdits(bool recovered)
+    {
+        string dir=Directory.CreateTempSubdirectory("StudioRepair-").FullName;
+        try
+        {
+            using var keys=new CustomWidgetAiCredentialStore(dir);
+            keys.Upsert(new AiProviderCredentialEntry("openai","test-only",CustomModel:"gpt-4o",ThinkingMode:"disabled"));
+            using var prefs=new CustomWidgetStudioPreferencesStore(Path.Combine(dir,"prefs.json"));
+            var handler=new SequenceHttpHandler((_,body,n)=>
+            {
+                if (n%2==0)
+                {
+                    string check=JsonSerializer.Serialize(new {delivery=recovered && n==4 ? "present" : "missing"});
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                        JsonSerializer.Serialize(new { choices=new[]{new { message=new {role="assistant",content=check},finish_reason="stop"}}}),
+                        Encoding.UTF8,"application/json") };
+                }
+                string text=n==1 ? "Done." : "A public answer with details.";
+                return new HttpResponseMessage(HttpStatusCode.OK) {Content=new StringContent(
+                    BuildToolCallsSse([($"f{n}","finish_turn",JsonSerializer.Serialize(new {kind="answer",reply=text}))]),
+                    Encoding.UTF8,"text/event-stream")};
+            });
+            using var client=new HttpClient(handler);
+            var generator=new CustomWidgetAiGeneratorService(new DeskBoxAiService(keys,prefs,client));
+            var turn=await generator.RunStudioTurnAsync("openai","How would this work?",uiLanguage:"en-US",turnIntent:StudioTurnIntent.Answer);
+            Assert.Equal(4,handler.RequestBodies.Count);
+            Assert.Equal(recovered,turn.Success);
+            Assert.Empty(turn.ManifestJson);
+            Assert.DoesNotContain("write_bundle",handler.RequestBodies[2]);
+            if(recovered) Assert.Contains("public answer",turn.Reply);
+            else Assert.Empty(turn.Reply);
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
+    [Fact]
+    public async Task TokenScopesSeparateConcurrentMessagesAndIncludeSubrequests()
+    {
+        string dir=Directory.CreateTempSubdirectory("StudioUsage-").FullName;
+        try
+        {
+            using var keys=new CustomWidgetAiCredentialStore(dir);
+            using var prefs=new CustomWidgetStudioPreferencesStore(Path.Combine(dir,"prefs.json"));
+            var service=new DeskBoxAiService(keys,prefs);
+            async Task<(long,long,long)> Measure(int value)
+            {
+                using var scope=service.MeasureMessage();
+                await Task.Yield();
+                service.RecordCallTelemetry(value,value/2,1,1);
+                await Task.Run(()=>service.RecordCallTelemetry(10,2,3,1));
+                return (scope.Input,scope.Cached,scope.Output);
+            }
+            var left=Measure(100);
+            var right=Measure(200);
+            service.RecordCallTelemetry(900,800,900,1);
+            Assert.Equal((110L,52L,4L),await left);
+            Assert.Equal((210L,102L,4L),await right);
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
+    [Fact]
+    public void StickyAnchorSurvivesTransientPanelReflow()
+    {
+        Assert.True(StudioUxInteractionHelper.ComputeNextChatStickToBottom(true,550,550,270,490));
+        Assert.True(StudioUxInteractionHelper.ComputeNextChatStickToBottom(true,270,490,270,490));
+        Assert.False(StudioUxInteractionHelper.ComputeNextChatStickToBottom(true,270,490,150,490));
+        Assert.True(StudioUxInteractionHelper.ComputeNextChatStickToBottom(false,150,490,490,490));
+    }
+
+    [Fact]
+    public void ReviewCanOnlyPromoteVerbatimOrderedTitlesAndCannotEdit()
+    {
+        string prose="A yellow kite floats upward. A moving compass points home.";
+        const string labels="""{"labels":["yellow kite","moving compass"]}""";
+        var group=Assert.Single(StudioDiscussionDelivery.GroundedChoices(labels,prose,"Options")!);
+        Assert.Equal(["yellow kite","moving compass"],group.Options.Select(p=>p.Label));
+        Assert.Null(StudioDiscussionDelivery.GroundedChoices(labels, "A yellow kite.", "Options"));
+        Assert.Null(StudioDiscussionDelivery.GroundedChoices(labels, "moving compass, yellow kite", "Options"));
+        var history=new[] {new StudioChatMessage {Id="a", Role="assistant", Kind="answer",Text=prose,ClarifyQuestions=[group]}};
+        Assert.Equal(StudioTurnIntent.Answer,StudioConversation.ForDispatch(StudioTurnIntent.Edit,"1 + 2",history,false));
+        Assert.Equal(StudioTurnIntent.Interpret,StudioConversation.ForDispatch(StudioTurnIntent.Edit,"Kombiniere die beiden Entwürfe",history,false));
+        Assert.Equal(StudioTurnIntent.Edit,StudioConversation.ForDispatch(StudioTurnIntent.Edit,"Build it",history,true));
+    }
+
     private static string BuildToolCallsSse(
         IReadOnlyList<(string Id, string Name, string ArgsJson)> calls,
         string? reasoning = null)

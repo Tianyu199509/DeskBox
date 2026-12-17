@@ -290,6 +290,20 @@ public sealed class CustomWidgetAgentStudioTests
                 "deskbox_todo_add",
                 "deskbox_todo_update",
                 "deskbox_todo_remove",
+                "deskbox_todo_get",
+                "deskbox_todo_restore",
+                "deskbox_note_search",
+                "deskbox_note_get",
+                "deskbox_note_create",
+                "deskbox_note_update",
+                "deskbox_note_remove",
+                "deskbox_note_restore",
+                "deskbox_note_open",
+                "deskbox_note_merge",
+                "deskbox_note_split",
+                "deskbox_todo_note_link",
+                "deskbox_todo_note_attachment",
+                "deskbox_todo_note_batch",
                 "deskbox_test_widget"
             ],
             toolNames);
@@ -581,8 +595,10 @@ public sealed class CustomWidgetAgentStudioTests
         Assert.Contains("x:Name=\"AiInlineModelComboBox\"", aiSectionXaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"AiInlineThinkingComboBox\"", aiSectionXaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"AgentHubHostPanel\"", aiSectionXaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"CopyMcpSetupPromptButton\"", aiSectionXaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"OpenMcpSetupGuideButton\"", aiSectionXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CopyMcpSetupPromptButton", aiSectionXaml, StringComparison.Ordinal);
+        string quickConnect = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Helpers/McpQuickConnectPanelBuilder.cs"));
+        Assert.Contains("BuildMcpSetupPrompt", quickConnect, StringComparison.Ordinal);
+        Assert.Contains("OpenGuideAsync", quickConnect, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"ManualMcpConfigCard\"", aiSectionXaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"AgentHubDynamicContentPanel\"", aiSectionXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("x:Name=\"PlaybookCreateCard\"", aiSectionXaml, StringComparison.Ordinal);
@@ -1718,7 +1734,7 @@ public sealed class CustomWidgetAgentStudioTests
 
         AgentBridgeSelfTestResult selfTest = await CustomWidgetAgentConnectorService.RunBridgeSelfTestAsync(pipeName);
         Assert.True(selfTest.McpProtocolOk);
-        Assert.Equal(13, selfTest.McpToolCount);
+        Assert.Equal(DeskBoxAgentCliEntry.GetMcpToolSummaries().Count, selfTest.McpToolCount);
         Assert.True(selfTest.PipeOnline);
         Assert.Equal(Environment.ProcessId, selfTest.HostPid);
     }
@@ -2407,6 +2423,7 @@ public sealed class CustomWidgetAgentStudioTests
 
         CustomWidgetParseResult okResult = CustomWidgetManifestParser.ValidateWithRuntimeHints(validAiRunManifest);
         Assert.NotNull(okResult.Manifest);
+        Assert.True(okResult.Manifest.UsesAiService());
         Assert.Empty(okResult.Diagnostics);
 
         const string invalidAiRunManifest = """
@@ -2502,7 +2519,12 @@ public sealed class CustomWidgetAgentStudioTests
                 isPreviewOnly: false,
                 aiService: aiService,
                 preferredAiProviderResolver: () => prefsStore.PreferredAiProviderId);
-            vm.FeedbackRequested += (_, e) => feedbacks.Add(e.Request);
+            bool inline = false;
+            vm.FeedbackRequested += (_, e) =>
+            {
+                inline = e.PresentedInline;
+                feedbacks.Add(e.Request);
+            };
 
             CustomWidgetTemplateBundle inboxBundle =
                 CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.AiInboxStarterId);
@@ -2512,7 +2534,9 @@ public sealed class CustomWidgetAgentStudioTests
                 locales: inboxBundle.Locales);
             await vm.InitializeAsync();
 
-            // Step A: Missing API key -> friendly warning, state.aiStatus = "error", AND draft is preserved!
+            Assert.True(vm.UsesAiService);
+            Assert.True(vm.Manifest.UsesAiService());
+            // Missing configuration produces one inline warning and preserves the draft.
             await vm.ExecuteActionsAsync([new CustomWidgetActionSpec("state.set", Key: "draft", Value: "周四前完成测试与发版准备")]);
             CustomWidgetNodeSpec? FindAiRunButton(CustomWidgetNodeSpec node)
             {
@@ -2539,7 +2563,9 @@ public sealed class CustomWidgetAgentStudioTests
 
             Assert.Equal("error", vm.State["aiStatus"]);
             Assert.Equal("周四前完成测试与发版准备", vm.State["draft"]);
-            Assert.NotEmpty(feedbacks);
+            Assert.Single(feedbacks);
+            Assert.True(inline);
+            Assert.Equal(vm.State["aiError"], feedbacks[0].Message);
 
             // Step B: Configure API key & tweak settings -> ai.run populates resultText + items and clears draft via then
             await vm.SetSettingValueAsync("targetLang", "en-US");
@@ -3151,7 +3177,11 @@ public sealed class CustomWidgetAgentStudioTests
         Assert.Contains("ShowPickedEdit(button, edit)", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("CreateCapsuleViewportIcon()", studioPagesSource, StringComparison.Ordinal);
         Assert.DoesNotContain("\\uE91D", studioPagesSource, StringComparison.Ordinal);
-        Assert.Contains("_shell.StageViewport.StageGeneratingProgressRing.IsActive = _session.IsGenerationRunning;", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("_shell.StageViewport.StageGeneratingProgressRing.IsActive = showStageProgress;", studioPagesSource, StringComparison.Ordinal);
+        Assert.Contains("leftStrip.Children.Add(_shell.ChatPanel.RevisionsMenuButton);",studioPagesSource,StringComparison.Ordinal);
+        Assert.DoesNotContain("rightActions.Children.Add(_shell.ChatPanel.RevisionsMenuButton);",studioPagesSource,StringComparison.Ordinal);
+        Assert.DoesNotContain("_shell.ChatPanel.UndoButton",studioPagesSource,StringComparison.Ordinal);
+        Assert.DoesNotContain("_shell.ChatPanel.RedoButton",studioPagesSource,StringComparison.Ordinal);
         Assert.Contains("NeutralInteractionBrush.IsDarkTheme(shell.ShellRootGrid)", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("BindFlyoutToStudioTheme(flyout, hostScroll);", studioPagesSource, StringComparison.Ordinal);
         Assert.Contains("private void BindFlyoutToStudioTheme(Flyout flyout, FrameworkElement? contentRoot = null)", studioPagesSource, StringComparison.Ordinal);

@@ -93,7 +93,7 @@ public static class FileItemMenuBuilder
         "Widget.Stack.Start" => "\uE8A9",
         "Widget.Stack.RemoveItem" => "\uE8BB",
         "Widget.MoveBackToDesktop" => "\uE7F4",
-        "Common.Properties" => "\uE946",
+        "Common.Properties" => "\uE90F",
         "Widget.MoreSystemOperations" or "Widget.Menu.Classic" => "\uE712",
         _ => "\uE74C"
     };

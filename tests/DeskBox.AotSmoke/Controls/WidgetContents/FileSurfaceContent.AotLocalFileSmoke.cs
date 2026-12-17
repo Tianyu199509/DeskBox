@@ -1,6 +1,7 @@
 #if DESKBOX_NATIVE_AOT && DESKBOX_AOT_SMOKE_HARNESS
 using DeskBox.Controls;
 using DeskBox.Models;
+using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -9,6 +10,44 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
+    // Run on the real widget, at the child level of the owned file fixture.
+    // No synthetic pointer injection or transfer is required to test the release
+    // decision taken by the native bridge during a slow folder transition.
+    internal async Task<bool> CheckFolderNavigationWhileLoadingAsync()
+    {
+        if (_leafControl is not { ContextFlyout: MenuFlyout, ActualWidth: > 0 } leaf ||
+            !ViewModel.TryGetParentNavigationFolderTarget(out string parent, out string name))
+        {
+            return false;
+        }
+        RefreshFolderPath();
+        if (!ReferenceEquals(leaf, _leafControl))
+        {
+            return false;
+        }
+        var point = new DeskBox.Platform.Win32Helper.POINT { X = 20, Y = 40 };
+        _lastSpring = (point, new FolderLocation(parent, name));
+        try
+        {
+            return await RunFolderNavigationOperationAsync(async prepare =>
+            {
+                await Task.Yield();
+                var hit = TryResolveFolderNavigationDropTarget(point.X, point.Y, out _);
+                if (hit is not FolderNavigationDrop drop || !IsPathEqual(parent, drop.Path) ||
+                    !AllowsNavigationDrop(hit) || AllowsNavigationDrop(null))
+                {
+                    return false;
+                }
+                return TryResolveFolderNavigationDropTarget(point.X + 20, point.Y, out _) is null &&
+                    NavigationBlocksDrop && !AllowsNavigationDrop(null);
+            }, navigatingUp: true);
+        }
+        finally
+        {
+            _lastSpring = null;
+        }
+    }
+
     internal async Task<AotLocalFileSurfaceSnapshot>
         WaitForAotLocalFileSurfaceAsync(
             string expectedFolderPath,
@@ -129,10 +168,9 @@ public sealed partial class FileSurfaceContent
             ViewModel.IsAtMappedRoot,
             ViewModel.CanNavigateUp,
             ViewModel.FolderNavigationVisibility,
-            FolderNavigationBar.Visibility == Visibility.Visible,
-            FolderNavigationBar.Visibility == Visibility.Visible
-                ? FolderNavigationText.Text
-                : string.Empty,
+            _folderLabel is { IsLoaded: true } &&
+                (_inlinePath || FolderNavigationBar.Visibility == Visibility.Visible),
+            _folderLabel?.Text ?? string.Empty,
             ViewModel.Items.Count,
             ViewModel.VisibleItems.Count(),
             activeView.Items.Count,

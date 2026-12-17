@@ -742,7 +742,7 @@
     },
     "btn_confirm_custom_pour": {
       "type": "Button",
-      "variant": "standard",
+      "variant": "accent",
       "horizontalAlignment": "stretch",
       "icon": "add",
       "text": "${$i18n.popConfirm} (+${state.customMl} ml)",

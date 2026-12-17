@@ -1680,22 +1680,6 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public async Task<(bool Success, string Message)> SaveAndTestAiCredentialAsync(AiProviderCredentialEntry entry)
-    {
-        var (ok, msg, _) = await CustomWidgetAiMonitorSource.Shared.TestAndSaveCredentialAsync(entry);
-        if (ok && entry.Enabled && !_isDisposed)
-        {
-            _state[CustomWidgetAiMonitorEngine.KeySelectedProvider] = entry.ProviderId;
-            await PersistStoreAsync();
-        }
-        return (ok, msg);
-    }
-
-    public async Task RemoveAiCredentialAsync(string providerId)
-    {
-        await CustomWidgetAiMonitorSource.Shared.RemoveCredentialAsync(providerId);
-    }
-
     internal static bool NodeTreeContainsType(CustomWidgetNodeSpec node, string targetType) =>
         node.EnumerateAllNodes().Any(n => string.Equals(n.Type, targetType, StringComparison.OrdinalIgnoreCase));
 

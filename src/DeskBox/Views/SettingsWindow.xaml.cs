@@ -38,8 +38,8 @@ public sealed partial class SettingsWindow : Window
         bool HasSettingsPage,
         bool HasToggle);
 
-    internal const int DefaultWindowWidth = 1000;
-    internal const int DefaultWindowHeight = 760;
+    internal const int DefaultWindowWidth = 1100;
+    internal const int DefaultWindowHeight = 800;
     internal const int MinWindowWidth = 500;
     internal const int MinWindowHeight = 400;
     private const int WindowWorkAreaMargin = 48;
@@ -1248,7 +1248,7 @@ public sealed partial class SettingsWindow : Window
         if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
             DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
 
-        if (_materialGallery is not null && IsWallpaperChange(message, wParam))
+        if (_materialGallery is not null && WallpaperSample.IsWallpaperChange(message, wParam))
             SyncMaterialPreviews(invalidate: true);
 
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)

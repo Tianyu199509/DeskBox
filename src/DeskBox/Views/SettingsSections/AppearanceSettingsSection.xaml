@@ -58,6 +58,14 @@
                     <toolkit:SettingsCard ContentAlignment="Vertical" HorizontalContentAlignment="Stretch">
                         <StackPanel Spacing="8">
                             <Grid x:Name="MaterialPreviewHost" />
+                            <Grid x:Name="MaterialPreviewNote" ColumnSpacing="12" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="MaterialPreviewLabel" VerticalAlignment="Center" Style="{StaticResource SettingDescriptionTextStyle}" />
+                                <HyperlinkButton x:Name="MaterialPreviewToggle" Grid.Column="1" Padding="0,2" MinHeight="24" FontSize="12" />
+                            </Grid>
                             <TextBlock Style="{StaticResource SettingDescriptionTextStyle}"
                                 TextWrapping="Wrap"
                                 Visibility="{Binding ShowImageBackgroundOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
@@ -144,6 +152,19 @@
                                 </StackPanel>
                             </Button>
                         </StackPanel>
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        Visibility="{Binding ShowMicaSource, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        svc:Localized.HeaderKey="Settings.MicaSource.Title"
+                        svc:Localized.DescriptionKey="Settings.MicaSource.Description">
+                        <ComboBox
+                            svc:Localized.AutomationNameKey="Settings.MicaSource.Title"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            ItemsSource="{Binding MicaSourceOptions}"
+                            controls:SettingsComboBox.Value="{Binding MicaSource, Mode=TwoWay}" />
                     </toolkit:SettingsCard>
 
                     <toolkit:SettingsCard
@@ -412,17 +433,50 @@
                             svc:Localized.AutomationNameKey="Settings.Density.Scale.Title"
                             Metric="LayoutDensityScale" Value="{Binding LayoutDensityScale, Mode=TwoWay}" />
                     </toolkit:SettingsCard>
+                    <toolkit:SettingsCard HorizontalContentAlignment="Right"
+                        svc:Localized.HeaderKey="Settings.TextSize.Title"
+                        svc:Localized.DescriptionKey="Settings.TextSize.Description">
+                        <controls:SettingsMetricEditor x:Name="TextSizeBox" Width="154"
+                            svc:Localized.AutomationNameKey="Settings.TextSize.Title"
+                            Metric="TextSize" Value="{Binding TextSize, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
+                </toolkit:SettingsExpander.Items>
+            </toolkit:SettingsExpander>
+
+            <toolkit:SettingsExpander HorizontalContentAlignment="Stretch" IsExpanded="False"
+                x:Name="FileIconsExpander" svc:Localized.HeaderKey="Settings.FileIcons.Title"
+                svc:Localized.DescriptionKey="Settings.FileIcons.Description">
+                <toolkit:SettingsExpander.HeaderIcon>
+                    <FontIcon Glyph="&#xE8A5;" />
+                </toolkit:SettingsExpander.HeaderIcon>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <HyperlinkButton Click="UndoFileIcons_Click"
+                        Visibility="{Binding CanUndoFileIcons, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        svc:Localized.Key="Common.Undo" />
+                    <ComboBox svc:Localized.AutomationNameKey="Settings.FileIcons.Title"
+                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                        ItemsSource="{Binding FilePresets}"
+                        controls:SettingsComboBox.Value="{Binding FilePreset, Mode=TwoWay}" />
+                </StackPanel>
+                <toolkit:SettingsExpander.Items>
+                    <toolkit:SettingsCard HorizontalContentAlignment="Right"
+                        svc:Localized.HeaderKey="Settings.FileIcons.Spacing">
+                        <controls:SettingsMetricEditor Width="252" Metric="LayoutDensityScale"
+                            svc:Localized.AutomationNameKey="Settings.FileIcons.Spacing"
+                            Value="{Binding FileSpacing, Mode=TwoWay}" />
+                    </toolkit:SettingsCard>
                     <toolkit:SettingsCard ContentAlignment="Vertical" HorizontalContentAlignment="Stretch">
                         <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="28"
                             SizeChanged="MetricPair_SizeChanged">
                             <Grid Grid.Column="0" ColumnDefinitions="*,Auto" ColumnSpacing="10" MinHeight="36"
-                                svc:Localized.HeaderKey="Settings.TextSize.Title">
+                                svc:Localized.HeaderKey="Settings.FileIcons.Font">
                                 <TextBlock Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap"
-                                    svc:Localized.Key="Settings.TextSize.Title"
-                                    svc:Localized.ToolTipKey="Settings.TextSize.Description" />
-                                <controls:SettingsMetricEditor Grid.Column="1" x:Name="TextSizeBox" Width="154"
-                                    svc:Localized.AutomationNameKey="Settings.TextSize.Title"
-                                    Metric="TextSize" Value="{Binding TextSize, Mode=TwoWay}" />
+                                    svc:Localized.Key="Settings.FileIcons.Font"
+                                    svc:Localized.ToolTipKey="Settings.FileIcons.Description" />
+                                <controls:SettingsMetricEditor Grid.Column="1" x:Name="FileFontBox" Width="154"
+                                    svc:Localized.AutomationNameKey="Settings.FileIcons.Font"
+                                    Metric="FileFont" Value="{Binding FileFont, Mode=TwoWay}" />
                             </Grid>
                             <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10" MinHeight="36"
                                 svc:Localized.HeaderKey="Settings.IconSize.Title">
@@ -431,7 +485,7 @@
                                     svc:Localized.ToolTipKey="Settings.IconSize.Description" />
                                 <controls:SettingsMetricEditor Grid.Column="1" x:Name="IconSizeBox" Width="154"
                                     svc:Localized.AutomationNameKey="Settings.IconSize.Title"
-                                    Metric="IconSize" Value="{Binding IconSize, Mode=TwoWay}" />
+                                    Metric="IconSize" Value="{Binding FileImage, Mode=TwoWay}" />
                             </Grid>
                         </Grid>
                     </toolkit:SettingsCard>
@@ -445,7 +499,7 @@
                                     svc:Localized.ToolTipKey="Settings.HorizontalSpacing.Description" />
                                 <controls:SettingsMetricEditor Grid.Column="1" x:Name="HorizontalSpacingScaleBox" Width="172"
                                     svc:Localized.AutomationNameKey="Settings.HorizontalSpacing.Title"
-                                    Metric="HorizontalSpacingScale" Value="{Binding HorizontalSpacingScale, Mode=TwoWay}" />
+                                    Metric="HorizontalSpacingScale" Value="{Binding FileHorizontal, Mode=TwoWay}" />
                             </Grid>
                             <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10" MinHeight="36"
                                 svc:Localized.HeaderKey="Settings.VerticalSpacing.Title">
@@ -454,7 +508,7 @@
                                     svc:Localized.ToolTipKey="Settings.VerticalSpacing.Description" />
                                 <controls:SettingsMetricEditor Grid.Column="1" x:Name="VerticalSpacingScaleBox" Width="172"
                                     svc:Localized.AutomationNameKey="Settings.VerticalSpacing.Title"
-                                    Metric="VerticalSpacingScale" Value="{Binding VerticalSpacingScale, Mode=TwoWay}" />
+                                    Metric="VerticalSpacingScale" Value="{Binding FileVertical, Mode=TwoWay}" />
                             </Grid>
                         </Grid>
                     </toolkit:SettingsCard>
@@ -469,16 +523,16 @@
                                 <ComboBox Grid.Column="1" Width="154" VerticalAlignment="Center"
                                     svc:Localized.AutomationNameKey="Settings.FileNameLines.Title"
                                     ItemsSource="{Binding AvailableFileNameLineCountOptions, Mode=OneWay}"
-                                    controls:SettingsComboBox.Value="{Binding FileNameLineCount, Mode=TwoWay}" />
+                                    controls:SettingsComboBox.Value="{Binding FileLines, Mode=TwoWay}" />
                             </Grid>
-                            <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10" MinHeight="36" Visibility="{Binding ShowFileNameWidth, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                            <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10" MinHeight="36" Visibility="{Binding HasFileNames, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                 svc:Localized.HeaderKey="Settings.FileNameWidth.Title">
                                 <TextBlock Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap"
                                     svc:Localized.Key="Settings.FileNameWidth.Title"
                                     svc:Localized.ToolTipKey="Settings.FileNameWidth.Description" />
                                 <controls:SettingsMetricEditor Grid.Column="1" x:Name="FileNameWidthScaleBox" Width="172"
                                     svc:Localized.AutomationNameKey="Settings.FileNameWidth.Title"
-                                    Metric="FileNameWidthScale" Value="{Binding FileNameWidthScale, Mode=TwoWay}" />
+                                    Metric="FileNameWidthScale" Value="{Binding FileLabelWidth, Mode=TwoWay}" />
                             </Grid>
                         </Grid>
                     </toolkit:SettingsCard>

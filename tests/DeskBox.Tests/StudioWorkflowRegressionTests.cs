@@ -71,23 +71,68 @@ public sealed class StudioWorkflowRegressionTests
     }
 
     [Fact]
-    public void AllExamplesDescribeSizeInteractionAndPersistenceInEveryLocale()
+    public void InspirationsAreLocalizedPlainTextAndLeaveSizeToTheModel()
     {
+        Assert.InRange(StudioInspiration.Topics.Length, 20, 30);
         foreach (var locale in CustomWidgetLocaleCatalog.SupportedLocales)
         {
-            var file = TestPaths.FromRepository("src/DeskBox/Strings/"+locale.Code+".json");
+            var file = TestPaths.FromRepository("src/DeskBox/Strings/" + locale.Code + ".json");
             var text = JsonNode.Parse(File.ReadAllText(file))!;
-            foreach (string kind in new[]{"Read","Drink","Week","Expense","Note"})
+            var labels = new HashSet<string>();
+            var prompts = new HashSet<string>();
+            foreach (string topic in StudioInspiration.Topics)
             {
-                var prompt = text["CustomWidget.Workshop.Simple."+kind+"Idea"]!.ToString();
-                string[] lines = prompt.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                Assert.True(lines.Length >= 3, file + " " + kind);
-                Assert.Contains("×", lines[0]);
-                string size = kind switch { "Read"=>"320×260", "Drink"=>"320×280", "Week"=>"560×360", "Expense"=>"420×360", _=>"340×420" };
-                Assert.Contains(size,lines[0]);
-                Assert.True(prompt.Length >= 90, file+" "+kind);
+                var key = "CustomWidget.Workshop.Ideas." + topic;
+                string label = text[key + ".Label"]!.ToString();
+                string prompt = text[key + ".Prompt"]!.ToString();
+                Assert.True(label.Trim().Length > 0 && labels.Add(label), file + " " + topic);
+                Assert.DoesNotMatch(@"[\p{So}\uD800-\uDFFF\uFE0F]", label);
+                Assert.True(prompt.Length > label.Length && prompts.Add(prompt), file + " " + topic);
+                Assert.DoesNotMatch(@"\d\s*(?:[×xX*]\s*\d|px|dip)", prompt);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("collection.prepend")]
+    [InlineData("collection.append")]
+    public async Task RejectedFormKeepsDraftAndDoesNotCloseUntilSaveSucceeds(string operation)
+    {
+        using var vm = new CustomWidgetViewModel(
+            new WidgetConfig { Id = "test-" + Guid.NewGuid().ToString("N"), WidgetKind = WidgetKind.Custom },
+            new LocalizationService(new SettingsService()), isPreviewOnly: true);
+        vm.ApplyPreviewBundle(History, null, preserveRuntimeData: false);
+        var requests = new List<string>();
+        vm.PopoverCommandRequested += (mode, id) => requests.Add(mode + "/" + id);
+        CustomWidgetActionSpec[] actions =
+        [
+            new(operation, Collection: "notes", ItemFields: new Dictionary<string,string> { ["text"] = "${state.body}" }),
+            new("popover.close", PopoverId: "editor")
+        ];
+        vm.SyncFlatStateValue("body", "  ");
+        await vm.ExecuteActionsAsync(actions);
+        Assert.Empty(requests);
+        Assert.Equal("  ", vm.State["body"]);
+        vm.SyncFlatStateValue("body", "my note");
+        await vm.ExecuteActionsAsync(actions);
+        Assert.Equal("close/editor", Assert.Single(requests));
+        Assert.Contains(vm.Collections["notes"], r => r.Fields["text"] == "my note");
+    }
+
+    [Fact]
+    public void EachBatchIsStableUntilRefreshAndTheDeckHasNoRepeats()
+    {
+        var deck = new StudioInspiration();
+        var seen = new HashSet<string>();
+        for (int i = 0; i < StudioInspiration.Topics.Length; i += StudioInspiration.BatchSize)
+        {
+            string[] before = deck.Current.ToArray();
+            Assert.Equal(5, before.Length);
+            Assert.Equal(before, deck.Current.ToArray());
+            Assert.All(before, item => Assert.True(seen.Add(item)));
+            deck.Next();
+        }
+        Assert.Equal(StudioInspiration.Topics.Length, seen.Count);
     }
 
     [Fact]

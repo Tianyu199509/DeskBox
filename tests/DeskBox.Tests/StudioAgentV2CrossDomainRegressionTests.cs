@@ -999,9 +999,17 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
             Assert.Equal(2, unsupRes.Suggestions.Count);
             Assert.True(string.IsNullOrWhiteSpace(unsupRes.ManifestJson));
 
-            int qaCalls = 0;
-            using var qaHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+            int qaCalls = 0, deliveryChecks = 0;
+            using var qaHttp = new HttpClient(new StubHttpHandler(async (request, _, ct) =>
             {
+                string payload=await request.Content!.ReadAsStringAsync(ct);
+                if (payload.Contains("Review delivery",StringComparison.Ordinal))
+                {
+                    deliveryChecks++;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                        JsonSerializer.Serialize(new {choices=new[]{new{message=new{role="assistant",content="""{"delivery":"present"}"""},finish_reason="stop"}}}),
+                        Encoding.UTF8,"application/json") };
+                }
                 qaCalls++;
                 string sse = "data: " + JsonSerializer.Serialize(new
                 {
@@ -1014,10 +1022,10 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
                         }
                     }
                 }) + "\n\ndata: [DONE]\n\n";
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
-                });
+                };
             }));
 
             var qaGen = new CustomWidgetAiGeneratorService(new DeskBoxAiService(credStore, httpClient: qaHttp));
@@ -1035,6 +1043,7 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
             Assert.True(qaRes.Success, qaRes.ErrorMessage);
             Assert.Equal("answer", qaRes.Kind);
             Assert.Equal(1, qaCalls);
+            Assert.Equal(1,deliveryChecks);
             Assert.Contains("天气", qaRes.Reply, StringComparison.Ordinal);
         }
         finally

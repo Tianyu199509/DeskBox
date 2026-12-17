@@ -320,10 +320,7 @@ public static partial class DeskBoxAgentCliEntry
         new("deskbox_upsert_widget", "CustomWidget.AgentHub.Tool.Upsert", "Validate and stage a widget (desktop unchanged); commit only after user confirmation"),
         new("deskbox_capture_widget_preview", "CustomWidget.AgentHub.Tool.Capture", "Capture real WinUI 3 PNG screenshot (Dark/Light)"),
         new("deskbox_push_widget_data", "CustomWidget.AgentHub.Tool.PushData", "Push real-time state & events to desktop widgets"),
-        new("deskbox_todo_list", "CustomWidget.TodoBridge.list", "List tasks in an enabled Todo widget"),
-        new("deskbox_todo_add", "CustomWidget.TodoBridge.add", "Add or sync a task by stable external key"),
-        new("deskbox_todo_update", "CustomWidget.TodoBridge.update", "Edit a task or set its completion state"),
-        new("deskbox_todo_remove", "CustomWidget.TodoBridge.remove", "Remove a task after host approval"),
+        .. PersonalTools.All.Select(tool => new McpToolSummary(tool.Name, tool.Key, tool.Description)),
         new("deskbox_test_widget", "CustomWidget.AgentHub.Tool.TestWidget", "Inspect native layout and test isolated widget actions")
     ];
 
@@ -926,7 +923,7 @@ public static partial class DeskBoxAgentCliEntry
         WriteToolAnnotations(writer, readOnlyHint: false, destructiveHint: false, idempotentHint: false);
         writer.WriteEndObject();
 
-        WriteTodoTools(writer);
+        WritePersonalTools(writer);
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_test_widget");
         writer.WriteString("description", "Test an uncommitted stageId. " + WidgetPreviewPlan.Description);
@@ -963,6 +960,27 @@ public static partial class DeskBoxAgentCliEntry
         JsonElement argsEl = p.TryGetProperty("arguments", out JsonElement aEl) && aEl.ValueKind == JsonValueKind.Object
             ? aEl
             : default;
+
+        if (PersonalTools.ByName(toolName) is { } tool)
+        {
+            if (p.EnumerateObject().Count(item => item.NameEquals("name")) != 1 ||
+                p.EnumerateObject().Count(item => item.NameEquals("arguments")) > 1 ||
+                (p.TryGetProperty("arguments", out var supplied) && supplied.ValueKind != JsonValueKind.Object))
+                return BuildMcpTextToolResult(idEl, "Unsupported tool arguments.", isError: true);
+            if (argsEl.ValueKind == JsonValueKind.Object)
+            {
+                try { PersonalTools.Validate(tool, argsEl); }
+                catch (ArgumentException error) { return BuildMcpTextToolResult(idEl, error.Message, isError: true); }
+            }
+            string? reply = await SendToBridgeEnsuringAppAsync(w =>
+            {
+                w.WriteString("op", tool.Op);
+                if (argsEl.ValueKind == JsonValueKind.Object)
+                    foreach (var arg in argsEl.EnumerateObject()) arg.WriteTo(w);
+            }, pipeNameOverride, false, cancellationToken, directBridgeSender);
+            return reply is null ? BuildMcpTextToolResult(idEl, "DeskBox desktop host is not running.", isError: true)
+                : BuildMcpBridgeResult(idEl, reply);
+        }
 
         switch (toolName)
         {
@@ -1538,25 +1556,6 @@ public static partial class DeskBoxAgentCliEntry
                     foreach (var arg in argsEl.EnumerateObject()) arg.WriteTo(w);
                 }, pipeNameOverride, false, cancellationToken, directBridgeSender);
                 return reply is null ? BuildMcpTextToolResult(idEl, "The desktop host is unavailable.", isError: true)
-                    : BuildMcpBridgeResult(idEl, reply);
-            }
-
-            case "deskbox_todo_list":
-            case "deskbox_todo_add":
-            case "deskbox_todo_update":
-            case "deskbox_todo_remove":
-            {
-                string op = "todo." + toolName["deskbox_todo_".Length..];
-                if (argsEl.ValueKind == JsonValueKind.Object &&
-                    (argsEl.TryGetProperty("op", out _) || argsEl.TryGetProperty("session", out _)))
-                    return BuildMcpTextToolResult(idEl, "Unsupported todo argument.", isError: true);
-                string? reply = await SendToBridgeEnsuringAppAsync(w =>
-                {
-                    w.WriteString("op", op);
-                    if (argsEl.ValueKind == JsonValueKind.Object)
-                        foreach (var arg in argsEl.EnumerateObject()) arg.WriteTo(w);
-                }, pipeNameOverride, false, cancellationToken, directBridgeSender);
-                return reply is null ? BuildMcpTextToolResult(idEl, "DeskBox desktop host is not running.", isError: true)
                     : BuildMcpBridgeResult(idEl, reply);
             }
 

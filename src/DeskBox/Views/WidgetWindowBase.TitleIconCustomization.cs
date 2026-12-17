@@ -172,15 +172,26 @@ public abstract partial class WidgetWindowBase
     /// </summary>
     protected void UpdateCustomPanoramaViewport()
     {
-        if (_customPanoramaSource is not BitmapImage bitmap ||
-            bitmap.PixelWidth <= 0 ||
-            bitmap.PixelHeight <= 0 ||
-            HWnd == IntPtr.Zero ||
-            !Win32Helper.GetWindowRect(HWnd, out Win32Helper.RECT windowRect) ||
+        BitmapSource? bitmap = _micaTexture ?? _customPanoramaSource as BitmapSource;
+        if ((bitmap is null && _micaMonitor is null) || HWnd == IntPtr.Zero ||
             !Win32Helper.TryGetWindowMonitorRect(HWnd, out Win32Helper.RECT monitorRect))
         {
             return;
         }
+
+        if (_micaMonitor is { } previous && !previous.Equals(monitorRect))
+        {
+            _micaMonitor = monitorRect;
+            // The staged backdrop timer skips active drags. Sample at the
+            // monitor boundary even if the user keeps dragging for a while.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!IsClosing && IsWindowVisibleForBackdrop && _micaMonitor is not null)
+                    ApplyBackdropPreference();
+            });
+        }
+        if (bitmap is null || bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0 ||
+            !Win32Helper.GetWindowRect(HWnd, out Win32Helper.RECT windowRect)) return;
 
         double monitorWidth = monitorRect.Right - monitorRect.Left;
         double monitorHeight = monitorRect.Bottom - monitorRect.Top;

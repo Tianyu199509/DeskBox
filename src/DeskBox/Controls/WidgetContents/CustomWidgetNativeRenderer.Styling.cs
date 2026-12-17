@@ -269,11 +269,12 @@ public sealed partial class CustomWidgetNativeRenderer
 
     private bool IsDark => NeutralInteractionBrush.IsDarkTheme(_themeScope);
 
-    internal double BodyFontSize =>
-        SettingsService.NormalizeTextSize(EffectiveAppearance.TextSize);
+    internal double BodyFontSize => _popoverDepth > 0
+        ? Math.Max(14, SettingsService.NormalizeTextSize(EffectiveAppearance.TextSize))
+        : SettingsService.NormalizeTextSize(EffectiveAppearance.TextSize);
 
     internal double CaptionFontSize =>
-        Math.Max(SettingsService.MinTextSize - 1.0, BodyFontSize - 1.0);
+        _popoverDepth > 0 ? BodyFontSize : Math.Max(SettingsService.MinTextSize - 1.0, BodyFontSize - 1.0);
 
     internal double SubtitleFontSize =>
         Math.Min(SettingsService.MaxTextSize + 1.0, BodyFontSize + 1.0);
@@ -588,8 +589,8 @@ public sealed partial class CustomWidgetNativeRenderer
         else if (token.Equals("danger", StringComparison.OrdinalIgnoreCase))
         {
             color = dark
-                ? Color.FromArgb(255, 248, 113, 113) // #F87171 (L = 0.32)
-                : Color.FromArgb(255, 220, 38, 38);   // #DC2626 (L = 0.14)
+                ? Color.FromArgb(255, 255, 139, 139) // #FF8B8B
+                : Color.FromArgb(255, 183, 28, 28);   // #B71C1C
         }
         else
         {

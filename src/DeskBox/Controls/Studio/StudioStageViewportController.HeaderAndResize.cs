@@ -20,6 +20,7 @@ namespace DeskBox.Controls.Studio;
 
 internal sealed partial class StudioStageViewportController
 {
+
     private Grid BuildWorkspaceHeaderBar(bool hasLiveManifest, CustomWidgetManifest? effectiveManifest)
     {
         var header = new Grid { ColumnSpacing = 8 };
@@ -95,21 +96,16 @@ internal sealed partial class StudioStageViewportController
         };
         titleInnerRow.Children.Add(_headerEmojiText);
         titleInnerRow.Children.Add(_nameText);
-        FontIcon? headerEditPencil = null;
-        if (hasLiveManifest)
+        var headerEditPencil = new FontIcon
         {
-            headerEditPencil = new FontIcon
-            {
-                Glyph = "\uE70F",
-                FontSize = 11,
-                Opacity = 0,
-                OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) },
-                Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            titleInnerRow.Children.Add(headerEditPencil);
-        }
-
+            Glyph = "\uE70F",
+            FontSize = 11,
+            Opacity = 0,
+            OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) },
+            Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorTertiaryBrush"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        titleInnerRow.Children.Add(headerEditPencil);
         var titleEditBtn = new Button
         {
             Height = 32,
@@ -121,16 +117,13 @@ internal sealed partial class StudioStageViewportController
             Content = titleInnerRow
         };
         _titleEditButton = titleEditBtn;
-        if (hasLiveManifest)
-        {
-            ToolTipService.SetToolTip(titleEditBtn, _loc.T("CustomWidget.Workshop.CoCreate.QuickHeaderTip"));
-            AutomationProperties.SetName(titleEditBtn, _loc.T("CustomWidget.Workshop.CoCreate.QuickHeaderTip"));
-            titleEditBtn.Flyout = _shell.StageDialogs.BuildHeaderQuickEditFlyout();
-            titleEditBtn.PointerEntered += (_, _) => { if (headerEditPencil is not null) headerEditPencil.Opacity = 0.85; };
-            titleEditBtn.PointerExited += (_, _) => { if (headerEditPencil is not null && titleEditBtn.FocusState == FocusState.Unfocused) headerEditPencil.Opacity = 0; };
-            titleEditBtn.GotFocus += (_, _) => { if (headerEditPencil is not null) headerEditPencil.Opacity = 0.85; };
-            titleEditBtn.LostFocus += (_, _) => { if (headerEditPencil is not null) headerEditPencil.Opacity = 0; };
-        }
+        ToolTipService.SetToolTip(titleEditBtn, _loc.T("CustomWidget.Workshop.CoCreate.QuickHeaderTip"));
+        AutomationProperties.SetName(titleEditBtn, _loc.T("CustomWidget.Workshop.CoCreate.QuickHeaderTip"));
+        if (hasLiveManifest) titleEditBtn.Flyout = _shell.StageDialogs.BuildHeaderQuickEditFlyout();
+        titleEditBtn.PointerEntered += (_, _) => headerEditPencil.Opacity = titleEditBtn.IsEnabled ? 0.85 : 0;
+        titleEditBtn.PointerExited += (_, _) => { if (titleEditBtn.FocusState == FocusState.Unfocused) headerEditPencil.Opacity = 0; };
+        titleEditBtn.GotFocus += (_, _) => headerEditPencil.Opacity = 0.85;
+        titleEditBtn.LostFocus += (_, _) => headerEditPencil.Opacity = 0;
         leftStrip.Children.Add(titleEditBtn);
 
         _shell.ChatPanel.RevisionsMenuButton = new DropDownButton
@@ -143,28 +136,7 @@ internal sealed partial class StudioStageViewportController
         };
         _shell.ChatPanel.RevisionsMenuButton.Flyout = BuildRevisionFlyout();
 
-        var undoRedo = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _shell.ChatPanel.UndoButton = StudioUiPrimitives.CreateIconButton("\uE7A7", _loc.T("CustomWidget.Workshop.Preview.Undo"));
-        _shell.ChatPanel.UndoButton.Width = 30;
-        _shell.ChatPanel.UndoButton.Height = 30;
-        _shell.ChatPanel.UndoButton.CornerRadius = new CornerRadius(6);
-        _shell.ChatPanel.RedoButton = StudioUiPrimitives.CreateIconButton("\uE7A6", _loc.T("CustomWidget.Workshop.Preview.Redo"));
-        _shell.ChatPanel.RedoButton.Width = 30;
-        _shell.ChatPanel.RedoButton.Height = 30;
-        _shell.ChatPanel.RedoButton.CornerRadius = new CornerRadius(6);
-        _shell.ChatPanel.UndoButton.Click += (_, _) => _shell.ChatPanel.StepRevision(-1);
-        _shell.ChatPanel.RedoButton.Click += (_, _) => _shell.ChatPanel.StepRevision(1);
-        UpdateUndoRedoButtonVisualState();
-        undoRedo.Children.Add(_shell.ChatPanel.UndoButton);
-        undoRedo.Children.Add(_shell.ChatPanel.RedoButton);
-        leftStrip.Children.Add(undoRedo);
-
-
+        leftStrip.Children.Add(_shell.ChatPanel.RevisionsMenuButton);
         Grid.SetColumn(leftStrip, 1);
         header.Children.Add(leftStrip);
 
@@ -175,7 +147,6 @@ internal sealed partial class StudioStageViewportController
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        rightActions.Children.Add(_shell.ChatPanel.RevisionsMenuButton);
         Button sessionMoreBtn = StudioUiPrimitives.CreateIconButton("\uE712", _loc.T("CustomWidget.Workshop.More.Tooltip"));
         sessionMoreBtn.Width = 32;
         sessionMoreBtn.Height = 32;
@@ -351,11 +322,18 @@ internal sealed partial class StudioStageViewportController
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
             Content = StudioUiPrimitives.CreateSmallIconLabel("\uE74D", _loc.T("CustomWidget.Workshop.CoCreate.ClearHistory"))
         };
-        var history = new StackPanel { Spacing = 6 };
+        var history = new StackPanel { Spacing = 4 };
         history.Children.Add(list);
         history.Children.Add(new Border { Height=1, Background=StudioUiPrimitives.ThemeBrush(_shell,"DividerStrokeColorDefaultBrush") });
         history.Children.Add(clear);
         var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight, Content = history };
+        var presenter = StudioUiPrimitives.BuildStudioThemedFlyoutPresenterStyle(_shell,
+            StudioUiPrimitives.GetStudioExplicitTheme(_shell));
+        presenter.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(4)));
+        flyout.FlyoutPresenterStyle = presenter;
+        clear.Padding = new Thickness(10, 4, 10, 4);
+        clear.MinHeight = 36;
+        clear.HorizontalAlignment = HorizontalAlignment.Stretch;
         clear.Click += (_, _) =>
         {
             flyout.Hide();
@@ -369,11 +347,13 @@ internal sealed partial class StudioStageViewportController
         {
             list.Items.Clear();
             var size = _shell.ShellRootGrid.XamlRoot.Size;
-            history.Width = Math.Clamp(size.Width - 56, 180, 356);
-            list.Width = history.Width;
+            double width = 280;
+            double maxWidth = Math.Clamp(size.Width - 48, 160, 356);
+            clear.Measure(new Windows.Foundation.Size(maxWidth, double.PositiveInfinity));
+            width = Math.Max(width, clear.DesiredSize.Width);
             clear.IsEnabled = !_session.IsAnyStudioJobRunning && (_session.ChatMessages.Count > 0 ||
                 _session.Revisions.Count > 1 || !_session.CurrentBrief.IsEmpty || _session.WorkPlan is not null);
-            list.MaxHeight = Math.Clamp(size.Height * .55, 100, 364);
+            list.MaxHeight = Math.Clamp(size.Height * .55, 80, 360);
             for (int i = _session.Revisions.Count - 1; i >= 0; i--)
             {
                 var revision = _session.Revisions[i];
@@ -397,11 +377,13 @@ internal sealed partial class StudioStageViewportController
                     TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis,
                     VerticalAlignment = VerticalAlignment.Center
                 };
+                title.Measure(new Windows.Foundation.Size(maxWidth, double.PositiveInfinity));
+                width = Math.Max(width, title.DesiredSize.Width + 58);
                 Grid.SetColumn(title,1);
                 row.Children.Add(title);
                 var item = new ListViewItem
                 {
-                    Tag = revision.RevisionId, Content = row, MinHeight = 40,
+                    Tag = revision.RevisionId, Content = row, MinHeight = 36,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Padding = new Thickness(8,4,12,4)
                 };
@@ -411,10 +393,11 @@ internal sealed partial class StudioStageViewportController
                 {
                     Text = _loc.Format("CustomWidget.Workshop.History.Item", i + 1,
                         summary),
-                    TextWrapping = TextWrapping.Wrap, MaxWidth = list.Width
+                    TextWrapping = TextWrapping.Wrap, MaxWidth = maxWidth
                 });
                 list.Items.Add(item);
             }
+            history.Width = Math.Min(maxWidth, Math.Ceiling(width));
         };
         flyout.Opened += (_, _) =>
         {
@@ -460,20 +443,6 @@ internal sealed partial class StudioStageViewportController
         return cfg is not null && !cfg.IsDisabled;
     }
 
-    internal void UpdateUndoRedoButtonVisualState()
-    {
-        bool busy = _session.IsAnyStudioJobRunning;
-        if (_shell.ChatPanel.UndoButton is { } undoBtn)
-        {
-            undoBtn.IsEnabled = !busy && _session.CanUndo;
-        }
-
-        if (_shell.ChatPanel.RedoButton is { } redoBtn)
-        {
-            redoBtn.IsEnabled = !busy && _session.CanRedo;
-        }
-    }
-
     internal void SyncHeaderCommitActionsForCurrentMode()
     {
         bool hasLiveManifest = !string.IsNullOrWhiteSpace(_session.CurrentManifestJson);
@@ -509,7 +478,9 @@ internal sealed partial class StudioStageViewportController
         }
 
         CustomWidgetSizeSpec size = sizeOverride ?? ResolveCurrentPreviewWidgetSize();
-        string sizeLabel = $"{size.Width} × {size.Height}";
+        // The loading skeleton has no authored dimensions. Do not advertise a default size as the result.
+        string sizeLabel = _widgetFrame is null && _session.CurrentManifestJson is null
+            ? "— × —" : $"{size.Width} × {size.Height}";
         string tip = _currentStageZoomPercent is int tipPct
             ? $"{_loc.T("CustomWidget.Workshop.CoCreate.SizeButtonTip")}\n{_loc.Format("CustomWidget.Workshop.Stage.ZoomBadgeFormat", tipPct)}"
             : _loc.T("CustomWidget.Workshop.CoCreate.SizeButtonTip");

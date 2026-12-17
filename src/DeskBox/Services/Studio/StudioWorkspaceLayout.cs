@@ -1,7 +1,22 @@
+using DeskBox.Services.Studio;
+
 namespace DeskBox.Services;
+
+internal enum StudioWorkspaceStage { Guidance, Preparing, Preview }
 
 internal static class StudioWorkspaceLayout
 {
+    // The first revision is created only after validation. Keep its workspace mounted
+    // from the start of authoring without treating the streamed draft as a saved version.
+    internal static StudioWorkspaceStage ResolveStage(bool hasRevision, bool generating,
+        WaitingKind channel, StudioTurnIntent intent)
+    {
+        if (hasRevision) return StudioWorkspaceStage.Preview;
+        return generating && (channel == WaitingKind.AgentMcp || intent == StudioTurnIntent.Edit)
+            ? StudioWorkspaceStage.Preparing
+            : StudioWorkspaceStage.Guidance;
+    }
+
     internal const double MinStage = 300;
     internal const double MaxStage = 840;
 
@@ -24,9 +39,9 @@ internal static class StudioWorkspaceLayout
     internal static string PickExample(string existing, string example, IEnumerable<string> samples)
     {
         static string Lines(string text) => text.ReplaceLineEndings("\n").Trim();
-        string draft = Lines(existing);
+        string draft = existing.ReplaceLineEndings("\n");
         string requested = Lines(example);
-        if (draft.Length == 0) return example;
+        if (string.IsNullOrWhiteSpace(draft)) return example;
         foreach (string candidate in samples)
         {
             string prior = Lines(candidate);

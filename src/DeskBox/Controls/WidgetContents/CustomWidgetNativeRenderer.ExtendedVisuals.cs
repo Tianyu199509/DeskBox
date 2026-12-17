@@ -1147,7 +1147,7 @@ public sealed partial class CustomWidgetNativeRenderer
         var popoverWindow = new DeskBox.Views.WidgetEditorPopoverWindow(
             ownerHwnd,
             string.IsNullOrWhiteSpace(title) ? _viewModel.Config.Name : title,
-            cornerPreference: EffectiveAppearance.CornerPreference);
+            formCornerRadius: Math.Clamp(popoverSpec.CornerRadius ?? 8, 0, 64));
 
         var bodyHost = new ContentControl
         {
@@ -1183,17 +1183,16 @@ public sealed partial class CustomWidgetNativeRenderer
                 _ => DeskBox.Views.WidgetPopoverPlacement.Bottom
             };
 
-            double desiredWidth = popoverSpec.Width ?? 300;
-            double minW = Math.Clamp(popoverSpec.MinWidth ?? Math.Min(240, desiredWidth), 180, 560);
-            double maxW = Math.Clamp(popoverSpec.MaxWidth ?? Math.Max(desiredWidth + 24, 340), minW, 640);
+            var bounds = WidgetPopoverLayout.WidthRange(popoverSpec);
+            bodyHost.MaxWidth = bounds.Preferred;
 
             ShowTrackedPopoverAt(
                 popoverWindow,
                 anchor,
                 bodyHost,
                 placement,
-                minWidthDip: minW,
-                maxWidthDip: maxW,
+                minWidthDip: bounds.Minimum,
+                maxWidthDip: bounds.Preferred,
                 logScope: "CustomWidgetPopover",
                 logicalKey: logicalKey);
         }
@@ -1290,48 +1289,7 @@ public sealed partial class CustomWidgetNativeRenderer
         OpenPopoverEntry? ownerEntry = null)
     {
         CustomWidgetEvaluationContext ctx = _viewModel.CreateEvaluationContext();
-        double targetWidth = Math.Clamp(popoverSpec.Width ?? 286, 180, 580);
-        var root = new StackPanel
-        {
-            Width = targetWidth,
-            Spacing = Math.Max(6, popoverSpec.Spacing)
-        };
-
-        string title = CustomWidgetExpressionEvaluator.Interpolate(popoverSpec.Title, ctx).Trim();
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            var headerGrid = new Grid { ColumnSpacing = 8 };
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var titleTb = new TextBlock
-            {
-                Text = title,
-                FontSize = SubtitleFontSize,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = ResolveForegroundBrush("default"),
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            Grid.SetColumn(titleTb, 0);
-            headerGrid.Children.Add(titleTb);
-
-            Button closeBtn = DeskBox.Views.WidgetEditorPopoverWindow.CreateHeaderCloseButton(
-                Tr("Common.Close", ctx.CultureName),
-                () => popoverWindow.ClosePopover(restoreOwnerForeground: true),
-                anchor);
-            Grid.SetColumn(closeBtn, 1);
-            headerGrid.Children.Add(closeBtn);
-            root.Children.Add(headerGrid);
-            root.Children.Add(new Border
-            {
-                Height = 1,
-                Background = CardStrokeBrush,
-                Opacity = 0.65,
-                Margin = new Thickness(0, 1, 0, 2)
-            });
-        }
-
+        FrameworkElement? root = null;
         int metricStart = _liveMetricUpdaters.Count;
         OpenPopoverEntry? prevOwner = _currentPopoverBuildOwner;
         _currentPopoverBuildOwner = ownerEntry;
@@ -1340,10 +1298,8 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             scopedRetainedPatchers = CaptureScopedPatchers(() =>
             {
-                foreach (CustomWidgetNodeSpec child in popoverSpec.Children)
-                {
-                    root.Children.Add(BuildNode(child, ctx));
-                }
+                root = BuildPopoverSurface(popoverSpec, ctx, anchor,
+                    () => popoverWindow.ClosePopover(restoreOwnerForeground: true));
             });
         }
         finally
@@ -1366,7 +1322,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         }
 
-        return ApplyContainerVisualOverrides(root, popoverSpec, ctx);
+        return root!;
     }
 
     private bool TryResolveActivePopoverSpec(
@@ -1404,90 +1360,9 @@ public sealed partial class CustomWidgetNativeRenderer
     }
 
     private FrameworkElement BuildInStagePopoverCanvas(
-        CustomWidgetNodeSpec popoverSpec,
-        string activePopoverId,
-        CustomWidgetEvaluationContext ctx)
-    {
-        var canvasGrid = new Grid();
-        canvasGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        canvasGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        string backTip = Tr("CustomWidget.Workshop.Stage.PopoverBackToMain", ctx.CultureName)
-            .TrimStart('←', '→', ' ');
-        var backBtn = new Button
-        {
-            Width = 26,
-            Height = 26,
-            Padding = new Thickness(0),
-            CornerRadius = CornerSmall,
-            Background = new SolidColorBrush(Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Content = new FontIcon
-            {
-                Glyph = "\uE72B",
-                FontSize = 11.5,
-                Foreground = ResolveForegroundBrush("default")
-            },
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(backBtn, backTip);
-        AutomationProperties.SetName(backBtn, backTip);
-        backBtn.Click += (_, _) => StudioPopoverPreviewRequested?.Invoke("close", "*");
-
-        string title = CustomWidgetExpressionEvaluator.Interpolate(popoverSpec.Title, ctx).Trim();
-        var titleTb = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(title) ? activePopoverId : title,
-            FontSize = BodyFontSize,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = ResolveForegroundBrush("default"),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1
-        };
-
-        var headerRow = new Grid { ColumnSpacing = 6 };
-        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerRow.Children.Add(backBtn);
-        Grid.SetColumn(titleTb, 1);
-        headerRow.Children.Add(titleTb);
-
-        var banner = new Border
-        {
-            Background = new SolidColorBrush(Colors.Transparent),
-            BorderBrush = CardStrokeBrush,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(8, 6, 10, 6),
-            Child = headerRow
-        };
-        Grid.SetRow(banner, 0);
-        canvasGrid.Children.Add(banner);
-
-        var bodyStack = new StackPanel
-        {
-            Spacing = Math.Max(4, popoverSpec.Spacing),
-            Padding = !string.IsNullOrWhiteSpace(popoverSpec.Padding)
-                ? ParseThickness(popoverSpec.Padding)
-                : new Thickness(12, 10, 12, 12)
-        };
-        foreach (CustomWidgetNodeSpec child in popoverSpec.Children)
-        {
-            bodyStack.Children.Add(BuildNode(child, ctx));
-        }
-
-        FrameworkElement styledBody = ApplyContainerVisualOverrides(bodyStack, popoverSpec, ctx);
-        var scroller = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = styledBody
-        };
-        Grid.SetRow(scroller, 1);
-        canvasGrid.Children.Add(scroller);
-
-        return canvasGrid;
-    }
+        CustomWidgetNodeSpec popoverSpec, CustomWidgetEvaluationContext ctx) =>
+        BuildPopoverSurface(popoverSpec, ctx, _themeScope,
+            () => StudioPopoverPreviewRequested?.Invoke("close", "*"));
 
     // =========================================================================
     // Markdown Component (Module 1)

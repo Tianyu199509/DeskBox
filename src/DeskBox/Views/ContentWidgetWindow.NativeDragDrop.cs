@@ -1666,7 +1666,8 @@ public sealed partial class ContentWidgetWindow
 
     private bool IsNativeDropImportBusy()
     {
-        return CurrentContent is FileWidgetContentAdapter { IsImportBusy: true };
+        return CurrentContent is FileWidgetContentAdapter file &&
+            (file.IsImportBusy || file.Surface?.NavigationBlocksDrop == true);
     }
 
     private bool IsNativeFileDropPathUndisplayable(string path)

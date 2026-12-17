@@ -355,10 +355,12 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.Contains("card.Header = header", source);
         Assert.Contains("card.Content = toggle", source);
         string shell = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs"));
-        Assert.Contains("meta.Children.Add(icon)", shell);
-        Assert.Contains("Spacing = 12", shell);
-        Assert.Contains("MaxColumns = 3", shell);
-        Assert.Contains("MinItemWidth = 212", shell);
+        Assert.DoesNotContain("meta.Children.Add(icon)", shell);
+        Assert.DoesNotContain("_description", shell);
+        Assert.DoesNotContain("Emoji", shell);
+        Assert.Contains("TextTrimming.CharacterEllipsis", shell);
+        string gallery = File.ReadAllText(Path.Combine(root,"src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml"));
+        Assert.Contains("StackLayout Orientation=\"Vertical\" Spacing=\"12\"", gallery);
     }
 
     [Fact]

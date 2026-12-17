@@ -14,29 +14,16 @@ public sealed class FileWidgetFolderNavigationContractTests
             "x:Name=\"FolderNavigationBar\"",
             xaml,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "Visibility=\"{Binding FolderNavigationVisibility}\"",
-            xaml,
-            StringComparison.Ordinal);
-        Assert.Contains("Background=\"Transparent\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"FolderNavigationRootButton\"", xaml, StringComparison.Ordinal);
-        Assert.Contains(
-            "Background=\"{ThemeResource SystemControlAcrylicElementBrush}\"",
-            xaml,
-            StringComparison.Ordinal);
-        Assert.Contains("Opacity=\"0.24\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("Margin=\"0,0,4,0\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("CornerRadius=\"7\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("ColumnDefinitions=\"*,Auto\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("HorizontalContentAlignment=\"Stretch\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("<PathIcon", xaml, StringComparison.Ordinal);
-        Assert.Contains(
-            "Data=\"M6 15.5c0 .28.22.5.5.5H11",
-            xaml,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("Symbol=\"GoToStart\"", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("FolderOpenInExplorerButton", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("BorderThickness=\"0,0,0,1\"", xaml, StringComparison.Ordinal);
+        string strip = File.ReadAllText(Path.Combine(root,
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.FolderPath.cs"));
+        string shell = File.ReadAllText(Path.Combine(root, "src/DeskBox/Controls/WidgetShell.xaml"));
+        Assert.Contains("x:Name=\"TitleNavigationHost\"", shell, StringComparison.Ordinal);
+        Assert.Contains("SetTitleNavigation(_folderStrip, true)", strip, StringComparison.Ordinal);
+        Assert.Contains("FolderNavigationBar.Child = _folderStrip", strip, StringComparison.Ordinal);
+        Assert.Contains("FolderPathLayout.Calculate", strip, StringComparison.Ordinal);
+        Assert.Contains("button.Drop += FolderPath_Drop", strip, StringComparison.Ordinal);
+        Assert.Contains("button.ContextFlyout", strip, StringComparison.Ordinal);
+        Assert.DoesNotContain("FolderNavigationRootButton", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain("IconFolderNavigationBar", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain("ListFolderNavigationBar", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain(
@@ -47,6 +34,48 @@ public sealed class FileWidgetFolderNavigationContractTests
             "x:Name=\"FolderNavigationLoadingOverlay\"",
             xaml,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FolderCaption_DragIsSeparateFromTitleRename_AndCommandsStayInThePath()
+    {
+        string root = FindRepositoryRoot();
+        string controls = Path.Combine(root, "src/DeskBox/Controls");
+        string surface = Path.Combine(controls, "WidgetContents/FileSurfaceContent");
+        string shell = File.ReadAllText(Path.Combine(controls, "WidgetShell.TitleNavigation.cs"));
+        string path = File.ReadAllText(surface + ".FolderPath.cs");
+        string keys = File.ReadAllText(surface + ".FolderKeys.cs");
+        string main = File.ReadAllText(surface + ".xaml.cs");
+        Assert.Contains("IsWithin(source, TitleIdentityHost)", shell, StringComparison.Ordinal);
+        Assert.Contains("PressFolderCaption", path, StringComparison.Ordinal);
+        Assert.DoesNotContain("DoubleTapFolderCaption", path, StringComparison.Ordinal);
+        Assert.Contains("button.ContextFlyout = CreatePathMenu(node)", path, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.Application", keys, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.F10", keys, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.Home", keys, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.End", keys, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.Left", keys, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.Right", keys, StringComparison.Ordinal);
+        int start = main.IndexOf("private async void Root_KeyDown(", StringComparison.Ordinal);
+        int guard = main.IndexOf("IsPathInput(e.OriginalSource)", start, StringComparison.Ordinal);
+        int commands = main.IndexOf("TryHandleClipboardShortcutAsync(e)", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && guard > start && commands > guard);
+    }
+
+    [Fact]
+    public void DropRouting_ExplicitPathIsCheckedBeforeTheSurfaceOrAnUnderlyingTile()
+    {
+        string root = FindRepositoryRoot();
+        string surface = Path.Combine(root, "src/DeskBox/Controls/WidgetContents/FileSurfaceContent");
+        string main = File.ReadAllText(surface + ".xaml.cs");
+        string elevated = File.ReadAllText(surface + ".ElevatedPointerDrag.cs");
+        string imports = File.ReadAllText(surface + ".ItemVisuals.cs");
+        int start = elevated.IndexOf("private string EvaluateSameSurfaceHover(", StringComparison.Ordinal);
+        int path = elevated.IndexOf("TryResolveFolderNavigationDropTarget(", start, StringComparison.Ordinal);
+        int tile = elevated.IndexOf("TryEvaluateSameSurfaceIconTargetHover(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && path > start && tile > path);
+        Assert.Contains("!AllowsNavigationDrop(targetItem)", main, StringComparison.Ordinal);
+        Assert.Contains("!await ValidatePathDropAsync(navigation)", imports, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -154,7 +183,7 @@ public sealed class FileWidgetFolderNavigationContractTests
             StringComparison.Ordinal);
         Assert.Contains("!IsAtMappedRoot", watchers, StringComparison.Ordinal);
         Assert.Contains(
-            "IsEmbeddedFolderNavigationEnabled && !IsAtMappedRoot",
+            "IsFolderReturnPending => CanNavigateUp && !IsEmbeddedFolderNavigationEnabled",
             navigation,
             StringComparison.Ordinal);
     }
@@ -224,7 +253,7 @@ public sealed class FileWidgetFolderNavigationContractTests
 
         Assert.True(completeStart >= 0 && scrollStart > completeStart && scrollEnd > scrollStart);
         Assert.Contains("ClearSelection()", source[completeStart..scrollStart], StringComparison.Ordinal);
-        Assert.Contains("ScrollExitedFolderIntoView(exitedFolderPath)", source[..completeStart], StringComparison.Ordinal);
+        Assert.Contains("QueueFolderViewportRestore(exitedFolderPath)", source[..completeStart], StringComparison.Ordinal);
         string scroll = source[scrollStart..scrollEnd];
         Assert.Contains("_isDisposed || _isFolderNavigationOperationActive", scroll, StringComparison.Ordinal);
         Assert.Contains("activeView.Items.Contains(folder)", scroll, StringComparison.Ordinal);

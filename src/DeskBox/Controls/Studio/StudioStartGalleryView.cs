@@ -37,6 +37,7 @@ namespace DeskBox.Controls.Studio;
 internal sealed class StudioStartGalleryView : IDisposable
 {
     private readonly CustomWidgetStudioWindow _shell;
+    private readonly StudioInspiration _inspiration = new();
     private LocalizationService _loc => _shell.Localization;
     private IStudioHostBridge _hostBridge => _shell.HostBridge;
     private CustomWidgetStudioPreferencesStore _prefs => _shell.Preferences;
@@ -452,31 +453,16 @@ internal sealed class StudioStartGalleryView : IDisposable
             VerticalAlignment = VerticalAlignment.Top
         };
 
-        Button startMoreBtn = StudioUiPrimitives.CreateIconButton("\uE712", _loc.T("CustomWidget.Workshop.More.Tooltip"));
-        startMoreBtn.Width = 32;
-        startMoreBtn.Height = 32;
-        startMoreBtn.CornerRadius = new CornerRadius(6);
-        startMoreBtn.Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush");
-        startMoreBtn.BorderThickness = new Thickness(1);
-        startMoreBtn.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush");
-        var startMoreFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
-        startHeroActions.Children.Add(startMoreBtn);
-
-        _shell.AddMenuItem(startMoreFlyout, "\uE8E5", "CustomWidget.Workshop.ImportPackageButton",
-            _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
-
-        var chooseIcon = new MenuFlyoutItem
+        string importLabel = _loc.T("CustomWidget.Settings.ImportPackageShort");
+        var importButton = new Button
         {
-            Text = _loc.T("CustomWidget.Workshop.Composer.EmojiPickerTooltip"),
-            Icon = new FontIcon { Glyph = "\uE76E" }
+            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8E5", importLabel)
         };
-        chooseIcon.Click += (_, _) => _shell.DispatcherQueue.TryEnqueue(() =>
-        {
-            if (startMoreBtn.IsLoaded) _shell.ComposerBuilder.ShowStartIconPicker(startMoreBtn);
-        });
-        startMoreFlyout.Items.Add(chooseIcon);
-        startMoreBtn.Flyout = startMoreFlyout;
-
+        AutomationProperties.SetName(importButton, importLabel);
+        ToolTipService.SetToolTip(importButton, _loc.T("CustomWidget.Workshop.ImportPackageButton"));
+        importButton.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ImportPackage",
+            _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
+        startHeroActions.Children.Add(importButton);
 
         Grid.SetColumn(startHeroActions, 1);
         startHeroRow.Children.Add(startHeroActions);
@@ -528,39 +514,44 @@ internal sealed class StudioStartGalleryView : IDisposable
             VerticalAlignment = VerticalAlignment.Center
         });
 
-        (string Emoji, string LabelKey, string PromptKey)[] starterChips =
-        [
-            ("📖","CustomWidget.Workshop.Simple.Read","CustomWidget.Workshop.Simple.ReadIdea"),
-            ("💧","CustomWidget.Workshop.Simple.Drink","CustomWidget.Workshop.Simple.DrinkIdea"),
-            ("🗓️","CustomWidget.Studio.Starter.Schedule.Label","CustomWidget.Workshop.Simple.WeekIdea"),
-            ("🧾","CustomWidget.Studio.Starter.Expense.Label","CustomWidget.Workshop.Simple.ExpenseIdea"),
-            ("📝","CustomWidget.Workshop.Simple.Note","CustomWidget.Workshop.Simple.NoteIdea")
-        ];
-
+        const string prefix = "CustomWidget.Workshop.Ideas.";
         var chips = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
-        foreach ((string emoji, string labelKey, string promptKey) in starterChips)
+        var more = StudioUiPrimitives.CreateIconButton("\uE72C", _loc.T(prefix + "More"));
+        more.Width = more.Height = 28;
+        more.MinHeight = 28;
+        void ShowIdeas()
         {
-            string prompt = _loc.T(promptKey);
-            string capturedEmoji = emoji;
-            string chipLabel = _loc.T(labelKey);
-            Button chip = StudioUiPrimitives.CreateChipButton(chipLabel);
-            ToolTipService.SetToolTip(chip, new TextBlock
+            chips.Children.Clear();
+            foreach (string topic in _inspiration.Current)
             {
-                Text = prompt, TextWrapping = TextWrapping.Wrap, MaxWidth = 360
-            });
-            chip.Click += (_, _) =>
-            {
-                _session.SelectedEmoji = capturedEmoji;
-                _session.SelectedStarterPromptText = prompt.Trim();
-                string existing = (ideaBox.Text ?? string.Empty).Trim();
-                string next = StudioWorkspaceLayout.PickExample(existing, prompt, starterChips.Select(sc => _loc.T(sc.PromptKey)));
-                ideaBox.Text = next;
-                ideaBox.SelectionStart = Math.Max(0, next.LastIndexOf(prompt, StringComparison.Ordinal));
-                ideaBox.Focus(FocusState.Programmatic);
-            };
-            chips.Children.Add(chip);
+                string prompt = _loc.T(prefix + topic + ".Prompt");
+                Button chip = StudioUiPrimitives.CreateChipButton(_loc.T(prefix + topic + ".Label"));
+                ToolTipService.SetToolTip(chip, new TextBlock
+                {
+                    Text = prompt, TextWrapping = TextWrapping.Wrap, MaxWidth = 360
+                });
+                AutomationProperties.SetHelpText(chip, prompt);
+                chip.Click += (_, _) =>
+                {
+                    _session.SelectedStarterPromptText = prompt;
+                    string next = StudioWorkspaceLayout.PickExample(ideaBox.Text ?? string.Empty, prompt,
+                        StudioInspiration.Topics.Select(id => _loc.T(prefix + id + ".Prompt")));
+                    ideaBox.Text = next;
+                    ideaBox.SelectionStart = next.Length;
+                    ideaBox.SelectionLength = 0;
+                    ideaBox.Focus(FocusState.Programmatic);
+                };
+                chips.Children.Add(chip);
+            }
+            chips.Children.Add(more);
         }
-
+        more.Click += (_, _) =>
+        {
+            _inspiration.Next();
+            ShowIdeas();
+            more.Focus(FocusState.Programmatic);
+        };
+        ShowIdeas();
         Grid.SetColumn(chips, 1);
         tryRow.Children.Add(chips);
         column.Children.Add(tryRow);

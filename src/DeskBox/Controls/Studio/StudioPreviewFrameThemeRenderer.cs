@@ -774,12 +774,32 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
         StudioWidgetFrameVisualState? frameVisualState = frame.Tag as StudioWidgetFrameVisualState;
         string? existingId = frameVisualState?.ExistingWidgetId;
         bool forceStaticSurface = frameVisualState?.ClipViewport == true;
-        double outerRadius = ResolvePreviewOuterCornerRadius();
+        var liveContent = content ?? frameVisualState?.Content;
+        var popup = liveContent?.ActivePopoverPreviewId is { Length: > 0 } id
+            ? (manifestOverride ?? liveContent.ViewModel.Manifest).Popovers.FirstOrDefault(spec =>
+                string.Equals(spec.PopoverId ?? spec.Id, id, StringComparison.OrdinalIgnoreCase))
+            : null;
+        double outerRadius = popup is not null ? Math.Clamp(popup.CornerRadius ?? 8, 0, 64) : ResolvePreviewOuterCornerRadius();
         CornerRadius outerCorner = new(outerRadius);
         WidgetBorderVisuals borderVisuals = ResolvePreviewBorderVisuals(isDark, accentColor, existingId);
 
         frame.CornerRadius = outerCorner;
-        frame.Background = BuildPreviewSurfaceMaterialBrush(isDark, accentColor, forceStaticSurface);
+        frame.Background = popup is null ? BuildPreviewSurfaceMaterialBrush(isDark, accentColor, forceStaticSurface)
+            : WidgetEditorPopoverWindow.FallbackSurface(isDark);
+        if (popup is not null)
+        {
+            frame.Width = WidgetPopoverLayout.WidthRange(popup).Preferred;
+            frame.MaxHeight = Math.Clamp(popup.MaxHeight ?? popup.Height ?? 640, 96, 900);
+            frame.Height = double.NaN;
+        }
+        else if (frameVisualState?.IsPopover == true)
+        {
+            var normal = (manifestOverride ?? liveContent?.ViewModel.Manifest)?.DefaultSize ?? new CustomWidgetSizeSpec();
+            frame.MaxHeight = double.PositiveInfinity;
+            frame.Width = Math.Clamp(normal.Width, 160, 640);
+            frame.Height = Math.Clamp(normal.Height, 96, 900);
+        }
+        if (frameVisualState is not null) frameVisualState.IsPopover = popup is not null;
         SyncPreviewFrameShadowPlate(frame, isDark);
 
         if (frame.Tag is StudioWidgetFrameVisualState state)
@@ -790,7 +810,7 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
             StudioShellVisualSettings shellVisual = _hostBridge.GetShellVisualSettings();
             WidgetTitleBarMetrics metrics = GetTitleMetrics(shellVisual, chromeMode);
 
-            bool showHeader = chromeMode is WidgetChromeMode.Standard or WidgetChromeMode.Compact;
+            bool showHeader = popup is null && chromeMode is (WidgetChromeMode.Standard or WidgetChromeMode.Compact);
             state.RootGrid.CornerRadius = outerCorner;
             state.RootGrid.RowDefinitions[0].Height = showHeader ? metrics.RowHeight : new GridLength(0);
             state.RootGrid.RowDefinitions[1].Height = new GridLength(showHeader && borderVisuals.DividerColor.A > 0 ? 1 : 0);
@@ -817,12 +837,14 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
                 ? new CornerRadius(0, 0, outerRadius, outerRadius)
                 : outerCorner;
             state.OutlineBorder.CornerRadius = outerCorner;
-            state.OutlineBorder.BorderThickness = new Thickness(borderVisuals.Thickness);
-            state.OutlineBorder.BorderBrush = new SolidColorBrush(borderVisuals.BorderColor);
+            state.OutlineBorder.BorderThickness = new Thickness(popup is null ? borderVisuals.Thickness : 1);
+            state.OutlineBorder.BorderBrush = popup is null
+                ? new SolidColorBrush(borderVisuals.BorderColor)
+                : StudioUiPrimitives.StageThemeBrush(_shell, "SurfaceStrokeColorFlyoutBrush", effective);
 
             if (state.OverlayGripHandle is not null && state.OverlayGripBar is not null)
             {
-                bool enableOverlayGrip = !state.ClipViewport &&
+                bool enableOverlayGrip = popup is null && !state.ClipViewport &&
                                          !state.IsBlueprint &&
                                          chromeMode == WidgetChromeMode.Overlay;
                 state.OverlayGripHandle.Visibility = enableOverlayGrip ? Visibility.Visible : Visibility.Collapsed;
@@ -876,16 +898,9 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
 
     internal Border BuildBlueprintStagePlaceholder()
     {
-        string displayPending = !string.IsNullOrWhiteSpace(_session.PendingDisplayPrompt)
-            ? _session.PendingDisplayPrompt!
-            : _session.PendingPrompt;
         string initialTitle = !string.IsNullOrWhiteSpace(_session.InFlightDetectedWidgetName)
             ? _session.InFlightDetectedWidgetName
-            : (_session.IsInPlaceGenerating
-                ? _loc.T("CustomWidget.Workshop.Stage.BlueprintPreparing")
-                : (!string.IsNullOrWhiteSpace(displayPending)
-                    ? CustomWidgetWorkshopFlow.SummarizePrompt(displayPending, 32)
-                    : _loc.T("CustomWidget.Title")));
+            : _loc.T("CustomWidget.Workshop.Stage.BlueprintPreparing");
 
         ElementTheme initialWidgetTheme = _session.StageBackdropMode switch
         {
@@ -949,122 +964,49 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        if (_session.IsInPlaceGenerating)
+        var skelTop = new Border
         {
-            var skelTop = new Border
-            {
-                Height = 16,
-                Width = 176,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                CornerRadius = new CornerRadius(5)
-            };
-            FluentMotionHelper.StartSkeletonPulse(skelTop, delayMs: 0);
-            _blueprintSkeletonBlocks.Add((skelTop, true));
-            bodyStack.Children.Add(skelTop);
+            Height = 16,
+            Width = 176,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(5)
+        };
+        FluentMotionHelper.StartSkeletonPulse(skelTop, delayMs: 0);
+        _blueprintSkeletonBlocks.Add((skelTop, true));
+        bodyStack.Children.Add(skelTop);
 
-            var skelMid = new Border
-            {
-                Height = 46,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                CornerRadius = new CornerRadius(7),
-                BorderThickness = new Thickness(1)
-            };
-            FluentMotionHelper.StartSkeletonPulse(skelMid, delayMs: 110);
-            _blueprintSkeletonBlocks.Add((skelMid, false));
-            bodyStack.Children.Add(skelMid);
-
-            var bottomRow = new Grid { ColumnSpacing = 8 };
-            bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var leftBlock = new Border
-            {
-                Height = 32,
-                CornerRadius = new CornerRadius(6)
-            };
-            FluentMotionHelper.StartSkeletonPulse(leftBlock, delayMs: 210);
-            _blueprintSkeletonBlocks.Add((leftBlock, true));
-            bottomRow.Children.Add(leftBlock);
-            var rightBlock = new Border
-            {
-                Height = 32,
-                CornerRadius = new CornerRadius(6)
-            };
-            FluentMotionHelper.StartSkeletonPulse(rightBlock, delayMs: 290);
-            _blueprintSkeletonBlocks.Add((rightBlock, false));
-            Grid.SetColumn(rightBlock, 1);
-            bottomRow.Children.Add(rightBlock);
-            bodyStack.Children.Add(bottomRow);
-        }
-        else
+        var skelMid = new Border
         {
-            StudioChatMessage? latestAssistant = _session.ChatMessages
-                .LastOrDefault(static m => string.Equals(m.Role, "assistant", StringComparison.OrdinalIgnoreCase));
-            bool isUnsupported = latestAssistant is not null &&
-                                 string.Equals(latestAssistant.Kind, "unsupported", StringComparison.OrdinalIgnoreCase);
+            Height = 46,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(1)
+        };
+        FluentMotionHelper.StartSkeletonPulse(skelMid, delayMs: 110);
+        _blueprintSkeletonBlocks.Add((skelMid, false));
+        bodyStack.Children.Add(skelMid);
 
-            var idleIcon = new FontIcon
-            {
-                Glyph = isUnsupported ? "\uE7BA" : "\uE8BD",
-                FontSize = 24,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Foreground = StudioUiPrimitives.StageThemeBrush(
-                    _shell,
-                    isUnsupported ? "SystemFillColorCautionBrush" : "AccentTextFillColorPrimaryBrush",
-                    initialWidgetTheme)
-            };
-            bodyStack.Children.Add(idleIcon);
-
-            bodyStack.Children.Add(new TextBlock
-            {
-                Text = _loc.T(isUnsupported
-                    ? "CustomWidget.Workshop.Stage.IdleUnsupportedTitle"
-                    : "CustomWidget.Workshop.Stage.IdleConsultTitle"),
-                FontSize = 13.5,
-                FontWeight = FontWeights.SemiBold,
-                TextAlignment = TextAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = StudioUiPrimitives.StageThemeBrush(_shell, "TextFillColorPrimaryBrush", initialWidgetTheme)
-            });
-
-            bodyStack.Children.Add(new TextBlock
-            {
-                Text = _loc.T(isUnsupported
-                    ? "CustomWidget.Workshop.Stage.IdleUnsupportedHint"
-                    : "CustomWidget.Workshop.Stage.IdleConsultHint"),
-                FontSize = 11.5,
-                TextAlignment = TextAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = StudioUiPrimitives.StageThemeBrush(_shell, "TextFillColorSecondaryBrush", initialWidgetTheme)
-            });
-
-            var browseTemplatesBtn = new Button
-            {
-                Height = 30,
-                Padding = new Thickness(12, 0, 12, 0),
-                Margin = new Thickness(0, 4, 0, 0),
-                CornerRadius = new CornerRadius(6),
-                FontSize = 12,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                RequestedTheme = initialWidgetTheme,
-                Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8A9", _loc.T("CustomWidget.Workshop.Stage.BrowseTemplates"))
-            };
-            browseTemplatesBtn.Click += (_, _) =>
-            {
-                if (_session.IsAnyStudioJobRunning)
-                {
-                    return;
-                }
-
-                string preservedIdea = _session.StartDraftIdea;
-                _shell.ResetSession();
-                _session.TargetWidgetId = null;
-                _session.TargetWidgetName = null;
-                _shell.UpdateWindowTitle();
-                _session.StartDraftIdea = preservedIdea;
-                _shell.StartGallery.ShowStartPage(preservedIdea);
-            };
-            bodyStack.Children.Add(browseTemplatesBtn);
-        }
+        var bottomRow = new Grid { ColumnSpacing = 8 };
+        bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var leftBlock = new Border
+        {
+            Height = 32,
+            CornerRadius = new CornerRadius(6)
+        };
+        FluentMotionHelper.StartSkeletonPulse(leftBlock, delayMs: 210);
+        _blueprintSkeletonBlocks.Add((leftBlock, true));
+        bottomRow.Children.Add(leftBlock);
+        var rightBlock = new Border
+        {
+            Height = 32,
+            CornerRadius = new CornerRadius(6)
+        };
+        FluentMotionHelper.StartSkeletonPulse(rightBlock, delayMs: 290);
+        _blueprintSkeletonBlocks.Add((rightBlock, false));
+        Grid.SetColumn(rightBlock, 1);
+        bottomRow.Children.Add(rightBlock);
+        bodyStack.Children.Add(bottomRow);
 
         var bodyClipHost = new Grid();
         bodyClipHost.Children.Add(bodyStack);
@@ -1724,6 +1666,7 @@ internal sealed class StudioPreviewFrameThemeRenderer : IDisposable
 
 internal sealed class StudioWidgetFrameVisualState
 {
+    public bool IsPopover { get; set; }
     public CustomWidgetContent? Content { get; init; }
     public string? ExistingWidgetId { get; set; }
     public bool IsBlueprint { get; init; }

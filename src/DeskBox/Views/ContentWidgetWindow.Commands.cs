@@ -259,17 +259,30 @@ public sealed partial class ContentWidgetWindow
         }
     }
 
+    private WidgetTitleStyle? _lastGroupTitleDefaults;
     private void ApplyTitleBarLayout()
     {
         WidgetChromeMode chromeMode = ResolveTitleBarChromeMode();
         double titleTextSize = chromeMode == WidgetChromeMode.Compact
             ? SettingsService.NormalizeTextSize(SettingsService.Settings.TextSize)
             : _titleViewModel.TitleTextSize;
+        var shell = SettingsService.Settings.WidgetShell;
+        var style = WidgetTitleStyle.Resolve(shell, Config);
+        if (_isInMultiMemberWidgetGroup)
+        {
+            var defaults = new WidgetTitleStyle(shell.WidgetTitleIconMode, WidgetTitleStyle.Read(shell));
+            if (_lastGroupTitleDefaults != defaults)
+            {
+                _lastGroupTitleDefaults = defaults;
+                RefreshWidgetGroupPresentation();
+            }
+        }
+        ContentWidgetShell.SetTitleStyle(style, WidgetCompactBoundsCalculator.EffectiveHeight(shell));
         var metrics = WidgetTitleBarMetricsCalculator.Create(
             _titleViewModel.TitleIconSize,
             titleTextSize,
             includeInnerPadding: false,
-            chromeMode);
+            chromeMode, ContentWidgetShell.UsesTabbedTitles ? shell.WidgetTitleFontSize : style.Text.FontSize);
 
         ApplyTitleActionButtonConfiguration();
         ContentWidgetShell.ApplyTitleBarMetrics(metrics, chromeMode);
@@ -435,7 +448,7 @@ public sealed partial class ContentWidgetWindow
         {
             var aiSettingsBtn = new Button
             {
-                Content = loc.T("Settings.AiSettings.EntryCard.Header") + " — " + loc.T("CustomWidget.Workshop.Composer.QuickSetupApi"),
+                Content = loc.T("Settings.Nav.AiSettings"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 MinHeight = 30,
@@ -730,16 +743,21 @@ public sealed partial class ContentWidgetWindow
 
     private MenuFlyout CreateMoreFlyout()
     {
-        var flyout = new MenuFlyout();
+        var flyout = new MenuFlyout { ShouldConstrainToRootBounds = false };
+        var menuLocalization = App.Current.LocalizationService;
         bool startRenameWhenClosed = false;
         bool showCloseWhenClosed = false;
         IDisposable? closeWidgetFlyoutHandoff = null;
-        bool showForegroundColorPickerWhenClosed = false;
-        bool showTitleIconCustomizerWhenClosed = false;
-        bool showBackgroundCustomizerWhenClosed = false;
+        IDisposable? pickerHandoff = null;
+        Action? nextPanel = null;
+        void QueueNext(Action next)
+        {
+            nextPanel = next;
+            pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();
+        }
+        void OpenNext(FlyoutBase next) => QueueNext(() => ShowFlyoutWithInteraction(next, ContentWidgetShell));
         bool showTodoExportWhenClosed = false;
         TodoWidgetContentAdapter? pendingTodoExportAdapter = null;
-        IDisposable? pickerHandoff = null;
 
         if (CurrentContent is ClipboardWidgetContentAdapter clipboardContent)
         {
@@ -749,7 +767,7 @@ public sealed partial class ContentWidgetWindow
         {
             var exportTodoItem = new MenuFlyoutItem
             {
-                Text = App.Current.LocalizationService.T("Todo.Export.MenuItem"),
+                Text = menuLocalization.T("Todo.Export.MenuItem"),
                 Icon = new FontIcon { Glyph = "\uEDE1" }
             };
             exportTodoItem.Click += (_, _) =>
@@ -766,7 +784,7 @@ public sealed partial class ContentWidgetWindow
             MusicWidgetContextMenuBuilder.Append(
                 flyout,
                 SettingsService,
-                App.Current.LocalizationService);
+                menuLocalization);
         }
         else if (CurrentContent is WeatherWidgetContentAdapter weather)
         {
@@ -789,21 +807,21 @@ public sealed partial class ContentWidgetWindow
             GlanceWidgetContextMenuBuilder.Append(
                 flyout,
                 glance.ViewModel,
-                App.Current.LocalizationService);
+                menuLocalization);
         }
         else if (CurrentContent is CustomWidgetContentAdapter customContent)
         {
             CustomWidgetContextMenuBuilder.PopulateMenuItems(
                 flyout,
                 customContent,
-                App.Current.LocalizationService,
+                menuLocalization,
                 OpenHostSettings,
                 widgetId => App.Current.ShowCustomWidgetStudio(widgetId));
         }
 
         var rename = new MenuFlyoutItem
         {
-            Text = App.Current.LocalizationService.T("Common.Rename"),
+            Text = menuLocalization.T("Common.Rename"),
             Icon = new FontIcon { Glyph = "\uE8AC" }
         };
         rename.Click += (_, _) =>
@@ -831,39 +849,13 @@ public sealed partial class ContentWidgetWindow
                     QueueCloseWidgetFlyout(closeWidgetFlyoutHandoff);
                     closeWidgetFlyoutHandoff = null;
                 }
-                else if (showForegroundColorPickerWhenClosed)
+                else if (nextPanel is not null)
                 {
-                    QueueInteractionGuardedFlyout(
-                        pickerHandoff,
-                        () =>
-                        {
-                            ShowFlyoutWithInteraction(
-                                BuildWidgetForegroundColorPickerFlyout(),
-                                ContentWidgetShell);
-                            return Task.CompletedTask;
-                        });
-                    pickerHandoff = null;
-                }
-                else if (showTitleIconCustomizerWhenClosed)
-                {
-                    QueueInteractionGuardedFlyout(
-                        pickerHandoff,
-                        () =>
-                        {
-                            ShowTitleIconCustomizer();
-                            return Task.CompletedTask;
-                        });
-                    pickerHandoff = null;
-                }
-                else if (showBackgroundCustomizerWhenClosed)
-                {
-                    QueueInteractionGuardedFlyout(
-                        pickerHandoff,
-                        () =>
-                        {
-                            ShowWidgetBackgroundCustomizer();
-                            return Task.CompletedTask;
-                        });
+                    QueueInteractionGuardedFlyout(pickerHandoff, () =>
+                    {
+                        nextPanel();
+                        return Task.CompletedTask;
+                    });
                     pickerHandoff = null;
                 }
                 else if (showTodoExportWhenClosed && pendingTodoExportAdapter is { } exportAdapter)
@@ -887,141 +879,49 @@ public sealed partial class ContentWidgetWindow
         };
         flyout.Items.Add(rename);
 
-        // All per-widget appearance entries live under one top-level submenu
-        // (Windows 11 keeps primary context commands few and grouped).
-        // WidgetCustomIconAndBackgroundLiveUnderStyleMenu: the icon and
-        // background customizers and their flyout handoffs are children of
-        // this submenu, not top-level items.
-        var styleMenu = new MenuFlyoutSubItem
+        var manager = App.Current.WidgetManager;
+        var appearance = new MenuFlyoutItem
         {
-            Text = App.Current.LocalizationService.T("Widget.StyleMenu.Label"),
+            Text = menuLocalization.T("ExplorerMenu.Appearance"),
             Icon = new FontIcon { Glyph = "\uE790" }
         };
-
-        var customizeIcon = new MenuFlyoutItem
+        appearance.Click += (_, _) => OpenNext(BuildAppearancePanel(menuLocalization, manager));
+        flyout.Items.Add(appearance);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        var placement = WidgetLockMenuBuilder.Create(menuLocalization, _config.IsPositionLocked,
+            _config.IsSizeLocked, SetPositionLocked, SetSizeLocked);
+        placement.Text = menuLocalization.T("ExplorerMenu.Placement");
+        placement.Icon = new FontIcon { Glyph = "\uE7C2" };
+        int actions = 0;
+        if (CanEditGrid)
         {
-            Text = App.Current.LocalizationService.T("Widget.CustomIcon.MenuLabel"),
-            Icon = new FontIcon { Glyph = "\uE890" }
-        };
-        customizeIcon.Click += (_, _) =>
-        {
-            showTitleIconCustomizerWhenClosed = true;
-            // Same transition gap as the color picker chain: hold the
-            // interaction until the customizer flyout takes over.
-            pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();
-        };
-        styleMenu.Items.Add(customizeIcon);
-
-        var customizeBackground = new MenuFlyoutItem
-        {
-            Text = App.Current.LocalizationService.T("Widget.CustomBackground.MenuLabel"),
-            Icon = new FontIcon { Glyph = "\uE91B" }
-        };
-        customizeBackground.Click += (_, _) =>
-        {
-            showBackgroundCustomizerWhenClosed = true;
-            // Same handoff chain as the icon customizer above.
-            pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();
-        };
-        styleMenu.Items.Add(customizeBackground);
-
-        styleMenu.Items.Add(WidgetBorderMenuBuilder.Create(
-            App.Current.LocalizationService,
-            _config,
-            SetWidgetBorderModeOverride));
-
-        styleMenu.Items.Add(WidgetChromeMenuBuilder.Create(
-            _config,
-            _descriptor,
-            App.Current.LocalizationService,
-            App.Current.WidgetManager,
-            SetChromeModeOverride));
-
-        LocalizationService foregroundLocalization = App.Current.LocalizationService;
-        string? foregroundOverrideNotice = null;
-        string? resetForegroundOverrideText = null;
-        Action? resetForegroundOverrideAction = null;
-        if (_config.WidgetKind == WidgetKind.Glance &&
-            CurrentContent is GlanceWidgetContentAdapter glanceAdapter)
-        {
-            bool glanceOverridesWidgetForeground =
-                (glanceAdapter.ViewModel.TextColorMode == GlanceTextColorMode.Adaptive &&
-                 !glanceAdapter.ViewModel.HasExplicitWidgetForeground &&
-                 glanceAdapter.ViewModel.HasVisibleCurrentImage &&
-                 !WidgetBackgroundCustomization.HasCustomBackground(_config)) ||
-                glanceAdapter.ViewModel.TextColorMode is GlanceTextColorMode.Light or GlanceTextColorMode.Dark;
-            if (glanceOverridesWidgetForeground)
+            var gridSize = new MenuFlyoutItem
             {
-                foregroundOverrideNotice = foregroundLocalization.T("Widget.Foreground.GlanceAdaptiveActive");
-                resetForegroundOverrideText = foregroundLocalization.T("Widget.Foreground.SwitchGlanceToFollowWidget");
-                resetForegroundOverrideAction = () =>
-                    _ = glanceAdapter.ViewModel.SetTextColorModeAsync(GlanceTextColorMode.FollowWidget);
-            }
+                Text = menuLocalization.T("ExplorerMenu.Grid"),
+                KeyboardAcceleratorTextOverride = "Ctrl+Shift+G",
+                Icon = new FontIcon { Glyph = "\uE80A" }
+            };
+            gridSize.Click += (_, _) => QueueNext(() => ShowGridSizeEditor(menuLocalization));
+            placement.Items.Insert(actions++, gridSize);
         }
-
-        styleMenu.Items.Add(WidgetForegroundMenuBuilder.Create(
-            _config,
-            foregroundLocalization,
-            SetWidgetForegroundModeOverride,
-            () =>
-            {
-                showForegroundColorPickerWhenClosed = true;
-                // Hold the interaction across the flyout transition like the
-                // close confirmation chain: without the handoff a Smart
-                // capsule collapses between the menu closing and the color
-                // picker opening.
-                pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();
-            },
-            foregroundOverrideNotice,
-            resetForegroundOverrideText,
-            resetForegroundOverrideAction));
-        flyout.Items.Add(styleMenu);
-
+        if (WidgetScreenMenuBuilder.TryCreate(menuLocalization, _config, ApplyScreenBinding) is { } screens)
+        {
+            placement.Items.Insert(actions++, WidgetMenuPanels.Link(screens.Text, "\uE7F4",
+                () => OpenNext(WidgetMenuPanels.Detach(screens))));
+        }
+        if (actions > 0) placement.Items.Insert(actions, new MenuFlyoutSeparator());
+        flyout.Items.Add(placement);
         flyout.Items.Add(WidgetCollapseMenuBuilder.Create(
-            _config,
-            SettingsService.Settings.WidgetCollapseBehavior,
-            SettingsService.Settings.WidgetCompactExpansionDirection,
-            App.Current.LocalizationService,
-            SetCollapseBehaviorOverride,
-            SetCompactExpansionDirectionOverride,
-            ResetCompactWidthOverride));
-        flyout.Items.Add(WidgetLockMenuBuilder.Create(
-            App.Current.LocalizationService,
-            _config.IsPositionLocked,
-            _config.IsSizeLocked,
-            SetPositionLocked,
-            SetSizeLocked));
+            _config, SettingsService.Settings.WidgetCollapseBehavior,
+            SettingsService.Settings.WidgetCompactExpansionDirection, menuLocalization,
+            SetCollapseBehaviorOverride, SetCompactExpansionDirectionOverride, ResetCompactWidthOverride, OpenNext));
+        WidgetGroupMenuBuilder.Append(flyout, _config, manager, menuLocalization, OpenNext);
 
-        // Hidden entirely on single-monitor systems, matching how Windows
-        // hides commands that cannot apply; null must not reach Items.Add.
-        if (WidgetScreenMenuBuilder.TryCreate(
-                App.Current.LocalizationService,
-                _config,
-                ApplyScreenBinding) is { } screenMenu)
-        {
-            flyout.Items.Add(screenMenu);
-        }
-
-        if (_config.WidgetKind is WidgetKind.File)
-        {
-            flyout.Items.Add(
-                FileWidgetFolderOpenBehaviorMenuBuilder.Create(
-                    _config,
-                    App.Current.LocalizationService,
-                    SetFileWidgetFolderOpenBehaviorOverride));
-        }
-
-        WidgetGroupMenuBuilder.Append(
-            flyout,
-            _config,
-            App.Current.WidgetManager,
-            App.Current.LocalizationService);
-
-        if (_config.WidgetKind is not WidgetKind.Custom)
+        if (_config.WidgetKind is not (WidgetKind.Custom or WidgetKind.File))
         {
             flyout.Items.Add(WidgetSettingsMenuHelper.CreateMenuItem(
                 _config.WidgetKind,
-                App.Current.LocalizationService,
+                menuLocalization,
                 beforeClick: flyout.Hide,
                 widgetId: _config.Id));
         }
@@ -1060,43 +960,39 @@ public sealed partial class ContentWidgetWindow
     private void ProvideWidgetActionsForContentMenu(
         WidgetHostContextMenuOpeningEventArgs e)
     {
-        e.TitleStyleItem = WidgetChromeMenuBuilder.Create(
-            _config,
-            _descriptor,
-            App.Current.LocalizationService,
-            App.Current.WidgetManager,
-            SetChromeModeOverride);
+        var localization = App.Current.LocalizationService;
+        Action? next = null;
+        IDisposable? handoff = null;
+        void Open(Action action)
+        {
+            handoff ??= AcquireCloseWidgetFlyoutHandoff();
+            next = action;
+        }
 
-        bool showCloseWhenClosed = false;
-        IDisposable? closeWidgetFlyoutHandoff = null;
-        var closeWidget = new MenuFlyoutItem
+        e.OpenFileOptions = () => Open(() =>
         {
-            Text = GetFeatureWidgetCloseMenuText(),
-            Icon = new FontIcon { Glyph = GetFeatureWidgetCloseMenuGlyph() }
-        };
-        WidgetDangerActionStyle.Apply(closeWidget);
-        closeWidget.Click += (_, _) =>
+            var choices = FileWidgetFolderOpenBehaviorMenuBuilder.Create(
+                _config, localization, SetFileWidgetFolderOpenBehaviorOverride);
+            ShowFlyoutWithInteraction(WidgetMenuPanels.Detach(choices), ContentWidgetShell);
+        });
+        e.OpenStackOptions = menu => Open(() => ShowFlyoutWithInteraction(menu, ContentWidgetShell));
+        e.OpenFileSettings = () => Open(() => OpenHostSettings("AppearanceDetail"));
+        if (ContentWidgetShell.IsOverlayChromeMode || !SettingsService.Settings.WidgetShell.ShowHoverButtons)
         {
-            showCloseWhenClosed = true;
-            closeWidgetFlyoutHandoff ??=
-                AcquireCloseWidgetFlyoutHandoff();
-        };
+            e.OpenWidgetActions = () => Open(() => ShowFlyoutWithInteraction(CreateMoreFlyout(), ContentWidgetShell));
+        }
         e.Menu.Closed += (_, _) =>
         {
-            try
+            if (next is not null)
             {
-                if (showCloseWhenClosed)
+                QueueInteractionGuardedFlyout(handoff, () =>
                 {
-                    QueueCloseWidgetFlyout(closeWidgetFlyoutHandoff);
-                    closeWidgetFlyoutHandoff = null;
-                }
+                    next();
+                    return Task.CompletedTask;
+                });
             }
-            finally
-            {
-                closeWidgetFlyoutHandoff?.Dispose();
-            }
+            else handoff?.Dispose();
         };
-        e.CloseWidgetItem = closeWidget;
     }
 
     private string GetFeatureWidgetCloseMenuGlyph() => "\uE7E8";

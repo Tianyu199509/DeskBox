@@ -242,11 +242,13 @@ public sealed class WidgetBackgroundCustomizationTests : IDisposable
     [Fact]
     public void TheWidgetMenu_ExposesTheBackgroundCustomizer()
     {
-        Assert.Contains(
-            "Widget.CustomBackground.MenuLabel",
-            File.ReadAllText(TestPaths.FromRepository(
-                "src/DeskBox/Views/ContentWidgetWindow.Commands.cs")),
-            StringComparison.Ordinal);
+        string commands = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.Commands.cs"));
+        string panel = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
+        Assert.Contains("BuildAppearancePanel(", commands, StringComparison.Ordinal);
+        Assert.Contains("Widget.CustomBackground.MenuLabel", panel, StringComparison.Ordinal);
+        Assert.Contains("Transfer(ShowWidgetBackgroundCustomizer)", panel, StringComparison.Ordinal);
     }
 
     [Fact]

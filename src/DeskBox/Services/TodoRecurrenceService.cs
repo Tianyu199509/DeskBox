@@ -95,11 +95,14 @@ public static class TodoRecurrenceService
                 })
                 .ToList(),
             Notes = sourceItem.Notes,
+            LinkedNoteIds = sourceItem.LinkedNoteIds?.ToList(),
             Attachments = sourceItem.Attachments
                 .Select(attachment => new TodoAttachment
                 {
                     Id = Guid.NewGuid().ToString("N"),
                     FilePath = attachment.FilePath,
+                    ManagedRelativePath = attachment.ManagedRelativePath,
+                    StorageMode = attachment.StorageMode,
                     DisplayName = attachment.DisplayName,
                     Type = attachment.Type,
                     AddedAt = completedAt
@@ -180,6 +183,8 @@ public static class TodoRecurrenceService
         if (generatedItem.CreatedAt != generatedItem.UpdatedAt)
         {
             if (!generatedItem.IsGeneratedOccurrence ||
+                !(sourceItem.LinkedNoteIds ?? []).SequenceEqual(generatedItem.LinkedNoteIds ?? []) ||
+                !sourceItem.Attachments.Select(f => f.FilePath).SequenceEqual(generatedItem.Attachments.Select(f => f.FilePath)) ||
                 generatedItem.Steps.Any(step => step.IsCompleted) ||
                 !string.Equals(sourceItem.Notes, generatedItem.Notes, StringComparison.Ordinal) ||
                 !sourceItem.Steps.Select(step => step.Text).SequenceEqual(
@@ -220,7 +225,7 @@ public static class TodoRecurrenceService
         return seriesId.Trim();
     }
 
-    private static bool AreEquivalent(TodoRecurrence? left, TodoRecurrence? right)
+    internal static bool AreEquivalent(TodoRecurrence? left, TodoRecurrence? right)
     {
         string leftMode = TodoRecurrenceMode.Normalize(left?.Mode);
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);

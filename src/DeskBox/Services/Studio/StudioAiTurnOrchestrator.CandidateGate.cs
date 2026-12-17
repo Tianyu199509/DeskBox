@@ -420,6 +420,10 @@ internal sealed partial class StudioAiTurnOrchestrator
             out effectiveLocales);
         effectiveLocales = WidgetAiI18nTranslationService.OverlayFreshTurnTranslations(effectiveLocales, inlineLocales);
         if (protectedEdit) effectiveLocales=originalLocales;
+        string clean = StudioTitlePolicy.Normalize(manifestJson, originalManifestJson, effectiveLocales,
+            workspace.TitlePreference, out _);
+        wasAutoRepaired |= clean != manifestJson;
+        manifestJson = clean;
         if (typedEvents || isInitialCreation) manifestJson = WidgetFeatureRequirements.Stamp(manifestJson);
         if (capsuleOnly && protectedEdit && manifestJson!="{}")
             manifestJson = StudioViewportIntent.Project(originalManifestJson!,manifestJson);

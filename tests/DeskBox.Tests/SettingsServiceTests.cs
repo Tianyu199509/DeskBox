@@ -1973,6 +1973,8 @@ public sealed class SettingsServiceTests : IDisposable
 
     private static object? CreateNonDefaultSettingValue(Type type, object? defaultValue)
     {
+        if (type == typeof(DeskBox.Contracts.FileIconProfile))
+            return DeskBox.Contracts.FileIconProfile.FromPreset(DeskBox.Contracts.LayoutDensityKinds.DesktopMedium);
         if (Nullable.GetUnderlyingType(type) is { IsEnum: true } enumType)
             return Enum.GetValues(enumType).Cast<object>().First(value => !Equals(value, defaultValue));
         if (type == typeof(string))

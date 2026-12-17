@@ -174,6 +174,9 @@ internal sealed partial class StudioHealthRepairController
         bool interactive = CustomWidgetManifestParser.Parse(revision.ManifestJson).Manifest is {} model &&
             (compact ? model.Capsule?.PrimaryAction is not null : WidgetScriptAcceptance.HasInteractiveControls(model));
         var proof = verification ?? (_verifiedRevisionId==revision.RevisionId ? _lastProof : null);
+        // Retain the actual initial-data test scene when reviewing a generated draft.
+        // Gallery example records must not leak into a zero-based replay.
+        string? replaySample=proof is { Fixture.Length:0, Replay.Count:>0 } ? null : sample;
         bool same = proof?.Matches(bundle,sample,compact)==true;
         bool reused = !repeatFailure && same && proof!.Complete;
         if (!reused && measured && interactive)
@@ -183,10 +186,10 @@ internal sealed partial class StudioHealthRepairController
                 // Re-run changed artifacts on a fresh copy. A result from another revision
                 // is never inherited. Only its bounded trial instructions may be reused.
                 var steps = proof?.Capsule==compact ? proof.Replay : [];
-                var plan = new WidgetPreviewPlan(0,0,"light",sample,steps,false,null,bundle.Revision)
+                var plan = new WidgetPreviewPlan(0,0,"light",replaySample,steps,false,null,bundle.Revision)
                 {
-                    Capsule=compact, ModelTrial=steps.Count>0, Proposed=!repeatFailure && steps.Count>0, AutoTest=true,
-                    Goal=WidgetCreationIntent.Read(request ?? revision.ChangeSummary)
+                    Capsule=compact, ModelTrial=steps.Count>0, Proposed=steps.Count>0 && (!repeatFailure || proof?.Reason=="expectation_mismatch"), AutoTest=true,
+                    LayoutSample=sample, Goal=WidgetCreationIntent.Read(request ?? revision.ChangeSummary)
                 };
                 var replayReport = await WidgetPreviewRunner.RunAsync(bundle,plan,CancellationToken.None);
                 proof = StudioVerification.Read(bundle,plan,replayReport);

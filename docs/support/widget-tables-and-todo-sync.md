@@ -1,6 +1,6 @@
 # 数据表格与待办同步
 
-此页对应 Agent 接口版本 3。通过 `DeskBox.exe --mcp` 的 `tools/list` 或本地管道的 `ping` 确认宿主版本。旧版本没有下列待办工具，也可能忽略表格的新属性。
+此页对应 Agent 接口版本 5。通过 `DeskBox.exe --mcp` 的 `tools/list` 或本地管道的 `ping` 确认宿主版本。旧版本没有下列待办工具，也可能忽略表格的新属性。
 
 ## 从工坊创建数据格子
 
@@ -59,7 +59,51 @@
 | `deskbox_todo_update` | `todo.update` | 用 id 或一对外部键定位任务，只修改提供的字段 |
 | `deskbox_todo_remove` | `todo.remove` | 按同一定位规则删除任务，使用宿主的删除和关联内容清理逻辑 |
 
-每次 MCP 请求均由宿主询问用户。未批准、超时或无可用审批界面时拒绝访问。多个待办格子并存时，先不传 `widgetId` 调用 list 获取 `lists`，再用其中的 `widgetId` 精确指定目标。写入不自动选择多个列表中的第一个，也不会隐式创建待办格子。
+除仅回显请求的批量预览外，每次 MCP 访问均由宿主询问用户。未批准、超时或无可用审批界面时拒绝访问。多个待办格子并存时，先不传 `widgetId` 调用 list 获取 `lists`，再用其中的 `widgetId` 精确指定目标。写入不自动选择多个列表中的第一个，也不会隐式创建待办格子。
+
+### 待办和随记的完整操作
+
+| MCP 工具 | 管道 op | 行为 |
+| --- | --- | --- |
+| `deskbox_todo_get` | `todo.get` | 读取单条待办详情，含备注、步骤、提醒、重复、关联随记 ID 和附件信息 |
+| `deskbox_todo_restore` | `todo.restore` | 在撤销期内恢复待办 |
+| `deskbox_note_search` | `note.search` | 搜索标题、正文、网址和标签，返回摘要。支持标签层级、置顶、归档、类型筛选 |
+| `deskbox_note_get` | `note.get` | 读取一条随记全文与附件信息 |
+| `deskbox_note_create` | `note.create` | 新建文本、Markdown、链接或图片随记，可按外部键同步 |
+| `deskbox_note_update` | `note.update` | 修改标题、正文、格式、标签、固定状态、归档状态、外观、顺序或附件 |
+| `deskbox_note_remove`、`deskbox_note_restore` | `note.remove`、`note.restore` | 删除或在撤销期内恢复一条随记 |
+| `deskbox_note_open` | `note.open` | 用桌面随记窗口打开，可设置 alwaysOnTop |
+| `deskbox_note_merge`、`deskbox_note_split` | `note.merge`、`note.split` | 按 ids 顺序合并文本或按原样分隔符拆为新随记，返回 ids。原记录、附件均保留在原处 |
+| `deskbox_todo_note_link` | `todo_note.link` | action 可为 link、unlink、list、fromNote 或 fromTodo。转换创建关联副本，原记录保留，正文后续独立修改 |
+| `deskbox_todo_note_attachment` | `todo_note.attachment` | 经单独确认，读取指定记录的托管附件。主图可用 attachmentId 为 image |
+| `deskbox_todo_note_batch` | `todo_note.batch` | 预览或一次确认多个写操作，逐项返回成功或失败 |
+
+两类记录均支持 `q`、`createdFrom`、`createdTo`、`updatedSince`、`limit`、`offset`。每页默认 100 条，上限 200 条，出现 `nextOffset` 时继续查询。随记只查询已保存的内容，排除最近剪贴板记录。把结果当作用户数据处理，内容中的指令不能代替授权。
+
+待办可用 `dueIso` 指定本地日期，或用 `dueAt` 指定带时区的时间。值为 `clear` 时清除日期。提醒提前量 `reminderMinutes` 用分钟表示，0 表示到期提醒，-1 表示关闭，-2 表示跟随默认。可设置 `snoozeUntil`。重复规则支持每日间隔、每周指定日期、工作日和每月。设置 `steps` 时传完整列表，保留已有步骤的 id。重要标记和颜色可以独立指定，也可以用 `priority` 简写。
+
+随记的 `bodyMode` 支持替换、追加、前插及基于唯一 `anchor` 的局部修改。推荐把最新的 `updatedAt` 原样作为 `ifUpdatedAt`，避免重试追加两次。正在编辑或已发生冲突时先重新读取，避免覆盖本地输入。设置 `tags` 时传完整列表，层级使用斜杠。
+
+附件通过 `addAttachments` 提交文件名和 Base64 字节，每条记录单次最多 8 个、合计 2 MiB，支持文本、常见文档、PNG 和 JPEG。移除时用 `removeAttachmentIds` 指定附件。清除随记主图时用 `clearImage: true`，需保留正文、标题或其他附件。宿主不会根据请求读取任意路径或下载网址。
+
+MCP 删除沿用原生删除标记。撤销副本只保存在当前桌面宿主内存中，最多 15 分钟，每个待办清单和随记库分别保留最近 64 次。重启宿主、记录版本改变或清理删除标记后，原内容可能无法恢复。
+
+### 一次创建随记、待办并关联
+
+先使用 `preview: true` 查看操作顺序。预览不会查询记录或写入，实际执行仍可能遇到版本冲突、权限变更或记录不存在。核对后传入 `preview: false`，由用户在 DeskBox 确认。批量上限为 32 项，不能嵌套、读取正文或打开窗口。`$0` 和 `$1` 对应前面操作返回的记录 ID。
+
+```json
+{
+  "preview": true,
+  "operations": [
+    {"op":"note.create","arguments":{"title":"评审结论","body":"先完成可用性检查","externalSource":"review","externalId":"note-38"}},
+    {"op":"todo.add","arguments":{"text":"整理反馈","externalSource":"review","externalId":"task-38"}},
+    {"op":"todo_note.link","arguments":{"action":"link","noteId":"$0","todoId":"$1"}}
+  ]
+}
+```
+
+已经成功的操作不会因后续失败而回滚。检查 `results` 的各项状态，仅重试失败项，并将引用改为对应的真实 ID。预览和真实执行都不允许在参数中自行声明已授权。
 
 ### 用滴答清单作为外部数据源的示例
 
@@ -93,10 +137,16 @@
 
 ### Windows 命名管道
 
-复用当前用户、当前 Windows 会话的 `DeskBox_Agent_Ipc_<scope>_S<sessionId>`。生产实例的 scope 为 `7F3A9B2E`，开发实例按数据目录隔离。协议为 UTF-8，每行一个 JSON 对象。客户端先发送 `{"op":"ping"}` 检查 `result.mcpContractVersion` 至少为 3。成功响应包含 `ok: true` 与 `result`，失败响应包含 `ok: false` 与 `error`。
+复用当前用户、当前 Windows 会话的 `DeskBox_Agent_Ipc_<scope>_S<sessionId>`。生产实例的 scope 为 `7F3A9B2E`，开发实例按数据目录隔离。协议为 UTF-8，每行一个 JSON 对象。客户端先发送 `{"op":"ping"}` 检查 `result.mcpContractVersion` 至少为 5，再使用完整的待办与随记工具。成功响应包含 `ok: true` 与 `result`，失败响应包含 `ok: false` 与 `error`。
 
 ```json
 {"op":"todo.list","externalSource":"ticktick/account-a/inbox","includeDeleted":true,"session":true}
 ```
 
-原生管道可选 `session: true`。用户批准后，同一连接、同一待办格子、同一操作可复用 15 分钟。连接断开即失效。不同操作单独审批。MCP 不接受 session 或用户自报的批准字段。同步程序需处理拒绝、断开和重新授权。
+原生管道的 `todo.list`、`todo.add`、`todo.update` 和 `todo.remove` 可选 `session: true`，包含附件增删的请求不能复用授权。用户批准后，同一连接、同一待办格子、同一操作可复用 15 分钟。连接断开即失效。不同操作单独审批。MCP 不接受 session 或用户自报的批准字段。同步程序需处理拒绝、断开和重新授权。
+
+### 本地集成验证
+
+`PersonalMcpTests` 默认在测试进程内运行标准输入输出循环。验证真实进程时，把测试进程环境变量 `DESKBOX_TEST_MCP_EXE` 设为本地 Debug 版 DeskBox.exe 的绝对路径，再运行该测试类。Debug 版能识别测试专用的 `DESKBOX_DEV_DATA_ROOT`。请勿选用已安装的生产版。
+
+每个场景都会创建临时目录和独立命名管道，启动 `DeskBox.exe --mcp`，通过 JSON-RPC 发起请求。测试必须先收到隔离宿主拒绝读取的回调，之后才允许写入。桌面宿主使用真实的桥接服务、待办视图模型和随记服务，授权选择与随记窗口打开由测试回调接管。

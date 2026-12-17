@@ -41,6 +41,31 @@
             <toolkit:SettingsCard
                 HorizontalContentAlignment="Right"
                 IsEnabled="{Binding IsCapsuleActive}"
+                svc:Localized.DescriptionKey="Settings.Capsule.Height.Description"
+                svc:Localized.HeaderKey="Settings.Capsule.Height.Title">
+                <ComboBox svc:Localized.AutomationNameKey="Settings.Capsule.Height.Title"
+                    MinWidth="{StaticResource SettingsControlMinWidth}"
+                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                    ItemsSource="{Binding HeightModes}"
+                    controls:SettingsComboBox.Value="{Binding HeightMode, Mode=TwoWay}" />
+            </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                IsEnabled="{Binding IsCapsuleActive}"
+                Visibility="{Binding HeightIsCustom, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                svc:Localized.HeaderKey="Settings.Capsule.Height.Custom">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <NumberBox svc:Localized.AutomationNameKey="Settings.Capsule.Height.Custom"
+                        Width="84" Minimum="36" Maximum="80" SmallChange="1"
+                        Value="{Binding HeightValue, Mode=TwoWay}" />
+                    <Slider svc:Localized.AutomationNameKey="Settings.Capsule.Height.Custom"
+                        Width="154" Minimum="36" Maximum="80" StepFrequency="1"
+                        Value="{Binding HeightValue, Mode=TwoWay}" />
+                </StackPanel>
+            </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                IsEnabled="{Binding IsCapsuleActive}"
                 svc:Localized.DescriptionKey="Settings.Capsule.WidthMode.Description"
                 svc:Localized.HeaderKey="Settings.Capsule.WidthMode.Title">
                 <StackPanel Orientation="Horizontal" Spacing="8">

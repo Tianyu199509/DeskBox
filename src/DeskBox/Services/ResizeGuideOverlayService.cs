@@ -51,6 +51,20 @@ public sealed class ResizeGuideOverlayService
     private int _sessionSnapEngageThresholdPhysical;
     private int _sessionSnapReleaseThresholdPhysical;
     private Win32Helper.RECT _dragMonitor;
+    private Win32Helper.RECT _resizeMonitor;
+    private double _resizeScale;
+
+    internal (RectInt32? WorkArea, double Scale) ResizeDisplay(PointInt32 point)
+    {
+        if (_resizeScale <= 0 || point.X < _resizeMonitor.Left || point.X >= _resizeMonitor.Right ||
+            point.Y < _resizeMonitor.Top || point.Y >= _resizeMonitor.Bottom)
+        {
+            _resizeWorkAreaBounds = GetWorkAreaAt(point.X, point.Y, out _resizeMonitor);
+            _resizeScale = Win32Helper.GetDpiScaleForPoint(point.X, point.Y);
+            ConfigureSessionSnapMetrics(_resizeScale);
+        }
+        return (_resizeWorkAreaBounds, _resizeScale);
+    }
     private WidgetSnapMatch? _currentDragHorizontalMatch;
     private WidgetSnapMatch? _currentDragVerticalMatch;
 
@@ -65,6 +79,8 @@ public sealed class ResizeGuideOverlayService
     /// unchanged and no highlights are shown.
     /// </summary>
     public bool IsSnapEnabled { get; set; } = true;
+    internal bool ResizeXMatched { get; private set; }
+    internal bool ResizeYMatched { get; private set; }
 
     /// <summary>
     /// Desired visual gap, in effective pixels, between widgets and at work area edges.
@@ -81,6 +97,8 @@ public sealed class ResizeGuideOverlayService
     public void BeginResize(IntPtr resizingWidgetHwnd, FrameworkElement resizingWidgetRoot)
     {
         ReleaseSessionPooledHighlights();
+        _resizeScale = 0;
+        _resizeMonitor = default;
         _resizingWidgetHwnd = resizingWidgetHwnd;
         _resizingWidgetRoot = resizingWidgetRoot;
         _highlightColor = GetHighlightColor();
@@ -105,9 +123,11 @@ public sealed class ResizeGuideOverlayService
         string resizeDirection,
         int? minimumWidth = null,
         int? maximumWidth = null,
-        int? minimumHeight = null)
+        int? minimumHeight = null,
+        bool bypass = false)
     {
-        if (!IsActive || !IsSnapEnabled)
+        ResizeXMatched = ResizeYMatched = false;
+        if (!IsActive || !IsSnapEnabled || bypass)
         {
             // Snap toggled off mid-session must still converge the bands.
             if (IsActive)
@@ -203,6 +223,8 @@ public sealed class ResizeGuideOverlayService
         // ── Update highlights ────────────────────────────────────────────
 
         _desiredHighlightsScratch.Clear();
+        ResizeXMatched = horizontalMatch.HasValue;
+        ResizeYMatched = verticalMatch.HasValue;
         // A corner resize can snap on both axes — highlight both.
         AddMatchHighlights(_desiredHighlightsScratch, _resizingWidgetHwnd, horizontalMatch);
         AddMatchHighlights(_desiredHighlightsScratch, _resizingWidgetHwnd, verticalMatch);

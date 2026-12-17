@@ -113,8 +113,8 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
         {
             before.Nodes.TryGetValue(node.Id,out var old);
             if (old is not null && old.Visible==node.Visible && old.Enabled==node.Enabled && old.Text==node.Text &&
-                old.Trimmed==node.Trimmed && old.Clipped==node.Clipped) continue;
-            string value = !node.Visible ? "hidden" : !node.Enabled ? "disabled" : content ? Short(node.Text) : "changed";
+                old.Trimmed==node.Trimmed && old.Clipped==node.Clipped && old.Drawing==node.Drawing) continue;
+            string value = !node.Visible ? "hidden" : !node.Enabled ? "disabled" : node.Drawing is not null && old?.Drawing!=node.Drawing ? "drawing changed" : content ? Short(node.Text) : "changed";
             changed.Add((JsonNode)new JsonArray(Short(node.Id),value));
             if (changed.Count>=5) break;
         }
@@ -139,7 +139,7 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
 
     internal void Complete(JsonObject report)
     {
-        foreach (string key in new[] {"status","complete","failure","assertions","effectVerified","authority","proofScope","missingCapsuleAction","capsuleCheck","clock","proposedFailure","suppressedEffects","sources","sampleUpdates","changedControls","verificationNotes","goalReview","acceptance"})
+        foreach (string key in new[] {"status","complete","failure","assertions","effectVerified","probe","probeOutput","authority","proofScope","missingCapsuleAction","capsuleCheck","clock","proposedFailure","suppressedEffects","sources","sampleUpdates","changedControls","verificationNotes","goalReview","acceptance"})
             if (report[key] is {} value) _facts[key]=value.DeepClone();
         Revision=report["revision"]?.ToString();
         if (Revision is not null) _facts["revision"]=Revision;
@@ -148,6 +148,10 @@ internal sealed class StudioRenderEvidence(bool content, bool images)
             _facts["independentCheck"]=new JsonObject
             {
                 ["effectVerified"]=host["effectVerified"]?.DeepClone(),
+                ["fixture"]=host["fixture"]?.DeepClone(),
+                ["probe"]=host["probe"]?.DeepClone(),
+                ["probeOutput"]=host["probeOutput"]?.DeepClone(),
+                ["goalReview"]=host["goalReview"]?.DeepClone(),
                 ["assertions"]=host["assertions"]?.DeepClone(),
                 ["steps"]=new JsonArray((host["steps"] as JsonArray ?? []).OfType<JsonObject>().Take(10)
                     .Select(step=>(JsonNode)new JsonArray(step["op"]?.ToString(),Short(step["id"]?.ToString()),step["ok"]?.DeepClone())).ToArray())

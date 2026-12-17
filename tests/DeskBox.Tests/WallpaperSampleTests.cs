@@ -39,6 +39,7 @@ public sealed class WallpaperSampleTests
         Assert.Null(current.AcrylicPixels);
         Assert.Null(current.Source);
         Assert.Equal(color, current.Color);
+        Assert.False(current.NeedsFallback);
     }
 
     [Fact]
@@ -70,6 +71,7 @@ public sealed class WallpaperSampleTests
             File.WriteAllText(file, "partial");
             var broken = await WallpaperSample.ReadAsync(source, monitor, initial.Source, CancellationToken.None);
             Assert.Null(broken.Bitmap);
+            Assert.True(broken.NeedsFallback);
             Assert.Null(broken.AcrylicPixels);
             Assert.Null(broken.Source);
         }

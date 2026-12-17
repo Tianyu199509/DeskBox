@@ -116,6 +116,7 @@ public sealed partial class FileService
                         IReadOnlyList<FileTransferResult>? mergedLeafResults = null;
                         if (move)
                         {
+                            operation.ValidateReplay();
                             mergedLeafResults = await MoveEntryWithProgressAsync(
                                 operation.SourcePath,
                                 operation.DestinationPath,
@@ -139,6 +140,7 @@ public sealed partial class FileService
                         {
                             MergedLeafResults = mergedLeafResults
                         };
+                        if (!move) transferResult = transferResult.WithCopyReceipt();
                         completedOperations.Add(operation);
                         completedResults.Add(transferResult);
                         itemCompleted?.Invoke(transferResult);

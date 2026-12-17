@@ -108,6 +108,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         _isQuickJotMode = _itemId is null;
         _previousForegroundHwnd = previousForegroundHwnd;
         _quickCaptureService = quickCaptureService;
+        _quickCaptureService.TrackEditor(this, () => !_isClosed && _isEditing ? _itemId : null);
         _settingsService = settingsService;
         _themeService = themeService;
         _localizationService = localizationService;

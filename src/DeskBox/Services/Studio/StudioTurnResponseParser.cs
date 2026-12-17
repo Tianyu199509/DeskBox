@@ -396,7 +396,7 @@ internal static class StudioTurnResponseParser
     {
         if (!string.IsNullOrWhiteSpace(parsedReply))
         {
-            return parsedReply.Trim();
+            return StudioDiscussionTurn.MergeVisible(proseOutsideFences,parsedReply);
         }
 
         string candidateProse = (proseOutsideFences ?? string.Empty).Trim();

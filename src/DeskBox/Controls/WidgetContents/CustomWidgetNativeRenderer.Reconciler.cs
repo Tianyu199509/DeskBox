@@ -238,6 +238,29 @@ public sealed partial class CustomWidgetNativeRenderer
         return null;
     }
 
+    private static void BindViewportMinimum(ScrollViewer viewer,FrameworkElement content,bool vertical)
+    {
+        bool queued=false;
+        void Schedule()
+        {
+            if (queued) return;
+            queued=viewer.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,() =>
+            {
+                queued=false;
+                if (!viewer.IsLoaded || !content.IsLoaded) return;
+                double slot=vertical ? viewer.ActualHeight : viewer.ActualWidth;
+                double viewport=vertical ? viewer.ViewportHeight : viewer.ViewportWidth;
+                if (!double.IsFinite(slot) || slot<=0) return;
+                double target=double.IsFinite(viewport) && viewport>0 ? Math.Min(slot,viewport) : slot;
+                if (Math.Abs((vertical ? content.MinHeight : content.MinWidth)-target)<0.5) return;
+                if (vertical) content.MinHeight=target;
+                else content.MinWidth=target;
+            });
+        }
+        viewer.SizeChanged+=(_,_)=>Schedule();
+        viewer.Loaded+=(_,_)=>Schedule();
+    }
+
     private static ScrollViewer WrapInHorizontalStripScrollViewer(
         FrameworkElement content,
         bool stretchToViewport)
@@ -256,16 +279,7 @@ public sealed partial class CustomWidgetNativeRenderer
         if (stretchToViewport)
         {
             content.HorizontalAlignment = HorizontalAlignment.Stretch;
-            scrollViewer.SizeChanged += (_, e) =>
-            {
-                double vw = scrollViewer.ViewportWidth > 0 && double.IsFinite(scrollViewer.ViewportWidth)
-                    ? scrollViewer.ViewportWidth
-                    : e.NewSize.Width;
-                if (double.IsFinite(vw) && vw > 0 && Math.Abs(content.MinWidth - vw) > 0.5)
-                {
-                    content.MinWidth = vw;
-                }
-            };
+            BindViewportMinimum(scrollViewer,content,vertical:false);
         }
 
         scrollViewer.PointerWheelChanged += (_, e) =>

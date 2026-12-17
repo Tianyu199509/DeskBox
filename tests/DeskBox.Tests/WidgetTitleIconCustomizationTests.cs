@@ -261,7 +261,7 @@ public sealed class WidgetTitleIconCustomizationTests : IDisposable
         Assert.Contains(
             "Widget.CustomIcon.MenuLabel",
             File.ReadAllText(TestPaths.FromRepository(
-                "src/DeskBox/Views/ContentWidgetWindow.Commands.cs")),
+                "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs")),
             StringComparison.Ordinal);
     }
 

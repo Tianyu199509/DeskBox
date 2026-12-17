@@ -16,10 +16,10 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
             source,
             StringComparison.Ordinal);
 
-        string closedHandler = ExtractSection(
-            source,
-            "bool showForegroundColorPickerWhenClosed = false;",
-            "flyout.Items.Add(rename);");
+        string closedHandler = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
+        Assert.Contains("lease ??= AcquireCloseWidgetFlyoutHandoff();", closedHandler);
+        Assert.Contains("flyout.Closed +=", closedHandler);
         Assert.Contains(
             "QueueInteractionGuardedFlyout(",
             closedHandler,
@@ -29,7 +29,7 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
             closedHandler,
             StringComparison.Ordinal);
         Assert.Contains(
-            "pickerHandoff,",
+            "QueueInteractionGuardedFlyout(lease,",
             closedHandler,
             StringComparison.Ordinal);
     }
@@ -99,12 +99,11 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
 
         string closedHandler = ExtractSection(
             source,
-            "bool showForegroundColorPickerWhenClosed = false;",
+            "IDisposable? pickerHandoff = null;",
             "flyout.Items.Add(rename);");
 
-        // The custom color entry is a toggle item, so it keeps the menu open
-        // (#437): rename, disable, or settings can still win the dismissal
-        // after the picker handoff was armed. Every branch must run inside a
+        // The appearance panel now owns the picker. The root menu still
+        // transfers its lease through QueueNext. Every branch must run inside a
         // finally that disposes whichever handoff it did not queue, or the
         // compact lease leaks and a Smart capsule stays expanded forever.
         Assert.Contains(

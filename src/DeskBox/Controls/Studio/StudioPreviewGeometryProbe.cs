@@ -474,6 +474,24 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         };
 
         Rect bounds = element.TransformToVisual(root).TransformBounds(new Rect(offsetX, 0, glyphW, glyphH));
+        // Invisible text beyond the scroll viewport cannot cover a sibling footer.
+        // Intersect each nested viewport independently. Retain the original extent
+        // on non-scrollable axes so real clipping is still reported.
+        if (scrollsX || scrollsY)
+        {
+            for (var parent=VisualTreeHelper.GetParent(element); parent is not null && parent!=root;
+                 parent=VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer sv) continue;
+                var slot=sv.TransformToVisual(root).TransformBounds(new Rect(0,0,sv.ActualWidth,sv.ActualHeight));
+                if (sv.HorizontalScrollMode==ScrollMode.Disabled || sv.HorizontalScrollBarVisibility==ScrollBarVisibility.Disabled)
+                    slot=new Rect(bounds.X,slot.Y,bounds.Width,slot.Height);
+                if (sv.VerticalScrollMode==ScrollMode.Disabled || sv.VerticalScrollBarVisibility==ScrollBarVisibility.Disabled)
+                    slot=new Rect(slot.X,bounds.Y,slot.Width,bounds.Height);
+                bounds=WidgetPreviewInspection.Intersection(slot,bounds);
+                if (bounds.Height<0.5 || bounds.Width<0.5) return -1;
+            }
+        }
         boxes.Add(new StudioProbeTextBox(
             bounds.X,
             bounds.Y,

@@ -1,0 +1,246 @@
+using DeskBox.Models;
+using DeskBox.Services;
+using DeskBox.ViewModels;
+
+namespace DeskBox.Tests;
+
+public sealed class FolderNavigationSessionTests : IDisposable
+{
+    private readonly string _temp = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void Layout_UsesMeasuredTitleSpaceAndReservesTheLeafBeforeAncestors()
+    {
+        var first = FolderPathLayout.Calculate([38, 82], 152, 14, 220);
+        Assert.True(first.Inline);
+        Assert.Equal(82, first.LeafWidth);
+        var largeText = FolderPathLayout.Calculate([48, 114], 152, 14, 220);
+        Assert.False(largeText.Inline);
+        Assert.Equal(114, largeText.LeafWidth);
+        var deep = FolderPathLayout.Calculate([38, 86, 30], 153, 14, 220);
+        Assert.Equal(FolderPathForm.Trail, deep.Form);
+        Assert.Equal(32, deep.LeafWidth);
+        Assert.True(FolderPathLayout.Calculate([38, 86, 30], 310, 14, 300).Inline);
+        var hidden = FolderPathLayout.Calculate([38, 86, 30], 0, 14, 220);
+        Assert.False(hidden.Inline);
+        Assert.Equal(FolderPathForm.Trail, hidden.Form);
+        var narrow = FolderPathLayout.Calculate([30, 330, 222, 150], 0, 16, 160);
+        Assert.False(narrow.Inline);
+        Assert.Equal(FolderPathForm.Short, narrow.Form);
+        Assert.True(narrow.ShowMenu);
+        Assert.Equal(96, narrow.LeafWidth);
+    }
+
+    [Theory]
+    [InlineData(102)]
+    [InlineData(118)]
+    [InlineData(120)]
+    [InlineData(136)]
+    public void NarrowRow_PreservesCurrentFolderAndReachableAncestors(double available)
+    {
+        var picture = FolderPathLayout.Calculate([39, 86, 31], 50, 16, available);
+        Assert.Equal(FolderPathForm.Short, picture.Form);
+        Assert.True(picture.ShowMenu);
+        Assert.True(picture.LeafWidth >= 32);
+        var longName = FolderPathLayout.Calculate([39, 86, 31, 155], 50, 16, available);
+        Assert.True(longName.LeafWidth >= 56);
+        Assert.True(longName.ShowMenu);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EveryRowWidth_PreservesHitSizeAndStaysWithinBudget(bool touch)
+    {
+        double action = touch ? 40 : 32;
+        for (int width = 20; width <= 520; width++)
+        {
+            foreach (var trail in new double[][] { [40, 24], [40, 87, 24], [40, 150, 70, 190] })
+            {
+                var layout = FolderPathLayout.Calculate(trail, 0, 16, width, touch);
+                Assert.Equal(action, layout.ActionWidth);
+                Assert.True(layout.LeafWidth >= Math.Min(width, action));
+                double used = layout.LeafWidth + (layout.Form switch
+                {
+                    FolderPathForm.Combined => 0,
+                    FolderPathForm.Short => action * (layout.ShowMenu ? 2 : 1),
+                    FolderPathForm.Trail => action + (trail.Length - 1) * FolderPathLayout.Chevron +
+                        trail[1..^1].Sum(w => Math.Max(action, w)),
+                    _ => throw new InvalidOperationException()
+                });
+                Assert.InRange(used, 1, width);
+            }
+        }
+        Assert.False(FolderPathLayout.Calculate([40, 24], 320, 16, 240, touch, retry: true).Inline);
+    }
+
+    [Fact]
+    public void Drop_RetainsExplicitTargetAndRejectsMissingOrReboundFolders()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_temp, "Work")).FullName;
+        var parent = Directory.CreateDirectory(Path.Combine(root, "Assets")).FullName;
+        var child = Directory.CreateDirectory(Path.Combine(parent, "Images")).FullName;
+        var drop = new FolderNavigationDrop(new FolderLocation(parent, "Assets"), root);
+        Assert.True(FolderNavigationDrop.IsStationary(101, 105, 100, 100));
+        Assert.False(FolderNavigationDrop.IsStationary(106, 103, 100, 100));
+        Assert.Equal(parent, drop.Path);
+        Assert.True(drop.IsAvailable(root));
+        Assert.False(drop.IsAvailable(child));
+        Assert.False(new FolderNavigationDrop(new FolderLocation(_temp, "outside"), root).IsAvailable(root));
+        Directory.Move(parent, Path.Combine(_temp, "Moved"));
+        Assert.False(drop.IsAvailable(root));
+    }
+
+    [Fact]
+    public async Task SwitchToExplorer_OfflineRootPreservesNavigationAndHistoryUntilRetryCommits()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_temp, "Work")).FullName;
+        string child = Directory.CreateDirectory(Path.Combine(root, "Assets")).FullName;
+        Directory.CreateDirectory(Path.Combine(child, "Images"));
+        using var vm = await CreateAsync(root);
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        string offline = Path.Combine(_temp, "offline");
+        Directory.Move(root, offline);
+        FileWidgetFolderOpenBehaviorNames.SetOverride(vm.Config, FileWidgetFolderOpenBehaviorNames.Explorer);
+        Assert.False(await vm.RefreshFolderOpenBehaviorAsync());
+        Assert.True(vm.IsFolderReturnPending);
+        Assert.True(vm.CanNavigateUp);
+        Assert.Equal(child, vm.CurrentFolderPath);
+        Assert.Equal(root, vm.FolderSession.Peek(false));
+        Assert.Equal(2, vm.FolderTrail.Count);
+        Assert.Equal("Images", vm.Items.Single().Name);
+        Assert.False(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        Directory.Move(offline, root);
+        var first = vm.RefreshFolderOpenBehaviorAsync();
+        var second = vm.RefreshFolderOpenBehaviorAsync();
+        Assert.True(await first);
+        Assert.True(await second);
+        Assert.False(vm.IsFolderReturnPending);
+        Assert.True(vm.IsAtMappedRoot);
+        Assert.False(vm.CanNavigateUp);
+        Assert.Null(vm.FolderSession.Peek(false));
+        Assert.Equal("Assets", vm.Items.Single().Name);
+    }
+
+    [Fact]
+    public void Trail_UsesWidgetAliasAndRejectsSiblingAndTraversalPaths()
+    {
+        var trail = FolderNavigationSession.Trail(@"C:\Original", "Work", @"C:\Original\海外人物素材\图片");
+        Assert.Equal(["Work", "海外人物素材", "图片"], trail.Select(t => t.Name));
+        Assert.Equal(@"C:\Original\海外人物素材", trail[1].Path);
+        Assert.Empty(FolderNavigationSession.Trail(@"C:\Original", "Work", @"C:\Original-2\图片"));
+        Assert.Empty(FolderNavigationSession.Trail(@"C:\Original", "Work", @"C:\Original\..\Other"));
+    }
+
+    [Fact]
+    public void Positions_AreBoundedScopedAndIndependent()
+    {
+        var session = new FolderNavigationSession();
+        session.Bind(_temp);
+        var position = new FolderViewport("photo", 451, -5, 4200, 200, false, 600);
+        for (int i = 0; i <= FolderNavigationSession.Capacity; i++)
+        {
+            session.Save(i.ToString(), position);
+        }
+        Assert.Null(session.Position("0"));
+        Assert.Equal(position, session.Position("1"));
+        session.Bind(_temp.ToUpperInvariant());
+        Assert.Equal(position, session.Position("1"));
+        session.Bind(_temp + "-new");
+        Assert.Null(session.Position("1"));
+    }
+
+    [Fact]
+    public async Task History_TracksJumpsInsteadOfParents_AndDiscardsForwardBranch()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_temp, "root")).FullName;
+        string source = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
+        string parent = Directory.CreateDirectory(Path.Combine(root, "assets")).FullName;
+        string photos = Directory.CreateDirectory(Path.Combine(parent, "photos")).FullName;
+        using var vm = await CreateAsync(root);
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single(i => i.Path == source)));
+        Assert.True(await vm.NavigateIntoFolderAsync(new WidgetItem { Path = photos, Name = "photos", IsFolder = true }));
+        Assert.False(await vm.NavigateToAncestorAsync(source, () => { }));
+        Assert.True(await vm.NavigateHistoryAsync(false, () => { }));
+        Assert.Equal(source, vm.CurrentFolderPath);
+        Assert.True(await vm.NavigateHistoryAsync(true, () => { }));
+        Assert.Equal(photos, vm.CurrentFolderPath);
+        Assert.True(await vm.NavigateUpAsync());
+        Assert.Equal(parent, vm.CurrentFolderPath);
+        Assert.True(await vm.NavigateHistoryAsync(false, () => { }));
+        Assert.True(await vm.NavigateToAncestorAsync(root, () => { }));
+        Assert.Null(vm.FolderSession.Peek(true));
+        Assert.Equal(root, vm.CurrentFolderPath);
+        Assert.True(await vm.NavigateHistoryAsync(false, () => { }));
+        Assert.Equal(photos, vm.CurrentFolderPath);
+
+        FileWidgetFolderOpenBehaviorNames.SetOverride(vm.Config, FileWidgetFolderOpenBehaviorNames.Explorer);
+        await vm.RefreshFolderOpenBehaviorAsync();
+        Assert.True(vm.IsAtMappedRoot);
+        Assert.Null(vm.FolderSession.Peek(false));
+        Assert.Null(vm.FolderSession.Peek(true));
+    }
+
+    [Fact]
+    public async Task DeletedHistoryEntry_IsSkipped_AndFailedNavigationDoesNotAdvanceHistory()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_temp, "root")).FullName;
+        string parent = Directory.CreateDirectory(Path.Combine(root, "parent")).FullName;
+        string deleted = Directory.CreateDirectory(Path.Combine(parent, "deleted")).FullName;
+        using var vm = await CreateAsync(root);
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        Assert.True(await vm.NavigateToAncestorAsync(root, () => { }));
+        Directory.Delete(deleted);
+        Assert.False(await vm.NavigateIntoFolderAsync(new WidgetItem { IsFolder = true, Path = deleted }));
+        Assert.Equal(deleted, vm.FolderSession.Peek(false));
+        Assert.True(await vm.NavigateHistoryAsync(false, () => { }));
+        Assert.Equal(parent, vm.CurrentFolderPath);
+        Assert.Equal(root, vm.MappedFolderPath);
+        Assert.True(await vm.NavigateHistoryAsync(true, () => { }));
+        Assert.Equal(root, vm.CurrentFolderPath);
+    }
+
+    [Fact]
+    public async Task Refresh_MissingBranch_RecoversNearestExistingAncestorWithoutChangingTheMapping()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_temp, "root")).FullName;
+        string parent = Path.Combine(root, "assets");
+        string removed = Path.Combine(parent, "branch");
+        Directory.CreateDirectory(Path.Combine(removed, "leaf"));
+        using var vm = await CreateAsync(root);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        }
+        Directory.Move(removed, Path.Combine(_temp, "outside"));
+        await vm.RefreshFolderContentsAsync();
+        Assert.Equal(parent, vm.CurrentFolderPath);
+        Assert.Equal(root, vm.MappedFolderPath);
+        Assert.Equal(["Work", "assets"], vm.FolderTrail.Select(x => x.Name));
+        Assert.Empty(vm.Items);
+        Assert.True(await vm.NavigateHistoryAsync(false, () => { }));
+        Assert.True(vm.IsAtMappedRoot);
+    }
+
+    private async Task<WidgetViewModel> CreateAsync(string root)
+    {
+        var settings = new SettingsService(Path.Combine(_temp, "settings"));
+        await settings.LoadAsync();
+        var files = new FileService();
+        var config = new WidgetConfig { Name = "Work", MappedFolderPath = root, FollowsDefaultStoragePath = false };
+        FileWidgetFolderOpenBehaviorNames.SetOverride(config, FileWidgetFolderOpenBehaviorNames.Embedded);
+        settings.Settings.Widgets.Add(config);
+        var vm = new WidgetViewModel(config, files, TestOrganizerServices.Create(settings, files), settings, dispatcherQueue: null);
+        await vm.InitializeAsync();
+        return vm;
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_temp))
+        {
+            Directory.Delete(_temp, recursive: true);
+        }
+    }
+}

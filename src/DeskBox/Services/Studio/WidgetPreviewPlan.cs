@@ -8,6 +8,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
     IReadOnlyList<PreviewStep> Steps, bool Repair, string? Focus, string? Revision, bool ReviewMatrix = false, bool Refine = false)
 {
     internal bool Capsule {get;init;}
+    internal string? LayoutSample {get;init;}
     internal string? TrialScript {get;init;}
     internal StudioRenderEvidence? Evidence {get;init;}
     internal WidgetCreationIntent? Goal {get;init;}
@@ -77,7 +78,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
     }
 
     internal const string AssertionGuide = """
-        Each operation is a JSON object. Examples: {"op":"assert","state":"key","value":2}, {"op":"assert","computed":"rows[0].title","value":"X"}, {"op":"assert","id":"label","text":"X"}, {"op":"assert","collection":"items","count":1}. Only one target per assertion. Use the real key as the value of state or computed. No path property.
+        Each operation is a JSON object. Examples: {"op":"assert","state":"key","value":2}, {"op":"assert","computed":"rows[0].title","value":"X"}, {"op":"assert","id":"label","text":"X"}, {"op":"assert","collection":"items","count":1}. Only one target per assertion. For a displayed amount use {"op":"assert","id":"price","visibleNumber":17} for one visible number with units. For stored numbers use JSON numbers. Never guess formatting, starting collection counts or record IDs. No path property.
         """;
 
     internal static void WriteSequence(Utf8JsonWriter w, string name, int limit, string description)
@@ -107,6 +108,10 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
         w.WriteEndObject();
         foreach (string k in new[] { "id","state","computed","collection","field","text","containsText" }) Field(k, "string");
         Field("visibleNumber","number");
+        Field("shapeId","string");
+        Field("event","string");
+        Field("x","number");
+        Field("y","number");
         foreach (string k in new[] { "width","height","from","to","offset","ms","count","index" }) Field(k, "integer");
         foreach (string k in new[] { "visible","enabled","trimmed","changed" }) Field(k, "boolean");
         w.WriteStartObject("value");
@@ -279,6 +284,7 @@ internal sealed record WidgetPreviewPlan(int Width, int Height, string Theme, st
 
 internal sealed record PreviewStep(string Op, string? Id, JsonElement Args)
 {
+    internal bool BindingOnly { get; init; }
     internal bool NumericEcho { get; init; }
     internal static bool Accepts(string op, string key) => key == "op" || (op switch
     {

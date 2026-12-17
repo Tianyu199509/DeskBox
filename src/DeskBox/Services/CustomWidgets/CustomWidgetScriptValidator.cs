@@ -85,6 +85,7 @@ public static partial class CustomWidgetScriptValidator
             return new CustomWidgetWorkspaceValidationResult(parseResult, diagnostics, null);
         }
 
+        if (inspectDraft) manifest.FormulaPlan.CheckAuthoring(diagnostics);
         diagnostics.AddRange(CustomWidgetTableValidation.Check(manifest, sampleDataJson));
         ValidatePopoverTargets(manifest, logicJs, diagnostics);
 
@@ -426,6 +427,10 @@ public static partial class CustomWidgetScriptValidator
             if (passA.Computed.Count > 0)
                 canvasBounds = StudioCanvasLayout.Measure(manifest, passA.Computed);
             CheckEmptyCollectionBindings(manifest, passA, logicJs, diagnostics);
+            foreach (var key in passA.Computed.Keys.Where(manifest.FormulaPlan.Contains))
+                diagnostics.Add(new("$.computed."+key,
+                    $"A formula overwrites the script output '{key}' after onInit. Keep one source of truth per key. Remove the shadowing formula or rename the script output and update the binding.",
+                    true, "computed.shadowed_output"));
         }
 
         // Pass B: Hydrated String-Coerced Store (catches item.field numeric assumptions on collection strings)
@@ -1589,7 +1594,10 @@ public static partial class CustomWidgetScriptValidator
         }
     }
 
-    private static bool ManifestReferencesComputed(
+    internal static string MaskFormulaText(string expression) =>
+        MaskJsCommentsAndStringsPreservingLines(expression, maskStrings:true);
+
+    internal static bool ManifestReferencesComputed(
         CustomWidgetManifest manifest,
         List<(string ActionType, string Fn, string PropName, string Path)> scriptRunCalls,
         ISet<string>? computedKeys = null)

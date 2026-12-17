@@ -90,6 +90,7 @@ internal sealed class CustomWidgetActionDispatcher
         bool needsSave = false;
         bool needsRebuild = false;
         bool needsLiveRefreshOnly = false;
+        bool failedSubmission = false;
 
         foreach (CustomWidgetActionSpec action in actions)
         {
@@ -437,7 +438,8 @@ internal sealed class CustomWidgetActionDispatcher
                         : actionType.EndsWith(".close", StringComparison.OrdinalIgnoreCase)
                             ? "close"
                             : "toggle";
-                    _vm.RequestPopoverCommand(mode, rawPopover);
+                    if (mode != "close" || !failedSubmission)
+                        _vm.RequestPopoverCommand(mode, rawPopover);
                     break;
                 }
 
@@ -1950,6 +1952,9 @@ internal sealed class CustomWidgetActionDispatcher
                 _vm.InvalidateFormulaCache();
                 evalContext = RefreshLiveEvaluationContext(evalContext);
             }
+            // A failed form action must not run its trailing close, even on legacy sibling action lists.
+            if (skipThen && actionType.ToLowerInvariant() is "script.run" or "ai.run" or "collection.prepend" or "collection.append")
+                failedSubmission = true;
             if (!skipThen && action.Then is { Count: > 0 })
             {
                 await ExecuteActionsCoreAsync(action.Then, evalContext, isNested: true, depth: depth + 1, batchTracker);

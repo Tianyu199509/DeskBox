@@ -45,8 +45,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _shell = shell;
     }
     private int _lastRenderedChatMessageCount;
-    private Button? _undoButton;
-    private Button? _redoButton;
     private DropDownButton? _revisionsMenuButton;
     private ScrollViewer? _chatStreamScroller;
     private StackPanel? _chatStreamPanel;
@@ -66,7 +64,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     private string? DiscussionTitle => DirectTurnIntent switch
     {
         StudioTurnIntent.Propose => _loc.T("CustomWidget.Workshop.Stream.PreparingOptions"),
-        StudioTurnIntent.Answer => _loc.T("CustomWidget.Workshop.Stream.Answering"),
+        StudioTurnIntent.Answer or StudioTurnIntent.Interpret => _loc.T("CustomWidget.Workshop.Stream.Answering"),
         _ => null
     };
 
@@ -89,8 +87,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     internal StudioHealthRepairController HealthRepair => _healthRepair ??= new StudioHealthRepairController(_shell);
 
     internal int LastRenderedChatMessageCount { get => _lastRenderedChatMessageCount; set => _lastRenderedChatMessageCount = value; }
-    internal Button? UndoButton { get => _undoButton; set => _undoButton = value; }
-    internal Button? RedoButton { get => _redoButton; set => _redoButton = value; }
     internal DropDownButton? RevisionsMenuButton { get => _revisionsMenuButton; set => _revisionsMenuButton = value; }
     internal ScrollViewer? ChatStreamScroller { get => _chatStreamScroller; set => _chatStreamScroller = value; }
     internal StackPanel? ChatStreamPanel { get => _chatStreamPanel; set => _chatStreamPanel = value; }
@@ -105,29 +101,41 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
     internal int DirectLastCharTotal { get => _directLastCharTotal; set => _directLastCharTotal = value; }
     internal int DirectLastTokenTotal { get => _directLastTokenTotal; set => _directLastTokenTotal = value; }
     internal IReadOnlyList<StudioStreamStepItem> InFlightTraceSteps { get => _inFlightTraceSteps; set => _inFlightTraceSteps = value; }
-    internal bool ChatStickToBottom { get => _chatStickToBottom; set => _chatStickToBottom = value; }
+    internal bool ChatStickToBottom
+    {
+        get => _chatStickToBottom;
+        set
+        {
+            _chatStickToBottom=value;
+            if (value) QueueStickyScrollToBottomChat();
+        }
+    }
     internal bool PendingChatStickyScrollQueued { get => _pendingChatStickyScrollQueued; set => _pendingChatStickyScrollQueued = value; }
 
     internal void RefreshInPlaceGenerationChrome(bool refreshStream = true)
     {
+        _shell.StageViewport.RefreshWorkspaceStage();
         _shell.StageViewport.RefreshPickAvailability();
+        bool showStageProgress = _session.IsGenerationRunning &&
+            _shell.StageViewport.WorkspaceStage != StudioWorkspaceStage.Guidance;
         if (_shell.StageViewport.StageGeneratingProgressBar is not null)
         {
-            _shell.StageViewport.StageGeneratingProgressBar.IsIndeterminate = _session.IsGenerationRunning;
+            _shell.StageViewport.StageGeneratingProgressBar.IsIndeterminate = showStageProgress;
             if (_shell.StageViewport.StageGeneratingProgressRing is not null)
             {
-                _shell.StageViewport.StageGeneratingProgressRing.IsActive = _session.IsGenerationRunning;
+                _shell.StageViewport.StageGeneratingProgressRing.IsActive = showStageProgress;
             }
-            _shell.StageViewport.StageGeneratingProgressBar.Visibility = _session.IsGenerationRunning ? Visibility.Visible : Visibility.Collapsed;
+            _shell.StageViewport.StageGeneratingProgressBar.Visibility = showStageProgress ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (_shell.StageViewport.StageGeneratingStatusPill is not null && _shell.StageViewport.StageGeneratingStatusText is not null)
         {
-            if (_session.IsInPlaceGenerating)
+            if (_session.IsInPlaceGenerating && showStageProgress)
             {
                 _shell.StageViewport.StageGeneratingStatusText.Text = _session.WaitingKind == WaitingKind.AgentMcp
                     ? _loc.T("CustomWidget.Workshop.Stage.StatusWaitingAgent")
-                    : DiscussionTitle ?? _loc.T("CustomWidget.Workshop.Stage.StatusUpdating");
+                    : DiscussionTitle ?? _loc.T(_shell.StageViewport.WorkspaceStage == StudioWorkspaceStage.Preparing
+                        ? "CustomWidget.Workshop.Stream.StageGenerating" : "CustomWidget.Workshop.Stage.StatusUpdating");
                 _shell.StageViewport.StageGeneratingStatusPill.Visibility = Visibility.Visible;
             }
             else
@@ -154,16 +162,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
 
         if (_revisionsMenuButton is not null) _revisionsMenuButton.IsEnabled=_session.Revisions.Count>0 && !_session.IsAnyStudioJobRunning;
-        if (_undoButton is not null)
-        {
-            _undoButton.IsEnabled = !_session.IsAnyStudioJobRunning && _session.RevisionIndex > 0;
-        }
-
-        if (_redoButton is not null)
-        {
-            _redoButton.IsEnabled = !_session.IsAnyStudioJobRunning && _session.RevisionIndex < _session.Revisions.Count - 1;
-        }
-
         RefreshTargetNodePillChrome();
         _shell.StageViewport.RefreshScriptErrorBannerChrome();
         _shell.LocaleCenter.RefreshLocaleCenterChrome();
@@ -210,42 +208,44 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _chatStreamPanel
         };
-        _chatStreamScroller.ViewChanged += (s, _) =>
+        var stream = _chatStreamScroller;
+        _pendingChatStickyScrollQueued=false;
+        _lastChatScrollOffset=_lastChatScrollableHeight=0;
+        bool dragging=false;
+        // A shrinking waiting card or a focus change can move the viewport up even
+        // without input. Only an actual reader gesture should interrupt following.
+        stream.AddHandler(UIElement.PointerPressedEvent,new PointerEventHandler((_,_)=>dragging=true),true);
+        stream.AddHandler(UIElement.PointerReleasedEvent,new PointerEventHandler((_,_)=>dragging=false),true);
+        stream.AddHandler(UIElement.PointerCaptureLostEvent,new PointerEventHandler((_,_)=>dragging=false),true);
+        stream.AddHandler(UIElement.PointerCanceledEvent,new PointerEventHandler((_,_)=>dragging=false),true);
+        stream.AddHandler(UIElement.PointerWheelChangedEvent,new PointerEventHandler((_,e)=>
         {
-            if (s is not ScrollViewer sv)
-            {
-                return;
-            }
-
-            if (_programmaticChatScrollDepth > 0)
-            {
-                _lastChatScrollOffset = sv.VerticalOffset;
-                _lastChatScrollableHeight = sv.ScrollableHeight;
-                return;
-            }
-
-            _chatStickToBottom = StudioUxInteractionHelper.ComputeNextChatStickToBottom(
-                _chatStickToBottom,
-                _lastChatScrollOffset,
-                _lastChatScrollableHeight,
-                sv.VerticalOffset,
-                sv.ScrollableHeight);
-            _lastChatScrollOffset = sv.VerticalOffset;
-            _lastChatScrollableHeight = sv.ScrollableHeight;
-        };
-        _chatStreamScroller.PointerWheelChanged += (s, e) =>
+            if (!ReferenceEquals(stream,_chatStreamScroller) || stream.ScrollableHeight<=0.5) return;
+            var wheel=e.GetCurrentPoint(stream).Properties;
+            if (!wheel.IsHorizontalMouseWheel && wheel.MouseWheelDelta>0) _chatStickToBottom=false;
+        }),true);
+        stream.PreviewKeyDown+=(_,e)=>
         {
-            if (s is not ScrollViewer sv)
-            {
-                return;
-            }
-
-            int delta = e.GetCurrentPoint(sv).Properties.MouseWheelDelta;
-            if (delta > 0 && sv.ScrollableHeight > 0.5)
-            {
-                _chatStickToBottom = false;
-            }
+            if (e.Key is VirtualKey.PageUp or VirtualKey.Home or VirtualKey.Up && stream.ScrollableHeight>0.5)
+                _chatStickToBottom=false;
         };
+        stream.ViewChanged+=(_,e)=>
+        {
+            if (!ReferenceEquals(stream,_chatStreamScroller)) return;
+            if (_programmaticChatScrollDepth==0 && (!_chatStickToBottom || dragging || e.IsIntermediate))
+                _chatStickToBottom=StudioUxInteractionHelper.ComputeNextChatStickToBottom(
+                    _chatStickToBottom,_lastChatScrollOffset,_lastChatScrollableHeight,
+                    stream.VerticalOffset,stream.ScrollableHeight);
+            _lastChatScrollOffset=stream.VerticalOffset;
+            _lastChatScrollableHeight=stream.ScrollableHeight;
+            if (_chatStickToBottom && !e.IsIntermediate && stream.ScrollableHeight-stream.VerticalOffset>1)
+                QueueStickyScrollToBottomChat();
+        };
+        // Recheck the entire message column and the viewport, including deferred Markdown
+        // layout, selection cards, details, diagnostics and composer height changes.
+        _chatStreamPanel.SizeChanged+=(_,_)=> { if (ReferenceEquals(stream,_chatStreamScroller)) QueueStickyScrollToBottomChat(); };
+        stream.SizeChanged+=(_,_)=> { if (ReferenceEquals(stream,_chatStreamScroller)) QueueStickyScrollToBottomChat(); };
+        stream.Loaded+=(_,_)=> { if (ReferenceEquals(stream,_chatStreamScroller)) QueueStickyScrollToBottomChat(); };
         Grid.SetRow(_chatStreamScroller, 1);
         layout.Children.Add(_chatStreamScroller);
 
@@ -403,7 +403,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
         Border refineComposer = _shell.ComposerBuilder.CreateComposerCard(
             initialText: _session.RefineDraftIdea,
-            placeholderText: _loc.T("CustomWidget.Workshop.Refine.Placeholder"),
+            placeholderText: _loc.T(_shell.StageViewport.WorkspaceStage == StudioWorkspaceStage.Guidance ? "CustomWidget.Workshop.ChatPlaceholder" : "CustomWidget.Workshop.Refine.Placeholder"),
             automationName: _loc.T("CustomWidget.Workshop.Refine.Header"),
             minTextHeight: 50,
             maxTextHeight: 156,
@@ -436,7 +436,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         }
 
         if (_refineTextBox is not null)
-            _refineTextBox.PlaceholderText = _loc.T(_session.IsCapsulePreviewMode
+            _refineTextBox.PlaceholderText = _loc.T(_shell.StageViewport.WorkspaceStage == StudioWorkspaceStage.Guidance ? "CustomWidget.Workshop.ChatPlaceholder" : _session.IsCapsulePreviewMode
                 ? "CustomWidget.Workshop.Refine.CapsulePlaceholder"
                 : _session.SelectedTargetNode is null ? "CustomWidget.Workshop.Refine.Placeholder"
                 : "CustomWidget.Workshop.Pick.Prompt");
@@ -581,7 +581,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
         }
 
-        if (_session.ChatMessages.Count == 0)
+        if (_session.ChatMessages.Count == 0 && _session.CurrentManifestJson is not null)
         {
             (string Label, string Prompt)[] craftChips =
             [
@@ -845,7 +845,7 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             bool isFollowedByNewerTurn = msgIndex < _session.ChatMessages.Count - 1 ||
                                          (_session.IsInPlaceGenerating && _session.ActivePlanContinuation is null);
             string aKey = $"a:{msgIndex}:{msg.CreatedAtUtcTicks}:{msg.LinkedRevisionId}";
-            string aState = $"{msg.Kind}|{msg.Text}|{msg.CandidateNote}|{msg.IsSuperseded}|{linkedRevIndex}|{linkedRevIndex == _session.RevisionIndex}|{isFollowedByNewerTurn}|{msg.SubmittedSummary}|{_session.IsAnyStudioJobRunning}|{msg.ExecutionSummary}|{msg.ExecutionSteps.Count}|{msg.PlanChecklist.Count}|{msg.Suggestions.Count}|{msg.ActionChips.Count}|{themeCultureSalt}";
+            string aState = $"{msg.Kind}|{msg.Text}|{msg.CandidateNote}|{msg.IsSuperseded}|{linkedRevIndex}|{linkedRevIndex == _session.RevisionIndex}|{isFollowedByNewerTurn}|{msg.SubmittedSummary}|{_session.IsAnyStudioJobRunning}|{msg.ExecutionSummary}|{msg.ExecutionSteps.Count}|{msg.PlanChecklist.Count}|{StudioDiscussionTurn.Count(msg.ClarifyQuestions)}|{msg.Suggestions.Count}|{msg.ActionChips.Count}|{themeCultureSalt}";
             activeKeys.Add(aKey);
             if (_retainedStreamItems.TryGetValue(aKey, out var cachedAssistant) &&
                 string.Equals(cachedAssistant.StateKey, aState, StringComparison.Ordinal))
@@ -859,7 +859,8 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             }
 
             bool isClarifyTurn = string.Equals(msg.Kind, "clarify", StringComparison.OrdinalIgnoreCase);
-            bool hasClarifyCardPayload = (isClarifyTurn || msg.Kind == "proposal") && (msg.ClarifyQuestions.Count > 0 || msg.PlanChecklist.Count > 0);
+            bool hasClarifyCardPayload = StudioDiscussionTurn.HasOptions(msg) ||
+                isClarifyTurn && (msg.ClarifyQuestions.Count>0 || msg.PlanChecklist.Count>0);
             bool isActiveClarifyGate = isClarifyTurn && hasClarifyCardPayload &&
                                        string.IsNullOrWhiteSpace(msg.SubmittedSummary) &&
                                        !msg.IsSuperseded &&
@@ -872,6 +873,12 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 var prompt = new StackPanel { Spacing=10 };
                 if (!string.IsNullOrWhiteSpace(msg.Text)) prompt.Children.Add(CreateAssistantMessageBody(msg.Text));
                 prompt.Children.Add(clarifyCard);
+                var clarifyDetails=new StackPanel();
+                if (StudioProcessTraceView.BuildDetails(_shell,msg,clarifyDetails) is { } showDetails)
+                {
+                    prompt.Children.Add(showDetails);
+                    prompt.Children.Add(clarifyDetails);
+                }
                 if (clarifySugWrap is not null) prompt.Children.Add(clarifySugWrap);
                 var clarifyFrame = new Border { Child=prompt };
                 _retainedStreamItems[aKey] = (aState, clarifyFrame);
@@ -1119,9 +1126,10 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
                 cardStack.Children.Add(actionWrap);
             }
 
-            if (StudioProcessTraceView.BuildDetails(_shell, msg, editDetails) is { } detailsButton)
-                metaRow.Children.Add(detailsButton);
-            cardStack.Children.Add(metaRow);
+            var detailsButton=StudioProcessTraceView.BuildDetails(_shell,msg,editDetails);
+            if (detailsButton is not null) metaRow.Children.Add(detailsButton);
+            if (detailsButton is not null || msg.Kind is not ("answer" or "proposal") || msg.IsSuperseded || linkedRevIndex >= 0)
+                cardStack.Children.Add(metaRow);
             if (editDetails.Children.Count>0 || editDetails.Visibility==Visibility.Collapsed)
                 cardStack.Children.Add(editDetails);
             var assistantBubble = new Border
@@ -1221,18 +1229,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             Border activeWaitingCard = _session.WaitingKind == WaitingKind.AgentMcp
                 ? BuildInPlaceAgentMcpWaitingCard()
                 : BuildInPlaceDirectStreamingCard();
-            activeWaitingCard.SizeChanged += (_, e) =>
-            {
-                if (!_session.IsInPlaceGenerating || !_chatStickToBottom)
-                {
-                    return;
-                }
-
-                if (Math.Abs(e.NewSize.Height - e.PreviousSize.Height) > 0.5)
-                {
-                    QueueStickyScrollToBottomChat();
-                }
-            };
             desiredChildren.Add(activeWaitingCard);
         }
         else
@@ -1777,25 +1773,20 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     internal void RefreshRevisionChrome()
     {
-        if (_undoButton is not null)
-        {
-            _undoButton.IsEnabled = !_session.IsAnyStudioJobRunning && _session.RevisionIndex > 0;
-        }
-
-        if (_redoButton is not null)
-        {
-            _redoButton.IsEnabled = !_session.IsAnyStudioJobRunning && _session.RevisionIndex < _session.Revisions.Count - 1;
-        }
-
         if (_revisionsMenuButton is not null)
         {
-            string revMenuText = _loc.Format("CustomWidget.Workshop.CoCreate.RevisionsMenu", Math.Max(1, _session.RevisionIndex + 1));
             string history = _loc.T("CustomWidget.Workshop.UX.History");
-            _revisionsMenuButton.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE81C",
-                _shell.ShellRootGrid.ActualWidth < 930 ? revMenuText : history + "  " + revMenuText);
+            string label = history;
+            string accessibleName = history;
+            if (_session.Revisions.Count > 0)
+            {
+                string version = _loc.Format("CustomWidget.Workshop.CoCreate.RevisionsMenu", Math.Max(1, _session.RevisionIndex + 1));
+                label = _shell.ShellRootGrid.ActualWidth < 930 ? version : history + "  " + version;
+                accessibleName = history + " " + version;
+            }
+            _revisionsMenuButton.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE81C", label);
             _revisionsMenuButton.IsEnabled = _session.Revisions.Count > 0 && !_session.IsAnyStudioJobRunning;
-            revMenuText=history+" "+revMenuText;
-            AutomationProperties.SetName(_revisionsMenuButton, revMenuText);
+            AutomationProperties.SetName(_revisionsMenuButton, accessibleName);
         }
 
         RefreshCoCreationStream();
@@ -1816,40 +1807,23 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
 
     private void QueueStickyScrollToBottomChat()
     {
-        if (_pendingChatStickyScrollQueued || !_chatStickToBottom)
+        if (_pendingChatStickyScrollQueued || !_chatStickToBottom || _chatStreamScroller is not { } scroller) return;
+        _pendingChatStickyScrollQueued=_shell.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            return;
-        }
-
-        _pendingChatStickyScrollQueued = true;
-        _shell.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            _pendingChatStickyScrollQueued = false;
-            if (_shell.IsClosed || !_chatStickToBottom || _chatStreamScroller is not { } scroller)
+            if (!ReferenceEquals(scroller,_chatStreamScroller)) return;
+            _pendingChatStickyScrollQueued=false;
+            if (_shell.IsClosed || !_chatStickToBottom || !scroller.IsLoaded) return;
+            double bottom=scroller.ScrollableHeight;
+            if (bottom-scroller.VerticalOffset<=0.5) return;
+            _programmaticChatScrollDepth++;
+            try
             {
-                return;
+                scroller.ChangeView(null,bottom,null,disableAnimation:true);
+                _lastChatScrollOffset=scroller.VerticalOffset;
+                _lastChatScrollableHeight=bottom;
             }
-
-            ScrollToBottomExact(scroller, ref _programmaticChatScrollDepth);
+            finally { _programmaticChatScrollDepth--; }
         });
-    }
-
-    private void ScrollToBottomExact(ScrollViewer scroller, ref int programmaticDepth)
-    {
-        programmaticDepth++;
-        try
-        {
-            scroller.ChangeView(null, double.MaxValue, null, disableAnimation: true);
-            if (ReferenceEquals(scroller, _chatStreamScroller))
-            {
-                _lastChatScrollOffset = scroller.ScrollableHeight;
-                _lastChatScrollableHeight = scroller.ScrollableHeight;
-            }
-        }
-        finally
-        {
-            programmaticDepth--;
-        }
     }
 
     internal void AttachScrollerWheelHandoff(ScrollViewer innerScroller, Action<bool>? setStickToBottom = null)
@@ -2072,33 +2046,18 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
             shortModel = shortModel[..20] + "…";
         }
 
+        string timeAndModel = string.IsNullOrWhiteSpace(shortModel) ? timeText : $"{shortModel} · {timeText}";
         if (promptTokens + completionTokens > 0)
         {
-            int cachePct = promptTokens > 0 && cachedPromptTokens > 0
-                ? (int)Math.Clamp(Math.Round(cachedPromptTokens * 100.0 / promptTokens), 0, 100)
-                : 0;
-            string promptStr = StreamingTurnAccumulator.FormatCompactTokenCount(promptTokens);
-            string compStr = StreamingTurnAccumulator.FormatCompactTokenCount(completionTokens);
-            string tokenText = cachePct > 0
-                ? $"↑{promptStr} ({cachePct}%⚡) · ↓{compStr} tokens"
-                : $"↑{promptStr} · ↓{compStr} tokens";
-            return string.IsNullOrWhiteSpace(shortModel)
-                ? $"{timeText} · {tokenText}"
-                : $"{shortModel} · {timeText} · {tokenText}";
+            string usage=_loc.Format("CustomWidget.Workshop.Usage",
+                (promptTokens+completionTokens).ToString("N0"),promptTokens.ToString("N0"),
+                completionTokens.ToString("N0"),cachedPromptTokens.ToString("N0"));
+            return timeAndModel + "\n" + usage;
         }
 
         if (liveOutputTokens > 0)
-        {
-            return _loc.Format(
-                "CustomWidget.Workshop.Stream.StatsWithChars",
-                shortModel,
-                timeText,
-                StreamingTurnAccumulator.FormatCompactTokensWithUnit(liveOutputTokens));
-        }
-
-        return string.IsNullOrWhiteSpace(shortModel)
-            ? timeText
-            : $"{shortModel} · {timeText}";
+            return timeAndModel + "\n" + _loc.Format("CustomWidget.Workshop.UsageEstimate",liveOutputTokens.ToString("N0"));
+        return timeAndModel + "\n" + _loc.T("CustomWidget.Workshop.UsageUnknown");
     }
 
     internal void ClearPreviewElementRefs()
@@ -2111,8 +2070,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         _refineTextBox = null;
         _applyInPlaceButton = null;
         _commitButton = null;
-        _undoButton = null;
-        _redoButton = null;
         _revisionsMenuButton = null;
         _memoryButton = null;
         _retainedStreamHostPanel = null;

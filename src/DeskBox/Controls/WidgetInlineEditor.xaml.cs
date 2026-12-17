@@ -89,6 +89,8 @@ public sealed partial class WidgetInlineEditor : UserControl
         Content = null;
     }
 
+    internal ContentPresenter Accessory => EditorAccessory;
+
     public string Title
     {
         get => (string)GetValue(TitleProperty);

@@ -445,7 +445,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         }
     }
 
-    public string ListTextSizeValueText => $"{ListTextSize:0.#}pt";
+    public string ListTextSizeValueText => $"{ListTextSize:0.#}px";
 
     public double ContentTextSize
     {
@@ -487,7 +487,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         }
     }
 
-    public string ContentTextSizeValueText => $"{ContentTextSize:0.#}pt";
+    public string ContentTextSizeValueText => $"{ContentTextSize:0.#}px";
 
     public string TextSizeSummaryText =>
         $"{ListTextSizeValueText} · {ContentTextSizeValueText}";

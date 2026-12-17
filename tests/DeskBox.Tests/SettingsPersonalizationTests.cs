@@ -47,10 +47,13 @@ public sealed class SettingsPersonalizationTests
     {
         var doc = XDocument.Load(TestPaths.FromRepository("src/DeskBox/Views/SettingsWindow.xaml"));
         var expander = Card(Element(doc, "InteractionOverviewPanel"), "Settings.Interaction.Hover.Title");
-        var toggle = Assert.Single(expander.Elements(), e => e.Name.LocalName == "ToggleSwitch");
+        Assert.DoesNotContain(expander.Elements(), e => e.Name.LocalName == "ToggleSwitch");
+        var shortcuts = Card(Element(doc, "InteractionOverviewPanel"), "Settings.ShowHoverButtons.Title");
+        var toggle = Assert.Single(shortcuts.Elements(),
+            e => e.Name.LocalName == "ToggleSwitch");
         Assert.Equal("{x:Bind ShowHoverButtons, Mode=TwoWay}", (string?)toggle.Attribute("IsOn"));
         Assert.Equal("{x:Bind ShowHoverButtons, Mode=OneWay}",
-            (string?)Card(expander, "Settings.Interaction.Hover.ButtonsHeader").Attribute("IsEnabled"));
+            (string?)Card(shortcuts, "Settings.Interaction.Hover.ButtonsHeader").Attribute("IsEnabled"));
         Assert.Null(Card(expander, "Settings.WidgetTitleIcon.Title").Attribute("IsEnabled"));
 
         var manual = Card(Element(doc, "MaintenanceOverviewPanel"), "Settings.DataBackup.Manual.Title");
@@ -59,7 +62,7 @@ public sealed class SettingsPersonalizationTests
             actions.Select(e => (string?)e.Attribute(Name)));
         Assert.All(actions, e => Assert.Equal((string?)e.Attribute(Name) + "_Click", (string?)e.Attribute("Click")));
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute(Header) is
-            "Settings.ShowHoverButtons.Title" or "Settings.DataBackup.Restore");
+            "Settings.DataBackup.Restore");
     }
 
     [Fact]
@@ -68,7 +71,7 @@ public sealed class SettingsPersonalizationTests
         var panel = Element(LoadSection("AppearanceSettingsSection"), "AppearanceOverviewPanel");
         var groups = panel.Elements().Where(e => e.Name.LocalName == "SettingsExpander").ToList();
         Assert.Equal(new[] { "Settings.Material.Title", "Settings.Theme.Title", "Settings.CornerAndBorder.Title",
-            "Settings.Density.Title", "Settings.Group.Animation.Title" }, groups.Select(g => g.Attribute(Header)!.Value));
+            "Settings.Density.Title", "Settings.FileIcons.Title", "Settings.Group.Animation.Title" }, groups.Select(g => g.Attribute(Header)!.Value));
         Assert.All(groups, g => Assert.Equal(
             (string?)g.Attribute(Header) == "Settings.Material.Title" ? "True" : "False",
             (string?)g.Attribute("IsExpanded")));
@@ -77,6 +80,7 @@ public sealed class SettingsPersonalizationTests
         {
             ("Settings.Opacity.Title", "ShowOpacitySlider"),
             ("Settings.MaterialIntensity.Title", "ShowMaterialIntensitySlider"),
+            ("Settings.MicaSource.Title", "ShowMicaSource"),
             ("Settings.WidgetBackground.Fit.Title", "ShowUnifiedBackgroundOptions"),
             ("Settings.WidgetBackground.Dim.Title", "ShowImageBackgroundOptions"),
             ("Settings.WidgetBackground.PerWidget.Title", "HasPerWidgetBackgroundOverrides"),
@@ -90,19 +94,24 @@ public sealed class SettingsPersonalizationTests
         }
 
         var sizes = Card(panel, "Settings.Density.Title");
+        var icons = Card(panel, "Settings.FileIcons.Title");
         foreach (var key in new[] { "Settings.IconSize.Title", "Settings.TextSize.Title", "Settings.Density.Scale.Title",
-            "Settings.HorizontalSpacing.Title", "Settings.VerticalSpacing.Title", "Settings.FileNameWidth.Title", "Settings.FileNameLines.Title" })
+            "Settings.HorizontalSpacing.Title", "Settings.VerticalSpacing.Title", "Settings.FileNameWidth.Title",
+            "Settings.FileNameLines.Title", "Settings.FileIcons.Font", "Settings.FileIcons.Spacing" })
         {
-            Assert.NotNull(Card(sizes, key));
+            Assert.NotNull(Card(key is "Settings.TextSize.Title" or "Settings.Density.Scale.Title" ? sizes : icons, key));
             Assert.Equal("Appearance", Assert.Single(SettingsSearchCatalog.Entries, e => e.HeaderKey == key).SectionTag);
         }
-        var editors = sizes.Descendants().Where(item => item.Name.LocalName == "SettingsMetricEditor").ToArray();
-        Assert.Equal(new[] { "LayoutDensityScale", "TextSize", "IconSize", "HorizontalSpacingScale",
-            "VerticalSpacingScale", "FileNameWidthScale" }, editors.Select(item => (string?)item.Attribute("Metric")));
-        Assert.All(editors, item => Assert.Equal("{Binding " + item.Attribute("Metric")!.Value + ", Mode=TwoWay}",
-            item.Attribute("Value")!.Value));
+        var editors = sizes.Descendants().Concat(icons.Descendants())
+            .Where(item => item.Name.LocalName == "SettingsMetricEditor").ToArray();
+        Assert.Equal(new[] { "LayoutDensityScale", "TextSize", "LayoutDensityScale", "FileFont", "IconSize",
+            "HorizontalSpacingScale", "VerticalSpacingScale", "FileNameWidthScale" },
+            editors.Select(item => (string?)item.Attribute("Metric")));
+        Assert.Equal(new[] { "LayoutDensityScale", "TextSize", "FileSpacing", "FileFont", "FileImage",
+            "FileHorizontal", "FileVertical", "FileLabelWidth" }.Select(name => "{Binding " + name + ", Mode=TwoWay}"),
+            editors.Select(item => item.Attribute("Value")!.Value));
         Assert.DoesNotContain(sizes.Descendants(), item => item.Name.LocalName == "NumberBox");
-        Assert.Contains("ShowFileNameWidth", Card(sizes, "Settings.FileNameWidth.Title").Attribute("Visibility")!.Value);
+        Assert.Contains("HasFileNames", Card(icons, "Settings.FileNameWidth.Title").Attribute("Visibility")!.Value);
         Assert.NotNull(Card(Card(panel, "Settings.Theme.Title"), "Settings.WidgetForeground.Title"));
     }
 
@@ -140,7 +149,7 @@ public sealed class SettingsPersonalizationTests
 
     [Theory]
     [InlineData(SettingsMetricKind.TextSize, 10, 16, 0.5, 11.5)]
-    [InlineData(SettingsMetricKind.IconSize, 24, 56, 2, 30)]
+    [InlineData(SettingsMetricKind.IconSize, 24, 96, 2, 30)]
     public void SizeSteppers_UseNativeUnitsAndClampAtBothEnds(
         SettingsMetricKind kind, double min, double max, double step, double reset)
     {
@@ -181,7 +190,7 @@ public sealed class SettingsPersonalizationTests
         Assert.DoesNotContain(SettingsSearchCatalog.Entries, item =>
             item.HeaderKey.StartsWith("Settings.Advanced.", StringComparison.Ordinal));
         Assert.DoesNotContain(SettingsSearchCatalog.Entries, entry => entry.HeaderKey is
-            "Settings.Nav.AiSettings" or "Settings.ShowHoverButtons.Title" or "Settings.DataBackup.Restore");
+            "Settings.Nav.AiSettings" or "Settings.DataBackup.Restore");
         Assert.Contains(SettingsSearchCatalog.Entries, entry =>
             entry.SectionTag == "Maintenance" && entry.HeaderKey == "Settings.DataBackup.Manual.Title");
         Assert.Equal("Interaction", Assert.Single(SettingsSearchCatalog.Entries,

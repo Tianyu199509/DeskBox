@@ -48,6 +48,15 @@ internal sealed record StudioVerification(
         return (actions,effects,true);
     }
 
+    internal static bool SharesAction(JsonObject primary,JsonObject host)
+    {
+        static IEnumerable<(string? Op,string? Id)> Actions(JsonObject report) =>
+            (report["steps"] as JsonArray ?? []).OfType<JsonObject>()
+                .Where(row=>WidgetScriptAcceptance.IsAction(row["op"]?.ToString()))
+                .Select(row=>(row["op"]?.ToString(),row["id"]?.ToString()));
+        return Actions(primary).Intersect(Actions(host)).Any();
+    }
+
     internal static StudioVerification Read(WidgetPreviewBundle bundle, WidgetPreviewPlan plan, JsonObject result)
     {
         string revision = bundle.Revision;

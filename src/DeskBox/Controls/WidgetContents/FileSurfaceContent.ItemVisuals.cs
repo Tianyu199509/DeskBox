@@ -1076,6 +1076,7 @@ public sealed partial class FileSurfaceContent
                         .Select(result => result.SourcePath)
                         .ToArray()
                     : [];
+                if (!move && !createShortcuts) await ViewModel.RememberCopiesAsync(results);
                 string? routedUndoHistoryId = null;
                 if (move && results.Count > 0)
                 {
@@ -1341,6 +1342,11 @@ public sealed partial class FileSurfaceContent
         _lastImportCompletedItemCount = 0;
         _lastImportUndoHistoryId = null;
 
+        if (targetFolder is FolderNavigationDrop navigation && !await ValidatePathDropAsync(navigation))
+        {
+            return new FolderImportOutcome(false, 0, false, null);
+        }
+
         string targetFolderPath = ItemDropBehaviorPolicy.TryGetFolderDropDestinationPath(
             targetFolder,
             out string resolvedFolderPath)
@@ -1489,6 +1495,7 @@ public sealed partial class FileSurfaceContent
                 await NotifyNativeSubfolderMovedOutAsync(results, matchedSourceWidgetId);
             }
 
+            if (!move && !createShortcuts) await ViewModel.RememberCopiesAsync(results);
             bool showedSkipWarning = ShowSkippedTransferFeedback(userSkippedCount);
             if (!showedSkipWarning && results.Count > 0 && createShortcuts)
             {

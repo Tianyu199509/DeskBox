@@ -7,13 +7,13 @@ internal static class AcrylicPreview
 {
     // A normal Windows acrylic kernel covers most of a 56-DIP thumbnail.
     // Two separable box passes give a soft edge of about 2 DIPs at preview size.
-    internal static void Soften(byte[] pixels, int width, int height, CancellationToken token)
+    internal static void Soften(byte[] pixels, int width, int height, CancellationToken token, bool micaTexture = false)
     {
         token.ThrowIfCancellationRequested();
         if (width < 1 || height < 1 || pixels.Length != checked(width * height * 4))
             throw new ArgumentException("Invalid wallpaper dimensions.", nameof(pixels));
 
-        int radius = Math.Max(1, (int)Math.Round(2.4 * Math.Min(width / 80d, height / 56d)));
+        int radius = Math.Max(1, (int)Math.Round((micaTexture ? 7.0 : 2.4) * Math.Min(width / 80d, height / 56d)));
         byte[] scratch = ArrayPool<byte>.Shared.Rent(pixels.Length);
         try
         {
@@ -21,6 +21,15 @@ internal static class AcrylicPreview
             {
                 BlurRowsAndTranspose(pixels, scratch, width, height, radius, token);
                 BlurRowsAndTranspose(scratch, pixels, height, width, radius, token);
+            }
+            if (micaTexture)
+            {
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    int gray = (pixels[i] + 6 * pixels[i + 1] + 3 * pixels[i + 2]) / 10;
+                    for (int c = i; c < i + 3; c++)
+                        pixels[c] = (byte)((pixels[c] * 3 + gray) / 4);
+                }
             }
         }
         finally

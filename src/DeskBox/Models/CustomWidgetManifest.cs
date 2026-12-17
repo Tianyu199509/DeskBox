@@ -363,6 +363,7 @@ public sealed record CustomWidgetNodeSpec
     public string Style { get; init; } = "body";
     public string Color { get; init; } = "default";
     public string Variant { get; init; } = "standard";
+    internal bool HasExplicitVariant { get; init; }
     public int MaxLines { get; init; }
     public bool Strikethrough { get; init; }
     public bool AnimateChange { get; init; }
@@ -691,6 +692,14 @@ public sealed record CustomWidgetManifest
     public string? UpdatedAtUtc { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
     public IReadOnlyList<string> Capabilities { get; init; } = [];
+
+    // Templates use capability IDs, while older authored manifests may use the action name
+    // or just declare the action. This check controls guidance only, never permissions.
+    internal bool UsesAiService() =>
+        Capabilities.Any(static id => string.Equals(id, "ai-run", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(id, "ai.run", StringComparison.OrdinalIgnoreCase)) ||
+        EnumerateAllActions().Any(static action => string.Equals(action.Type, "ai.run", StringComparison.OrdinalIgnoreCase));
+
     public CustomWidgetSizeSpec MinSize { get; init; } = new(
         (int)DeskBox.Services.SettingsService.MinWidgetWidth,
         (int)DeskBox.Services.SettingsService.MinWidgetHeight);

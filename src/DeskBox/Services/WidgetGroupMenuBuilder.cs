@@ -10,7 +10,8 @@ internal static class WidgetGroupMenuBuilder
         MenuFlyout flyout,
         WidgetConfig config,
         WidgetManager? widgetManager,
-        LocalizationService localizationService)
+        LocalizationService localizationService,
+        Action<Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase> openNext)
     {
         if (widgetManager is null)
         {
@@ -22,14 +23,7 @@ internal static class WidgetGroupMenuBuilder
         IReadOnlyList<WidgetGroupJoinTarget> targets =
             widgetManager.GetWidgetGroupJoinTargets(config.Id);
 
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var joinItem = new MenuFlyoutSubItem
-        {
-            Text = localizationService.T("Widget.Group.Join"),
-            Icon = new FontIcon { Glyph = "\uE8A1" },
-            IsEnabled = targets.Count > 0
-        };
+        var joinItem = new MenuFlyout { ShouldConstrainToRootBounds = false };
         foreach (WidgetGroupJoinTarget target in targets)
         {
             string targetText = target.MemberCount > 1
@@ -38,18 +32,13 @@ internal static class WidgetGroupMenuBuilder
                     target.DisplayName,
                     target.MemberCount)
                 : target.DisplayName;
-            if (!target.CanJoin &&
-                !string.IsNullOrWhiteSpace(target.RejectionReasonKey))
-            {
-                targetText +=
-                    $" · {localizationService.T(target.RejectionReasonKey)}";
-            }
-
             var targetItem = new MenuFlyoutItem
             {
                 Text = targetText,
                 IsEnabled = target.CanJoin
             };
+            if (!target.CanJoin && !string.IsNullOrWhiteSpace(target.RejectionReasonKey))
+                ToolTipService.SetToolTip(targetItem, localizationService.T(target.RejectionReasonKey));
             targetItem.Click += async (_, _) => await TryExecuteAsync(
                 () => widgetManager.MergeWidgetsAsync(
                     config.Id,
@@ -57,10 +46,12 @@ internal static class WidgetGroupMenuBuilder
                 $"merge source={config.Id} target={target.TargetWidgetId}");
             joinItem.Items.Add(targetItem);
         }
-        flyout.Items.Add(joinItem);
-
+        var join = WidgetMenuPanels.Link(localizationService.T("Widget.Group.Join"), "\uE8A1",
+            () => openNext(joinItem));
+        join.IsEnabled = targets.Any(t => t.CanJoin);
         if (group is null)
         {
+            if (targets.Count > 0) flyout.Items.Add(join);
             return;
         }
 
@@ -212,6 +203,13 @@ internal static class WidgetGroupMenuBuilder
             hoverMenu.Items.Add(item);
         }
 
+        var choices = groupControlMenu.Items.OfType<MenuFlyoutSubItem>().ToArray();
+        groupControlMenu.Items.Clear();
+        groupControlMenu.Text = localizationService.T("ExplorerMenu.Group");
+        if (targets.Count > 0) groupControlMenu.Items.Add(join);
+        groupControlMenu.Items.Add(WidgetMenuPanels.Link(localizationService.T("Widget.Group.Control"),
+            "\uE713", () => openNext(WidgetMenuPanels.Choices(choices))));
+
         var dissolveItem = new MenuFlyoutItem
         {
             Text = localizationService.T("Widget.Group.Dissolve"),
@@ -221,7 +219,7 @@ internal static class WidgetGroupMenuBuilder
             () => widgetManager.DissolveWidgetGroupContainingAsync(config.Id),
             $"dissolve member={config.Id}");
         groupControlMenu.Items.Add(new MenuFlyoutSeparator());
-        groupControlMenu.Items.Add(dissolveItem);
+
 
         var removeItem = new MenuFlyoutItem
         {
@@ -234,6 +232,7 @@ internal static class WidgetGroupMenuBuilder
                 revealStandalone: true),
             $"remove member={config.Id}");
         groupControlMenu.Items.Add(removeItem);
+        groupControlMenu.Items.Add(dissolveItem);
         flyout.Items.Add(groupControlMenu);
 
         string FormatFollowDefault(string value) =>

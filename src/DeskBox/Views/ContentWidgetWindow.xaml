@@ -122,6 +122,14 @@
             TitlePointerReleased="TitleBarGrid_PointerReleased"
             TitleRightTapped="TitleBarGrid_RightTapped" />
 
+        <Border x:Name="GridSizeHint" Visibility="Collapsed" IsHitTestVisible="False"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                CornerRadius="6" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="10,5">
+            <TextBlock x:Name="GridSizeText" FontWeight="SemiBold"
+                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+        </Border>
+
         <Grid
             x:Name="ResizeGrid"
             IsHitTestVisible="True">

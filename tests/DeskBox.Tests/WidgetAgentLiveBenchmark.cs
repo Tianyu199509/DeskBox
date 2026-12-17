@@ -20,8 +20,10 @@ public sealed partial class WidgetAgentLiveBenchmark
     }
 
     // The model never chooses an endpoint, a desktop target, a file, or what a case asserts.
-    private sealed class Guard(Uri endpoint, int limit, int outputLimit=2400) : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
+    private sealed class Guard(Uri endpoint, int limit, int? outputLimit=null) : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
     {
+        // Explicit stress runs can constrain just the opening replies and then observe recovery.
+        public int[] InitialLimits { get; init; } = [];
         public int Sends { get; private set; }
         public int LastStatus { get; private set; }
         public int MaxForCase { get; set; }
@@ -30,17 +32,29 @@ public sealed partial class WidgetAgentLiveBenchmark
         public int CompletionTokens { get; private set; }
         // Transport diagnostics for manual evaluation. Never log the messages or credentials.
         internal List<string> RequestTrace { get; } = [];
+        internal List<JsonObject> Parameters { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Method != HttpMethod.Post || request.RequestUri != endpoint ||
                 Sends >= Math.Min(limit, MaxForCase) || request.Content is null)
                 throw new InvalidOperationException("Request outside benchmark budget or origin.");
             var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync(ct))!.AsObject();
-            payload[payload.ContainsKey("max_completion_tokens") ? "max_completion_tokens" : "max_tokens"] = outputLimit;
-            if (endpoint.Host == "api.deepseek.com") payload["thinking"] = new JsonObject { ["type"] = "disabled" };
+            // The default path observes the real request without reserializing or overriding any
+            // parameter. A cap is only for explicitly constrained legacy/stress scenarios.
+            int? limitForRequest = Sends < InitialLimits.Length ? InitialLimits[Sends] : outputLimit;
+            if (limitForRequest is int cap)
+            {
+                payload[payload.ContainsKey("max_completion_tokens") ? "max_completion_tokens" : "max_tokens"] = cap;
+                request.Content = new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
+            }
+            Parameters.Add(new JsonObject
+            {
+                ["limit"]=(payload["max_completion_tokens"]??payload["max_tokens"])?.DeepClone(),
+                ["model"]=payload["model"]?.DeepClone(), ["thinking"]=(payload["thinking"] as JsonObject)?["type"]?.DeepClone(),
+                ["stream"]=payload["stream"]?.DeepClone(), ["constrained"]=limitForRequest.HasValue
+            });
             Finish = ResponseModel = null;
             CompletionTokens = 0;
-            request.Content = new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
             Sends++;
             if (payload["messages"] is JsonArray messages)
             {

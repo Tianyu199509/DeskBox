@@ -119,6 +119,7 @@ public sealed partial class StudioWorkspaceEngine
     }
 
     public JsonObject? ManifestRoot => _manifestRoot;
+    internal InnerTitlePreference TitlePreference { get; set; }
 
     public string? LogicJs => _logicJs;
 
@@ -153,6 +154,7 @@ public sealed partial class StudioWorkspaceEngine
         var clone = new StudioWorkspaceEngine
         {
             _manifestRoot = _manifestRoot?.DeepClone() as JsonObject,
+            TitlePreference = TitlePreference,
             _baselineManifestSnapshot = _baselineManifestSnapshot?.DeepClone() as JsonObject,
             _logicJs = _logicJs,
             _locales = _locales,

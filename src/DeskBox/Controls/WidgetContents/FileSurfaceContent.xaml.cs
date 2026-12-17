@@ -271,6 +271,7 @@ public sealed partial class FileSurfaceContent :
         Root.IsTabStop = true;
         SyncActiveItemsViewSource();
         InitializeFolderNavigationPresentation();
+        SizeChanged += ExplorerSizeChanged;
         ViewModel.PropertyChanged += ViewModel_SurfaceLayoutAndModePropertyChanged;
         ViewModel.Items.CollectionChanged += Items_CollectionChanged;
         _fileService.TransferSessions.StateChanged +=
@@ -513,6 +514,12 @@ public sealed partial class FileSurfaceContent :
             inactiveView.ItemsSource = null;
         }
 
+        if (ViewModel.GroupBy != FileGrouping.None)
+        {
+            ApplySectionSource(activeView);
+            return;
+        }
+        _groupView = null;
         if (!ReferenceEquals(activeView.ItemsSource, ViewModel.RenderedItems))
         {
             activeView.ItemsSource = ViewModel.RenderedItems;
@@ -526,6 +533,26 @@ public sealed partial class FileSurfaceContent :
         if (_isDisposed)
         {
             return;
+        }
+
+        if (e.PropertyName is nameof(WidgetViewModel.Sections) or nameof(WidgetViewModel.GroupBy) or
+            nameof(WidgetViewModel.CurrentFolderPath)) QueueSectionUpdate();
+        if (e.PropertyName is nameof(WidgetViewModel.DisplayMode) or nameof(WidgetViewModel.EffectiveSortMode))
+            UpdateExplorerHeader();
+        if (e.PropertyName is nameof(WidgetViewModel.CurrentFolderPath) or
+            nameof(WidgetViewModel.FolderNavigationVisibility) or nameof(WidgetViewModel.Name) or
+            nameof(WidgetViewModel.ListLabelFontSize))
+        {
+            RequestFolderPath();
+            if (e.PropertyName == nameof(WidgetViewModel.CurrentFolderPath) &&
+                !string.Equals(_presentedFolder, ViewModel.CurrentFolderPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _presentedFolder = ViewModel.CurrentFolderPath;
+                if (!_isFolderNavigationOperationActive)
+                {
+                    QueueFolderViewportRestore();
+                }
+            }
         }
 
         if (e.PropertyName == nameof(WidgetViewModel.IsLoading))
@@ -755,8 +782,19 @@ public sealed partial class FileSurfaceContent :
         // Acrylic XAML island for every collapsed File widget.
         if (collapsed)
         {
+            if (!_restoreFolderOnExpand && ViewModel.IsEmbeddedFolderNavigationEnabled)
+            {
+                SaveFolderViewport();
+                _restoreFolderOnExpand = true;
+            }
             CloseStackPopover(releaseImmediately: !IsStackPopoverBlockingSurfaceOpen);
             ClearItemSelectionIfInteractionIdle();
+        }
+        else if (_restoreFolderOnExpand)
+        {
+            _restoreFolderOnExpand = false;
+            RequestFolderPath();
+            QueueFolderViewportRestore();
         }
     }
 
@@ -805,6 +843,7 @@ public sealed partial class FileSurfaceContent :
 
     internal object? CaptureTransientState()
     {
+        SaveFolderViewport();
         return new FileWidgetTransientState(
             GetSelectedItems()
                 .Select(item => item.Path)
@@ -855,6 +894,7 @@ public sealed partial class FileSurfaceContent :
         }
 
         _isWindowRevealCompleted = false;
+        SaveFolderViewport();
         StopFolderNavigationVisuals();
         if (!_isDisposed && _stackPopoverDragActive)
         {
@@ -969,6 +1009,9 @@ public sealed partial class FileSurfaceContent :
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         ObserveIconRoot(XamlRoot);
+        AttachFolderPath();
+        UpdateExplorerHeader();
+        QueueSectionUpdate();
         HideInactiveScrollBars();
         ApplySelectionRectangleAppearance();
         UpdateEmptyState();
@@ -998,6 +1041,8 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        SaveFolderViewport();
+        DetachFolderPath();
         ObserveIconRoot(null);
 
         // When a Widget Group switches tabs while an outbound drag is in flight
@@ -1652,7 +1697,8 @@ public sealed partial class FileSurfaceContent :
     {
         ShowContentAreaFlyoutAt(
             sender,
-            target => e.GetPosition(target));
+            target => e.GetPosition(target),
+            e.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch);
         e.Handled = true;
     }
 
@@ -1662,13 +1708,15 @@ public sealed partial class FileSurfaceContent :
     /// </summary>
     private void ShowContentAreaFlyoutAt(
         object sender,
-        Func<FrameworkElement, Windows.Foundation.Point> getPosition)
+        Func<FrameworkElement, Windows.Foundation.Point> getPosition,
+        bool touch = false)
     {
         _lastItemContextScreenPoint = null;
         ClearSelection();
         FrameworkElement contentTarget =
             sender as FrameworkElement ?? Root;
         MenuFlyout contentAreaFlyout = CreateContentAreaFlyout();
+        if (touch) WidgetMenuPanels.ApplyTouchTargets(contentAreaFlyout.Items);
         if (ReferenceEquals(sender, _stackPopoverItemsView))
         {
             contentAreaFlyout.Opened += (_, _) => BeginPopoverFlyoutBandPromotion();
@@ -3173,7 +3221,7 @@ public sealed partial class FileSurfaceContent :
         // means the pointer is no longer over either explicit child target.
         ClearFolderDropTarget();
         ClearStackMemberDropTarget();
-        if (_isImportBusy)
+        if (_isImportBusy || _isFolderNavigationOperationActive)
         {
             e.AcceptedOperation = DataPackageOperation.None;
             e.DragUIOverride.IsGlyphVisible = false;
@@ -4149,7 +4197,7 @@ public sealed partial class FileSurfaceContent :
         ClearStackMemberDropTarget();
         ResetExternalDropPreview();
         RestoreDropContentOpacity();
-        if (_isImportBusy ||
+        if (_isImportBusy || _isFolderNavigationOperationActive ||
             HasTransferConflict(payload.Paths, ViewModel.CurrentFolderPath))
         {
             e.AcceptedOperation = DataPackageOperation.None;
@@ -4638,6 +4686,10 @@ public sealed partial class FileSurfaceContent :
 
     internal void ClearDragSessionVisualState()
     {
+        if (_lastSpring is not null && !Win32Helper.IsAnyMouseButtonDown())
+        {
+            _lastSpring = null;
+        }
         StopInteractiveAutoScroll(InteractiveAutoScrollMode.MainSurfaceDrag);
         CancelFolderNavigationSpringBack();
         CancelStackSpringLoadTimer();
@@ -4904,6 +4956,24 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        // An inline path is in the shell's title, outside Root.
+        if (TryResolveFolderNavigationDropTarget(screenX, screenY, out var navButton) is { } navTarget)
+        {
+            CancelStackSpringLoadTimer();
+            ClearFolderDropTarget();
+            ClearStackMemberDropTarget();
+            ClearExternalDropPreviewPlacement();
+            if (pathHints is { Count: > 0 } && (HasTransferConflict(pathHints, navTarget.Path) ||
+                IsUnsafeFolderDrop(pathHints, navTarget.Path) ||
+                AreAllSourcesAlreadyInDestinationLexically(pathHints, navTarget.Path)))
+            {
+                CancelFolderNavigationSpringBack();
+                return;
+            }
+            ObserveFolderNavigationSpringBack(navButton);
+            return;
+        }
+
         if (!IsScreenPointInsideElement(Root, screenX, screenY))
         {
             ClearDragSessionVisualState();
@@ -4911,26 +4981,6 @@ public sealed partial class FileSurfaceContent :
         }
 
         BeginSurfaceDragAutoScroll();
-
-        if (TryResolveFolderNavigationDropTarget(screenX, screenY, out bool overNavUp) is not null)
-        {
-            CancelStackSpringLoadTimer();
-            ClearFolderDropTarget();
-            ClearStackMemberDropTarget();
-            ClearExternalDropPreviewPlacement();
-            if (overNavUp)
-            {
-                ObserveFolderNavigationSpringBack(hoveringUpButton: true);
-            }
-            else
-            {
-                _folderNavigationSpringBackTimer?.Stop();
-                SetHighlightedFolderNavigationButton(FolderNavigationRootButton);
-            }
-
-            return;
-        }
-
         CancelFolderNavigationSpringBack();
 
         if (pathHints is not null)
@@ -5725,7 +5775,7 @@ public sealed partial class FileSurfaceContent :
         int preMaterializationSkippedCount = 0,
         ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
     {
-        if (_isDisposed || _isImportBusy)
+        if (_isDisposed || _isImportBusy || !AllowsNavigationDrop(targetItem))
         {
             return false;
         }
@@ -6689,6 +6739,11 @@ public sealed partial class FileSurfaceContent :
 
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Handled || IsPathInput(e.OriginalSource))
+        {
+            // Never apply file commands to a prior selection while a path node has focus.
+            return;
+        }
         if (await TryHandleClipboardShortcutAsync(e))
         {
             return;
@@ -6720,10 +6775,11 @@ public sealed partial class FileSurfaceContent :
         CoreVirtualKeyStates menuState =
             InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu);
         bool alt = menuState.HasFlag(CoreVirtualKeyStates.Down);
-        if (alt && e.Key == VirtualKey.Up && ViewModel.CanNavigateUp)
+
+        if (control && shift && !alt && e.Key is >= VirtualKey.Number1 and <= VirtualKey.Number8)
         {
             e.Handled = true;
-            await NavigateUpFromSurfaceAsync();
+            ChooseExplorerView((int)e.Key - (int)VirtualKey.Number1);
             return;
         }
 
@@ -6829,11 +6885,13 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        if (alt && e.Key == VirtualKey.Enter &&
-            GetSelectedItems().FirstOrDefault() is { } propertiesTarget)
+        if (alt && e.Key == VirtualKey.Enter)
         {
             e.Handled = true;
-            ShowFileProperties(propertiesTarget);
+            if (GetSelectedItems().FirstOrDefault() is { } propertiesTarget)
+                ShowFileProperties(propertiesTarget);
+            else if (ViewModel.CurrentFolderPath is { } directory)
+                ShowDirectoryProperties(directory);
             return;
         }
 
@@ -6949,55 +7007,15 @@ public sealed partial class FileSurfaceContent :
             return true;
         }
 
-        if (e.Key == VirtualKey.Z && !shift && !Win32Helper.IsKeyPressed(VirtualKey.Menu))
+        if (e.Key is VirtualKey.Z or VirtualKey.Y && !shift && !Win32Helper.IsKeyPressed(VirtualKey.Menu))
         {
             e.Handled = true;
-            await ExecuteUndoLatestMoveAsync();
+            bool redo = e.Key == VirtualKey.Y;
+            await RunAsync(() => ExecuteFolderEditAsync(ViewModel.NextFolderEdit(redo), redo));
             return true;
         }
 
         return false;
-    }
-
-    private async Task ExecuteUndoLatestMoveAsync()
-    {
-        if (_isDisposed || _isImportBusy)
-        {
-            return;
-        }
-
-        DateTimeOffset? layoutUndoUtc = ViewModel.GetLatestLayoutUndoTimestampForCurrentScopeUtc();
-        OrganizationHistoryEntry? latest = ViewModel.GetLatestUndoableHistory();
-        DateTimeOffset? moveUndoUtc = latest is not null
-            ? new DateTimeOffset(DateTime.SpecifyKind(latest.TimestampUtc, DateTimeKind.Utc))
-            : null;
-
-        if (layoutUndoUtc is not null &&
-            (moveUndoUtc is null || layoutUndoUtc.Value >= moveUndoUtc.Value))
-        {
-            if (ViewModel.TryUndoLatestLayoutChangeForCurrentScope())
-            {
-                UpdateEmptyState();
-                ReconcileStackPopover();
-                ShowFeedback(new WidgetFeedbackRequest(
-                    T("Widget.LayoutUndoCompleted"),
-                    WidgetFeedbackSeverity.Info,
-                    "file-layout-undo-completed"));
-            }
-
-            return;
-        }
-
-        if (latest is null)
-        {
-            ShowFeedback(new WidgetFeedbackRequest(
-                T("Widget.Undo.NothingToUndo"),
-                WidgetFeedbackSeverity.Info,
-                "file-undo-empty"));
-            return;
-        }
-
-        await ExecuteUndoByHistoryIdAsync(latest.Id);
     }
 
     private async Task ExecuteUndoByHistoryIdAsync(string historyId, string? sourceWidgetId = null)
@@ -8067,6 +8085,14 @@ public sealed partial class FileSurfaceContent :
         PersistSurfaceReorder();
         StopOutboundModifierTipWatch();
         App.Current.WidgetManager?.NotifyQuickLookSurfaceUnavailable(this);
+        SaveFolderViewport();
+        DetachFolderPath();
+        SizeChanged -= FolderPathSpaceChanged;
+        SizeChanged -= ExplorerSizeChanged;
+        Root.PreviewKeyDown -= FolderNavigationKeyDown;
+        Root.PointerPressed -= FolderHistoryPointerPressed;
+        _folderStrip.PreviewKeyDown -= FolderNavigationKeyDown;
+        _folderStrip.PointerPressed -= FolderHistoryPointerPressed;
         StopFolderNavigationVisuals();
         ResetStackInteractionVisuals();
         DisposeStackSurfacePropertyChanges();

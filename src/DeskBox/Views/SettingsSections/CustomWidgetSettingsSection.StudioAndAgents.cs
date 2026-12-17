@@ -22,23 +22,6 @@ public sealed partial class CustomWidgetSettingsSection
         _ = CustomWidgetApiDocsDialogHelper.ShowAsync(XamlRoot, ActualTheme, _localization);
     }
 
-    internal async Task ConfigureWorkshopApiAsync()
-    {
-        if (_isDialogOpen || XamlRoot is not { } root) return;
-        _isDialogOpen = true;
-        try
-        {
-            await CustomWidgetAiConfigDialogHelper.ConfigureWorkshopAsync(
-                root, ActualTheme, _localization, CustomWidgetStudioPreferencesStore.Shared);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[CustomWidgetSettings] API configuration failed ({ex.GetType().Name}).");
-            if (IsLoaded) ShowErrorBanner(ex.Message);
-        }
-        finally { _isDialogOpen = false; }
-    }
-
     public void TriggerImportPackage() =>
         _ = ImportPackageFromDiskAsync();
 
