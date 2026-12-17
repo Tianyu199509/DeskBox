@@ -873,6 +873,18 @@ public sealed class SettingsIpcMethodRouter
 
             // ── App facade (batch 3c-2) ──────────────────────────────
 
+            default:
+                return await DispatchApplicationServicesAsync(method, payload, cancellationToken);
+        }
+    }
+
+    private async Task<(bool Ok, string? Payload, string? Error)> DispatchApplicationServicesAsync(
+        string method,
+        string? payload,
+        CancellationToken cancellationToken)
+    {
+        switch (method)
+        {
             case SettingsIpcMethods.AppShutdownForRestart:
                 if (_appActions is null) return unavailable(method);
                 _ = _appActions.ShutdownForRestartAsync();

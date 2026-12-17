@@ -1485,6 +1485,22 @@ public static partial class CustomWidgetManifestParser
             }
         }
 
+        ValidateSettingReferences(manifest, diagnostics, referencedSettingsKeys, InspectExpression,
+            hasUninspectedScript, usesProcessTokens, usesPomodoroTokens, usesCountdownTokens, usesAiMonitorTokens);
+        return new(manifest, diagnostics);
+    }
+
+    private static void ValidateSettingReferences(
+        CustomWidgetManifest manifest,
+        List<CustomWidgetValidationDiagnostic> diagnostics,
+        HashSet<string> referencedSettingsKeys,
+        Action<string?, string> inspectExpression,
+        bool hasUninspectedScript,
+        bool usesProcessTokens,
+        bool usesPomodoroTokens,
+        bool usesCountdownTokens,
+        bool usesAiMonitorTokens)
+    {
         bool hasSystemMetrics = manifest.Sources.Any(static s =>
             string.Equals(s.Type, "systemMetrics", StringComparison.OrdinalIgnoreCase));
         if (hasSystemMetrics || usesProcessTokens)
@@ -1546,12 +1562,12 @@ public static partial class CustomWidgetManifestParser
         for (int i = 0; i < manifest.Settings.Count; i++)
         {
             CustomWidgetSettingDefinition setting = manifest.Settings[i];
-            InspectExpression(setting.Label, $"$.settings[{i}].label");
-            InspectExpression(setting.Description, $"$.settings[{i}].description");
-            InspectExpression(setting.Placeholder, $"$.settings[{i}].placeholder");
+            inspectExpression(setting.Label, $"$.settings[{i}].label");
+            inspectExpression(setting.Description, $"$.settings[{i}].description");
+            inspectExpression(setting.Placeholder, $"$.settings[{i}].placeholder");
             for (int j = 0; j < setting.Options.Count; j++)
             {
-                InspectExpression(setting.Options[j].Label, $"$.settings[{i}].options[{j}].label");
+                inspectExpression(setting.Options[j].Label, $"$.settings[{i}].options[{j}].label");
             }
 
             if (!hasUninspectedScript &&
@@ -1569,8 +1585,6 @@ public static partial class CustomWidgetManifestParser
                     IsError: false, Code: "UnboundSetting"));
             }
         }
-
-        return new(manifest, diagnostics);
     }
 
     public static string NormalizeGlyph(string? raw)

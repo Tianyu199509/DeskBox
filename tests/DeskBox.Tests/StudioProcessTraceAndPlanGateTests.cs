@@ -534,7 +534,10 @@ public sealed class StudioProcessTraceAndPlanGateTests
             });
             using var client=new HttpClient(handler);
             var generator=new CustomWidgetAiGeneratorService(new DeskBoxAiService(keys,prefs,client));
-            var turn=await generator.RunStudioTurnAsync("openai","How would this work?",uiLanguage:"en-US",turnIntent:StudioTurnIntent.Answer);
+            var intents = new List<StudioTurnIntent>();
+            var turn = await generator.RunStudioTurnAsync("openai", "How would this work?",
+                uiLanguage: "en-US", turnIntent: StudioTurnIntent.Answer, onIntent: intents.Add);
+            Assert.Equal(StudioTurnIntent.Answer, Assert.Single(intents));
             Assert.Equal(4,handler.RequestBodies.Count);
             Assert.Equal(recovered,turn.Success);
             Assert.Empty(turn.ManifestJson);
