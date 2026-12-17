@@ -240,6 +240,27 @@ public sealed class ExplorerMenuTests : IDisposable
     }
 
     [Fact]
+    public void Review_RestoreMustNotAdoptAnEditOrNewDescendantsForRedo()
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_temp, "source")).FullName;
+        string restored = Path.Combine(_temp, "restored");
+        File.WriteAllText(Path.Combine(source, "a.txt"), "value");
+        var identity = FileService.ReadHistoryStamp(source)!.Value.Identity;
+        var tree = FolderCopyReceipt.Capture(source)!;
+        Directory.Move(source, restored);
+        Assert.True(FileService.MatchesRestoredEntry(identity, tree, restored,
+            FileService.ReadHistoryStamp(restored)!.Value));
+        string file = Path.Combine(restored, "a.txt");
+        var beforeEdit = FileService.ReadHistoryStamp(file)!.Value;
+        File.AppendAllText(file, " changed");
+        Assert.False(FileService.MatchesRestoredEntry(beforeEdit.Identity, null, file,
+            FileService.ReadHistoryStamp(file)!.Value));
+        File.WriteAllText(Path.Combine(restored, "extra.txt"), "added");
+        Assert.False(FileService.MatchesRestoredEntry(identity, tree, restored,
+            FileService.ReadHistoryStamp(restored)!.Value));
+    }
+
+    [Fact]
     public void Review_FolderReceiptDetectsSameLengthEditWithRestoredWriteTime()
     {
         Directory.CreateDirectory(_temp);

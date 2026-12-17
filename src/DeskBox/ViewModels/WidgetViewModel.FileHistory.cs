@@ -284,8 +284,17 @@ public sealed partial class WidgetViewModel
         if (!restore.Success) return null;
         for (int i = 0; i < 40; i++)
         {
-            if (Capture(item.Other, item.Live, protectTree: true) is { } result &&
-                FileService.DirectoryFileIdMatches(result.Identity, item.Identity)) return result;
+            // Shell restore can return before the rename finishes. Do not give a
+            // later redo authority over a replacement, an edit or new children.
+            if (FileService.DestinationIsVacant(item.Live) &&
+                Capture(item.Other, item.Live) is { } result)
+            {
+                if (item.OtherParent is not { } parent ||
+                    !FileService.DirectoryFileIdMatches(result.LiveParent, parent) ||
+                    !FileService.MatchesRestoredEntry(item.Identity, item.Tree, item.Other, result.Stamp))
+                    return null;
+                return result with { Tree = item.Tree };
+            }
             Thread.Sleep(50);
         }
         return null;

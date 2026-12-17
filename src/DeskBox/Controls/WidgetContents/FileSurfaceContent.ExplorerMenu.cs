@@ -6,7 +6,6 @@ using DeskBox.Services;
 using DeskBox.Services.DragDrop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using System.Diagnostics;
 
 namespace DeskBox.Controls.WidgetContents;
 
@@ -148,8 +147,8 @@ public sealed partial class FileSurfaceContent
                     ? physical : directory;
                 ShellLaunchService.FireAndForgetOpenPath(resolved, _hostWindowHandle);
             }));
-            if (CanOpenTerminal(directory))
-                menu.Items.Add(Command("ExplorerMenu.Terminal", "\uE756", () => _ = RunAsync(() => OpenTerminalAsync(directory))));
+            if (ShellLaunchService.CanOpenTerminal(directory))
+                menu.Items.Add(Command("ExplorerMenu.Terminal", "\uE756", () => _ = RunAsync(() => ShellLaunchService.OpenTerminalAsync(directory))));
 
             if (File.Exists(Path.Combine(AppContext.BaseDirectory, ShellThumbnailProxy.ExecutableName)))
             {
@@ -159,21 +158,6 @@ public sealed partial class FileSurfaceContent
                     _ = RunAsync(() => ShowFolderBackgroundAsync(directory, cursor))));
             }
         }
-    }
-
-    private static string TerminalPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Microsoft", "WindowsApps", "wt.exe");
-
-    private static bool CanOpenTerminal(string directory) =>
-        !directory.StartsWith(@"\\", StringComparison.Ordinal) && File.Exists(TerminalPath);
-
-    private static Task OpenTerminalAsync(string directory)
-    {
-        var info = new ProcessStartInfo(TerminalPath) { WorkingDirectory = directory, UseShellExecute = false };
-        info.ArgumentList.Add("-d");
-        info.ArgumentList.Add(".");
-        Process.Start(info)?.Dispose();
-        return Task.CompletedTask;
     }
 
     private IReadOnlyList<MenuFlyoutItemBase> FolderCommands(WidgetItem folder)
@@ -194,10 +178,10 @@ public sealed partial class FileSurfaceContent
                     prepare => ViewModel.BrowseFolderOnceAsync(folder, prepare), navigatingUp: false));
         };
         items.Add(other);
-        if (CanOpenTerminal(path))
+        if (ShellLaunchService.CanOpenTerminal(path))
         {
             var terminal = CreateMenuItem("ExplorerMenu.Terminal", "\uE756");
-            terminal.Click += (_, _) => { if (Current()) _ = RunAsync(() => OpenTerminalAsync(path)); };
+            terminal.Click += (_, _) => { if (Current()) _ = RunAsync(() => ShellLaunchService.OpenTerminalAsync(path)); };
             items.Add(terminal);
         }
         return items;

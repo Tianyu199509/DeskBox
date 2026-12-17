@@ -291,7 +291,10 @@ public sealed partial class SettingsWindow
             }
             else if (entry.HeaderKey == "Settings.Interaction.Hover.Title")
             {
-                description = _localizationService.T("Settings.Caption.Title");
+                description = _localizationService.T("Settings.Caption.Title") +
+                    " " + _localizationService.T("Settings.Caption.Alignment") +
+                    " " + string.Join(" ", _appearanceSettingsViewModel.TitleAlignments
+                        .Select(option => option.DisplayName));
             }
             else if (entry.HeaderKey == "Settings.FileIcons.Title")
             {
@@ -301,11 +304,6 @@ public sealed partial class SettingsWindow
             else if (entry.HeaderKey == "Settings.Density.Title")
             {
                 description = string.Join(" ", _appearanceSettingsViewModel.AvailableLayoutDensityOptions
-                    .Select(option => option.DisplayName));
-            }
-            else if (entry.HeaderKey == "Settings.Caption.Alignment")
-            {
-                description = string.Join(" ", _appearanceSettingsViewModel.TitleAlignments
                     .Select(option => option.DisplayName));
             }
             else if (entry.HeaderKey == "Settings.Material.Title")

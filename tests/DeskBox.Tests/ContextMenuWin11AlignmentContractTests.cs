@@ -244,14 +244,18 @@ public sealed class ContextMenuWin11AlignmentContractTests
             "src/DeskBox/Controls/WidgetContents/" +
             "FileSurfaceContent.SelectionAndMenus.cs");
 
-        Assert.Contains(
-            "T(\"Widget.View\")",
-            surface,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "T(\"Widget.SortBy\")",
-            surface,
-            StringComparison.Ordinal);
+        Assert.Contains("PopulateExplorerMenu(flyout,", surface, StringComparison.Ordinal);
+        string explorer = ReadRepositoryFile(
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ExplorerMenu.cs");
+        Assert.Contains("T(\"Widget.View\")", explorer, StringComparison.Ordinal);
+        Assert.Contains("T(\"Widget.SortBy\")", explorer, StringComparison.Ordinal);
+        Assert.Contains("T(\"ExplorerMenu.GroupBy\")", explorer, StringComparison.Ordinal);
+        int view = explorer.IndexOf("menu.Items.Add(view);", StringComparison.Ordinal);
+        int sort = explorer.IndexOf("menu.Items.Add(sort);", StringComparison.Ordinal);
+        int group = explorer.IndexOf("menu.Items.Add(groups);", StringComparison.Ordinal);
+        int create = explorer.IndexOf("menu.Items.Add(CreateNewSubMenu(", StringComparison.Ordinal);
+        Assert.True(view >= 0 && view < sort && sort < group && group < create);
+        Assert.DoesNotContain("T(\"Widget.ViewAndSort\")", explorer, StringComparison.Ordinal);
         Assert.Contains(
             "private MenuFlyoutSubItem CreateNewSubMenu",
             surface,

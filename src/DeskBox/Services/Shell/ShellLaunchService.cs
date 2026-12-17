@@ -1,6 +1,7 @@
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
+using System.Diagnostics;
 
 namespace DeskBox.Services;
 
@@ -74,6 +75,33 @@ public static class ShellLaunchService
             App.Log($"[OpenWith] Launch failed hr={ex.HResult:X8}");
             return false;
         }
+    }
+
+    private static string TerminalPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+
+    internal static bool CanOpenTerminal(string directory) =>
+        Path.IsPathFullyQualified(directory) && !directory.StartsWith(@"\\", StringComparison.Ordinal) &&
+        Path.IsPathFullyQualified(TerminalPath) && File.Exists(TerminalPath);
+
+    internal static async Task OpenTerminalAsync(string directory)
+    {
+        var environment = await ProcessEnvironmentSyncService.GetAsync().ConfigureAwait(false);
+        var result = await LaunchRunner.RunAsync(() =>
+        {
+            if (!CanOpenTerminal(directory) || !Directory.Exists(directory))
+                throw new DirectoryNotFoundException(directory);
+
+            // The selected directory is never part of Terminal's command line.
+            var info = new ProcessStartInfo(TerminalPath) { WorkingDirectory = directory, UseShellExecute = false };
+            info.ArgumentList.Add("-d");
+            info.ArgumentList.Add(".");
+            environment.Apply(info);
+            using var terminal = Process.Start(info);
+            return terminal is not null;
+        }, CancellationToken.None).ConfigureAwait(false);
+        if (!result.Started || !result.Value)
+            throw new InvalidOperationException("Windows Terminal could not be started.");
     }
 
     // Already validated by the caller. Preserve percent-encoded URI components.
