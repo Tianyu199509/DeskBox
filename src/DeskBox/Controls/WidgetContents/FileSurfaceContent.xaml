@@ -18,9 +18,6 @@
         <ItemsPanelTemplate x:Key="ExplorerTilesPanel">
             <ItemsWrapGrid Orientation="Horizontal" Loaded="ExplorerTiles_Loaded" />
         </ItemsPanelTemplate>
-        <ItemsPanelTemplate x:Key="ExplorerRowsPanel">
-            <ItemsStackPanel Orientation="Vertical" />
-        </ItemsPanelTemplate>
         <!-- The button owns the 32/40 DIP hit target. Only the centered ink
              receives a background, including in the shell's title slot. -->
         <Style x:Key="FolderPathButtonStyle" TargetType="Button" BasedOn="{StaticResource WidgetTitleActionButtonStyle}">
@@ -588,6 +585,16 @@
         KeyDown="Root_KeyDown"
         CharacterReceived="Root_CharacterReceived">
         <VisualStateManager.VisualStateGroups>
+            <!-- Keep the panel template in XAML. NativeAOT can project a
+                 resource lookup as FrameworkTemplate instead of ItemsPanelTemplate. -->
+            <VisualStateGroup x:Name="ExplorerLayoutStates">
+                <VisualState x:Name="ExplorerRows" />
+                <VisualState x:Name="ExplorerTiles">
+                    <VisualState.Setters>
+                        <Setter Target="ItemsList.ItemsPanel" Value="{StaticResource ExplorerTilesPanel}" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
             <VisualStateGroup x:Name="ImportOperationStates">
                 <VisualState x:Name="ImportPreparingState">
                     <VisualState.Setters>

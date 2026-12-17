@@ -10,7 +10,6 @@ public sealed partial class FileSurfaceContent
 {
     private bool _sectionUpdateQueued;
     private double _explorerWidth = -1;
-    private bool _tilesPanel;
 
     private void QueueFilterUpdate()
     {
@@ -33,7 +32,7 @@ public sealed partial class FileSurfaceContent
 
     private void SetTileMetrics(ItemsWrapGrid grid)
     {
-        if (_isDisposed || !_tilesPanel) return;
+        if (_isDisposed || ViewModel.DisplayMode != ExplorerView.Tiles) return;
         double width = Math.Max(1, ActualWidth - Root.Padding.Left - Root.Padding.Right - 8);
         double minimum = Math.Max(190, ViewModel.ListIconSize + ViewModel.ListLabelFontSize * 11);
         grid.ItemWidth = Math.Max(1, Math.Floor(width / Math.Max(1, Math.Floor(width / minimum))));
@@ -46,11 +45,7 @@ public sealed partial class FileSurfaceContent
     {
         if (_isDisposed) return;
         bool tiles = ViewModel.DisplayMode == ExplorerView.Tiles;
-        if (_tilesPanel != tiles)
-        {
-            _tilesPanel = tiles;
-            ItemsList.ItemsPanel = (ItemsPanelTemplate)Resources[tiles ? "ExplorerTilesPanel" : "ExplorerRowsPanel"];
-        }
+        VisualStateManager.GoToState(this, tiles ? "ExplorerTiles" : "ExplorerRows", false);
         if (tiles && ItemsList.ItemsPanelRoot is ItemsWrapGrid grid) SetTileMetrics(grid);
         _explorerWidth = ActualWidth;
         ViewModel.UpdateDetailViewport(Math.Max(0, ActualWidth - Root.Padding.Left - Root.Padding.Right));
@@ -95,19 +90,18 @@ public sealed partial class FileSurfaceContent
         UpdateExplorerHeader();
     }
 
-    private void ChooseExplorerView(int index)
+    private bool ChooseExplorerView(int index)
     {
-        if (index is < 0 or > 7 || HasBlockingInlineEditorOpen() || HasActiveOutboundDrag) return;
+        if (index is < 0 or > 7 || HasBlockingInlineEditorOpen() || HasActiveOutboundDrag) return false;
         string[] selected = GetSelectedItems().Select(item => item.Path).ToArray();
         var mode = index < 4 ? ExplorerView.Icons : (ExplorerView)(index - 3);
         ViewModel.SetExplorerView(mode, index < 4 ? ExplorerGrouping.Presets[index] : null);
-        UpdateExplorerHeader();
-        SyncActiveItemsViewSource();
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isDisposed) return;
             RestoreSelection(GetMainItemsView(), selected);
             UpdateSelectionCommandBar();
         });
+        return true;
     }
 }

@@ -92,6 +92,42 @@ public sealed partial class ExplorerMenuTests : IDisposable
     }
 
     [Fact]
+    public async Task ViewChanges_UseEnoughPixelsForTilesAndContentWithoutChangingTheIconPreset()
+    {
+        var settings = new SettingsService(Path.Combine(_temp, "settings"));
+        using var vm = await CreateAsync(settings);
+        int globalNotifications = 0;
+        settings.SettingsChanged += () => globalNotifications++;
+        vm.SetExplorerView(ExplorerView.Icons, 24);
+        int small = vm.ComputeCurrentIconRequestSignature();
+        vm.SetExplorerView(ExplorerView.List);
+        vm.SetExplorerView(ExplorerView.Details);
+        vm.SetExplorerView(ExplorerView.Tiles);
+        Assert.Equal(36, vm.ListIconSize);
+        Assert.NotEqual(small, vm.ComputeCurrentIconRequestSignature());
+        vm.SetExplorerView(ExplorerView.Content);
+        Assert.Equal(48, vm.ListIconSize);
+        int content = vm.ComputeCurrentIconRequestSignature();
+        Assert.Equal(24, vm.EffectiveIconSize);
+        vm.SetIconRasterizationScale(1.5);
+        int scaledContent = vm.ComputeCurrentIconRequestSignature();
+        Assert.NotEqual(content, scaledContent);
+        vm.ToggleViewMode();
+        Assert.Equal(ExplorerView.Icons, vm.DisplayMode);
+        Assert.NotEqual(scaledContent, vm.ComputeCurrentIconRequestSignature());
+        vm.ToggleViewMode();
+        Assert.Equal(ExplorerView.Content, vm.DisplayMode);
+        Assert.Equal(scaledContent, vm.ComputeCurrentIconRequestSignature());
+        vm.SetExplorerView(ExplorerView.Icons, 48);
+        Assert.Equal(scaledContent, vm.ComputeCurrentIconRequestSignature());
+        vm.SetIconRasterizationScale(1);
+        Assert.Equal(content, vm.ComputeCurrentIconRequestSignature());
+        vm.SetExplorerView(ExplorerView.Icons, 24);
+        Assert.Equal(small, vm.ComputeCurrentIconRequestSignature());
+        Assert.Equal(0, globalNotifications);
+    }
+
+    [Fact]
     public async Task LayoutAndRename_SupportUndoRedoAndFailClosedOnReplacement()
     {
         using var vm = await CreateAsync();
@@ -373,13 +409,13 @@ public sealed partial class ExplorerMenuTests : IDisposable
         Assert.Equal("not mine", File.ReadAllText(destination));
     }
 
-    private async Task<WidgetViewModel> CreateAsync()
+    private async Task<WidgetViewModel> CreateAsync(SettingsService? settings = null)
     {
         string folder = Path.Combine(_temp, "Work");
         Directory.CreateDirectory(Path.Combine(folder, "child"));
         File.WriteAllText(Path.Combine(folder, "test.txt"), "test");
         File.WriteAllText(Path.Combine(folder, "a.csv"), "1,2,3");
-        var settings = new SettingsService(Path.Combine(_temp, "settings"));
+        settings ??= new SettingsService(Path.Combine(_temp, "settings"));
         await settings.LoadAsync();
         settings.Settings.ShowFileExtensions = true;
         settings.Settings.FileWidgetFolderOpenBehavior = FileWidgetFolderOpenBehaviorNames.Embedded;

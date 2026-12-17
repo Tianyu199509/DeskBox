@@ -107,8 +107,6 @@ public partial class WidgetViewModel
     private void ApplyLayoutSettings()
     {
         var settings = _settingsService.Settings;
-        double iconSize = SettingsService.NormalizeIconSize(
-            Config.IconSizeOverride ?? settings.IconSize);
         double textSize = Math.Clamp(settings.TextSize, SettingsService.MinTextSize, SettingsService.MaxTextSize);
         double densityScale = Math.Clamp(
             settings.LayoutDensityScale,
@@ -143,7 +141,6 @@ public partial class WidgetViewModel
         IconTileHeight = iconLayout.TileHeight;
         IconCellWidth = iconLayout.CellWidth;
         IconCellHeight = iconLayout.CellHeight;
-        _iconDecodePixelWidth = iconLayout.DecodePixelWidth;
 
         double listScale = Lerp(0.68, 0.90, densityT);
         double listItemMarginY = Lerp(0, 2, verticalT);
@@ -155,11 +152,12 @@ public partial class WidgetViewModel
             Lerp(2, 9, verticalT) * listScale);
         ListIconSize = DisplayMode switch
         {
-            ExplorerView.Tiles => Math.Max(36, iconSize),
-            ExplorerView.Content => Math.Max(48, iconSize),
+            ExplorerView.Tiles => Math.Max(36, IconImageSize),
+            ExplorerView.Content => Math.Max(48, IconImageSize),
             ExplorerView.Details => Math.Clamp(Math.Round(18 * listScale), 16, 26),
-            _ => Math.Clamp(Math.Round(iconSize * 0.72 * listScale), 16, 32)
+            _ => Math.Clamp(Math.Round(IconImageSize * 0.72 * listScale), 16, 32)
         };
+        _iconDecodePixelWidth = ResolveItemDecodeWidth();
         ListLabelFontSize = textSize;
     }
 
@@ -185,11 +183,16 @@ public partial class WidgetViewModel
 
     private double _iconRasterizationScale = 1;
 
+    // The same bitmap is also used by stack previews. Keep the preset as a
+    // floor, but cover the larger image host in Tiles and Content at this DPI.
+    private int ResolveItemDecodeWidth() =>
+        FileWidgetIconLayout.ResolveDecodePixelWidth(Math.Max(IconImageSize, ListIconSize), _iconRasterizationScale);
+
     internal void SetIconRasterizationScale(double scale)
     {
         if (!double.IsFinite(scale) || scale <= 0 || scale == _iconRasterizationScale) return;
         _iconRasterizationScale = scale;
-        int width = FileWidgetIconLayout.ResolveDecodePixelWidth(EffectiveIconSize, scale);
+        int width = ResolveItemDecodeWidth();
         if (width == _iconDecodePixelWidth) return;
         _iconDecodePixelWidth = width;
         if (!_isIconHydrationDormant) StartItemHydration();

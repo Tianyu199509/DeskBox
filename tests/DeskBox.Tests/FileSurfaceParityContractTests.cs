@@ -1648,6 +1648,23 @@ public sealed class FileSurfaceParityContractTests
     }
 
     [Fact]
+    public void ExplorerTiles_KeepThePanelTemplateInXamlForNativeAot()
+    {
+        string folder = Path.Combine(FindRepositoryRoot(), "src/DeskBox/Controls/WidgetContents");
+        var xaml = XDocument.Load(Path.Combine(folder, "FileSurfaceContent.xaml"));
+        XNamespace ui = xaml.Root!.Name.Namespace;
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var tiles = xaml.Descendants(ui + "VisualState").Single(s => (string?)s.Attribute(x + "Name") == "ExplorerTiles");
+        var setter = tiles.Descendants(ui + "Setter").Single(s => (string?)s.Attribute("Target") == "ItemsList.ItemsPanel");
+        Assert.Equal("{StaticResource ExplorerTilesPanel}", (string?)setter.Attribute("Value"));
+        var template = xaml.Descendants(ui + "ItemsPanelTemplate")
+            .Single(t => (string?)t.Attribute(x + "Key") == "ExplorerTilesPanel");
+        Assert.NotNull(template.Element(ui + "ItemsWrapGrid"));
+        Assert.DoesNotContain("(ItemsPanelTemplate)Resources", File.ReadAllText(
+            Path.Combine(folder, "FileSurfaceContent.ExplorerView.cs")));
+    }
+
+    [Fact]
     public void FileBackgroundMenu_UsesTheRequestedActionOrder()
     {
         string source = File.ReadAllText(Path.Combine(

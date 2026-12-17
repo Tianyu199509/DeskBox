@@ -568,9 +568,7 @@ public partial class WidgetViewModel
     [RelayCommand]
     public void ToggleViewMode()
     {
-        ViewMode = ViewMode == ViewMode.Icon ? ViewMode.List : ViewMode.Icon;
-        Config.ViewMode = ViewMode;
-        _settingsService.SaveDebounced();
+        ApplyFileView(ViewMode == ViewMode.Icon ? ViewMode.List : ViewMode.Icon);
     }
 
     /// <summary>

@@ -6,6 +6,8 @@ using DeskBox.Services;
 using DeskBox.Services.DragDrop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace DeskBox.Controls.WidgetContents;
 
@@ -39,25 +41,12 @@ public sealed partial class FileSurfaceContent
             return item;
         }
         void Radio(MenuFlyoutSubItem parent, string label, string group, bool selected, Action change,
-            bool enabled = true, string? glyph = null, string? shortcut = null, int glyphSize = 16)
+            bool enabled = true)
         {
             var option = new RadioMenuFlyoutItem
             {
                 Text = T(label), GroupName = token + group, IsEnabled = enabled, IsChecked = enabled && selected
             };
-            if (glyph is not null)
-            {
-                // The menu presenter normalizes the icon slot. Keep the slot fixed
-                // while differentiating the three monitor glyphs inside it.
-                double scale = glyphSize / 16d;
-                option.Icon = new FontIcon
-                {
-                    Glyph = glyph, FontSize = 16,
-                    RenderTransformOrigin = new Windows.Foundation.Point(.5, .5),
-                    RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = scale, ScaleY = scale }
-                };
-            }
-            if (shortcut is not null) option.KeyboardAcceleratorTextOverride = shortcut;
             option.Click += (_, _) => { if (Current()) change(); };
             parent.Items.Add(option);
         }
@@ -68,8 +57,18 @@ public sealed partial class FileSurfaceContent
             bool active = i < 4 ? ViewModel.IsIconMode &&
                 Math.Abs(ViewModel.EffectiveIconSize - ExplorerGrouping.Presets[i]) < 0.01 :
                 ViewModel.DisplayMode == (ExplorerView)(i - 3);
-            Radio(view, ViewKeys[i], "view", active, () => ChooseExplorerView(slot),
-                glyph: ViewGlyphs[i], shortcut: $"Ctrl+Shift+{i + 1}", glyphSize: i switch { 1 => 13, 2 => 10, _ => 16 });
+            double scale = i switch { 1 => 13, 2 => 10, _ => 16 } / 16d;
+            view.Items.Add(new ViewChoice(() => Current() && ChooseExplorerView(slot))
+            {
+                Text = T(ViewKeys[i]), GroupName = token + "view", IsChecked = active,
+                KeyboardAcceleratorTextOverride = $"Ctrl+Shift+{i + 1}",
+                Icon = new FontIcon
+                {
+                    Glyph = ViewGlyphs[i], FontSize = 16,
+                    RenderTransformOrigin = new Windows.Foundation.Point(.5, .5),
+                    RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = scale, ScaleY = scale }
+                }
+            });
         }
         view.Items.Add(new MenuFlyoutSeparator());
         view.Items.Add(WidgetMenuPanels.Link(T("Settings.IconSize.Title"), "\uE9E9",
@@ -160,6 +159,49 @@ public sealed partial class FileSurfaceContent
                 menu.Items.Add(Command("Widget.MoreSystemOperations", "\uE712", () =>
                     _ = RunAsync(() => ShowFolderBackgroundAsync(directory, cursor))));
             }
+        }
+    }
+
+    // MenuFlyoutItem's default pointer/key invocation closes the entire menu
+    // chain after Click. Preview in place and leave outside dismissal to WinUI.
+    private sealed partial class ViewChoice : RadioMenuFlyoutItem
+    {
+        private readonly Func<bool> _choose;
+
+        internal ViewChoice(Func<bool> choose)
+        {
+            _choose = choose;
+            Click += (_, _) => Preview(); // Automation invocation.
+        }
+
+        private void Preview()
+        {
+            if (_choose()) IsChecked = true;
+        }
+
+        protected override void OnPointerPressed(PointerRoutedEventArgs e)
+        {
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+                e.Handled = true;
+            else
+                base.OnPointerPressed(e);
+        }
+
+        protected override void OnTapped(TappedRoutedEventArgs e)
+        {
+            e.Handled = true;
+            Focus(FocusState.Pointer);
+            Preview();
+        }
+
+        protected override void OnKeyDown(KeyRoutedEventArgs e)
+        {
+            if (e.Key is VirtualKey.Enter or VirtualKey.Space)
+            {
+                e.Handled = true;
+                if (!e.KeyStatus.WasKeyDown) Preview();
+            }
+            else base.OnKeyDown(e);
         }
     }
 

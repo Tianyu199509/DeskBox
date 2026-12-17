@@ -25,16 +25,28 @@ public sealed partial class WidgetViewModel
 
     internal void SetExplorerView(ExplorerView mode, double? size = null)
     {
-        if (size is not null) SetIconSizeOverride(size);
         Config.Metadata[FileViewKey] = mode.ToString();
-        ViewMode = mode == ExplorerView.Icons ? ViewMode.Icon : ViewMode.List;
+        ApplyFileView(mode == ExplorerView.Icons ? ViewMode.Icon : ViewMode.List, size);
+    }
+
+    private void ApplyFileView(ViewMode view, double? size = null)
+    {
+        int previousWidth = _iconDecodePixelWidth;
+        double? previousSize = Config.IconSizeOverride;
+        if (size is double preset) Config.IconSizeOverride = SettingsService.NormalizeIconSize(preset);
+        ViewMode = view;
         Config.ViewMode = ViewMode;
         ApplyLayoutSettings();
         RefreshStackLayoutMetrics();
+        if (previousSize != Config.IconSizeOverride) OnPropertyChanged(nameof(EffectiveIconSize));
         OnPropertyChanged(nameof(DisplayMode));
         OnPropertyChanged(nameof(ListItemDetailVisibility));
+        // Size is part of the request signature. Reuse cached variants and
+        // keep the old image visible until the new generation is ready.
+        if (previousWidth != _iconDecodePixelWidth && !_isIconHydrationDormant) StartItemHydration();
+        // UpdateWidget already schedules a save. A second SaveDebounced()
+        // would broadcast this widget's preview to all settings subscribers.
         _settingsService.UpdateWidget(Config, notifySubscribers: false);
-        _settingsService.SaveDebounced();
     }
 
     internal void SetAutoStacking(bool? enabled)
