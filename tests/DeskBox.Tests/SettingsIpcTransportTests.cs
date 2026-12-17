@@ -119,6 +119,12 @@ public sealed class SettingsIpcTransportTests : IDisposable
             TaskCreationOptions.RunContinuationsAsynchronously);
         client.EventReceived += (method, payload) => received.TrySetResult((method, payload));
 
+        // StartServerAsync pings a different, short-lived connection. Wait for
+        // the server to accept this client before testing a one-way push.
+        var (ok, reply, error) = await client.RequestAsync(SettingsIpcMethods.Ping);
+        Assert.True(ok, error);
+        Assert.Equal("pong", reply);
+
         await server.SendEventAsync(SettingsIpcMethods.SettingsReloaded, "42");
         (string method, string? payload) = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(SettingsIpcMethods.SettingsReloaded, method);
