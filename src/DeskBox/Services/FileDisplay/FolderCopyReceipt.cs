@@ -39,9 +39,14 @@ internal sealed class FolderCopyReceipt
     }
 
     internal bool Matches(string path) =>
-        Capture(path) is { } other && _entries.Count == other._entries.Count &&
+        Capture(path) is { } other && MatchesSnapshot(other);
+
+    internal bool MatchesSnapshot(FolderCopyReceipt other, bool acrossShellRestore = false) =>
+        _entries.Count == other._entries.Count &&
         _entries.All(pair => other._entries.TryGetValue(pair.Key, out var current) &&
-                             current == pair.Value);
+            (acrossShellRestore
+                ? FileService.SourceIdentityMatches(current.Identity, pair.Value.Identity)
+                : current == pair.Value));
 
     // Persist a fixed-size digest of the metadata and object identities, not file
     // contents. Opening the parent instead of hashing its timestamp allows other

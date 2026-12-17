@@ -282,19 +282,25 @@ public sealed partial class WidgetViewModel
         if (!Valid(item) || !Available(item)) return null;
         var restore = RecycleBinNativeBackend.Invoke(RecycleBinNativeOperation.Restore, directory, name);
         if (!restore.Success) return null;
+        // InvokeVerb completes before Shell has finished setting attributes.
+        // Wait off the UI thread for two matching samples, including children.
+        // From then on, require the exact change stamps again for all replays.
+        EntryPath? previous = null;
         for (int i = 0; i < 40; i++)
         {
-            // Shell restore can return before the rename finishes. Do not give a
-            // later redo authority over a replacement, an edit or new children.
             if (FileService.DestinationIsVacant(item.Live) &&
-                Capture(item.Other, item.Live) is { } result)
+                Capture(item.Other, item.Live, protectTree: true) is { } result)
             {
                 if (item.OtherParent is not { } parent ||
                     !FileService.DirectoryFileIdMatches(result.LiveParent, parent) ||
-                    !FileService.MatchesRestoredEntry(item.Identity, item.Tree, item.Other, result.Stamp))
+                    !FileService.MatchesRestoredEntry(item.Identity, item.Tree, result.Stamp, result.Tree))
                     return null;
-                return result with { Tree = item.Tree };
+                if (previous?.Stamp == result.Stamp &&
+                    (result.Tree is null || result.Tree.MatchesSnapshot(previous.Tree!)))
+                    return result;
+                previous = result;
             }
+            else previous = null;
             Thread.Sleep(50);
         }
         return null;

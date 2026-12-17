@@ -248,16 +248,23 @@ public sealed class ExplorerMenuTests : IDisposable
         var identity = FileService.ReadHistoryStamp(source)!.Value.Identity;
         var tree = FolderCopyReceipt.Capture(source)!;
         Directory.Move(source, restored);
-        Assert.True(FileService.MatchesRestoredEntry(identity, tree, restored,
-            FileService.ReadHistoryStamp(restored)!.Value));
         string file = Path.Combine(restored, "a.txt");
+        var originalAttributes = File.GetAttributes(file);
+        File.SetAttributes(file, originalAttributes ^ FileAttributes.Hidden);
+        File.SetAttributes(file, originalAttributes);
+        var returnedTree = FolderCopyReceipt.Capture(restored)!;
+        Assert.False(tree.MatchesSnapshot(returnedTree));
+        Assert.True(FileService.MatchesRestoredEntry(identity, tree,
+            FileService.ReadHistoryStamp(restored)!.Value, returnedTree));
         var beforeEdit = FileService.ReadHistoryStamp(file)!.Value;
         File.AppendAllText(file, " changed");
-        Assert.False(FileService.MatchesRestoredEntry(beforeEdit.Identity, null, file,
-            FileService.ReadHistoryStamp(file)!.Value));
+        Assert.False(FileService.MatchesRestoredEntry(beforeEdit.Identity, null,
+            FileService.ReadHistoryStamp(file)!.Value, null));
+        Assert.False(FileService.MatchesRestoredEntry(identity, tree,
+            FileService.ReadHistoryStamp(restored)!.Value, FolderCopyReceipt.Capture(restored)));
         File.WriteAllText(Path.Combine(restored, "extra.txt"), "added");
-        Assert.False(FileService.MatchesRestoredEntry(identity, tree, restored,
-            FileService.ReadHistoryStamp(restored)!.Value));
+        Assert.False(FileService.MatchesRestoredEntry(identity, tree,
+            FileService.ReadHistoryStamp(restored)!.Value, FolderCopyReceipt.Capture(restored)));
     }
 
     [Fact]

@@ -33,13 +33,13 @@ public sealed partial class FileService
     }
 
     internal static bool MatchesRestoredEntry(FileTransferSourceIdentity expected,
-        FolderCopyReceipt? tree, string path, HistoryStamp restored)
+        FolderCopyReceipt? tree, HistoryStamp restored, FolderCopyReceipt? restoredTree)
     {
-        // Moving out of the Recycle Bin changes the root's change time. Keep
-        // checking the pre-restore length, write time and all descendant stamps.
+        // Shell may reset attributes on every descendant. Only while crossing
+        // that boundary, compare IDs, paths, lengths and last-write times.
         return SourceIdentityMatches(restored.Identity, expected) &&
-            (tree is null ? !Directory.Exists(path) : tree.Matches(path)) &&
-            ReadHistoryStamp(path) == restored;
+            (tree is null ? restoredTree is null :
+                restoredTree is not null && tree.MatchesSnapshot(restoredTree, acrossShellRestore: true));
     }
 
     internal static bool DestinationIsVacant(string path)
