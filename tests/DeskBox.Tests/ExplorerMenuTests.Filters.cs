@@ -365,4 +365,24 @@ public sealed partial class ExplorerMenuTests
         File.SetLastWriteTimeUtc(path, time);
         Assert.NotEqual(proof, FolderCopyReceipt.MoveProof(root, prior));
     }
+
+    [Fact]
+    public async Task RepeatedTagSelectionDoesNotRaceAHeadlessWindowRefresh()
+    {
+        using var vm = await CreateAsync();
+        var selected = vm.Items.Single(i => Path.GetFileName(i.Path) == "test.txt");
+        var target = (await vm.CaptureTagTargetsAsync([selected]))!;
+        Assert.True(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "A"));
+        vm.SetGrouping(FileGrouping.Tags);
+        for (int turn = 0; turn < 10; turn++)
+        {
+            await vm.RefreshFolderContentsAsync();
+            vm.SelectFilter(vm.Tags.Tags[0].Id);
+            Assert.Equal(selected.Path, Assert.Single(vm.RenderedItems).Path);
+            vm.SelectFilter(FileTagCatalog.Untagged);
+            Assert.Equal(2, vm.RenderedItems.Count);
+            vm.SelectFilter(null);
+            Assert.Equal(3, vm.RenderedItems.Count);
+        }
+    }
 }

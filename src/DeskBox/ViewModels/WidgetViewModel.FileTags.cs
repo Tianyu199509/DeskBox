@@ -30,50 +30,63 @@ public sealed partial class WidgetViewModel
     internal bool IndexingTags => _tagScanRunning && GroupBy == FileGrouping.Tags;
     internal bool HasFilterResults => _filteredItems is not { Length: 0 };
 
-    // Never enumerate the filesystem in a size, measure or collection callback.
-    // One worker per widget, only while the user has actually chosen tag filtering.
+    // The live surface owns an observable collection. Take a snapshot on
+    // its dispatcher and send only paths to the worker. Never mutate the view
+    // from a task continuation or race navigation with an older lookup.
     private void EnsureTagIndex(FileTagCatalog catalog)
     {
-        if (_isDisposed || _tagScanRunning || !catalog.Tags.Any(t => t.Members.Count > 0) ||
-            !Items.Any(item => item.TagIdentity is null)) return;
-        _tagScanRunning = true;
-        _ = ResolveTagIdentitiesAsync();
-    }
+        if (_isDisposed || _tagScanRunning || !catalog.Tags.Any(t => t.Members.Count > 0)) return;
+        var pending = Items.Where(item => item.TagIdentity is null)
+            .Select(item => (Item: item, Path: item.Path)).ToArray();
+        if (pending.Length == 0) return;
 
-    private async Task ResolveTagIdentitiesAsync()
-    {
-        try
+        var dispatcher = _dispatcherQueue;
+        if (dispatcher is null)
         {
-            await Task.Yield();
-            while (!_isDisposed && GroupBy == FileGrouping.Tags)
-            {
-                long version = _tagVersion;
-                var unindexed = Items.Where(i => i.TagIdentity is null)
-                    .Select(item => (Item: item, Path: item.Path)).ToArray();
-                if (unindexed.Length == 0) break;
-                var identities = await Task.Run(() =>
-                {
-                    var ids = new string[unindexed.Length];
-                    for (int i = 0; i < unindexed.Length; i++)
-                    {
-                        if (_isDisposed || version != Interlocked.Read(ref _tagVersion)) break;
-                        ids[i] = FileTagCatalog.Identify(unindexed[i].Path) ?? "";
-                    }
-                    return ids;
-                });
-                if (_isDisposed) return;
-                if (version != _tagVersion) continue;
-                for (int i = 0; i < unindexed.Length; i++)
-                {
-                    var (item, path) = unindexed[i];
-                    if (item.Path == path) item.TagIdentity ??= identities[i];
-                }
-            }
-            if (!_isDisposed && GroupBy == FileGrouping.Tags) RefreshFilterResults();
+            // A headless model has no queue to marshal back to. Complete in
+            // the current projection pass, like its render-window reconciler.
+            foreach (var (item, path) in pending)
+                item.TagIdentity = FileTagCatalog.Identify(path) ?? "";
+            return;
         }
-        catch (Exception ex) { App.Log($"[FileTags] Identity lookup failed: {ex.GetType().Name}"); }
-        finally { _tagScanRunning = false; }
-        if (!_isDisposed && GroupBy == FileGrouping.Tags) OnPropertyChanged(nameof(Sections));
+
+        var version = Interlocked.Read(ref _tagVersion);
+        _tagScanRunning = true;
+        _ = Task.Run(() =>
+        {
+            var ids = new string[pending.Length];
+            bool completed = false;
+            try
+            {
+                for (int i = 0; i < pending.Length; i++)
+                {
+                    if (_isDisposed || version != Interlocked.Read(ref _tagVersion)) break;
+                    ids[i] = FileTagCatalog.Identify(pending[i].Path) ?? "";
+                }
+                completed = true;
+            }
+            catch (Exception ex) { App.Log($"[FileTags] Identity lookup failed: {ex.GetType().Name}"); }
+
+            dispatcher.TryEnqueue(() =>
+            {
+                _tagScanRunning = false;
+                if (_isDisposed || GroupBy != FileGrouping.Tags) return;
+                if (!completed)
+                {
+                    OnPropertyChanged(nameof(Sections));
+                    return;
+                }
+                if (version == _tagVersion)
+                {
+                    for (int i = 0; i < pending.Length; i++)
+                    {
+                        var (item, path) = pending[i];
+                        if (item.Path == path) item.TagIdentity ??= ids[i];
+                    }
+                }
+                RefreshFilterResults();
+            });
+        });
     }
 
     private bool TargetsPresent(IEnumerable<WidgetItem> selected)
