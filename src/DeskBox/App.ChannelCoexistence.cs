@@ -54,7 +54,7 @@ public partial class App
             Environment.Exit(0);
         }
 
-        string culture = LocalizationService.ResolvePersistedOrAmbientCultureName();
+        string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
         bool isRtl = CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture);
         string runningLabel = GetLocalizedChannelDisplayName(culture, owner.Channel);
         string currentLabel = GetLocalizedChannelDisplayName(culture, DistributionService.CurrentChannel);
@@ -124,7 +124,7 @@ public partial class App
             Environment.Exit(0);
         }
 
-        string culture = LocalizationService.ResolvePersistedOrAmbientCultureName();
+        string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
         bool isRtl = CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture);
         string title = LocalizationService.TranslateForCulture(culture, "ChannelCoexistence.LegacySwitchPrompt.Title");
         string bodyTemplate = LocalizationService.TranslateForCulture(culture, "ChannelCoexistence.LegacySwitchPrompt.Body");
@@ -220,11 +220,31 @@ public partial class App
 
         EnsureCustomDataRootAccessibleBeforeSettingsLoad(ref dataPaths, isInteractiveLaunch);
 
-        _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
-            dataPaths,
-            DistributionService.CurrentChannel,
-            isInteractiveLaunch,
-            log: Log);
+        try
+        {
+            _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
+                dataPaths,
+                DistributionService.CurrentChannel,
+                isInteractiveLaunch,
+                log: Log);
+        }
+        catch (Exception ex) when (DistributionService.IsMicrosoftStore)
+        {
+            // A default settings write here would turn an interrupted upgrade
+            // into an apparently successful clean install on the next launch.
+            Log($"[StoreMigration] Startup paused. {ex}");
+            DrainLogQueue();
+            if (isInteractiveLaunch)
+            {
+                string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
+                SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
+                    "DeskBox",
+                    global::DeskBox.Services.LocalizationService.TranslateForCulture(culture, "Store.Upgrade.Paused"),
+                    yesNo: false,
+                    isRtl: CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture));
+            }
+            Environment.Exit(0);
+        }
     }
 
     private void EnsureCustomDataRootAccessibleBeforeSettingsLoad(

@@ -879,6 +879,10 @@ fn load_menu_state_from_candidates(
         let Some(parsed) = ShellMenuState::from_json_str(&raw, lang_id) else {
             continue;
         };
+        // A Store command requires positive consent from a Store snapshot.
+        if channel == DistributionChannel::Store && parsed.channel != Some(channel) {
+            continue;
+        }
         // Guard against MSIX VFS fall-through reading the opposite channel's file.
         if let Some(file_channel) = parsed.channel
             && file_channel != channel
@@ -888,7 +892,9 @@ fn load_menu_state_from_candidates(
         return parsed;
     }
 
-    ShellMenuState::default_for_lang(lang_id)
+    let mut fallback = ShellMenuState::default_for_lang(lang_id);
+    fallback.enabled = channel == DistributionChannel::Direct;
+    fallback
 }
 
 fn resolve_deskbox_exe_path(state: &ShellMenuState) -> Option<PathBuf> {
@@ -2029,6 +2035,17 @@ mod tests {
         assert!(unsafe { read_volatile_shared_memory_payload(buf.as_ptr(), buf.len()) }.is_none());
         buf[..4].copy_from_slice(&(-1i32).to_le_bytes());
         assert!(unsafe { read_volatile_shared_memory_payload(buf.as_ptr(), buf.len()) }.is_none());
+    }
+
+    #[test]
+    fn store_menu_requires_consent_even_before_the_first_app_launch() {
+        assert!(!load_menu_state_from_candidates(DistributionChannel::Store, 0x0409, &[]).enabled);
+        assert!(load_menu_state_from_candidates(DistributionChannel::Direct, 0x0409, &[]).enabled);
+        let store = |raw| ShellMenuState::from_json_str(raw, 0x0409).unwrap().enabled;
+        assert!(!store(r#"{"channel":"Store"}"#));
+        assert!(!store(r#"{"channel":"Store","enabled":"true"}"#));
+        assert!(store(r#"{"channel":"Store","enabled":true}"#));
+        assert!(store(r#"{"channel":"Direct"}"#));
     }
 
     #[test]

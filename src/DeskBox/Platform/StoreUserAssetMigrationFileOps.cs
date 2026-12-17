@@ -12,8 +12,8 @@ namespace DeskBox.Platform;
 /// - v1: MSIX-virtualized <c>%LOCALAPPDATA%\DeskBox</c> (<c>Packages\&lt;PFN&gt;\LocalCache\Local\DeskBox</c>)
 ///   and <c>%LOCALAPPDATA%\DeskBox-Recovery</c> into durable unvirtualized user storage.
 /// - v2: Legacy v1.6.0 Store <c>%USERPROFILE%\DeskBox\.appdata</c> and <c>.appdata-recovery</c>
-///   into standalone <c>%USERPROFILE%\.deskbox</c> and <c>%USERPROFILE%\.deskbox-recovery</c> so
-///   the user-facing <c>%USERPROFILE%\DeskBox</c> file-widget folder stays 100% clean.
+///   into standalone <c>%USERPROFILE%\.deskbox</c> and <c>%USERPROFILE%\.deskbox-recovery</c>.
+/// Both generations retain their original files as rollback copies.
 /// </summary>
 internal static class StoreUserAssetMigrationFileOps
 {
@@ -35,318 +35,28 @@ internal static class StoreUserAssetMigrationFileOps
             return;
         }
 
-        try
+        if (!string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
         {
-            string normalizedDurableRoot = TrimTrailingSeparators(Path.GetFullPath(durableRootPath));
-            string durableDataDir = Path.Combine(normalizedDurableRoot, "data");
-            string durableSettingsPath = Path.Combine(durableDataDir, "settings.json");
-
-            // Step 1: Migrate v1.6.0 %USERPROFILE%\DeskBox\.appdata -> %USERPROFILE%\.deskbox first when present.
-            if (!string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
-            {
-                TryMigrateLegacyStoreSubfolderRoot(
-                    legacyStoreAppDataRoot,
-                    legacyStoreRecoveryRoot,
-                    normalizedDurableRoot,
-                    durableRecoveryPath);
-            }
-
-            if (string.IsNullOrWhiteSpace(legacyLocalAppDataRoot))
-            {
-                return;
-            }
-
-            string normalizedLegacyRoot = TrimTrailingSeparators(Path.GetFullPath(legacyLocalAppDataRoot));
-            if (string.Equals(normalizedLegacyRoot, normalizedDurableRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            string legacyDataDir = Path.Combine(normalizedLegacyRoot, "data");
-            string legacySettingsPath = Path.Combine(legacyDataDir, "settings.json");
-
-            string sentinelPath = Path.Combine(normalizedDurableRoot, MigrationSentinelFileName);
-            // A stale sentinel left behind by an earlier empty Store run must not
-            // block migrating real Direct data when the Store profile has no settings yet.
-            if (File.Exists(sentinelPath) &&
-                (File.Exists(durableSettingsPath) || !File.Exists(legacySettingsPath)))
-            {
-                if (File.Exists(durableSettingsPath) && Directory.Exists(legacyDataDir))
-                {
-                    // Retry retiring any previously locked MSIX LocalCache shadow directory.
-                    TryRetireMigratedLegacyLocalCacheDataDirectory(legacyDataDir, durableSettingsPath);
-                }
-
-                return;
-            }
-
-            Directory.CreateDirectory(normalizedDurableRoot);
-            string inProgressPath = Path.Combine(normalizedDurableRoot, MigrationInProgressMarkerFileName);
-            bool allCopiedCleanly = true;
-
-            if (Directory.Exists(legacyDataDir) &&
-                (!File.Exists(durableSettingsPath) || File.Exists(inProgressPath)))
-            {
-                if (!File.Exists(inProgressPath))
-                {
-                    File.WriteAllText(inProgressPath, "v1\n", Encoding.UTF8);
-                }
-
-                allCopiedCleanly &= CopyDirectoryNonDestructive(legacyDataDir, durableDataDir);
-                RebaseMigratedJsonStorePaths(legacyDataDir, durableDataDir);
-            }
-
-            if (!string.IsNullOrWhiteSpace(legacyRecoveryRoot) &&
-                !string.IsNullOrWhiteSpace(durableRecoveryPath))
-            {
-                string normalizedLegacyRecovery = TrimTrailingSeparators(Path.GetFullPath(legacyRecoveryRoot));
-                string normalizedDurableRecovery = TrimTrailingSeparators(Path.GetFullPath(durableRecoveryPath));
-                if (!string.Equals(normalizedLegacyRecovery, normalizedDurableRecovery, StringComparison.OrdinalIgnoreCase) &&
-                    Directory.Exists(normalizedLegacyRecovery))
-                {
-                    Directory.CreateDirectory(normalizedDurableRecovery);
-                    allCopiedCleanly &= CopyDirectoryNonDestructive(normalizedLegacyRecovery, normalizedDurableRecovery);
-                }
-            }
-
-            if (allCopiedCleanly)
-            {
-                File.WriteAllText(sentinelPath, "v1\n", Encoding.UTF8);
-                if (File.Exists(inProgressPath))
-                {
-                    File.Delete(inProgressPath);
-                }
-
-                // Retire the physical MSIX LocalCache\Local\DeskBox\data directory
-                // after verified migration so Win10 bindflt virtualization no longer
-                // shadows real %LOCALAPPDATA%\DeskBox\data for Direct re-imports and
-                // cross-channel orphan-folder protection. Never touches Direct's real
-                // %LOCALAPPDATA%\DeskBox\data path.
-                TryRetireMigratedLegacyLocalCacheDataDirectory(legacyDataDir, durableSettingsPath);
-            }
+            TryMigrateLegacyStoreSubfolderRoot(legacyStoreAppDataRoot, legacyStoreRecoveryRoot,
+                durableRootPath, durableRecoveryPath);
         }
-        catch
-        {
-            // Never block or crash startup if migration encounters a locked file or read-only volume.
-        }
+
+        if (string.IsNullOrWhiteSpace(legacyLocalAppDataRoot)) return;
+        if (File.Exists(Path.Combine(durableRootPath, "data", "settings.json")) &&
+            !File.Exists(Path.Combine(durableRootPath, MigrationInProgressMarkerFileName))) return;
+        StoreProfileUpgrade.Import(legacyLocalAppDataRoot, legacyRecoveryRoot,
+            durableRootPath, durableRecoveryPath, split: false);
     }
 
     internal static bool TryMigrateLegacyStoreSubfolderRoot(
         string legacyStoreAppDataRoot,
         string? legacyStoreRecoveryRoot,
         string durableRootPath,
-        string? durableRecoveryPath)
-    {
-        if (string.IsNullOrWhiteSpace(legacyStoreAppDataRoot) ||
-            string.IsNullOrWhiteSpace(durableRootPath))
-        {
-            return false;
-        }
-
-        string normalizedOldRoot = TrimTrailingSeparators(Path.GetFullPath(legacyStoreAppDataRoot));
-        string normalizedNewRoot = TrimTrailingSeparators(Path.GetFullPath(durableRootPath));
-        if (string.Equals(normalizedOldRoot, normalizedNewRoot, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        string oldDataDir = Path.Combine(normalizedOldRoot, "data");
-        string newDataDir = Path.Combine(normalizedNewRoot, "data");
-        string oldSettingsPath = Path.Combine(oldDataDir, "settings.json");
-        string newSettingsPath = Path.Combine(newDataDir, "settings.json");
-        string v2SentinelPath = Path.Combine(normalizedNewRoot, RootSplitMigrationSentinelFileName);
-        string v2InProgressPath = Path.Combine(normalizedNewRoot, RootSplitMigrationInProgressMarkerFileName);
-
-        bool hasOldRecovery = !string.IsNullOrWhiteSpace(legacyStoreRecoveryRoot) &&
-                              Directory.Exists(legacyStoreRecoveryRoot);
-
-        // If already migrated, still retry cleaning up any residual locked .appdata / .appdata-recovery directories.
-        if (File.Exists(v2SentinelPath) && File.Exists(newSettingsPath) && !File.Exists(v2InProgressPath))
-        {
-            if (Directory.Exists(normalizedOldRoot) || hasOldRecovery)
-            {
-                TryCleanupRetiredLegacyStoreSubfolders(normalizedOldRoot, legacyStoreRecoveryRoot, newSettingsPath);
-            }
-
-            return false;
-        }
-
-        bool needsDataCopy = File.Exists(oldSettingsPath) &&
-                             (!File.Exists(newSettingsPath) || File.Exists(v2InProgressPath));
-        if (!needsDataCopy && !hasOldRecovery)
-        {
-            return false;
-        }
-
-        Directory.CreateDirectory(normalizedNewRoot);
-        if (!File.Exists(v2InProgressPath))
-        {
-            File.WriteAllText(v2InProgressPath, "v2\n", Encoding.UTF8);
-        }
-
-        bool allCopiedCleanly = true;
-        if (Directory.Exists(oldDataDir) && needsDataCopy)
-        {
-            allCopiedCleanly &= CopyDirectoryNonDestructive(oldDataDir, newDataDir);
-            RebaseMigratedJsonStorePaths(oldDataDir, newDataDir);
-        }
-
-        // Preserve Direct sync watermark & legacy LocalCache sentinel across the root split.
-        foreach (string metaFile in new[] { ".direct-sync-watermark.v1", MigrationSentinelFileName })
-        {
-            string srcMeta = Path.Combine(normalizedOldRoot, metaFile);
-            string dstMeta = Path.Combine(normalizedNewRoot, metaFile);
-            if (File.Exists(srcMeta) && !File.Exists(dstMeta))
-            {
-                try
-                {
-                    File.Copy(srcMeta, dstMeta, overwrite: false);
-                }
-                catch
-                {
-                    allCopiedCleanly = false;
-                }
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(legacyStoreRecoveryRoot) &&
-            !string.IsNullOrWhiteSpace(durableRecoveryPath))
-        {
-            string normalizedOldRec = TrimTrailingSeparators(Path.GetFullPath(legacyStoreRecoveryRoot));
-            string normalizedNewRec = TrimTrailingSeparators(Path.GetFullPath(durableRecoveryPath));
-            if (!string.Equals(normalizedOldRec, normalizedNewRec, StringComparison.OrdinalIgnoreCase) &&
-                Directory.Exists(normalizedOldRec))
-            {
-                Directory.CreateDirectory(normalizedNewRec);
-                allCopiedCleanly &= CopyDirectoryNonDestructive(normalizedOldRec, normalizedNewRec);
-            }
-        }
-
-        if (allCopiedCleanly && (!File.Exists(oldSettingsPath) || File.Exists(newSettingsPath)))
-        {
-            File.WriteAllText(v2SentinelPath, "v2\n", Encoding.UTF8);
-            TryDeleteFileQuietly(v2InProgressPath);
-            TryCleanupRetiredLegacyStoreSubfolders(normalizedOldRoot, legacyStoreRecoveryRoot, newSettingsPath);
-            return needsDataCopy;
-        }
-
-        return false;
-    }
-
-    internal static void TryCleanupRetiredLegacyStoreSubfolders(
-        string legacyStoreAppDataRoot,
-        string? legacyStoreRecoveryRoot,
-        string verifiedDurableSettingsPath)
-    {
-        if (!File.Exists(verifiedDurableSettingsPath))
-        {
-            return;
-        }
-
-        string? parentDeskBoxDir = Path.GetDirectoryName(TrimTrailingSeparators(legacyStoreAppDataRoot));
-
-        TryDeleteDirectoryTreeClearAttributes(legacyStoreAppDataRoot);
-        if (!string.IsNullOrWhiteSpace(legacyStoreRecoveryRoot))
-        {
-            TryDeleteDirectoryTreeClearAttributes(legacyStoreRecoveryRoot);
-        }
-
-        // Remove %USERPROFILE%\DeskBox ONLY if it is now completely empty and is NOT the
-        // user's configured defaultManagedStorageRootPath. Never touch non-empty folders.
-        if (!string.IsNullOrWhiteSpace(parentDeskBoxDir) &&
-            Directory.Exists(parentDeskBoxDir) &&
-            string.Equals(Path.GetFileName(TrimTrailingSeparators(parentDeskBoxDir)), "DeskBox", StringComparison.OrdinalIgnoreCase))
-        {
-            try
-            {
-                if (IsConfiguredManagedStorageRoot(verifiedDurableSettingsPath, parentDeskBoxDir))
-                {
-                    return;
-                }
-
-                if (!Directory.EnumerateFileSystemEntries(parentDeskBoxDir).Any())
-                {
-                    Directory.Delete(parentDeskBoxDir, recursive: false);
-                }
-            }
-            catch
-            {
-            }
-        }
-    }
-
-    private static bool IsConfiguredManagedStorageRoot(string settingsPath, string candidateDir)
-    {
-        try
-        {
-            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(settingsPath, Encoding.UTF8));
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                (doc.RootElement.TryGetProperty("defaultManagedStorageRootPath", out JsonElement prop) ||
-                 doc.RootElement.TryGetProperty("DefaultManagedStorageRootPath", out prop)) &&
-                prop.ValueKind == JsonValueKind.String &&
-                prop.GetString() is { Length: > 0 } configured)
-            {
-                string normCandidate = TrimTrailingSeparators(Path.GetFullPath(candidateDir));
-                string normConfigured = TrimTrailingSeparators(Path.GetFullPath(configured.Trim()));
-                return string.Equals(normCandidate, normConfigured, StringComparison.OrdinalIgnoreCase);
-            }
-        }
-        catch
-        {
-        }
-
-        return false;
-    }
-
-    private static void TryDeleteDirectoryTreeClearAttributes(string directoryPath)
-    {
-        try
-        {
-            if (!Directory.Exists(directoryPath))
-            {
-                return;
-            }
-
-            DirectoryInfo root = new(directoryPath);
-            if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                return;
-            }
-
-            foreach (string file in Directory.EnumerateFiles(directoryPath, "*", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    File.SetAttributes(file, FileAttributes.Normal);
-                }
-                catch
-                {
-                }
-            }
-
-            foreach (string subDir in Directory.EnumerateDirectories(directoryPath, "*", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    DirectoryInfo di = new(subDir);
-                    if ((di.Attributes & FileAttributes.ReparsePoint) == 0)
-                    {
-                        di.Attributes = FileAttributes.Normal;
-                    }
-                }
-                catch
-                {
-                }
-            }
-
-            root.Attributes = FileAttributes.Normal;
-            Directory.Delete(directoryPath, recursive: true);
-        }
-        catch
-        {
-            // Retry on next launch if an indexer or AV handle temporarily holds a file.
-        }
-    }
+        string? durableRecoveryPath) =>
+        !string.IsNullOrWhiteSpace(legacyStoreAppDataRoot) &&
+        !string.IsNullOrWhiteSpace(durableRootPath) &&
+        StoreProfileUpgrade.Import(legacyStoreAppDataRoot, legacyStoreRecoveryRoot,
+            durableRootPath, durableRecoveryPath, split: true);
 
     internal static void EnsureHiddenDirectory(string directoryPath)
     {
@@ -426,7 +136,8 @@ internal static class StoreUserAssetMigrationFileOps
         return allCopiedCleanly;
     }
 
-    internal static void RebaseMigratedJsonStorePaths(string legacyDataDir, string durableDataDir)
+    internal static void RebaseMigratedJsonStorePaths(string legacyDataDir, string durableDataDir,
+        string? finalDataDir = null, string? logicalDataDir = null)
     {
         var oldPrefixes = new List<string>(2)
         {
@@ -443,26 +154,30 @@ internal static class StoreUserAssetMigrationFileOps
             }
         }
 
-        string newPrefix = EnsureTrailingBackslash(durableDataDir);
+        string newPrefix = EnsureTrailingBackslash(finalDataDir ?? durableDataDir);
+
+        if (logicalDataDir is not null) oldPrefixes.Add(EnsureTrailingBackslash(logicalDataDir));
+        void Rebase(string file) =>
+            RewriteJsonPathPrefixesIfPresent(file, oldPrefixes, newPrefix, strict: finalDataDir is not null);
 
         string settingsJson = Path.Combine(durableDataDir, "settings.json");
-        RewriteJsonPathPrefixesIfPresent(settingsJson, oldPrefixes, newPrefix);
-        RewriteJsonPathPrefixesIfPresent(settingsJson + ".bak", oldPrefixes, newPrefix);
+        Rebase(settingsJson);
+        Rebase(settingsJson + ".bak");
 
         string widgetLayoutJson = Path.Combine(durableDataDir, "widget-layout.json");
-        RewriteJsonPathPrefixesIfPresent(widgetLayoutJson, oldPrefixes, newPrefix);
-        RewriteJsonPathPrefixesIfPresent(widgetLayoutJson + ".bak", oldPrefixes, newPrefix);
+        Rebase(widgetLayoutJson);
+        Rebase(widgetLayoutJson + ".bak");
 
         string quickCaptureJson = Path.Combine(durableDataDir, "quick-capture", "quick-capture.json");
-        RewriteJsonPathPrefixesIfPresent(quickCaptureJson, oldPrefixes, newPrefix);
-        RewriteJsonPathPrefixesIfPresent(quickCaptureJson + ".bak", oldPrefixes, newPrefix);
+        Rebase(quickCaptureJson);
+        Rebase(quickCaptureJson + ".bak");
 
         string widgetsDir = Path.Combine(durableDataDir, "widgets");
         if (Directory.Exists(widgetsDir))
         {
             foreach (string todoJson in Directory.EnumerateFiles(widgetsDir, "todo.json*", SearchOption.AllDirectories))
             {
-                RewriteJsonPathPrefixesIfPresent(todoJson, oldPrefixes, newPrefix);
+                Rebase(todoJson);
             }
         }
 
@@ -471,31 +186,31 @@ internal static class StoreUserAssetMigrationFileOps
         {
             foreach (string storeJson in Directory.EnumerateFiles(customWidgetsDir, "store.json*", SearchOption.AllDirectories))
             {
-                RewriteJsonPathPrefixesIfPresent(storeJson, oldPrefixes, newPrefix);
+                Rebase(storeJson);
             }
         }
 
         string glanceCacheCatalogJson = Path.Combine(durableDataDir, "cache", "glance", "catalog.json");
-        RewriteJsonPathPrefixesIfPresent(glanceCacheCatalogJson, oldPrefixes, newPrefix);
-        RewriteJsonPathPrefixesIfPresent(glanceCacheCatalogJson + ".bak", oldPrefixes, newPrefix);
+        Rebase(glanceCacheCatalogJson);
+        Rebase(glanceCacheCatalogJson + ".bak");
 
         string glanceDir = Path.Combine(durableDataDir, "glance");
         if (Directory.Exists(glanceDir))
         {
             foreach (string glanceJson in Directory.EnumerateFiles(glanceDir, "*.json*", SearchOption.AllDirectories))
             {
-                RewriteJsonPathPrefixesIfPresent(glanceJson, oldPrefixes, newPrefix);
+                Rebase(glanceJson);
             }
         }
 
-        RebaseClipboardStoreFiles(durableDataDir, durableDataDir, oldPrefixes, tryUseMigratedHmacKey: true);
+        RebaseClipboardStoreFiles(durableDataDir, finalDataDir ?? durableDataDir, oldPrefixes, tryUseMigratedHmacKey: true, strict: finalDataDir is not null);
     }
 
     internal static void RebaseClipboardStoreFiles(
         string stagedDataDirectory,
         string targetDataDirectory,
         IReadOnlyList<string> oldPrefixes,
-        bool tryUseMigratedHmacKey)
+        bool tryUseMigratedHmacKey, bool strict = false)
     {
         string clipboardDir = Path.Combine(stagedDataDirectory, "clipboard");
         string clipboardJson = Path.Combine(clipboardDir, "clipboard.json");
@@ -512,12 +227,12 @@ internal static class StoreUserAssetMigrationFileOps
 
         if (hasPrimary)
         {
-            TryRebaseSingleClipboardFile(clipboardJson, normalizedStagedData, normalizedTargetData, oldPrefixes, hmacKey);
+            TryRebaseSingleClipboardFile(clipboardJson, normalizedStagedData, normalizedTargetData, oldPrefixes, hmacKey, strict);
         }
 
         if (hasBackup)
         {
-            TryRebaseSingleClipboardFile(clipboardJson + ".bak", normalizedStagedData, normalizedTargetData, oldPrefixes, hmacKey);
+            TryRebaseSingleClipboardFile(clipboardJson + ".bak", normalizedStagedData, normalizedTargetData, oldPrefixes, hmacKey, strict);
         }
     }
 
@@ -551,7 +266,7 @@ internal static class StoreUserAssetMigrationFileOps
         string normalizedStagedData,
         string normalizedTargetData,
         IReadOnlyList<string> oldPrefixes,
-        byte[]? hmacKey)
+        byte[]? hmacKey, bool strict)
     {
         try
         {
@@ -662,7 +377,7 @@ internal static class StoreUserAssetMigrationFileOps
                 }
             }
         }
-        catch
+        catch (Exception ex) when (!strict || ex is JsonException)
         {
             // Best-effort clipboard rebase; preserve existing JSON if malformed.
         }
@@ -734,7 +449,7 @@ internal static class StoreUserAssetMigrationFileOps
     private static void RewriteJsonPathPrefixesIfPresent(
         string filePath,
         IReadOnlyList<string> oldPrefixes,
-        string newPrefix)
+        string newPrefix, bool strict)
     {
         if (!File.Exists(filePath))
         {
@@ -755,7 +470,7 @@ internal static class StoreUserAssetMigrationFileOps
             File.WriteAllText(tempPath, updated, Encoding.UTF8);
             File.Move(tempPath, filePath, overwrite: true);
         }
-        catch
+        catch when (!strict)
         {
             // Best-effort path rebase; backup/restore path rebasing remains available as fallback.
         }
@@ -808,63 +523,6 @@ internal static class StoreUserAssetMigrationFileOps
         }
 
         return updated;
-    }
-
-    internal static void TryRetireMigratedLegacyLocalCacheDataDirectory(
-        string legacyDataDir,
-        string durableSettingsPath)
-    {
-        try
-        {
-            if (!File.Exists(durableSettingsPath))
-            {
-                return;
-            }
-
-            string? physicalDataDir = null;
-            string legacySettingsPath = Path.Combine(legacyDataDir, "settings.json");
-            if (File.Exists(legacySettingsPath) &&
-                Win32Helper.TryGetFinalPath(legacySettingsPath, out string physicalSettingsPath) &&
-                !string.IsNullOrWhiteSpace(physicalSettingsPath) &&
-                IsLegacyLocalCachePath(physicalSettingsPath))
-            {
-                physicalDataDir = Path.GetDirectoryName(physicalSettingsPath);
-            }
-            else if (Directory.Exists(legacyDataDir) &&
-                     Win32Helper.TryGetFinalPath(legacyDataDir, out string resolvedDataDir) &&
-                     !string.IsNullOrWhiteSpace(resolvedDataDir) &&
-                     IsLegacyLocalCachePath(resolvedDataDir))
-            {
-                physicalDataDir = resolvedDataDir;
-            }
-
-            if (string.IsNullOrWhiteSpace(physicalDataDir) ||
-                !Directory.Exists(physicalDataDir) ||
-                !IsLegacyLocalCachePath(physicalDataDir))
-            {
-                return;
-            }
-
-            string trimmedPhysicalDataDir = TrimTrailingSeparators(physicalDataDir);
-            string? parentDir = Path.GetDirectoryName(trimmedPhysicalDataDir);
-            if (string.IsNullOrWhiteSpace(parentDir))
-            {
-                return;
-            }
-
-            string retiredPath = Path.Combine(parentDir, "data.migrated-to-appdata");
-            if (Directory.Exists(retiredPath))
-            {
-                retiredPath = Path.Combine(parentDir, $"data.migrated-to-appdata.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
-            }
-
-            Directory.Move(trimmedPhysicalDataDir, retiredPath);
-        }
-        catch
-        {
-            // Non-fatal: if an antivirus or shell handle holds LocalCache open,
-            // leave it intact rather than failing startup.
-        }
     }
 
     internal static bool IsLegacyLocalCachePath(string path) =>

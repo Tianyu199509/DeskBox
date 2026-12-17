@@ -84,6 +84,12 @@ internal static class McpQuickConnectPanelBuilder
         actions.Children.Add(primary);
         actions.Children.Add(guide);
         actions.Children.Add(check);
+#if DESKBOX_STORE
+        container.Children.Add(new TextBlock
+        {
+            Text = translate("Store.Mcp.Privacy"), TextWrapping = TextWrapping.Wrap, FontSize = 12
+        });
+#endif
         container.Children.Add(picker);
         container.Children.Add(next);
         container.Children.Add(actions);

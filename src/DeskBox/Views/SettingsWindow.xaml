@@ -2452,7 +2452,9 @@
                                     <toolkit:SettingsCard.HeaderIcon>
                                         <FontIcon Glyph="&#xE728;" />
                                     </toolkit:SettingsCard.HeaderIcon>
-                                    <Button svc:Localized.Key="Weather.Places.Manage" Click="WeatherPlaces_Click" />
+                                    <StackPanel Spacing="4" Loaded="WeatherPlacesActions_Loaded" HorizontalAlignment="Right">
+                                        <Button svc:Localized.Key="Weather.Places.Manage" Click="WeatherPlaces_Click" />
+                                    </StackPanel>
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard
@@ -3908,7 +3910,7 @@
 
                             svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
                             <toolkit:SettingsCard.HeaderIcon>
-                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
+                                <ImageIcon Source="{x:Bind SupportHeartIcon}" />
                             </toolkit:SettingsCard.HeaderIcon>
                             <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
                                 Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
@@ -4063,12 +4065,12 @@
                             <Button x:Name="WechatSupportOption" Click="ShowSupportQr_Click"
                                 Padding="5" CornerRadius="22" Style="{ThemeResource SubtleButtonStyle}"
                                 svc:Localized.AutomationNameKey="Settings.Dialog.SupportWechat" svc:Localized.ToolTipKey="Settings.Dialog.SupportWechat">
-                                <Image Width="32" Height="32" Source="ms-appx:///Assets/SupportIcons/wechat.svg" />
+                                <Image Width="32" Height="32" Source="{x:Bind SupportWechatIcon}" />
                             </Button>
                             <Button x:Name="AlipaySupportOption" Click="ShowSupportQr_Click"
                                 Padding="5" CornerRadius="22" Style="{ThemeResource SubtleButtonStyle}"
                                 svc:Localized.AutomationNameKey="Settings.Dialog.SupportAlipay" svc:Localized.ToolTipKey="Settings.Dialog.SupportAlipay">
-                                <Image Width="32" Height="32" Source="ms-appx:///Assets/SupportIcons/alipay.svg" />
+                                <Image Width="32" Height="32" Source="{x:Bind SupportAlipayIcon}" />
                             </Button>
                         </StackPanel>
                     </StackPanel>

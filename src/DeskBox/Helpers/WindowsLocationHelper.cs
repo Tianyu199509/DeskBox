@@ -51,9 +51,48 @@ public static class WindowsLocationHelper
         return fix is { } value ? (value.Lat, value.Lon, value.Name) : null;
     }
 
+#if DESKBOX_STORE
+    // Only explicit actions from an active DeskBox window may show the Windows prompt.
+    // Startup, timers, previews and custom widgets can only reuse an existing grant.
+    internal static bool StoreLocationAllowed()
+    {
+        try
+        {
+            return Windows.Security.Authorization.AppCapabilityAccess.AppCapability
+                .Create("location").CheckAccess() ==
+                Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus.Allowed;
+        }
+        catch (Exception) { return false; }
+    }
+
+    internal static async Task<bool> RequestStoreLocationFromUserAsync()
+    {
+        try
+        {
+            if (App.UiDispatcherQueue?.HasThreadAccess != true) return false;
+            var foreground = Platform.Win32Helper.GetForegroundWindow();
+            Platform.Win32Helper.GetWindowThreadProcessId(foreground, out var pid);
+            if (foreground == IntPtr.Zero || pid != Environment.ProcessId) return false;
+            var status = await RequestAccessWithTimeoutAsync(
+                static () => Geolocator.RequestAccessAsync().AsTask(), TimeSpan.FromSeconds(45));
+            if (status != GeolocationAccessStatus.Allowed) return false;
+            lock (s_locationGate) s_lastFailureAtUtc = default;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[WindowsLocation] Access request failed: {ex.GetType().Name}");
+            return false;
+        }
+    }
+#endif
+
     internal static Task<LocationFix?> GetWindowsFixAsync(
         Services.LocalizationService? localizationService, bool forceRefresh)
     {
+#if DESKBOX_STORE
+        if (!StoreLocationAllowed()) return Task.FromResult<LocationFix?>(null);
+#endif
         lock (s_locationGate)
         {
             if (s_inFlightLocationTask is not null) return s_inFlightLocationTask;
@@ -150,8 +189,12 @@ public static class WindowsLocationHelper
         // and block HTTPS IP geolocation fallback for the rest of the session.
         try
         {
+#if DESKBOX_STORE
+            var accessStatus = StoreLocationAllowed() ? GeolocationAccessStatus.Allowed : GeolocationAccessStatus.Denied;
+#else
             GeolocationAccessStatus? accessStatus = await RequestAccessWithTimeoutAsync(
                 static () => Geolocator.RequestAccessAsync().AsTask()).ConfigureAwait(false);
+#endif
             if (accessStatus == GeolocationAccessStatus.Allowed)
             {
                 var geolocator = new Geolocator

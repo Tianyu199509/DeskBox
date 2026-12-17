@@ -1074,5 +1074,9 @@ public sealed class AppSettings
     public string CustomWidgetExportRootPath { get => FileWidget.CustomWidgetExportRootPath; set => FileWidget.CustomWidgetExportRootPath = value; }
 
     /// <inheritdoc cref="CoreSettingsSlice.EnableShellContextMenu"/>
+#if DESKBOX_STORE
+    // A Direct preference or a cross-channel backup is not consent for this extension.
+    [JsonPropertyName("storeShellContextMenuEnabled")]
+#endif
     public bool EnableShellContextMenu { get => Core.EnableShellContextMenu; set => Core.EnableShellContextMenu = value; }
 }

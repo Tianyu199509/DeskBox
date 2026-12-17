@@ -25,6 +25,27 @@ namespace DeskBox.Views;
 
 public sealed partial class SettingsWindow
 {
+    private void WeatherPlacesActions_Loaded(object sender, RoutedEventArgs e)
+    {
+#if DESKBOX_STORE
+        if (sender is not StackPanel actions || actions.Children.Count != 1) return;
+        var locate = new Button();
+        locate.SetBinding(UIElement.VisibilityProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Path = new PropertyPath("IsAutomaticLocationSelected"),
+            Converter = new Controls.SettingsBoolToVisibilityConverter(),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.OneWay
+        });
+        Localized.SetKey(locate, "Weather.Location.Relocate");
+        locate.Click += async (_, _) => await ViewModel.RefreshWeatherLocationStatusAsync();
+        var privacy = new Button();
+        Localized.SetKey(privacy, "Store.Location.Privacy");
+        privacy.Click += (_, _) => ShellLaunchService.FireAndForgetOpenPath("ms-settings:privacy-location");
+        actions.Children.Add(locate);
+        actions.Children.Add(privacy);
+#endif
+    }
+
     private void WeatherPlaces_Click(object sender, RoutedEventArgs e)
     {
         ViewModel.CancelWeatherCitySearch();

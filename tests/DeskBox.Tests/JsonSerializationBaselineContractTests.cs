@@ -13,11 +13,12 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFortyNineFilesAndOneHundredFiftyFiveCalls()
+    public void ProductionInventory_IsFrozenAtFiftyFilesAndOneHundredFiftySixCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["src/DeskBox/App.PgoSeed.cs"] = 2,
+            ["src/DeskBox/Platform/StoreProfileUpgrade.cs"] = 1,
             // 3: update-check manifest, GitHub release fallback, and the
             // display-only content-manifest fetch (release-notes window).
             ["src/DeskBox/Services/AppUpdateService.cs"] = 3,
@@ -104,8 +105,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(49, actual.Count);
-        Assert.Equal(155, actual.Values.Sum());
+        Assert.Equal(50, actual.Count);
+        Assert.Equal(156, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [

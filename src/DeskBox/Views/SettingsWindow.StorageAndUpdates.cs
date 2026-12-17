@@ -449,8 +449,23 @@ public sealed partial class SettingsWindow
         Services.ShellLaunchService.FireAndForgetOpenPath("https://deskbox.fun/privacy/");
     }
 
+#if DESKBOX_STORE
+    public ImageSource? SupportHeartIcon => null;
+    public ImageSource? SupportWechatIcon => null;
+    public ImageSource? SupportAlipayIcon => null;
+#else
+    private static ImageSource SupportIcon(string name) =>
+        new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri($"ms-appx:///Assets/SupportIcons/{name}.svg"));
+    public ImageSource SupportHeartIcon => SupportIcon("heart-color");
+    public ImageSource SupportWechatIcon => SupportIcon("wechat");
+    public ImageSource SupportAlipayIcon => SupportIcon("alipay");
+#endif
+
     private async void ShowStoreSupportDialogButton_Click(object sender, RoutedEventArgs e)
     {
+#if DESKBOX_STORE
+        await Task.CompletedTask;
+#else
         if (SettingsRoot.XamlRoot is null ||
             ViewModel.StoreSupportCardVisibility != Visibility.Visible)
         {
@@ -469,6 +484,7 @@ public sealed partial class SettingsWindow
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
         }
+#endif
     }
 
     private void ShowSupportQr_Click(object sender, RoutedEventArgs e)

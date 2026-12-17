@@ -108,6 +108,10 @@ public sealed partial class WeatherWidgetViewModel
 
         _settingsService.UpdateWidget(_config, notifySubscribers: false);
         OnSettingsChanged();
+#if DESKBOX_STORE
+        if (id == WeatherPlaceBook.Automatic && !WindowsLocationHelper.StoreLocationAllowed())
+            RequestStoreRelocation();
+#endif
     }
 
     private async Task ReloadPlaceAsync()
@@ -143,6 +147,20 @@ public sealed partial class WeatherWidgetViewModel
         if (!enabled && _locationSource == "IP") ClearLocation();
         if (AutoLocate && (!_locationInitialized || IsUsingFallbackLocation)) RequestRelocation();
     }
+
+#if DESKBOX_STORE
+    internal async void RequestStoreRelocation()
+    {
+        if (_isDisposed || !AutoLocate) return;
+        if (!await WindowsLocationHelper.RequestStoreLocationFromUserAsync())
+        {
+            if (!_isDisposed)
+                ShellLaunchService.FireAndForgetOpenPath("ms-settings:privacy-location");
+            return;
+        }
+        RequestRelocation();
+    }
+#endif
 
     internal void RequestRelocation()
     {

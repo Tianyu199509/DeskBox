@@ -30,7 +30,7 @@ internal sealed record ChannelMigrationOutcome(
 /// <summary>
 /// Orchestrates primary-instance-only, bidirectional, non-destructive data
 /// migration between the Direct installer edition (<c>%LOCALAPPDATA%\DeskBox</c>)
-/// and the Microsoft Store edition (<c>%USERPROFILE%\DeskBox\.appdata</c>).
+/// and the Microsoft Store edition (<c>%USERPROFILE%\.deskbox</c>).
 /// Runs strictly AFTER primary single-instance lock acquisition so a secondary
 /// launch never freezes a stale snapshot or writes migration sentinels while
 /// the other edition is still running.
@@ -113,7 +113,8 @@ internal static class ChannelMigrationService
                 notice,
                 maxSupportedSchemaVersion,
                 dataPaths.LegacyStoreAppDataRoot,
-                dataPaths.LegacyStoreRecoveryRoot)
+                dataPaths.LegacyStoreRecoveryRoot,
+                ResolveStoreLocalCache())
             : RunDirectStartupImportFromStore(
                 dataPaths.RootPath,
                 storeDurableRoot,
@@ -124,6 +125,27 @@ internal static class ChannelMigrationService
                 log,
                 notice,
                 maxSupportedSchemaVersion);
+    }
+
+    private static string? ResolveStoreLocalCache()
+    {
+#if DESKBOX_STORE
+        if (AppDistributionService.Current.IsStorePackageIdentity)
+        {
+            // The virtual %LocalAppData% view can merge the Direct and Store
+            // profiles. Look at the package's own cache first.
+            try
+            {
+                return Path.Combine(Windows.Storage.ApplicationData.Current.LocalCacheFolder.Path, "Local");
+            }
+            catch (System.Runtime.InteropServices.COMException)
+            {
+                // Fall back to the Win32 path resolver on systems without this WinRT broker.
+                return null;
+            }
+        }
+#endif
+        return null;
     }
 
     internal static ChannelMigrationOutcome RunStoreStartupMigration(
@@ -140,8 +162,10 @@ internal static class ChannelMigrationService
         Action<string, string>? infoNotice = null,
         int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion,
         string? legacyStoreAppDataRoot = null,
-        string? legacyStoreRecoveryRoot = null)
+        string? legacyStoreRecoveryRoot = null,
+        string? packageLocalCache = null)
     {
+        StoreProfileUpgrade.RecoverInterruptedSwap(storeDurableRoot);
         bool migratedFromLegacyStoreSubfolder = false;
         if (!string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
         {
@@ -152,8 +176,19 @@ internal static class ChannelMigrationService
                 storeRecoveryRoot);
             if (migratedFromLegacyStoreSubfolder)
             {
-                log?.Invoke("[ChannelMigration] Migrated v1.6.0 Store DeskBox\\.appdata profile into standalone .deskbox root.");
+                log?.Invoke("[ChannelMigration] Migrated legacy Store DeskBox\\.appdata profile into standalone .deskbox root.");
             }
+        }
+
+        if (packageLocalCache is not null)
+        {
+            string cacheRoot = Path.Combine(packageLocalCache, "DeskBox");
+            bool adoptedCache = StoreProfileUpgrade.Import(cacheRoot,
+                Path.Combine(packageLocalCache, "DeskBox-Recovery"), storeDurableRoot, storeRecoveryRoot,
+                split: false, logicalData: Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskBox", "data"));
+            if (adoptedCache)
+                return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache);
         }
 
         string legacyDataDir = Path.Combine(directOrLegacyRoot, "data");
@@ -169,6 +204,11 @@ internal static class ChannelMigrationService
         // to LocalCache even when settings.json falls through to Direct's real
         // %LOCALAPPDATA%\DeskBox\data\settings.json.
         bool sourceIsLegacyLocalCache = legacySettingsExists && IsLegacyStoreLocalCachePath(legacySettingsPath, resolveFinalPath);
+
+        // A Store upgrade takes precedence over importing a co-installed
+        // Direct profile. Never silently replace settings during that boot.
+        if (migratedFromLegacyStoreSubfolder)
+            return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreAppData);
 
         if (!storeSettingsExists || File.Exists(inProgressMarker))
         {
@@ -213,12 +253,12 @@ internal static class ChannelMigrationService
 
             if (sourceIsLegacyLocalCache)
             {
-                log?.Invoke("[ChannelMigration] Migrated legacy Store LocalCache profile into durable .appdata root.");
+                log?.Invoke("[ChannelMigration] Migrated legacy Store LocalCache profile into durable .deskbox root.");
                 return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache);
             }
 
             bool directStillInstalled = otherChannelInstalledProbe();
-            log?.Invoke($"[ChannelMigration] Migrated Direct profile into Store .appdata root (directInstalled={directStillInstalled}).");
+            log?.Invoke($"[ChannelMigration] Migrated Direct profile into Store .deskbox root (directInstalled={directStillInstalled}).");
             return new ChannelMigrationOutcome(
                 ChannelMigrationOutcomeKind.MigratedFromDirectToStoreInitial,
                 OtherChannelInstalled: directStillInstalled);
@@ -227,27 +267,21 @@ internal static class ChannelMigrationService
         // Durable Store profile already exists: check if an unvirtualized Direct
         // profile was modified more recently than both the Store profile and our
         // last import/dismiss watermark.
-        ChannelMigrationOutcome defaultOutcome = migratedFromLegacyStoreSubfolder
-            ? new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreAppData)
-            : ChannelMigrationOutcome.None;
-
         if (!legacySettingsExists || sourceIsLegacyLocalCache)
         {
-            if (sourceIsLegacyLocalCache)
-            {
-                StoreUserAssetMigrationFileOps.TryRetireMigratedLegacyLocalCacheDataDirectory(
-                    legacyDataDir,
-                    storeSettingsPath);
-            }
-
-            return defaultOutcome;
+            // Preserve old LocalCache snapshots even if another Store profile
+            // is already active. Never retire an unverified or mixed VFS tree.
+            if (sourceIsLegacyLocalCache && packageLocalCache is null)
+                StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
+                    storeDurableRoot, storeRecoveryRoot, split: false);
+            return ChannelMigrationOutcome.None;
         }
 
         DateTime? latestDirectUtc = TryGetProfileLastWriteUtc(legacyDataDir);
         DateTime? latestStoreUtc = TryGetProfileLastWriteUtc(storeDataDir);
         if (latestDirectUtc is null || latestStoreUtc is null)
         {
-            return defaultOutcome;
+            return ChannelMigrationOutcome.None;
         }
 
         DateTime? watermarkUtc = ReadDirectWatermarkUtc(storeDurableRoot);
@@ -257,7 +291,7 @@ internal static class ChannelMigrationService
 
         if (latestDirectUtc.Value <= baselineUtc + NewerSourceSkewTolerance)
         {
-            return defaultOutcome;
+            return ChannelMigrationOutcome.None;
         }
 
         if (TryReadSettingsSchemaVersion(legacySettingsPath) is int newerDirectSchema &&
@@ -293,45 +327,12 @@ internal static class ChannelMigrationService
                 OtherChannelInstalled: otherChannelInstalledProbe());
         }
 
-        string backupDir = Path.Combine(
-            storeRecoveryRoot,
-            $"pre-channel-migration-{DateTime.Now:yyyyMMdd-HHmmss}");
-        try
-        {
-            StoreUserAssetMigrationFileOps.EnsureHiddenDirectory(storeRecoveryRoot);
-            bool backupOk = StoreUserAssetMigrationFileOps.CopyDirectoryNonDestructive(
-                storeDataDir,
-                backupDir,
-                overwriteExisting: true);
-            if (!backupOk)
-            {
-                log?.Invoke("[ChannelMigration] Pre-migration Store backup was incomplete; aborting overwrite.");
-                return ChannelMigrationOutcome.None;
-            }
-        }
-        catch (Exception ex)
-        {
-            log?.Invoke($"[ChannelMigration] Pre-migration Store backup failed; aborting overwrite: {ex.Message}");
-            return ChannelMigrationOutcome.None;
-        }
-
-        bool copiedCleanly = StoreUserAssetMigrationFileOps.CopyDirectoryNonDestructive(
-            legacyDataDir,
-            storeDataDir,
-            overwriteExisting: true);
-        if (copiedCleanly)
-        {
-            RemoveStaleSplitStoreFilesWhenSourcePredatesSplit(legacyDataDir, storeDataDir);
-        }
-
-        StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(legacyDataDir, storeDataDir);
-        if (copiedCleanly)
-        {
-            WriteDirectWatermarkUtc(storeDurableRoot, latestDirectUtc.Value);
-        }
-
-        log?.Invoke(
-            $"[ChannelMigration] Re-imported newer Direct profile into Store (clean={copiedCleanly}, backup='{backupDir}').");
+        string backupDir = Path.Combine(storeRecoveryRoot, $"pre-channel-migration-{Guid.NewGuid():N}");
+        StoreProfileUpgrade.CopyTree(storeDataDir, backupDir, keepBoth: false);
+        StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot, storeDurableRoot,
+            storeRecoveryRoot, split: false, replace: true);
+        WriteDirectWatermarkUtc(storeDurableRoot, latestDirectUtc.Value);
+        log?.Invoke($"[ChannelMigration] Imported newer Direct profile. Prior profile: {backupDir}");
         return new ChannelMigrationOutcome(
             ChannelMigrationOutcomeKind.MigratedFromDirectToStoreNewer,
             OtherChannelInstalled: otherChannelInstalledProbe(),
@@ -594,7 +595,7 @@ internal static class ChannelMigrationService
         string markerPath = Path.Combine(storeDurableRoot, DirectSyncWatermarkFileName);
         try
         {
-            StoreUserAssetMigrationFileOps.EnsureHiddenDirectory(storeDurableRoot);
+            Directory.CreateDirectory(storeDurableRoot);
             File.WriteAllText(markerPath, utcStamp.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture), Encoding.UTF8);
         }
         catch

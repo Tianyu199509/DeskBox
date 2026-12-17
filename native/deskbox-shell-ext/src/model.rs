@@ -145,7 +145,7 @@ impl ShellMenuState {
         let enabled = root
             .get("enabled")
             .and_then(JsonValue::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(channel != Some(DistributionChannel::Store));
         // Absent or malformed means "show": an older host that never writes the field
         // gets the pre-field behaviour.
         let suppress_file_operations = root

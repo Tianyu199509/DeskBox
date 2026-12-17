@@ -111,8 +111,10 @@ public sealed class SettingsAboutContactTests
         foreach (var button in paymentButtons)
         {
             var icon = Assert.Single(button.Elements());
-            var file = new Uri(icon.Attribute("Source")!.Value).AbsolutePath.TrimStart('/');
-            Assert.True(File.Exists(Path.Combine(root, "src/DeskBox", file)));
+            string kind = button.Attribute(name)!.Value == "WechatSupportOption" ? "Wechat" : "Alipay";
+            Assert.Equal("{x:Bind Support" + kind + "Icon}", icon.Attribute("Source")!.Value);
+            Assert.Contains($"Support{kind}Icon => SupportIcon(\"{kind.ToLowerInvariant()}\")", storeActions);
+            Assert.True(File.Exists(Path.Combine(root, "src/DeskBox/Assets/SupportIcons", kind.ToLowerInvariant() + ".svg")));
         }
         var storeCard = Assert.Single(supportDialogContent.Descendants().Where(element =>
             element.Attribute("Click")?.Value == "OpenMicrosoftStoreButton_Click"));

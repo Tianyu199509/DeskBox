@@ -841,13 +841,13 @@ public sealed class FileDragTransferRemediationTests
 
             using (var exclusiveLock = new FileStream(lockedAsset, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                StoreUserAssetMigrationFileOps.EnsureStoreDurableRootInitialized(
+                Assert.ThrowsAny<IOException>(() => StoreUserAssetMigrationFileOps.EnsureStoreDurableRootInitialized(
                     legacyRoot,
                     durableRoot,
                     legacyRecovery,
-                    durableRecovery);
+                    durableRecovery));
 
-                Assert.True(File.Exists(Path.Combine(durableRoot, "data", "settings.json")));
+                Assert.False(File.Exists(Path.Combine(durableRoot, "data", "settings.json")));
                 Assert.False(File.Exists(durableLockedAsset));
                 Assert.False(File.Exists(sentinelPath));
             }

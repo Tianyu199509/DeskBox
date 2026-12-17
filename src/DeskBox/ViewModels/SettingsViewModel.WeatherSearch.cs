@@ -44,6 +44,13 @@ public partial class SettingsViewModel
             _localizationService.T("Settings.Weather.AutoLocation.Locating"));
         try
         {
+#if DESKBOX_STORE
+            if (!await WindowsLocationHelper.RequestStoreLocationFromUserAsync())
+            {
+                _weatherSettings.SetLocationStatus(_localizationService.T("Settings.Weather.AutoLocation.Failed"));
+                return;
+            }
+#endif
             var result = await WindowsLocationHelper.GetLocationAsync(_localizationService);
             if (result is not null)
             {

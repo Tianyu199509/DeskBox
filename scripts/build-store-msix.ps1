@@ -103,6 +103,17 @@ if ($publishExitCode -ne 0) {
     exit $publishExitCode
 }
 
+if ($NativeAot -and $PackageBuildMode -eq 'StoreUpload' -and $AppxBundle -eq 'Never') {
+    $publish = Join-Path $repoRoot "src\DeskBox\bin\$Platform\$Configuration\net10.0-windows10.0.22621.0\$runtimeIdentifier\publish"
+    $msix = Get-ChildItem -LiteralPath $OutputDir -Filter "DeskBox_*_$Platform.msix" -Recurse -File |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (!$msix) { throw "Missing Store MSIX for $Platform." }
+    $sym = [IO.Path]::ChangeExtension($msix.FullName, '.appxsym')
+    $upload = Join-Path $OutputDir ($msix.BaseName + '.msixupload')
+    & python (Join-Path $PSScriptRoot 'assemble_store_symbols.py') $msix.FullName $publish $sym $upload
+    if ($LASTEXITCODE -ne 0) { throw "StoreUpload native symbol verification failed for $Platform." }
+}
+
 Write-Host "Store MSIX output:" -ForegroundColor Cyan
 Get-ChildItem -Path $OutputDir -Recurse -Include *.msix,*.msixbundle,*.msixupload,*.appxsym |
     Sort-Object LastWriteTime -Descending |

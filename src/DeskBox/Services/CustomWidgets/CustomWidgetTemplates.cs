@@ -270,7 +270,17 @@ public static class CustomWidgetTemplates
         - `todo.add|toggle|remove|cyclePriority|clearCompleted`, `pomodoro.*`, `countdown.upsert|pin|delete`, `ai.*`, `tip.open|close|toggle`, `audio.cue|play|pause|stop|setVolume|stopAll` built-in domain & native audio actions.
 
         ## 5. Agent MCP Tools & CLI (`DeskBox.exe`)
+        """
+#if DESKBOX_STORE
+        + "\nInstall or update DeskBox through Microsoft Store (https://apps.microsoft.com/detail/9PBZSNB4D69H). Use the Windows app execution alias `deskbox.exe --mcp`.\n"
+#else
+        + "\n"
+        + """
         If DeskBox is not installed yet on Windows 11, follow `https://github.com/Tianyu199509/deskbox-agent` (`ensure-deskbox.ps1`) or install from Microsoft Store / `https://github.com/Tianyu199509/DeskBox/releases/latest`, then register MCP via `DeskBox.exe --mcp` (supports Claude Code, Codex, Cursor, VS Code, Windsurf, Cline, Roo Code, Trae, Antigravity, OpenCode, and `dsh` via `@deepseek-ai/dsh-mcp-client` in `cordis.patch.yml`).
+        """
+        + "\n"
+#endif
+        + """
         When connected via MCP (`DeskBox.exe --mcp`) or CLI (`DeskBox.exe widget <subcommand>`):
         - **MCP Tools**:
           - `deskbox_get_studio_context`: Read-only snapshot of the active Widget Workshop session (`isOpen`, `page`, `isEditMode`, `targetWidgetId`, `widgetId` — `null` in create/template-remix mode, `manifestId`, `widgetName`, `activePreviewCulture`, `isCapsuleViewport`, `hasUnsavedChanges`, `revisionCount`, `pinnedCapabilities`, `selectedNode` `{ path, nodeType, label }`, `pendingPreviewStageId`, `briefMarkdown`, `referenceImages` `[{ id, path, mimeType, width, height, displayName }]`, `hasLogicJs`, `manifestJson`, `logicJs`, `locales`) so you can inspect what the user selected or pasted as reference images in Studio without asking them to paste JSON.

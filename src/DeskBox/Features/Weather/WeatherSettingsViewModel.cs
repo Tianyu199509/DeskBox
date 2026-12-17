@@ -134,6 +134,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
             }
 
             OnPropertyChanged(nameof(IsManualLocationSelected));
+            OnPropertyChanged(nameof(IsAutomaticLocationSelected));
             OnPropertyChanged(nameof(ShowLocationStatus));
             if (_isSyncingPresentation)
             {
@@ -168,6 +169,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
         }
     }
 
+    public bool IsAutomaticLocationSelected => !IsManualLocationSelected;
     public bool IsManualLocationSelected =>
         _selectedLocationMode == WeatherOptionKinds.LocationModeManual;
 
@@ -640,6 +642,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
 
         OnPropertyChanged(nameof(CitySearchText));
         OnPropertyChanged(nameof(IsManualLocationSelected));
+        OnPropertyChanged(nameof(IsAutomaticLocationSelected));
         OnPropertyChanged(nameof(ShowLocationStatus));
         OnPropertyChanged(nameof(UnitsAndSourceSummaryText));
     }

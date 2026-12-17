@@ -116,7 +116,12 @@ public sealed class CoreSettingsSlice
     public bool HasResolvedInitialFileWidgetSetup { get; set; }
 
     /// <summary>Whether the native Explorer shell context menu ("Send to DeskBox") is enabled.</summary>
+#if DESKBOX_STORE
+    // Store registers the COM extension at install time. Only expose commands after opt-in.
+    public bool EnableShellContextMenu { get; set; }
+#else
     public bool EnableShellContextMenu { get; set; } = true;
+#endif
 
     /// <summary>
     /// When the one-time fully-elevated-desktop informed notice (built-in

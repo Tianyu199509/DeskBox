@@ -800,7 +800,11 @@ public sealed partial class ContentWidgetWindow
                 weather.ViewModel.SetPreferredLayout,
                 weather.ViewModel.AutoLocate,
                 weather.ViewModel.AllowIpLocation,
+#if DESKBOX_STORE
+                weather.ViewModel.RequestStoreRelocation,
+#else
                 weather.ViewModel.RequestRelocation,
+#endif
                 weather.ViewModel.SetIpLocationConsent,
                 app.FeatureWidgetsSettings,
                 app.LocalizationService.T,
